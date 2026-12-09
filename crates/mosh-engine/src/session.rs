@@ -1413,14 +1413,25 @@ mod tests {
         false
     }
 
+    /// A WAV in the temp folder, removed when it drops, so a test that panics leaves no file.
+    /// Declare it before what writes it: that drops first, and Windows deletes no open file.
+    fn temp_wav(name: &str) -> tempfile::TempPath {
+        tempfile::Builder::new()
+            .prefix(&format!("mosh-{name}-"))
+            .suffix(".wav")
+            .tempfile()
+            .unwrap()
+            .into_temp_path()
+    }
+
     /// Time spent creating the file and starting the writer must be silence at the start of the
     /// WAV, not a shift of every block after it, or a test that times audio by the file misreads.
     #[test]
     fn a_wav_clock_starts_when_the_output_was_asked_for() {
-        let path = std::env::temp_dir().join(format!("mosh-clock-{}.wav", std::process::id()));
+        let path = temp_wav("clock");
         // As if creating the file had taken 2 s.
         let requested = Instant::now() - Duration::from_secs(2);
-        let sink = Sink::open(Output::Wav(path.clone()), requested).unwrap();
+        let sink = Sink::open(Output::Wav(path.to_path_buf()), requested).unwrap();
         let held_secs = || {
             let len = std::fs::metadata(&path).map_or(0, |m| m.len());
             len.saturating_sub(44) as f64 / (4.0 * f64::from(SAMPLE_RATE))
@@ -1432,14 +1443,13 @@ mod tests {
         }
         let held = held_secs();
         drop(sink);
-        std::fs::remove_file(&path).unwrap();
         assert!(held >= 2.0, "the WAV held {held:.2} s after 1.5 s");
     }
 
     #[test]
     fn a_packet_that_arrives_after_its_unsubscribe_makes_no_player() {
-        let path = std::env::temp_dir().join(format!("mosh-late-{}.wav", std::process::id()));
-        let sink = Sink::open(Output::Wav(path.clone()), Instant::now()).unwrap();
+        let path = temp_wav("late");
+        let sink = Sink::open(Output::Wav(path.to_path_buf()), Instant::now()).unwrap();
         let mut packets = Vec::new();
         Sender::new(0).push(&[0.1; 2 * FRAME_LEN], |seq, p| {
             packets.push((seq, p.to_vec()))
@@ -1455,7 +1465,6 @@ mod tests {
         thread::sleep(3 * MIX_BLOCK * SYNC_EVERY_BLOCKS as u32);
         let streams = sink.streams();
         drop(sink);
-        std::fs::remove_file(&path).unwrap();
         assert!(gone && streams.is_empty(), "the late packet made a player");
     }
 
@@ -1513,12 +1522,7 @@ mod tests {
     /// started `lag` ago and that is stopped once the file holds `written` of audio. With
     /// `written` zero it sees the stop before its first block, so every block is catch-up.
     fn late_wav_onset(lag: Duration, written: Duration) -> Option<f64> {
-        let path = std::env::temp_dir().join(format!(
-            "mosh-lag-{}-{}-{}.wav",
-            std::process::id(),
-            lag.as_millis(),
-            written.as_millis()
-        ));
+        let path = temp_wav(&format!("lag-{}-{}", lag.as_millis(), written.as_millis()));
         let start = Instant::now() - lag;
         let stream = key(1, 0);
         let (tx, rx) = mpsc::channel();
@@ -1564,7 +1568,6 @@ mod tests {
             drop(worker);
         }
         let bytes = std::fs::read(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
         bytes[44..]
             .as_chunks::<4>()
             .0
@@ -1613,11 +1616,7 @@ mod tests {
     /// How many seconds a writer whose clock started `lag` ago writes when it sees the stop before
     /// its first block.
     fn stopped_wav_secs(lag: Duration) -> f64 {
-        let path = std::env::temp_dir().join(format!(
-            "mosh-tail-{}-{}.wav",
-            std::process::id(),
-            lag.as_millis()
-        ));
+        let path = temp_wav(&format!("tail-{}", lag.as_millis()));
         let start = Instant::now() - lag;
         let (_tx, rx) = mpsc::channel();
         let (wav, mixer) = (
@@ -1632,11 +1631,9 @@ mod tests {
             &AtomicBool::new(true),
             start,
         );
-        let secs = (std::fs::metadata(&path).unwrap().len() - 44) as f64
+        (std::fs::metadata(&path).unwrap().len() - 44) as f64
             / f64::from(SAMPLE_RATE)
-            / (2 * CHANNELS) as f64;
-        std::fs::remove_file(&path).unwrap();
-        secs
+            / (2 * CHANNELS) as f64
     }
 
     #[test]
