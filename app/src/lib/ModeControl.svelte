@@ -55,7 +55,7 @@
   .modebox { position: relative; flex: none; }
   .modechip {
     display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 9px 0 8px; border-radius: 999px;
-    border: 1px solid var(--border); background: var(--surface-2); font-size: 13px; font-weight: 600; white-space: nowrap;
+    border: 1px solid var(--hairline); background: var(--control); color: var(--text); font-size: 13px; font-weight: 600; white-space: nowrap;
   }
   .modechip :global(svg:first-child) { color: var(--accent-text); flex: none; }
   .sub { color: var(--muted); font-weight: 500; }

@@ -62,5 +62,5 @@
   .turn { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
   .turn input { width: 72px; min-height: 32px; }
   .rows { display: flex; flex-direction: column; gap: 6px; }
-  .empty { padding: 14px 10px; text-align: center; font-size: 13px; border: 1px dashed var(--border); border-radius: 12px; }
+  .empty { padding: 14px 10px; text-align: center; font-size: 13px; border: 1px dashed var(--hairline); border-radius: 12px; }
 </style>

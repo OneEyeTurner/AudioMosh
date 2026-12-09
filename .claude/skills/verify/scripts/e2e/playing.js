@@ -59,7 +59,14 @@
     const accent = hex(css("--accent"));
     const strong = hex(css("--accent-strong"));
     const ratio = (1.05 / (lum(strong) + 0.05)).toFixed(2);
-    return { accent, line: `mood=${root.dataset.mood} accent=${accent} strong=${strong} mood1=${hex(css("--mood-1"))} mood2=${hex(css("--mood-2"))} contrast=${ratio}` };
+    // The ground's base color behind the room, whether the backdrop drifts, and the contrast of the
+    // text on the worst of the base and the four field colors, which must be at least 7.
+    const ground = hex(css("--ground-base"));
+    const ink = lum(hex(css("--text")));
+    const on = (c) => (Math.max(ink, lum(c)) + 0.05) / (Math.min(ink, lum(c)) + 0.05);
+    const text = Math.min(...["--ground-base", "--ground-1", "--ground-2", "--ground-3", "--ground-4"].map((k) => on(hex(css(k))))).toFixed(2);
+    const drift = q("backdrop")?.dataset.drift ?? "none";
+    return { accent, line: `mood=${root.dataset.mood} accent=${accent} strong=${strong} mood1=${hex(css("--mood-1"))} mood2=${hex(css("--mood-2"))} ground=${ground} drift=${drift} text=${text} contrast=${ratio}` };
   }
   try {
     await wait("name-input");
@@ -124,16 +131,23 @@
     await report("CHEER me=" + ((await cheered) ? "cheer" : mood(0)));
     // mosh join loves the song, and the host tells this app, its owner. verify.sh shoots the toast.
     await report("LOVED " + (await waitToast("love", 20000)));
-    for (let i = 0; i < 150 && !(loving(mood(0)) && loving(mood(1))); i++) await sleep(100);
-    await report(`DANCE me=${mood(0)} guest=${mood(1)}`);
+    // The guest's alien is only in "Everyone here", so each read opens it again if it shut.
+    const both = async () => { await crewOpen(); return `me=${mood(0)} guest=${mood(1)}`; };
+    for (let i = 0; i < 150; i++) {
+      await crewOpen();
+      if (loving(mood(0)) && loving(mood(1))) break;
+      await sleep(100);
+    }
+    await report("DANCE " + (await both()));
     // Long enough for verify.sh's clip to end before the aliens keep still.
     await sleep(5000);
-    await report(`DANCING me=${mood(0)} guest=${mood(1)}`);
+    await report("DANCING " + (await both()));
     // With reduced motion the aliens keep still and a heart badge says it, for verify.sh's shot.
     const motion = root.dataset.motion;
     const badge = (i) => (q(`fan-${i}`) ? getComputedStyle(q(`fan-${i}`)).display : "absent");
     const still = () => getComputedStyle(q("alien-0").querySelector(".body")).animationName;
     root.dataset.motion = "reduce";
+    await crewOpen();
     await sleep(300);
     await report(`BADGE reduce=${badge(0)},${badge(1)} anim=${still()}`);
     // verify.sh shoots it within a second; the rest is margin.

@@ -1,8 +1,4 @@
-<script lang="ts">
-  let { large = false }: { large?: boolean } = $props();
-</script>
-
-<span class="wordmark" class:large>
+<span class="wordmark">
   <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
     <defs>
       <linearGradient id="wm-grad" x1="0" y1="0" x2="1" y2="1">
@@ -22,6 +18,4 @@
   .wordmark { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; letter-spacing: -0.02em; font-size: 17px; }
   svg { width: 22px; height: 22px; }
   b { font-weight: 800; }
-  .large { font-size: 28px; gap: 10px; }
-  .large svg { width: 34px; height: 34px; }
 </style>

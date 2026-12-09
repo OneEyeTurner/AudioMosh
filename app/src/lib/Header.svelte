@@ -84,7 +84,7 @@
 <style>
   .header {
     position: relative; z-index: 40; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 8px 14px;
-    background: var(--surface); border-bottom: 1px solid var(--border);
+    background: var(--bar); border-bottom: 1px solid transparent;
   }
   .invite { position: relative; display: inline-flex; align-items: center; gap: 4px; flex: none; }
   .menu {
@@ -95,7 +95,7 @@
   .menu button:hover, .menu button:focus-visible { background: var(--surface-2); }
   .warn { color: var(--amber-text); border-color: var(--amber); background: var(--amber-bg); }
   /* The output device is a button with the speaker on it. Its select lies over it, unseen, and opens as usual. */
-  .out { position: relative; display: inline-grid; place-items: center; width: 34px; height: 34px; flex: none; color: var(--muted); border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); }
+  .out { position: relative; display: inline-grid; place-items: center; width: 34px; height: 34px; flex: none; color: var(--muted); border: 1px solid var(--hairline); border-radius: 10px; background: var(--surface-2); }
   .out:hover { border-color: var(--muted); }
   .out:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
   .out select { position: absolute; inset: 0; width: 100%; min-height: 0; padding: 0; opacity: 0; cursor: pointer; }

@@ -55,7 +55,7 @@
 
 <section class="qwrap" aria-label={label} use:pop.box={"queue"} onfocusout={pop.onfocusout}>
   <!-- Link, files and library in one bar. The queue's list drops down from its button over the cards below. -->
-  <div class="qbar card">
+  <div class="qbar">
     <LinkBox />
     <button class="btn qadd" data-testid="queue-add" disabled={store.adding} onclick={() => void store.addFiles()}>
       {#if store.adding}<span class="spinner"></span><span class="lbl">Adding</span>{:else}<Icon name="plus" size={15} /><span class="lbl">Add files</span>{/if}
@@ -144,9 +144,9 @@
   /* The list opens over the cards under the bar, aligned to its right edge. */
   .panel { position: absolute; z-index: 20; top: calc(100% + 6px); right: 0; width: min(560px, 100%); padding: 14px 18px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 12px 32px rgb(0 0 0 / 0.35); }
   .head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-  /* Four buttons outgrow a narrow card, so they wrap, right-aligned. */
+  /* Four buttons outgrow a narrow column, so they wrap, right-aligned. */
   .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-left: auto; }
-  .count { margin-left: 0; padding: 0 7px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); letter-spacing: 0; }
+  .count { margin-left: 0; padding: 0 6px; border-radius: 999px; background: transparent; border: 1px solid var(--hairline); letter-spacing: 0; }
   .queue { display: flex; flex-direction: column; gap: 4px; max-height: min(50vh, 460px); overflow: auto; }
   .queue li { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; position: relative; }
   /* A preset's name fits whole. A long custom label ends in an ellipsis; its title shows it all. */
@@ -162,8 +162,8 @@
   .spacer { visibility: hidden; flex: none; }
   .tools { display: flex; align-items: center; gap: 2px; flex: none; margin-left: auto; }
   .keep-error { flex-basis: 100%; margin: -2px 0 0 calc(2ch + 10px); font-size: 12px; color: var(--red-text); overflow-wrap: anywhere; }
-  .rep { flex: none; color: var(--accent-text); border-color: var(--accent); background: var(--live-soft); }
-  .empty { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 22px 12px; text-align: center; color: var(--muted); border: 1px dashed var(--border); border-radius: var(--radius-sm); }
+  .rep { flex: none; color: var(--accent-text); border-color: var(--accent); background: none; }
+  .empty { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 22px 12px; text-align: center; color: var(--muted); border: 1px dashed var(--hairline); border-radius: var(--radius-sm); }
   .empty p:first-of-type { color: var(--text); font-weight: 500; }
   .empty p { max-width: 46ch; }
 </style>
