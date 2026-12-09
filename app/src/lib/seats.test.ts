@@ -2,7 +2,7 @@
 // syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MAX_STAGE, freeSeatsText, levelOnOwnRow, seatLayout, seatLevelNote, seatLevelWhy, setByText, stageChip } from "./seats.ts";
+import { MAX_STAGE, freeSeatsText, holdsStage, levelOnOwnRow, seatLayout, seatLevelNote, seatLevelWhy, setByText, stageChip } from "./seats.ts";
 
 test("one seat keeps today's card at any width", () => {
   assert.deepEqual(seatLayout(1, 1000), { hero: true, columns: 1, cover: 112, compact: false });
@@ -52,4 +52,12 @@ test("a seat level says who hears it, and who sets it", () => {
   assert.equal(seatLevelNote(true), "everyone else hears this");
   assert.equal(seatLevelWhy("Bo"), "Bo or the host sets this level");
   assert.equal(setByText("Ada"), "Set by Ada");
+});
+
+test("a member holds the stage in any seat, and only while it sits there", () => {
+  const seat = (member) => ({ key: { member, source: 1 } });
+  const multi = { stage: { member: 2 }, seats: [seat(2), seat(0), seat(3)] };
+  assert.deepEqual([0, 1, 2, 3].map((m) => holdsStage(multi, m)), [true, false, true, true]);
+  assert.equal(holdsStage({ stage: { member: 1 }, seats: [seat(1)] }, 1), true, "the one stage outside Multi");
+  assert.equal(holdsStage({ stage: null, seats: [] }, 0), false, "an empty stage");
 });

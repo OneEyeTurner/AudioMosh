@@ -14,6 +14,8 @@
   import MenuPresence from "./MenuPresence.svelte";
   import Sequencer from "./Sequencer.svelte";
 
+  $effect(() => store.announceLove(store.lovedSong, store.lovedSong !== null));
+
   // AudioMosh cannot see a Discord share on macOS, so a room there reminds the user until they
   // close the reminder.
   const banner = $derived(

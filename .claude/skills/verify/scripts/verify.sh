@@ -1784,28 +1784,59 @@ run_app_meets_old() {
 # host, drags bo's seat level to 25%, then drags Your level to 50%, each held for 5 s or more.
 # multi.py cuts the three recordings at the times the app reports and checks each tone's level.
 run_multi_stage() {
-  say "--- R: the app hosts a Multi room, two mosh peers take seats, a seat level moves for everyone and Your level for the app only"
+  say "--- R: the app hosts a Multi room, two mosh peers take seats, a seat level moves for everyone and Your level for the app only, a seat leaves, two queues join with hearts and bars on each seat, and Everyone here badges the stage"
   local log=$OUT/r-app.log; : >"$log"
-  cat "$E2E/lib.js" "$E2E/multi.js" >"$OUT/r-script.js"
+  mkdir -p "$OUT/r-songs"
+  python3 - "$OUT/r-songs" <<'PY'
+import sys, wave, numpy as np
+for name, hz in [("Low tide", 150), ("High wire", 3000)]:
+    t = np.arange(48000 * 70) / 48000
+    x = (0.4 * np.sin(2 * np.pi * hz * t) * 32767).astype("<i2")
+    with wave.open(f"{sys.argv[1]}/{name}.wav", "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(48000); w.writeframes(x.tobytes())
+PY
+  local cpu_s=3
+  local js; js=$(cat "$E2E/lib.js" "$E2E/multi.js"); js=${js//__CPU_WINDOW_S__/$cpu_s}; printf '%s' "${js//__HIGH__/$OUT/r-songs/High wire.wav}" >"$OUT/r-script.js"
   rec_start r
-  launch_app "wav:$OUT/r-app.wav" "$OUT/r-script.js" "$SECRET/r-app.key" "$OUT/r-app.fifo" "$OUT/r-app.err"
+  APP_TIMEOUT=220 launch_app "wav:$OUT/r-app.wav" "$OUT/r-script.js" "$SECRET/r-app.key" "$OUT/r-app.fifo" "$OUT/r-app.err"
   local app=$LAUNCHED
   wait_for 90 has_line "$log" MODE && shot r-mode
   wait_for 60 has_file "$SECRET/r.ticket"; check "R app hosted (ticket issued)" $?
   [ -s "$SECRET/r.ticket" ] || { kill "$app" 2>/dev/null; return; }
   launch_mosh "wav:$OUT/r-bo.wav" "$SECRET/r.ticket" /dev/null "$OUT/r-bo.err" \
-    join - --name bo --identity "$SECRET/r-bo.key" --publish tone:440 --listen stage --relays disabled --duration 100
-  local bo=$LAUNCHED cy=
+    join - --name bo --identity "$SECRET/r-bo.key" --publish tone:440 --listen stage --relays disabled --duration 220
+  local bo=$LAUNCHED cy= dee= eve= clipping=
+  local -A cpu=()
+  wait_for 90 has_line "$log" "CPU_ONE " && cpu[one]=$(python3 "$HERE/cpu.py" "$app" "$cpu_s")
+  wait_for 30 has_line "$log" "CPU_ONE_STILL " && cpu[one_still]=$(python3 "$HERE/cpu.py" "$app" "$cpu_s")
   wait_for 60 has_line "$log" BO_SEAT
   launch_mosh "wav:$OUT/r-cy.wav" "$SECRET/r.ticket" /dev/null "$OUT/r-cy.err" \
-    join - --name cy --identity "$SECRET/r-cy.key" --publish tone:660 --listen stage --relays disabled --duration 100
+    join - --name cy --identity "$SECRET/r-cy.key" --publish tone:660 --listen stage --relays disabled --duration 220
   cy=$LAUNCHED
   wait_for 60 has_line "$log" "SEATS " && shot r-seats
   wait_for 30 has_line "$log" "LEVEL " && shot r-level
   wait_for 30 has_line "$log" "YOURS " && shot r-yours
+  if wait_for 30 has_line "$log" LEAVE_START; then clip r-leave 4 & clipping=$!; fi
+  wait_for 30 has_line "$log" "LEFT "
+  launch_mosh none "$SECRET/r.ticket" /dev/null "$OUT/r-dee.err" \
+    join - --name dee --identity "$SECRET/r-dee.key" --listen stage --relays disabled --duration 220 \
+    --queue "$OUT/r-songs/Low tide.wav" --play-queue
+  dee=$LAUNCHED
+  if wait_for 60 has_line "$log" "THREE "; then
+    clip r-bars 4 &
+    shot r-three
+    wait $! 2>/dev/null
+  fi
+  wait_for 30 has_line "$log" "BADGES " && shot r-badges
+  launch_mosh none "$SECRET/r.ticket" /dev/null "$OUT/r-eve.err" \
+    join - --name eve --identity "$SECRET/r-eve.key" --publish tone:1400 --listen stage --relays disabled --duration 220
+  eve=$LAUNCHED
+  wait_for 60 has_line "$log" "CPU_FOUR " && cpu[four]=$(python3 "$HERE/cpu.py" "$app" "$cpu_s")
+  wait_for 30 has_line "$log" "CPU_FOUR_STILL " && cpu[four_still]=$(python3 "$HERE/cpu.py" "$app" "$cpu_s")
   wait "$app"; local rc=$?
   rec_stop
-  kill -INT "$bo" "$cy" 2>/dev/null; wait "$bo" "$cy" 2>/dev/null
+  [ -n "$clipping" ] && wait "$clipping" 2>/dev/null
+  kill -INT "$bo" "$cy" "$dee" "$eve" 2>/dev/null; wait "$bo" "$cy" "$dee" "$eve" 2>/dev/null
   sleep 0.5
   check "R app exit 0" "$rc" "exit $rc"
   grep -q '^E2E MODE mode=multi chip=Multi · 0 of 4 empty=Multi: up to 4 play at once\. Join with your audio\. seats=0$' "$log"
@@ -1818,6 +1849,21 @@ run_multi_stage() {
   check "R the host's slider sets bo's seat to 25% for the room, Set by ada, and cy's stays at 100%" $? "$(grep '^E2E LEVEL' "$log")"
   grep -q '^E2E YOURS saved=50 shows=50% seats=25,100 by=Set by ada$' "$log"
   check "R Your level at 50% is saved on this device and leaves the room's seat levels alone" $? "$(grep '^E2E YOURS' "$log")"
+  grep -q '^E2E CPU_ONE seats=1 on=true$' "$log" && grep -q '^E2E CPU_FOUR seats=4 on=true,true,true,true$' "$log"
+  check "R the bars move on one seat, then on each of four" $? "$(grep -E '^E2E CPU_(ONE|FOUR) ' "$log" | paste -sd '|' -)"
+  local c; for c in one one_still four four_still; do [[ ${cpu[$c]:-} =~ ^[0-9.]+$ ]] || cpu[$c]=; done
+  [ -n "${cpu[one]}" ] && [ -n "${cpu[one_still]}" ] && [ -n "${cpu[four]}" ] && [ -n "${cpu[four_still]}" ]
+  check "R the app's CPU, percent of one core over $cpu_s s" $? "one seat: ${cpu[one]:-?} with bars, ${cpu[one_still]:-?} under reduced motion; four seats: ${cpu[four]:-?} with bars, ${cpu[four_still]:-?} under reduced motion"
+  grep -q '^E2E LEFT gone=true seats=1 shrank=true outro=true said=cy left the stage\. ' "$log"
+  check "R the host takes cy off the stage, cy's tile shrinks and fades out before it goes, and a screen reader hears that cy left" $? "$(grep '^E2E LEFT' "$log" | cut -c1-400)"
+  grep -q '^E2E THREE chip=Multi · 3 of 4 seats=3 layout=c3 .* owners=bo,dee,ada (you) on=true,true,true bars=[0-9:]*:3:[0-9.]*,[0-9:]*:1:[0-9.]*,[0-9:]*:5:[0-9.]* hearts=[0-9:]*:none,[0-9:]*:true:Favorite Low tide,[0-9:]*:false:Favorite High wire said=You joined the stage\.$' "$log"
+  check "R three seats, bo's tone, dee's queue and the app's queue: each seat's bars stand at its own band, 3, 1 and 5, each seat with a song has a heart, dee's pressed, and a screen reader hears the app join" $? "$(grep '^E2E THREE' "$log")"
+  grep -q '^fans: "ada"$' "$OUT/r-dee.err"
+  check "R dee sees the app love its song on the second seat" $? "$(grep '^fans:' "$OUT/r-dee.err" | head -3 | paste -sd '|' -)"
+  grep -q '^E2E BADGES on=0,1,3 read=On stage members=0:ada,1:bo,2:cy,3:dee$' "$log"
+  check "R Everyone here badges ada, bo and dee, on stage, and not cy, whose seat left" $? "$(grep '^E2E BADGES' "$log")"
+  grep -q '^E2E FOUR chip=Multi · 4 of 4 seats=4 .* bars=[0-9:]*:3:[0-9.]*,[0-9:]*:1:[0-9.]*,[0-9:]*:5:[0-9.]*,[0-9:]*:4:[0-9.]*$' "$log"
+  check "R eve's 1400 Hz takes the last seat, and its bars stand at band 4" $? "$(grep '^E2E FOUR' "$log")"
   local r line
   r=$(python3 -I "$HERE/multi.py" "$log" "$OUT/r-app.wav" "$OUT/r-bo.wav" "$OUT/r-cy.wav" "$OUT/r-chart.png" 2>&1)
   while IFS= read -r line; do say "R $line"; done < <(grep '^level ' <<<"$r")

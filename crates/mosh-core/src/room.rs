@@ -70,6 +70,11 @@ pub struct Member {
     /// The song on stage is one of this member's favorites. The host sets it at the member's word
     /// for the play on stage and clears it when the play changes. See [`crate::love::Fans`].
     pub loves_current: bool,
+    /// The seat whose play `loves_current` is for, while it is on. [`crate::love::Fans`] sets it,
+    /// so a member before `audiomosh/26`, shown one seat, sees only that seat's fans
+    /// ([`crate::wire::v20`]). The state's bytes never carry it.
+    #[serde(skip)]
+    pub loves_seat: Option<StreamKey>,
     /// The member speaks a version before `audiomosh/27`, whose queue task never publishes in
     /// round robin: its queue is not a turn to play, its live shares still are. The host's engine sets it when the
     /// member joins ([`join_as`]); the state's bytes never carry it.
@@ -594,6 +599,7 @@ pub fn join_as(
                 away_until: None,
                 avatar,
                 loves_current: false,
+                loves_seat: None,
                 legacy_queue,
             },
         );

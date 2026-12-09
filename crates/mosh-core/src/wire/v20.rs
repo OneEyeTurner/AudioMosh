@@ -92,19 +92,25 @@ impl RoomState20 {
     /// How 0.4.0 sees `state` when `receiver` reads it. The one stage is the receiver's own seat,
     /// else the first, so a 0.4.0 member's own share is the one its keys and hand-off follow.
     /// Seat levels are left out. `claimable` and `fallback` are what Open shows: an Open room
-    /// claims only with no seat, and a Multi room never does.
+    /// claims only with no seat, and a Multi room never does. A member's `loves_current` stays on
+    /// only for that one stage's play ([`Member::loves_seat`]), so 0.4.0 shows no fan of another
+    /// seat's song as a fan of its own.
     pub fn of(state: &RoomState, receiver: Option<MemberIdx>) -> RoomState20 {
         let stage = receiver
             .and_then(|m| state.seat_of(m))
             .map(|s| s.key)
             .or_else(|| state.first_seat());
+        let mut members = state.members.clone();
+        for m in members.values_mut() {
+            m.loves_current &= m.loves_seat.is_none_or(|k| Some(k) == stage);
+        }
         RoomState20 {
             id: state.id,
             epoch: state.epoch,
             term: state.term,
             host: state.host,
             heir: state.heir,
-            members: state.members.clone(),
+            members,
             mode: Mode20::of(state.mode),
             stage,
             fallback: state.fallback,
