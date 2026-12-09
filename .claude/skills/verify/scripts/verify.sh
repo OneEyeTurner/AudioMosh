@@ -1197,6 +1197,8 @@ run_app_offers_keys() {
   fi
   if wait_for 30 has_line "$log" "CONSENT on="; then
     sleep 1; shot j-settings
+    # The app puts the focus on its own Previous before the guest presses.
+    wait_for 20 has_line "$log" FOCUSED
     after=$(press_until "$keys" "$OUT/j-join.err" previous Previous Done "$ipc")
     wait_for 5 mpv_is "$ipc" playlist-pos 0 && [ "${after%% *}" = Done ]
     check "J after the switch, the guest's Previous moves mpv back to its first track" $? \
@@ -1217,6 +1219,13 @@ run_app_offers_keys() {
     "bar $bar1, mpv $offers1"
   [ "$bar2" = "$offers2" ] && [ "$bar2" = previous,playPause,next ]
   check "J on mpv's second track the stage bar offers Previous, Play/Pause and Next, as mpv takes" $? "bar $bar2, mpv $offers2"
+  # Back on the first track, where mpv takes Previous only before mpv-mpris 1.2.
+  local refocus
+  refocus=$(sed -n 's/^E2E REFOCUS //p' "$log")
+  grep -q '^E2E FOCUSED stage-previous$' "$log" &&
+    if [[ $bar1 == previous,* ]]; then [ "${refocus%% *}" = gone=false ]; else [ "$refocus" = "gone=true focus=stage-playPause" ]; fi
+  check "J when mpv takes Previous away from under the focus, the focus moves to Play/Pause" $? \
+    "$(grep '^E2E FOCUSED' "$log"); $refocus"
   grep -q '^E2E PRESSED tick=true status=Next: done\.$' "$log"
   check "J the app's key shows its tick and says it is done" $? "$(grep '^E2E PRESSED' "$log")"
   grep -q '^E2E CONSENT before=false$' "$log" && grep -q '^E2E CONSENT on=true checked=true$' "$log"
