@@ -53,7 +53,7 @@ export function laserLookOf(member: { idx: number; laser?: Laser }, me: number, 
 
 // ---- Timing ---------------------------------------------------------------------------------
 
-/** On screen at once; a seventh ends the oldest. */
+/** Shots on screen at once; a new one ends the oldest. */
 export const MAX_BEAMS = 6;
 export const MAX_MARKS = 12;
 /** An impact mark fades out over this long. */
@@ -207,7 +207,7 @@ export type Aim =
   | { kind: "key"; action: MediaKey };
 
 const KEY_WORD: Record<MediaKey, string> = { previous: "previous", playPause: "play-pause", next: "next" };
-const WORD_KEY: Record<string, MediaKey> = { previous: "previous", "play-pause": "playPause", next: "next" };
+const WORD_KEY = Object.fromEntries(Object.entries(KEY_WORD).map(([k, w]) => [w, k])) as Record<string, MediaKey>;
 const MAX_U32 = 0xffff_ffff;
 
 /** The `data-aim` each target element carries. The song line carries "seek": a seek lands along it

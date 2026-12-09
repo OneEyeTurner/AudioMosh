@@ -75,8 +75,7 @@
     await sleep(1500);
     // Loop the track on stage from the stage bar, then set the next entry to play 3 times with
     // Play again. Each press waits for the room, which counts from the repeat it last showed.
-    // Looping changes the room, so the host fires the app's own alien at the loop button, which
-    // keeps a mark. verify.sh records the window from LASER_ARM and screenshots it at LASER_SHOWN.
+    // Looping changes the room, so the host fires the app's own alien at the loop button.
     await report("LASER_ARM");
     await sleep(800);
     await click("stage-loop");

@@ -46,12 +46,15 @@ export function pointOn(el: Element, at: (b: Box) => Pt): { point: Pt; box: Box;
     const pv = visibleBox(p);
     if (!pv) continue;
     const point = { x: clamp(want.x, pv.l + 10, pv.r - 10), y: clamp(want.y, pv.t + 10, pv.b - 10) };
-    return { point, box: { l: point.x - 14, r: point.x + 14, t: point.y - 6, b: point.y + 6 }, edge: outermost(p) };
+    return { point, box: chip(point), edge: outermost(p) };
   }
   const v = viewport();
   const point = { x: clamp(want.x, 10, v.r - 10), y: clamp(want.y, 10, v.b - 10) };
-  return { point, box: { l: point.x - 14, r: point.x + 14, t: point.y - 6, b: point.y + 6 }, edge: true };
+  return { point, box: chip(point), edge: true };
 }
+
+/** The small box a shot at the edge of a clipped area aims at. */
+const chip = (p: { x: number; y: number }) => ({ l: p.x - 14, r: p.x + 14, t: p.y - 6, b: p.y + 6 });
 
 /** No box above `el` clips it but the window. */
 function outermost(el: Element): boolean {

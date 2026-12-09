@@ -11,7 +11,6 @@
   const v = $derived(store.view!);
   const mode = $derived(v.mode);
   let confirming = $state<number | null>(null);
-  // Friends at work in a menu: their alien is out at the control, so say it here too.
   const busy = $derived(new Map(store.busy.filter((b) => b.member !== v.me).map((b) => [b.member, b.menu])));
 </script>
 

@@ -37,7 +37,6 @@
   const beamed = $derived(pops.some((p) => p.reaction === "tractorBeam"));
 </script>
 
-<!-- `data-alien`: where this member's laser starts, unless the alien is out at a menu's control. -->
 <span class="talker" style:--size={`${size}px`} data-testid={`alien-${member.idx}`} data-mood={mood} data-alien={member.idx}>
   <span class="avatar" class:beamed class:talking={!!bubble} class:away={!!store.away[member.idx]} title={member.peerShort}>
     <Avatar avatar={member.avatar} {size} seed={member.idx} {mood} {sway} />

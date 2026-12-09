@@ -22,6 +22,8 @@
   const named = $derived(song?.title ?? np.title);
 
   const live = $derived(np.kind === "live");
+  const repeatAim = $derived(np.entry === null ? undefined : AIM.repeat(np.entry));
+  const effectsAim = $derived(np.entry === null ? undefined : AIM.effects(np.entry));
   // "Your audio" already names your own live share and what it plays.
   const own = $derived(live && np.role === "owner");
   // The local volume changes what you hear only while you hear the stage.
@@ -180,7 +182,7 @@
     {:else}<Icon name="file" size={11} />Queued<span class="sr-only"> track from <bdi>{ownerName}</bdi></span>{/if}
   </span>
   {#if repeatChip}
-    <span class="chip repeat" data-testid="stage-repeat" data-aim={np.entry === null ? undefined : AIM.repeat(np.entry)}><Icon name="repeat" size={11} /><span aria-hidden="true">{repeatChip}</span><span class="sr-only">{repeatWords(np.repeat)}</span></span>
+    <span class="chip repeat" data-testid="stage-repeat" data-aim={repeatAim}><Icon name="repeat" size={11} /><span aria-hidden="true">{repeatChip}</span><span class="sr-only">{repeatWords(np.repeat)}</span></span>
   {/if}
   {#if fxLabel}
     <span class="fxwrap" role="presentation" class:open={tipOpen} class:hush={tipHush} onpointerleave={() => (tipHush = false)}>
@@ -188,7 +190,7 @@
         type="button"
         class="chip effects"
         data-testid="stage-effects"
-        data-aim={np.entry === null ? undefined : AIM.effects(np.entry)}
+        data-aim={effectsAim}
         aria-describedby="stage-fx-tip"
         onclick={() => (tipOpen = !tipOpen)}
         onkeydown={(e) => {
@@ -242,12 +244,12 @@
       </span>
     {/if}
     {#if np.can.effects}
-      <button class="btn btn-sm" data-testid="stage-effects-open" data-aim={np.entry === null ? undefined : AIM.effects(np.entry)} aria-expanded={fxOpen} aria-controls="stage-effects-panel" title="Speed, bass boost and reverb for everyone" onclick={() => (fxOpen = !fxOpen)}>
+      <button class="btn btn-sm" data-testid="stage-effects-open" data-aim={effectsAim} aria-expanded={fxOpen} aria-controls="stage-effects-panel" title="Speed, bass boost and reverb for everyone" onclick={() => (fxOpen = !fxOpen)}>
         <Icon name="sliders" size={14} />Effects<span class="sr-only"> for <bdi>{np.title}</bdi></span>
       </button>
     {/if}
     {#if np.can.repeat}
-      <button class="btn btn-sm loop" data-testid="stage-loop" data-aim={np.entry === null ? undefined : AIM.repeat(np.entry)} aria-pressed={looping} title={looping ? "Stop looping" : "Play this track again until you turn Loop off"} onclick={loop}>
+      <button class="btn btn-sm loop" data-testid="stage-loop" data-aim={repeatAim} aria-pressed={looping} title={looping ? "Stop looping" : "Play this track again until you turn Loop off"} onclick={loop}>
         <Icon name="repeat" size={14} />Loop<span class="sr-only"> <bdi>{np.title}</bdi></span>
       </button>
     {/if}

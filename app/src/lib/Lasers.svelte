@@ -93,7 +93,6 @@
     const look = laserLookOf(m ?? { idx: w.from }, v.me, store.settings);
     const from = alienAt(w.from) ?? { x: hit.point.x, y: 0 };
     const flight = flightMs(Math.hypot(hit.point.x - from.x, hit.point.y - from.y));
-    // A seventh ends the oldest.
     shots = [...shots.slice(-(MAX_BEAMS - 1)), { id: ++ids, look, from, to: hit.point, edge: hit.edge, seed, at: t, flight, marked: false }];
   }
 
@@ -119,9 +118,11 @@
       if (!s.edge) added.push({ id: ++ids, impact: s.look.impact, at: s.to, seed: s.seed, t0: s.at + s.flight });
     }
     if (added.length) marks = [...marks, ...added].slice(-MAX_MARKS);
-    if (shots.some((s) => t - s.at > s.flight + Math.max(FADE_MS, 260))) shots = shots.filter((s) => t - s.at <= s.flight + Math.max(FADE_MS, 260));
-    if (marks.some((m) => t - m.t0 > MARK_MS)) marks = marks.filter((m) => t - m.t0 <= MARK_MS);
-    if (outlines.some((o) => t - o.t0 > OUTLINE_MS)) outlines = outlines.filter((o) => t - o.t0 <= OUTLINE_MS);
+    const flying = (s: (typeof shots)[number]) => t - s.at <= s.flight + Math.max(FADE_MS, 260);
+    const fresh = (since: number, ms: number) => t - since <= ms;
+    if (!shots.every(flying)) shots = shots.filter(flying);
+    if (!marks.every((m) => fresh(m.t0, MARK_MS))) marks = marks.filter((m) => fresh(m.t0, MARK_MS));
+    if (!outlines.every((o) => fresh(o.t0, OUTLINE_MS))) outlines = outlines.filter((o) => fresh(o.t0, OUTLINE_MS));
     if (waiting.length || shots.length || marks.length || outlines.length) wake();
   }
 

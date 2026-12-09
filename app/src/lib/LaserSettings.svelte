@@ -53,8 +53,8 @@
 
 <div class="lasers" bind:this={root}>
   <p class="help" id="settings-laser-help">
-    When a click of yours changes the room, your alien fires this at what changed, and you see it too. For now only you see
-    your choice: friends see a Bolt with Soot.
+    When a click of yours changes the room, your alien fires this at what changed. You and your friends see the laser you
+    pick here.
   </p>
   <div class="stage" aria-hidden="true" data-testid="settings-laser-preview">
     <svg viewBox="0 0 360 110">

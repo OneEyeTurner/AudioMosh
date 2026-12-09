@@ -29,8 +29,9 @@
   function spotOf(v: Visitor, taken: Pt[]): { at: Pt; edge: Edge; key: Element } | null {
     for (const sel of menuSpots(v.menu, v.idx)) {
       const el = firstShown([...document.querySelectorAll(sel)]);
-      const hit = el && pointOn(el, center);
-      if (!el || !hit) continue;
+      if (!el) continue;
+      const hit = pointOn(el, center);
+      if (!hit) continue;
       const b = hit.box;
       const half = Math.min(60, Math.max(20, (b.r - b.l) / 2));
       const cx = (b.l + b.r) / 2;
@@ -119,7 +120,7 @@
       for (const v of landed) delete store.away[v.idx];
       visitors = visitors.filter((v) => !landed.includes(v));
     }
-    if (visitors.some((v) => t - v.t0 < FLY_MS) || visitors.some((v) => v.leaving)) wake();
+    if (visitors.some((v) => v.leaving || t - v.t0 < FLY_MS)) wake();
   }
 
   // Once they hover, the spots move only with the page: measure again when it scrolls, resizes or
