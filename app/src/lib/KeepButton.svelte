@@ -1,25 +1,27 @@
 <script lang="ts">
   import { library } from "./library.svelte";
-  import { keepWords } from "./library";
+  import { keepTip } from "./library";
   import Icon from "./Icon.svelte";
 
-  // Never `disabled`, which would drop the keyboard focus: Kept says so with `aria-disabled`,
-  // Saving with `aria-busy`, and a press on Kept does nothing.
-  let { entry, title, keepKey, testid }: { entry: number; title: string; keepKey: string | null; testid: string } = $props();
+  // A toggle whose name stays the same: Kept is `aria-pressed`, Saving `aria-busy`, and a failure
+  // is the description, the line `errorId` names. Never `disabled`, which would drop the keyboard
+  // focus: Kept is `aria-disabled` too, and a press on it does nothing.
+  let { entry, title, keepKey, testid, errorId }: { entry: number; title: string; keepKey: string | null; testid: string; errorId: string } = $props();
 
   const k = $derived(library.keepFor(entry, keepKey));
-  const words = $derived(k && keepWords(k, title));
 </script>
 
-{#if k && words}
+{#if k}
   <button
     type="button"
     class="icon-btn keep"
     data-testid={testid}
     data-state={k.kind}
-    aria-label={words.label}
-    title={words.tip}
+    aria-label={`Keep ${title} in your library`}
+    title={keepTip(k)}
+    aria-pressed={k.kind === "kept"}
     aria-disabled={k.kind === "kept"}
+    aria-describedby={k.kind === "failed" ? errorId : undefined}
     aria-busy={k.kind === "saving"}
     onclick={() => { if (k.kind !== "kept") void library.keep(entry, title); }}
   >

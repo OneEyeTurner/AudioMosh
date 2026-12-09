@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { EMPTY_LIBRARY, keepOf, keepWords, capBytes, fmtBytes, fmtDay, matches, removeQuestion, replaces, sortEntries, suggestRemoval, summary, type LibraryEntry, type LibraryView } from "./library.ts";
+import { EMPTY_LIBRARY, keepOf, keepTip, capBytes, fmtBytes, fmtDay, matches, removeQuestion, replaces, sortEntries, suggestRemoval, summary, type LibraryEntry, type LibraryView } from "./library.ts";
 
 const MB = 1024 * 1024;
 
@@ -148,12 +148,9 @@ test("keepOf ranks kept, then saving, then the last failure", () => {
   assert.deepEqual(keepOf("k", view([]), false, "no room"), { kind: "failed", reason: "no room" });
 });
 
-test("keepWords names the song and the state", () => {
-  assert.deepEqual(keepWords({ kind: "keep" }, "A"), { label: "Keep A in your library", tip: "Keep in your library" });
-  assert.deepEqual(keepWords({ kind: "saving" }, "A"), { label: "Saving A to your library", tip: "Saving to your library" });
-  assert.deepEqual(keepWords({ kind: "kept" }, "A"), { label: "A is in your library", tip: "In your library" });
-  assert.deepEqual(keepWords({ kind: "failed", reason: "full" }, "A"), {
-    label: "Keep A in your library. The last try failed: full",
-    tip: "Could not keep it. Press to try again.",
-  });
+test("keepTip says the state", () => {
+  assert.equal(keepTip({ kind: "keep" }), "Keep in your library");
+  assert.equal(keepTip({ kind: "saving" }), "Saving to your library");
+  assert.equal(keepTip({ kind: "kept" }), "In your library");
+  assert.equal(keepTip({ kind: "failed", reason: "full" }), "Could not keep it. Press to try again.");
 });

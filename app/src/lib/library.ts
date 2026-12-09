@@ -187,11 +187,11 @@ export function keepOf(keepKey: string | null, view: LibraryView, saving: boolea
   return { kind: "keep" };
 }
 
-export function keepWords(k: Keep, title: string): { label: string; tip: string } {
+export function keepTip(k: Keep): string {
   switch (k.kind) {
-    case "keep": return { label: `Keep ${title} in your library`, tip: "Keep in your library" };
-    case "saving": return { label: `Saving ${title} to your library`, tip: "Saving to your library" };
-    case "kept": return { label: `${title} is in your library`, tip: "In your library" };
-    case "failed": return { label: `Keep ${title} in your library. The last try failed: ${k.reason}`, tip: "Could not keep it. Press to try again." };
+    case "keep": return "Keep in your library";
+    case "saving": return "Saving to your library";
+    case "kept": return "In your library";
+    case "failed": return "Could not keep it. Press to try again.";
   }
 }

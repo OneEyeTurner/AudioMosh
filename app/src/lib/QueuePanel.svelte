@@ -92,7 +92,7 @@
               <button class="icon-btn" data-testid={`queue-again-${q.id}`} aria-label={`Play ${q.title} again`} title="Play again" aria-disabled={!canAddPlay(q.repeat)} onclick={() => press(q, canAddPlay, oneMore)}><Icon name="plus" /></button>
               <button class="icon-btn" data-testid={`queue-fx-${q.id}`} aria-label={`Effects for ${q.title}`} aria-expanded={fxFor === q.id} aria-controls={`queue-fx-panel-${q.id}`} title="Effects" onclick={() => (fxFor = fxFor === q.id ? null : q.id)}><Icon name="sliders" /></button>
               <button class="icon-btn" data-testid={`queue-loop-${q.id}`} aria-label={`Loop ${q.title}`} aria-pressed={q.repeat.kind === "loop"} title="Loop until turned off" onclick={() => press(q, () => true, toggleLoop)}><Icon name="repeat" /></button>
-              <KeepButton entry={q.id} title={q.title} keepKey={q.keepKey} testid={`queue-keep-${q.id}`} />
+              <KeepButton entry={q.id} title={q.title} keepKey={q.keepKey} testid={`queue-keep-${q.id}`} errorId={`queue-keep-error-${q.id}`} />
               <button class="icon-btn" data-testid={`queue-remove-${q.id}`} aria-label={`Remove ${q.title} from the queue`} title="Remove" onclick={() => remove(q.id)}><Icon name="trash" /></button>
             </span>
           {:else}
