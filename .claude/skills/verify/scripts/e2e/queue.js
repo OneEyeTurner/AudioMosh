@@ -74,9 +74,16 @@
     await sleep(1500);
     // Loop the track on stage from the stage bar, then set the next entry to play 3 times with
     // Play again. Each press waits for the room, which counts from the repeat it last showed.
+    // Looping changes the room, so the host fires the app's own alien at the loop button.
+    await report("LASER_ARM");
+    await sleep(800);
     await click("stage-loop");
     for (let i = 0; i < 50 && (await queueNow())[0].repeat.kind !== "loop"; i++) await sleep(100);
     await report("LOOP pressed=" + q("stage-loop").getAttribute("aria-pressed") + " head=" + (await queueNow())[0].repeat.kind);
+    const sky = (part) => q("lasers")?.querySelector(part);
+    for (let i = 0; i < 60 && !sky(".shot, .mark"); i++) await sleep(50);
+    await report("LASER_SHOWN fired=" + !!sky(".shot, .mark") + " type=" + (sky(".shot")?.dataset.type ?? "-") + " impact=" + (sky(".mark")?.dataset.impact ?? "-"));
+    await sleep(1500);
     const next = (await queueNow())[1];
     for (const chip of ["×2", "×3"]) {
       await clickIn("queue-toggle", "queue-again-" + next.id);

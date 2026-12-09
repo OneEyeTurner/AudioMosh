@@ -9,6 +9,7 @@
   import Icon from "./Icon.svelte";
   import TalkingAlien from "./TalkingAlien.svelte";
   import VolumeSlider from "./VolumeSlider.svelte";
+  import { AIM } from "./lasers";
 
   let { row, first, heading }: { row: Row; first: boolean; heading: HTMLElement | undefined } = $props();
 
@@ -68,9 +69,10 @@
   class:next={row.state === "next"}
   class:mine
   data-testid={`source-${row.member}-${row.source}`}
+  data-aim={AIM.source(row.member, row.source)}
   bind:this={rowEl}
 >
-  <div class="who">
+  <div class="who" data-aim={first ? AIM.member(row.member) : undefined}>
     {#if first}<TalkingAlien {member} size={26} />{:else}<Avatar avatar={member.avatar} size={26} seed={member.idx} />{/if}
     <span class="lines">
       <span class="name trunc"><bdi>{member.name}</bdi>{mine ? " (you)" : ""}{#if member.idx === view.host}<span class="crown" title="Host"><Icon name="crown" size={11} /></span><span class="sr-only">, host</span>{/if}</span>
@@ -167,7 +169,7 @@
         {#each songs as s, i (s.id)}
           {@const playing = i === 0 && onStage}
           {@const fx = effectsLabel(s.entry.effects)}
-          <li class="fsong" class:current={playing}>
+          <li class="fsong" class:current={playing} data-aim={AIM.row(s.id)}>
             <span class="pos num">{place(s.place)}</span>
             <span class="t trunc"><bdi>{s.entry.title}</bdi></span>
             {#if i === 0}<span class="tag">{playing ? "playing" : "up first"}</span>{/if}
@@ -175,7 +177,7 @@
             <span class="dur num">{fmtDuration(s.ms)}</span>
             {#if mine}
               <span class="tools" role="group" aria-label={`Change ${s.entry.title}`}>
-                <button class="icon-btn" data-testid={`fold-fx-${s.id}`} aria-label={`Effects for ${s.entry.title}`} aria-expanded={fxFor === s.id} aria-controls={`fold-fx-panel-${s.id}`} title="Effects" onclick={() => (fxFor = fxFor === s.id ? null : s.id)}><Icon name="sliders" size={14} /></button>
+                <button class="icon-btn" data-testid={`fold-fx-${s.id}`} data-aim={AIM.effects(s.id)} aria-label={`Effects for ${s.entry.title}`} aria-expanded={fxFor === s.id} aria-controls={`fold-fx-panel-${s.id}`} title="Effects" onclick={() => (fxFor = fxFor === s.id ? null : s.id)}><Icon name="sliders" size={14} /></button>
                 <button class="icon-btn" data-testid={`fold-remove-${s.id}`} aria-label={`Remove ${s.entry.title} from the queue`} title="Remove" onclick={() => void remove(s.id)}><Icon name="trash" size={14} /></button>
               </span>
             {/if}

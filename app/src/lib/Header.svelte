@@ -50,7 +50,7 @@
   {#if isHost}
     <div class="invite" use:pop.box={"invite"}>
       <button class="btn" data-testid="copy-invite" onclick={() => void store.copyInvite()}><Icon name="link" /><span class="wide">Copy invite link</span></button>
-      <button class="btn btn-icon" data-pop data-testid="invite-menu" aria-expanded={pop.open === "invite"} aria-controls="invite-menu-list" aria-label="More invite options" onclick={() => pop.toggle("invite")}><Icon name="chevron" /></button>
+      <button class="btn btn-icon" data-pop data-testid="invite-menu" data-opens="invite" aria-expanded={pop.open === "invite"} aria-controls="invite-menu-list" aria-label="More invite options" onclick={() => pop.toggle("invite")}><Icon name="chevron" /></button>
       {#if pop.open === "invite"}
         <div class="menu card" id="invite-menu-list" data-testid="invite-menu-list">
           <button data-testid="invite-new" onclick={() => { pop.close(true); void store.copyInvite(true); }}>New link</button>

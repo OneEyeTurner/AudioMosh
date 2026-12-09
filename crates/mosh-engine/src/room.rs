@@ -16,6 +16,7 @@ use bytes::Bytes;
 use iroh::Endpoint;
 use iroh::endpoint::Connection;
 use mosh_core::avatar::Avatar;
+use mosh_core::busy::{self, Menu};
 use mosh_core::chatter::{Feeling, Floor, Said, Say};
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use mosh_core::invite::{Gate, InviteId, InvitePolicy, InviteToken, KnockId};
@@ -27,6 +28,7 @@ use mosh_core::remote::{Desk, MediaAction, MediaResult, Remote};
 use mosh_core::room::{
     Intent, Profile, Reject, RoomState, SourceInfo, join, move_host, promote, succession,
 };
+use mosh_core::shot::{Shot, Volley};
 use mosh_core::wire::{AudioHeader, GuestMsg, MAX_SUBSCRIPTIONS, encode_datagram};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -44,6 +46,9 @@ const EVENT_QUEUE: usize = 16;
 /// Bubbles a slow receiver may fall behind by before it skips the oldest. The host's floor lets
 /// through a few a second at most, so this is seconds of slack.
 pub(crate) const BUBBLE_QUEUE: usize = 32;
+/// Shots a receiver may fall behind by before it skips the oldest. A room releases at most 6 at
+/// once, then 4 a second.
+pub(crate) const SHOT_QUEUE: usize = 16;
 const CMD_QUEUE: usize = 256;
 /// Presses on this member's shares that wait for the sharer's task. One more is dropped, and its
 /// member hears `NoAnswer` when the host gives up on it.
@@ -366,6 +371,9 @@ pub struct Bubble {
     pub feeling: Feeling,
 }
 
+/// Every member at work in a menu, in member order. See [`mosh_core::busy`].
+pub type AtWork = Vec<(MemberIdx, Menu)>;
+
 /// Where the handle sends intents, subscriptions and audio right now.
 pub(crate) enum Link {
     Host {
@@ -402,6 +410,9 @@ struct Replay {
     /// This member's looks as it last set them, said again after every Welcome. `None` until it
     /// sets some: the room then shows the defaults.
     looks: Option<Looks>,
+    /// The menu this member works in, said again to every host it reaches. See
+    /// [`Room::set_busy`].
+    busy: Option<Menu>,
 }
 
 impl Replay {
@@ -497,6 +508,11 @@ impl Shared {
         MemberIdx(self.me.load(Relaxed))
     }
 
+    /// The menu this member works in, as it last said.
+    pub(crate) fn busy(&self) -> Option<Menu> {
+        self.replay().busy
+    }
+
     pub(crate) fn ends_on_leave(&self) -> bool {
         self.end_on_leave.load(Relaxed)
     }
@@ -518,6 +534,10 @@ pub struct Room {
     bubbles: broadcast::Sender<Bubble>,
     /// How each member's alien and bubbles look, as the host shows them to the room.
     looks: watch::Receiver<LooksTable>,
+    /// The room's lasers, as the host releases them.
+    shots: broadcast::Sender<Shot>,
+    /// Who works in which menu, as the host shows it.
+    at_work: watch::Receiver<AtWork>,
     /// The invites and knocks while this member hosts. Empty otherwise.
     gate: watch::Receiver<GateView>,
     // Async mutexes so one task can receive through `&Room` while other threads call `send_audio`.
@@ -658,6 +678,8 @@ impl Room {
         let (progress_tx, progress_rx) = watch::channel(Progresses::new());
         let (bubbles_tx, _) = broadcast::channel(BUBBLE_QUEUE);
         let (looks_tx, looks_rx) = watch::channel(LooksTable::new());
+        let (shots_tx, _) = broadcast::channel(SHOT_QUEUE);
+        let (at_work_tx, at_work) = watch::channel(AtWork::new());
         let (gate_view, gate) = watch::channel(GateView::default());
         let (audio_tx, audio) = mpsc::channel(AUDIO_QUEUE);
         let (events_tx, events) = mpsc::channel(EVENT_QUEUE);
@@ -675,6 +697,8 @@ impl Room {
             progress_tx,
             bubbles_tx: bubbles_tx.clone(),
             looks_tx,
+            shots_tx: shots_tx.clone(),
+            at_work_tx,
             gate_view,
             clock,
             audio_tx,
@@ -691,6 +715,8 @@ impl Room {
             progress: progress_rx,
             bubbles: bubbles_tx,
             looks: looks_rx,
+            shots: shots_tx,
+            at_work,
             gate,
             audio: audio.into(),
             events: events.into(),
@@ -1011,6 +1037,49 @@ impl Room {
             }
             Link::Guest { cmd, .. } => {
                 let _ = cmd.try_send(GuestMsg::Looks(looks));
+            }
+            Link::Down => {}
+        }
+    }
+
+    /// The room's lasers from now on, this member's own included: each member's change to the room
+    /// that the host applied, aimed at what changed. The host settles drags and limits a busy
+    /// room, so a shot may never come. A receiver that falls behind skips the oldest. Always
+    /// silent in a room whose host speaks no `audiomosh/25`. See [`mosh_core::shot`].
+    pub fn shots(&self) -> broadcast::Receiver<Shot> {
+        self.shots.subscribe()
+    }
+
+    /// Who works in which menu, as the host shows it, this member included, in member order. It
+    /// changes at most every 250 ms. Empty for a moment after a host change, until each member
+    /// says its menu again, and always empty in a room whose host speaks no `audiomosh/25`.
+    pub fn at_work(&self) -> watch::Receiver<AtWork> {
+        self.at_work.clone()
+    }
+
+    /// Tells the room which menu this member works in, or `None` once it closes. Peers learn the
+    /// menu and nothing inside it. The engine says it again every 20 s while a menu is open, so
+    /// the host keeps it, and to every host this member reaches. A call that changes nothing sends
+    /// nothing. A host that speaks no `audiomosh/25` hears nothing.
+    pub fn set_busy(&self, menu: Option<Menu>) {
+        let mut replay = self.shared.replay();
+        if replay.busy == menu {
+            return;
+        }
+        replay.busy = menu;
+        let me = self.me();
+        match &*self.shared.link.read().unwrap_or_else(|e| e.into_inner()) {
+            Link::Host { cmd, .. } => {
+                let _ = cmd.send(HostCmd::Busy {
+                    who: me,
+                    session: LOCAL_SESSION,
+                    menu,
+                });
+            }
+            // A full queue drops it: an open menu goes again with the next restate, and the host
+            // forgets a closed one within `FORGET_MS`.
+            Link::Guest { cmd, .. } => {
+                let _ = cmd.try_send(GuestMsg::Busy(menu.map(Menu::to_byte)));
             }
             Link::Down => {}
         }
@@ -1344,6 +1413,8 @@ struct Driver {
     progress_tx: watch::Sender<Progresses>,
     bubbles_tx: broadcast::Sender<Bubble>,
     looks_tx: watch::Sender<LooksTable>,
+    shots_tx: broadcast::Sender<Shot>,
+    at_work_tx: watch::Sender<AtWork>,
     gate_view: watch::Sender<GateView>,
     /// The gate's clock, for every term this member hosts.
     clock: Clock,
@@ -1419,6 +1490,9 @@ impl Driver {
                 if let Some(looks) = &replay.looks {
                     let _ = cmd.try_send(GuestMsg::Looks(looks.clone()));
                 }
+                if let Some(menu) = replay.busy {
+                    let _ = cmd.try_send(GuestMsg::Busy(Some(menu.to_byte())));
+                }
                 tokio::spawn(guest::datagram_reader(
                     c.conn.clone(),
                     self.audio_tx.clone(),
@@ -1451,6 +1525,8 @@ impl Driver {
             self.progress_tx.clone(),
             self.bubbles_tx.clone(),
             self.looks_tx.clone(),
+            self.shots_tx.clone(),
+            self.at_work_tx.clone(),
         ));
         router.sinks.write().unwrap().insert(
             me,
@@ -1539,6 +1615,10 @@ impl Driver {
             loved_mine: Default::default(),
             fans: Default::default(),
             start_wait: None,
+            // Shots and menus do not outlive their host: members say their menus again.
+            volley: Volley::default(),
+            at_work: busy::Board::default(),
+            seen_track: None,
         };
         // The old host's songs go before the new state, which may no longer list their shares.
         self.clear_boards();
@@ -1568,6 +1648,9 @@ impl Driver {
             progress_tx: &self.progress_tx,
             bubbles_tx: &self.bubbles_tx,
             looks_tx: &self.looks_tx,
+            shots_tx: &self.shots_tx,
+            at_work_tx: &self.at_work_tx,
+            shared: &self.shared,
             cmd_rx,
             events: &self.events,
             presses: &self.presses,
@@ -1693,11 +1776,14 @@ impl Driver {
         Next::Guest(c)
     }
 
-    /// Forgets what the last host showed: each share's song and progress, and every member's looks.
+    /// Forgets what the last host showed: each share's song and progress, every member's looks,
+    /// and who was at work.
     fn clear_boards(&self) {
         self.playing_tx.send_replace(Shown::new());
         self.progress_tx.send_replace(Progresses::new());
         self.looks_tx.send_replace(LooksTable::new());
+        self.at_work_tx
+            .send_if_modified(|a| !std::mem::take(a).is_empty());
     }
 
     async fn lost(&self) -> Next {

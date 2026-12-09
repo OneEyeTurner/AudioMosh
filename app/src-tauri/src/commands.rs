@@ -13,7 +13,7 @@ use mosh_core::ids::{MemberIdx, PeerId, RoomId, SourceId};
 #[cfg(test)]
 use mosh_core::invite::InvitePolicy;
 use mosh_core::invite::fingerprint;
-use mosh_core::looks::Looks;
+use mosh_core::looks::{Laser, Looks};
 use mosh_core::remote::Remote;
 use mosh_core::room::{
     Effects, Intent, Profile, Reject, Repeat, RoomState, SourceInfo, SourceKind, may_enqueue,
@@ -110,7 +110,7 @@ pub(crate) fn apply_avatar(app: &AppHandle) {
     });
 }
 
-/// Shows the room the saved temperament and bubble tint. Like [`apply_avatar`], it runs on its
+/// Shows the room the saved temperament, bubble tint and laser. Like [`apply_avatar`], it runs on its
 /// own and reads the setting once it holds the room, so the latest save wins.
 pub(crate) fn apply_looks(app: &AppHandle) {
     let app = app.clone();
@@ -125,11 +125,16 @@ pub(crate) fn apply_looks(app: &AppHandle) {
     });
 }
 
-/// Tells the room how this member's alien and bubbles look, from the saved settings.
+/// Tells the room how this member's alien, bubbles and laser look, from the saved settings.
 fn send_looks(saved: &crate::settings::Settings, session: &Session) {
-    session
-        .room()
-        .set_looks(Looks::new(saved.temperament, saved.bubble_tint));
+    session.room().set_looks(Looks::new(
+        saved.temperament,
+        saved.bubble_tint,
+        Laser {
+            kind: saved.laser_type,
+            impact: saved.laser_impact,
+        },
+    ));
 }
 
 /// Lets every member press the keys of this member's live shares, or only the host and this
@@ -493,6 +498,7 @@ async fn enter(
     tasks.push(crate::progress::forward(app, &session));
     tasks.push(crate::chatter::follow(app, &session));
     tasks.push(crate::presence::follow(app, &session));
+    tasks.push(crate::lasers::forward(app, &session));
     // A pending invite link lapses once the app is in a room.
     app.state::<crate::invite_link::Links>().clear();
     *slot = Some(Active {

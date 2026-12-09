@@ -14,6 +14,7 @@
   import { queueNote } from "./notice";
   import ListenControl from "./ListenControl.svelte";
   import ListenNote from "./ListenNote.svelte";
+  import { AIM } from "./lasers";
 
   const v = $derived(store.view!);
   const np = $derived(v.nowPlaying);
@@ -59,6 +60,7 @@
 <section
   class="pane stage"
   data-testid="stage-card"
+  data-aim={AIM.stage}
   data-state={stage}
   data-look={look}
   data-visual={visual ? "" : null}

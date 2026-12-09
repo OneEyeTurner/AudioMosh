@@ -12,6 +12,7 @@ import type { FavoriteView } from "./favorites";
 import type { Loved } from "./notice";
 import type { MediaKey, PressedEvent } from "./presses";
 import type { LibraryView } from "./library";
+import type { MenuName } from "./lasers";
 
 export type SourceKind = "apps" | "system" | "device" | "file";
 export type ModeKind = "open" | "elected" | "roundRobin" | "queue";
@@ -22,7 +23,10 @@ export interface MemberView { idx: number; name: string; peerShort: string; sour
   /** How this member's alien behaves, from the room's looks table, or null from a member that shares none, such as a 0.4.0 peer. */
   temperament: Temperament | null;
   /** The tint around this member's bubbles: none, in your alien's color, for a member with none. */
-  tint: Tint }
+  tint: Tint;
+  /** The bytes of this member's laser type and impact, 0 and 0 for a member with none. `lasers.ts` names them. */
+  laser: Laser }
+export interface Laser { kind: number; impact: number }
 export type ModeView =
   | { kind: "open" }
   | { kind: "elected" }
@@ -232,6 +236,15 @@ export const setStageLevels = (on: boolean) => call<void>("set_stage_levels", { 
  * first and a beat counter that wraps. The page reads them with `parseFrame` (`levels.ts`). */
 export const onStageLevels = (f: (payload: unknown) => void) => listen<unknown>("stage://levels", (e) => f(e.payload));
 export const stopShare = (source: number) => call<void>("stop_share", { source });
+/** `room://shot`: a member's click changed the room. `{ from, aim }`, where `aim` is the target's
+ * `data-aim`. Raw: `lasers.ts` parses it. */
+export const onShot = (f: (raw: unknown) => void) => listen<unknown>("room://shot", (e) => f(e.payload));
+/** `room://busy`: every member at work in a menu, `[{ member, menu }]`, each time it changes. Raw:
+ * `lasers.ts` parses it. */
+export const onBusy = (f: (raw: unknown) => void) => listen<unknown>("room://busy", (e) => f(e.payload));
+/** The menu that covers the room on this screen, or null. Rust sends none while "Show the room
+ * when I'm in a menu" is off. */
+export const setMenu = (menu: MenuName | null) => call<void>("set_menu", { menu });
 export const setListen = (listenMode: ListenMode) => call<void>("set_listen", { listen: listenMode });
 export const setVolume = (member: number, source: number, gain: number) =>
   call<void>("set_volume", { member, source, gain });

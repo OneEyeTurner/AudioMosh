@@ -159,6 +159,13 @@ pub struct Settings {
     /// broadcast AudioMosh's playback. AudioMosh cannot tell on macOS whether one is live.
     /// Closing the reminder turns this off. On by default.
     pub discord_share_reminder: bool,
+    /// "Show the room when I'm in a menu": while a full-screen menu covers the room, the room
+    /// sees which one, never what is in it. On by default.
+    pub menu_presence: bool,
+    /// This member's laser, by its byte in the app's list of types. This device's choice only.
+    pub laser_type: u8,
+    /// The mark this member's laser leaves, by its byte in the app's list of impacts.
+    pub laser_impact: u8,
 }
 
 impl Default for Settings {
@@ -190,6 +197,9 @@ impl Default for Settings {
             bubbles: true,
             room_control: false,
             discord_share_reminder: true,
+            menu_presence: true,
+            laser_type: 0,
+            laser_impact: 0,
         }
     }
 }
@@ -384,6 +394,11 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         room_control: field(&obj, "roomControl", |_: &bool| true).unwrap_or(d.room_control),
         discord_share_reminder: field(&obj, "discordShareReminder", |_: &bool| true)
             .unwrap_or(d.discord_share_reminder),
+        menu_presence: field(&obj, "menuPresence", |_: &bool| true).unwrap_or(d.menu_presence),
+        // Any byte stays as it is: a newer build may offer more lasers, and the app draws one it
+        // does not know as the first, so going back and forth never loses the choice.
+        laser_type: field(&obj, "laserType", |_: &u8| true).unwrap_or(d.laser_type),
+        laser_impact: field(&obj, "laserImpact", |_: &u8| true).unwrap_or(d.laser_impact),
         avatar: avatar.unwrap_or(fallback),
         chatter: temperament.chatter(),
         temperament,
@@ -575,7 +590,8 @@ pub fn get_settings(store: State<'_, SettingsStore>) -> SettingsView {
 }
 
 /// Saves `settings`, gives streams the user has not set the new default volume, shows the room
-/// a new avatar, and shows or hides the Discord presence.
+/// a new avatar, tells the room this window's menu or stops, and shows or hides the Discord
+/// presence.
 #[tauri::command]
 pub async fn set_settings(
     app: AppHandle,
@@ -587,6 +603,7 @@ pub async fn set_settings(
     crate::commands::apply_avatar(&app);
     crate::commands::apply_looks(&app);
     crate::commands::apply_room_control(&app);
+    crate::lasers::apply_menu_presence(&app);
     crate::presence::show(&app, saved.discord_presence, saved.discord_join);
     Ok(saved)
 }
@@ -599,6 +616,7 @@ pub async fn reset_settings(app: AppHandle, store: State<'_, SettingsStore>) -> 
     crate::commands::apply_avatar(&app);
     crate::commands::apply_looks(&app);
     crate::commands::apply_room_control(&app);
+    crate::lasers::apply_menu_presence(&app);
     crate::presence::show(&app, saved.discord_presence, saved.discord_join);
     Ok(saved)
 }
@@ -670,6 +688,9 @@ mod tests {
             bubbles: false,
             room_control: true,
             discord_share_reminder: false,
+            menu_presence: false,
+            laser_type: 3,
+            laser_impact: 5,
         }
     }
 
@@ -727,6 +748,27 @@ mod tests {
                 .unwrap()
                 .discord_share_reminder
         );
+    }
+
+    #[test]
+    fn menu_presence_is_on_until_turned_off() {
+        assert!(Settings::default().menu_presence);
+        assert!(parse("{}").unwrap().menu_presence);
+        assert!(parse(r#"{"menuPresence":"no"}"#).unwrap().menu_presence);
+        assert!(!parse(r#"{"menuPresence":false}"#).unwrap().menu_presence);
+    }
+
+    #[test]
+    fn a_laser_from_a_newer_build_is_kept_and_saved() {
+        let d = Settings::default();
+        assert_eq!((d.laser_type, d.laser_impact), (0, 0));
+        let newer = parse(r#"{"laserType":9,"laserImpact":200}"#).unwrap();
+        assert_eq!((newer.laser_type, newer.laser_impact), (9, 200));
+        assert!(newer.clone().checked().is_ok());
+        for bad in ["256", "-1", "\"3\"", "1.5"] {
+            let s = parse(&format!(r#"{{"laserType":{bad},"laserImpact":{bad}}}"#)).unwrap();
+            assert_eq!((s.laser_type, s.laser_impact), (0, 0), "{bad}");
+        }
     }
 
     #[test]
