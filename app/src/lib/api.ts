@@ -131,9 +131,6 @@ export interface Stats { packetsSent: number; packetsReceived: number; underruns
 
 export interface EndedEvent { reason: "kicked" | "ended" | "disconnected"; detail: string }
 export interface ShareStoppedEvent { source: number; reason: string }
-/** `to` hosts the room now. `from` hosted before, or is null when this member did and handed
- * the room over. `how`: the old host "left", was "lost", or "stayed" in the room as a guest.
- * No invite comes with it: the new host copies one. */
 export interface HostChangedEvent { from: string | null; to: string; toMe: boolean; how: "left" | "lost" | "stayed" }
 export interface HandoffEvent { source: number; held: Held }
 
@@ -232,7 +229,6 @@ export const roomIntent = (intent: Intent) => call<void>("room_intent", { intent
 /** Presses a media key on the live share on stage. The answer comes as `room://pressed`. */
 export const pressKey = (key: KeyView, action: MediaKey) => call<void>("press", { key, action });
 export const kick = (member: number) => call<void>("kick", { member });
-/** Host only: gives the room to `member`, who is connected and not away, and stays in it as a guest. */
 export const transferHost = (member: number) => call<void>("transfer_host", { member });
 export const stats = () => call<Stats>("stats");
 /** One readable line per file that did not queue. An empty list means all did. */

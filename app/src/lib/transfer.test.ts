@@ -1,5 +1,3 @@
-// Run with `npm test` (node --test). Node strips the types, so this file uses no TypeScript-only
-// syntax and imports with the .ts extension.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hostMenuItems, transferConfirmLines } from "./transfer.ts";

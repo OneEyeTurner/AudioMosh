@@ -1144,8 +1144,6 @@ enum Next {
         first: Vec<Greeted>,
     },
     Guest(Connected),
-    /// Look for the room that `trusted` describes. `from` names the host that left or was lost,
-    /// or is `None` when this member gave the room away or stepped down.
     Search {
         trusted: RoomState,
         from: Option<String>,
@@ -1379,8 +1377,6 @@ impl Driver {
         }
     }
 
-    /// The host handed the room to `to`: take it over, or look for it there first. The old host
-    /// stayed when the state that names `to` still lists its key, which a graceful leave removes.
     async fn moved(
         &self,
         mut trusted: RoomState,

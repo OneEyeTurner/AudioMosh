@@ -1,8 +1,3 @@
-//! A host that transfers the room needs no wire change. Everything this file calls except
-//! `transfer` (`promote`, `join`, `migrate::accepts`, the wire's state check) is the code v0.4.0
-//! runs, so a 0.4.0 member can be picked, take the room, and let the old host back in, and a
-//! 0.4.0 guest can follow.
-
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
 use mosh_core::migrate::accepts;
 use mosh_core::room::{
@@ -13,7 +8,6 @@ use mosh_core::wire::{FrameDecoder, HostMsg, encode_frame};
 const ADA: MemberIdx = MemberIdx(0);
 const BO: MemberIdx = MemberIdx(1);
 const CY: MemberIdx = MemberIdx(2);
-/// How long a new host keeps a member that has not reconnected yet (`AWAY_GRACE`).
 const GRACE: u64 = 20_000;
 
 fn peer(n: u8) -> PeerId {
@@ -38,8 +32,6 @@ fn enqueue(title: &str) -> Intent {
     }
 }
 
-/// Ada hosts and shares Cider, which holds the stage, with two songs queued. Bo shares Spotify,
-/// and Cy votes for Ada's share. Cy is the heir.
 fn room() -> RoomState {
     let mut s = RoomState::default();
     for (i, name) in ["Ada", "Bo", "Cy"].into_iter().enumerate() {
@@ -60,7 +52,6 @@ fn room() -> RoomState {
     s
 }
 
-/// What a guest on any build since 0.4.0 does with a snapshot: decode it and check every limit.
 fn over_the_wire(s: &RoomState) -> RoomState {
     let mut dec = FrameDecoder::<HostMsg>::new();
     dec.push(&encode_frame(&HostMsg::State(s.clone())));
@@ -76,7 +67,6 @@ fn a_picked_member_on_0_4_0_takes_the_room_and_lets_the_old_host_back_in() {
     transfer(&mut trusted, BO).unwrap();
     let trusted = over_the_wire(&trusted);
 
-    // Bo reads the snapshot that names it and promotes, as a 0.4.0 guest does with a hand-off.
     let mut hosted = trusted.clone();
     promote(&mut hosted, BO, 0, GRACE).unwrap();
     assert_eq!(
@@ -96,7 +86,6 @@ fn a_picked_member_on_0_4_0_takes_the_room_and_lets_the_old_host_back_in() {
         "Ada is a member, so nobody needs a former key"
     );
 
-    // Ada and Cy dial Bo on their keys. Bo's `join` finds each key and gives the index back.
     for (who, name) in [(ADA, "Ada"), (CY, "Cy")] {
         let got = join(&mut hosted, peer(who.0), name.into(), PeerAddr::default());
         assert_eq!(got, Ok(who), "{name} keeps her index");
@@ -113,7 +102,6 @@ fn a_picked_member_on_0_4_0_takes_the_room_and_lets_the_old_host_back_in() {
     );
     assert_eq!(over_the_wire(&hosted), hosted);
 
-    // Ada is a guest now: she still votes, and the mode is Bo's.
     assert_eq!(
         apply(&mut hosted, ADA, Intent::SetMode(ModeKind::Queue), 0),
         Err(Reject::NotHost)

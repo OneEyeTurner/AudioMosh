@@ -229,8 +229,6 @@ pub(crate) enum HostCmd {
         session: u64,
     },
     Kick(MemberIdx),
-    /// Give the room to `to` and stay in it as a guest. The reply is the reducer's answer, sent
-    /// before the host stops hosting.
     Transfer {
         to: MemberIdx,
         reply: oneshot::Sender<Result<(), Reject>>,
@@ -361,17 +359,12 @@ pub(crate) struct Actor {
     pub loved_mine: Loves,
     /// The play the members' `loves_current` flags are for.
     pub fans: Fans,
-    /// Set once a `Transfer` applied: this host stops hosting and gives the room to this member.
     pub transferring: Option<MemberIdx>,
 }
 
-/// How a host's run ended.
 pub(crate) enum Exit {
-    /// It lost every guest and joined a host that outranks it.
     Joined(Box<Connected>),
-    /// It gave the room to a member and stays in it: the state names the new host.
     Transferred(RoomState),
-    /// It left, or ended the room.
     Done,
 }
 
@@ -383,11 +376,6 @@ pub(crate) struct Heard {
 }
 
 impl Actor {
-    /// Runs until `stop` fires or its sender goes. Then the host hands the room to the next member
-    /// in line, or ends it for everyone when the handle asked for that or nobody can take over.
-    /// A `Transfer` stops it too, and it gives the room to the member the command named. Returns
-    /// the room this host joined instead when it lost every guest and found a host that outranks
-    /// it, or the state a transfer left.
     pub async fn run(mut self, stop: &mut oneshot::Receiver<()>) -> Exit {
         self.publish_gate();
         let ctx = Arc::new(Ctx {
@@ -768,12 +756,7 @@ impl Actor {
         Some(to)
     }
 
-    /// Gives the room to `to` after `transfer` named it and stays a member. The state that names
-    /// `to` goes out first, and `to` closes its connection once it has read it and started to
-    /// host, so this returns one hop before it dials `to`. Every other guest gets up to
-    /// `MOVE_WAIT` to read the state and close, in a task of its own, so the slowest of them does
-    /// not delay this member. A close from this side could discard a state a guest has not read.
-    /// A guest still open after that is closed with `CLOSE_MOVED` and `to`'s index.
+    /// A close from this side could discard a state a guest has not read.
     async fn hand_over(&mut self, to: MemberIdx) {
         let (new_host, others): (Vec<_>, Vec<_>) = self
             .router

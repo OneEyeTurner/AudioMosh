@@ -12,7 +12,6 @@
   const v = $derived(store.view!);
   const mode = $derived(v.mode);
   let confirming = $state<number | null>(null);
-  /** The member whose crown menu is open, and whose hand-over the confirm under the row asks about. */
   let menuFor = $state<number | null>(null);
   let transferFor = $state<number | null>(null);
   const hosting = $derived(v.me === v.host);
@@ -62,9 +61,7 @@
     transferFor = null;
     void focusTo(`host-menu-${idx}`);
   }
-  // A room that moved took the host's controls away, and the confirm with them.
   $effect(() => { if (!hosting) { transferFor = null; menuFor = null; } });
-  // Whoever hosts now, the focus goes to this list's heading when the page lost it.
   let moved = store.roomMoved;
   $effect(() => {
     if (store.roomMoved === moved) return;
@@ -104,7 +101,6 @@
             <span class="crown" data-menu={m.idx}>
               <button class="icon-btn" data-testid={`host-menu-${m.idx}`} aria-haspopup="menu" aria-expanded={menuFor === m.idx} aria-label={`Host options for ${m.name}`} title="Host options" onclick={() => (menuFor === m.idx ? closeMenu(false) : void openMenu(m.idx))} onkeydown={(e) => crownKey(e, m.idx)}><Icon name="crown" /></button>
               {#if menuFor === m.idx}
-                <!-- svelte-ignore a11y_interactive_supports_focus -->
                 <div class="menu card" role="menu" aria-label={`Host options for ${m.name}`} tabindex="-1" onkeydown={(e) => menuKey(e, m.idx)}>
                   {#each menu as item (item.kind)}
                     <button role="menuitem" tabindex="-1" class="item" data-testid={item.kind === "now" ? `make-host-${m.idx}` : `make-next-host-${m.idx}`} aria-disabled={item.disabled ? "true" : undefined} onclick={() => { if (!item.disabled) (item.kind === "now" ? pickNow : pickNext)(m.idx); }}>

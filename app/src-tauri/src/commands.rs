@@ -974,15 +974,12 @@ struct Loved {
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct HostChanged {
-    /// Who hosted before, or `None` when this member did and gave the room away or stepped down.
     from: Option<String>,
     to: String,
     to_me: bool,
     how: HowView,
 }
 
-/// How the room changed hands, as the UI reads it: the old host left, vanished, or gave the room
-/// to a member and stayed in it.
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
 enum HowView {
@@ -1837,9 +1834,6 @@ pub async fn kick(state: State<'_, AppState>, member: u8) -> Res<()> {
     session.room().kick(MemberIdx(member)).map_err(err)
 }
 
-/// Host only: gives the room to a connected member and stays in it as a guest. Returns once the
-/// host agreed. `room://host-changed` with `how: "stayed"` follows when this member is back in the
-/// room.
 #[tauri::command]
 pub async fn transfer_host(state: State<'_, AppState>, member: u8) -> Res<()> {
     let (session, _) = current(&state).await?;

@@ -507,7 +507,7 @@ pub fn move_host(state: &mut RoomState, to: MemberIdx) -> Result<(), Reject> {
 /// The host gives the room to `to`, a connected member who is not away, and stays a member with
 /// its sources, queue entries, vote and join order. `term` rises, and an heir equal to `to` clears.
 /// Nothing goes to `former`: the old host is not leaving. `Reject::BadHeir` when `to` is the host,
-/// absent, or away. `Reject` is on the wire, so there is no variant of its own.
+/// absent, or away.
 pub fn transfer(state: &mut RoomState, to: MemberIdx) -> Result<(), Reject> {
     transact(state, |s| {
         if to == s.host || s.members.get(&to).is_none_or(Member::is_away) {
@@ -2469,7 +2469,6 @@ mod tests {
         assert_eq!(s, before);
     }
 
-    /// What a guest on any build since 0.4.0 does with a snapshot: decode it, checking every limit.
     fn over_the_wire(s: &RoomState) -> RoomState {
         use crate::wire::{FrameDecoder, HostMsg, encode_frame};
         let mut dec = FrameDecoder::<HostMsg>::new();
@@ -2480,8 +2479,6 @@ mod tests {
         }
     }
 
-    /// m0 hosts and shares source 0, which holds the stage, with two songs queued. m1 shares
-    /// source 0 too, and m2 votes for m0's share. m2 is the heir.
     fn shared_room() -> RoomState {
         let mut s = room(3);
         publish(&mut s, 0, 0);
@@ -2512,7 +2509,6 @@ mod tests {
         );
         assert!(s.former.is_empty(), "m0 is a member, so no former key");
         assert_eq!(over_the_wire(&s), s);
-        // m0 is a guest now: it still votes, and the mode is m1's.
         assert_eq!(
             go(&mut s, 0, Intent::SetMode(ModeKind::Queue)),
             Err(Reject::NotHost)
@@ -2799,7 +2795,6 @@ mod tests {
         (0u64..12_000, op)
     }
 
-    /// Runs one op on `s` at `now`, and says whether the reducer took it.
     fn step(s: &mut RoomState, now: u64, op: Op) -> bool {
         match op {
             Op::Join(p, n) => join(s, peer(p), n.into(), PeerAddr::default()).is_ok(),
@@ -2994,9 +2989,6 @@ mod tests {
     }
 
     proptest! {
-        /// After a transfer the room is the room a graceful leave makes, plus the old host as a
-        /// guest with everything it had: take the old host out again and the two match, apart
-        /// from the epoch and the former keys a leave records.
         #[test]
         fn a_transfer_is_a_graceful_leave_plus_the_old_host(
             ops in proptest::collection::vec(arb_op(), 1..80),

@@ -14,14 +14,9 @@ export interface HostChange {
   from: string | null;
   to: string;
   toMe: boolean;
-  /** The old host "left", was "lost", or "stayed" in the room as a guest. */
   how: "left" | "lost" | "stayed";
 }
 
-/** "Ada left. Bo is hosting now.", "Lost Ada. Bo is hosting now.", or, for a hand-over where the
- * old host stays: "Bo is the host now. You are still in the room." to the one who gave the room,
- * "You're the host now. Ada handed you the room." to the one who got it, "Bo is the host now." to
- * the rest. A host that stepped down without staying hears only who hosts now. */
 export function hostChangedText(e: HostChange): string {
   if (e.how === "stayed") {
     if (e.toMe) return `You're the host now.${e.from === null ? "" : ` ${iso(e.from)} handed you the room.`}`;

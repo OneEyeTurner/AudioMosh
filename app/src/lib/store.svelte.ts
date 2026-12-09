@@ -99,9 +99,7 @@ class RoomStore {
   drops = $state<Drops>(ZERO_DROPS);
   streamPps = $state<Record<string, number>>({});
   discord = $state(false);
-  /** The member a hand-over of the room waits on, for the confirm's "Handing over…". */
   transferring = $state<number | null>(null);
-  /** Counts room moves, so the member list can put the focus on its heading. */
   roomMoved = $state(0);
   /** This build can show AudioMosh on a Discord profile. */
   presenceAvailable = $state(false);
@@ -237,7 +235,6 @@ class RoomStore {
         if (this.phase !== "room") return;
         this.reconnecting = false;
         const text = hostChangedText(e);
-        // A host that stayed hands the new host a button where a leaver's room reads a hint.
         if (e.toMe && e.how === "stayed") this.toast(text, "info", { label: "Copy invite link", aria: () => "Copy invite link", run: () => void this.copyInvite() });
         else this.toast(e.toMe ? `${text} Copy an invite link to bring someone in.` : text, "info");
         if (e.how === "stayed" && e.from === null) this.transferring = null;
@@ -1057,7 +1054,6 @@ class RoomStore {
     else if (c.kind === "queue") void this.takeStage(v.me, QUEUE_SOURCE);
     else this.shareSheet = true;
   }
-  /** Host only: gives the room to `member` and stays in it. Busy until `room://host-changed` or an error. */
   async transferHost(member: number) {
     this.transferring = member;
     try {
