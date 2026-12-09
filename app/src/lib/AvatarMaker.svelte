@@ -224,7 +224,7 @@
     {/if}
   </div>
 
-  <p class="help">Everyone in your rooms sees your alien beside your name. Only its choices travel, never a picture.</p>
+  <p class="help">Friends in your room see your alien beside your name and flying your saucer, within a few seconds of each change. Only its choices travel, never a picture: 32 bytes. A room hosted on an older AudioMosh shows the nearest alien and saucer that version can draw.</p>
   <p class="sr-only" aria-live="polite" data-testid="avatar-said">{said}</p>
 </div>
 

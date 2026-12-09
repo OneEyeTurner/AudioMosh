@@ -298,7 +298,7 @@
         <div class="looks">
           <Avatar {look} size={64} label="Your alien" />
           <SavedLooks compact say={(text) => (said = text)} />
-          <p class="help">Make your alien and save up to three looks in Settings, Profile. Wear one here in a click, and the room sees it. A room hosted on an older AudioMosh shows the nearest alien that version can draw.</p>
+          <p class="help">Make your alien and your saucer, and save up to three looks in Settings, Profile. Wear one here in a click, and friends in your room see it within a few seconds. A room hosted on an older AudioMosh shows the nearest alien and saucer that version can draw.</p>
         </div>
       {:else if t.id === "everyone"}
         <div class="room">
