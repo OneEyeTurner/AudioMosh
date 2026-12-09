@@ -140,6 +140,37 @@ test("a hostile title is bounded and never reaches the start of an output line",
   assert.match(out.stdout, /^title: "/m);
 });
 
+// The runner reads the legacy `##[name]data` command anywhere in a line, not only at its start
+// (ActionCommand.TryParse in actions/runner), so no printed line may hold `##[`.
+test("a title cannot raise a ##[ command on any line", () => {
+  for (const title of [
+    "feat(ui): show ##[error]spoofed annotation",
+    "feat(ui): hide ##[add-mask]secret",
+    "feat(ui): show ###[warning]x and #[#[error]y",
+    "Feat(ui): show ##[error]spoofed.",
+    "fix(ui): ##[error]" + "#".repeat(200) + "[x]",
+  ]) {
+    const out = cli("check", title, 7);
+    for (const text of [out.stdout, out.summary, ...lint(title).problems]) {
+      assert.doesNotMatch(text, /##\[/, `${JSON.stringify(title)} printed ${JSON.stringify(text)}`);
+    }
+  }
+  assert.match(cli("check", "feat(ui): show ##[error]spoofed annotation", 7).stdout, /^title: "feat\(ui\): show ## \[error\]spoofed annotation"$/m);
+});
+
+// liveText(md): the markdown a step summary renders as markup: everything outside code fences and
+// code spans.
+const liveText = (md) => md.replace(/^```[^]*?^```$/gm, "").replace(/`[^`\n]*`/g, "");
+
+test("the summary shows title text only inside code", () => {
+  const title = "Fix(ui): show ![x](https://e.example/p.png) and <b>bold</b> [y](https://e.example).";
+  const out = cli("check", title, 7);
+  assert.equal(out.status, 1);
+  assert.match(out.summary, /Try "fix"/);
+  assert.match(out.summary, /e\.example/);
+  assert.doesNotMatch(liveText(out.summary), /e\.example|<b>|Try "/);
+});
+
 function cli(cmd, title, number) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pr-title-"));
   const ev = path.join(dir, "event.json");
