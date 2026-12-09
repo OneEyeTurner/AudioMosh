@@ -151,7 +151,7 @@ SHOTS=(
   "K k-reminder a room on macOS: the Discord reminder under the header, with its close button"
   "K k-closed the same room after a click on close: the reminder is gone"
   "K k-settings Settings, Discord: Show the Discord screen share reminder in rooms, unticked by the close"
-  "L l-menu the guest's host menu: Make host now, and Make next host"
+  "L l-menu the guest's host menu: Make host now alone, since the guest is the next host already"
   "L l-confirm Make host now's confirm: what the guest gets, what stops, and that the app stays in the room"
   "L l-after the app as a guest after the hand-over: the guest is the host, no Copy invite link, the mode buttons disabled, and the toast says so"
 )
