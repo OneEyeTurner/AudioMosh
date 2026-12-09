@@ -1,6 +1,6 @@
 # Source cards: the layout and the rule changes behind the owner's calls
 
-`index.html` is the prototype. This file writes up the layout the owner asked for on 2026-12-08 and the two room rules it needs, so the build can follow. Both rules change `mosh-core`, and both ride one protocol step, `audiomosh/21`, which #144 claimed and shares with #151.
+`index.html` is the prototype. This file writes up the layout the owner asked for on 2026-12-08 and the one room rule it needs, moving a song, so the build can follow. The rule changes `mosh-core` and rides one protocol step, `audiomosh/21`, which #144 claimed and shares with #151.
 
 ## The layout
 
@@ -10,7 +10,8 @@ The owner's edits of 2026-12-08, as the prototype draws them:
 - **Queue bar A.** "i like the queue bar with the dropdown." One row under the stage. Its Queue button opens the list over the cards.
 - **Ready to play runs under the stage.** "ready to play might actually be better served under the stage so we can spread the information out across the row and it opens up opportunity for hidden fold mechanics." The cards wrap across a row, in member order. A queue card shows its first song and count, and its chevron unfolds the next songs. The row's chevron folds it to a strip of pucks: a cover, an alien, a name, the mode's mark and its one button. A click on a puck unfolds the row and marks its card. Below 720 px the row starts folded. The rig's "Scrolls sideways" keeps one row at any count instead.
 - **Everyone here goes into the top bar.** "'everyone here' is nice but should maybe be hidden in the top bar with a little emoticon that unfolds to show the same info." An alien button with the count opens the same list, with the Host, You, Next host and Reconnecting marks and the host's actions. An amber dot means someone is reconnecting. #153 asked about a live region for what members say: the chat bar owns it, because the popover is closed most of the time.
-- **The mode switch collapses.** "consolidate the mode selection to collapse and be slick." The host gets one chip, such as "Round robin · 30 s", that opens the modes with their rules and the turn length. Everyone else gets the chip as a label, with the rule in its tooltip. Multi from #151 is the fifth mode in the same list. If the owner picks #151's B instead, Multi becomes a "Stage" switch under the modes. Both are in the rig, and the split is on #151: #147 builds the chip from `MODE_LABEL`, and #151 adds `multi` to it.
+- **The mode switch collapses.** "consolidate the mode selection to collapse and be slick." The host gets one chip, such as "Round robin · 30 s", that opens the modes with their rules and the turn length. Everyone else gets the chip as a label, with the rule in its tooltip. The open chip groups the modes: Open, Elected, Round robin and Queue under "One at a time", and #151's Multi alone under "Everyone at once". #147 builds the chip from `MODE_LABEL`, and #151 adds `multi` to it. Under Round robin the chip holds the turn controls of the "Round robin turns that follow the song" session, in a slot this file keeps for them.
+- **Multi (#151) on the cards.** On your own share or queue the card's one button is Join, Swap in when your other source holds your seat, Leave once seated, or Stage full, disabled. A friend's seated card shows On stage and has no button. Your audio's bar says "Seat 2 of 4", offers Join, or says "Stage full". Everyone here marks each seated member. The card takes its action as a prop, `{ kind: "take" | "vote" | "join" | "swap" | "leave" | "full" }`, so #151 passes `store.joinStage` and `store.leaveStage` without touching the card's markup.
 - **Solo and Mix leave the cards,** because listening is now the host's call (#151). The chat box goes to the status bar (#153).
 
 Every control keeps its accessible name, and each popover keeps a plain keyboard path: Enter or Space opens it, Tab walks it, and Escape closes it and returns the focus to its button. The fold lasts for the session, so no persisted file changes.
@@ -19,47 +20,12 @@ Every control keeps its accessible name, and each popover keeps a plain keyboard
 
 `Header.svelte` (the chip, the bar, the alien), `YourAudio.svelte` (it becomes the bar and its panel; #149 shortens its hand-off note first), `Members.svelte` (the popover), `SourceRow.svelte` (the card and the puck), a new row component, `QueuePanel.svelte` (bar A), `Room.svelte` (one column), and the verify skill's shots. Below 720 px the bar renders after the header's buttons rather than by CSS `order`, so Tab follows the eye.
 
-## Round robin plays queues
+## Round robin turns
 
-The owner, 2026-12-08: "Round robin should be able to play queues if its that persons turn."
+The owner asked for turns that end with the song, for swap patterns such as ABAB, ABBA and AAABBB, and for cadences set in Settings. The "Round robin turns that follow the song" session owns those rules, including the earlier "Round robin plays a member's queue on their turn". This proposal keeps only the page's side:
 
-### The rule
-
-- **Whose turn plays what.** A member's turn plays their queue while it has songs, and their first live share otherwise. The prototype's "Queue first" (the pick) and "Share first" switch shows both. Queue first wins because the queue holds the songs a member chose for their time on stage, and the share fills in once the queue is empty. With Share first, a friend who leaves Spotify shared never hears their queue.
-- **The turn ends mid-song.** The song finishes, then the turn passes. Three choices were weighed:
-  - Cut the song. With 30 s turns, a song would never finish.
-  - Pause it and resume next round. Songs come apart across rounds, and the room would need the play position on the wire.
-  - Finish it (chosen). With turns shorter than songs, a queue plays one song per turn.
-- **A long song.** Anyone can Skip the queue's song on stage, as in Open. If the owner's player stalls and sends no end, the turn passes anyway once the song's play length has gone by after the deadline. When the length is unknown, it passes one turn length after the deadline.
-- **The queue runs out before the turn ends.** The member's share plays the rest of the turn on the same clock. A member with no share passes the turn at once, so the stage is never silent.
-- **Away members** keep being skipped, as today.
-
-### What changes in `mosh-core`
-
-- `rr_next` takes, for each member, their queue key while `has_queued`, else their lowest live source.
-- `tick` does not rotate while a queue holds the stage past `next_at_ms`, unless the stall limit above has passed.
-- In `RoundRobin`, `apply` for `TrackEnded`, `Skip` or `RemoveQueued` can end the queue's song after `next_at_ms`. That rotates the stage with a fresh `next_at_ms = now_ms + turn_ms`.
-- `repair` handles a queue on stage that empties before `next_at_ms`: it moves to the same member's share and keeps `next_at_ms`, and with no share it takes `rr_next` with a fresh turn.
-- `current_track` returns the stage owner's first entry for a queue on stage in `RoundRobin`, as in `Open`. So `Skip` stops answering `WrongMode` there.
-- A queue on stage in `RoundRobin` holds the stage before its source is published, as in `Open`. The owner's engine plays it whenever the stage is its own queue, in any mode.
-
-### Wire and versions
-
-The wire gets no new message or field: `Mode::RoundRobin { turn_ms, next_at_ms }` stays as it is. The rule still changes what a host computes, so it lands under the `audiomosh/21` step. With #144's two-ALPN handshake a 0.4.0 member stays in the room. It sees a queue on stage in Round robin, a state its page already draws for Open; the build checks that with the `v0.4.0` CLI. If a 0.4.0 member becomes host, its own reducer runs, and turns play shares only until a newer host takes over.
-
-### The page
-
-`view.rs` adds `turnLeftMs: number | null` to `ModeView::RoundRobin`. It is measured from the snapshot that started the turn. It is null until this member has seen a turn start, and null while a song runs over, when the card says "Next · after this song". There is no wire change.
-
-### Tests
-
-- A queue on stage never rotates mid-song.
-- An end after the deadline rotates the stage.
-- A stale `TrackEnded`, one for an earlier play, does nothing.
-- An empty queue hands the rest of the turn to the member's share on the same clock.
-- The stall limit passes the turn.
-- `Skip` works in `RoundRobin`.
-- A property test: every member with something to play gets a turn in member order.
+- Each card shows its place in the turn order, the next one says Next, and the playing one can say how many songs are left in the turn. The order, who is next and the songs left come from that session's view; the prototype fakes one order to show where they sit.
+- The open mode chip keeps a slot under Round robin for that session's pattern control. Its shape is agreed with that session; today the slot holds the turn length.
 
 ## Moving a song
 

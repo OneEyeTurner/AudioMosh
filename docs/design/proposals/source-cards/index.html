@@ -9,8 +9,8 @@
   numbers, the aliens are drawn from the app's own avatar rules, and every song and artist name is
   made up. The tokens and base styles are copied from app/src/app.css on main (0.4.0).
   URL parameters set the state, for screenshots: ?mode=elected&n=8&me=0&fill=1&motion=full
-  &theme=dark&w=1100&notes=0&rig=0&free=1&qopen=1&qcand=1&rrboth=queue&rrstage=2:queue&overtime=1
-  &rrleft=24&strip=1&layout=scroll&unfold=2:queue&modepop=1&aupop=1&crew=1&share=0&explain=1&multi=b
+  &theme=dark&w=1100&notes=0&rig=0&free=1&qopen=1&qcand=1&rrstage=2:queue&overtime=1
+  &rrleft=24&strip=1&layout=scroll&unfold=2:queue&modepop=1&aupop=1&crew=1&share=0&explain=1
 -->
 <style>
 @property --mood-1 { syntax: "<color>"; inherits: true; initial-value: #8b5cf6; }
@@ -156,7 +156,9 @@ body.shot .frame { border: 0; border-radius: 0; }
 .mturn { display: flex; align-items: center; gap: 6px; padding: 2px 8px 8px 35px; font-size: 12.5px; color: var(--muted); }
 .mturn .input { width: 64px; min-height: 28px; padding: 0 8px; color: var(--text); }
 .mgroup { display: flex; align-items: center; padding: 10px 8px 6px; margin-top: 4px; border-top: 1px solid var(--border); font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
-.mseg { margin: 0 8px 6px; align-self: flex-start; }
+.chip.badge { padding: 0 6px; }
+.mg { display: flex; flex-direction: column; gap: 1px; }
+.mg:first-child .mgroup { border-top: 0; margin-top: 0; padding-top: 4px; }
 
 /* Your audio, as a bar that unfolds. */
 .myaudio { position: relative; display: flex; flex: 0 1 380px; min-width: 0; margin-left: auto; }
@@ -595,7 +597,6 @@ const LIVE0 = structuredClone(LIVE);
 const q = new URLSearchParams(location.search);
 const S = {
   mode: q.get("mode") || "open",
-  base: "open",
   n: +(q.get("n") || 6),
   me: +(q.get("me") || 0),
   fill: q.get("fill") !== "0",
@@ -625,9 +626,7 @@ const S = {
   pop: q.get("modepop") === "1" ? "mode" : q.get("aupop") === "1" ? "audio" : q.get("crew") === "1" ? "crew" : null,
   explain: q.get("explain") === "1", explained: false,
   handoff: "pause", showPlaying: true,
-  multi: q.get("multi") || "a",
 };
-if (S.mode !== "multi") S.base = S.mode;
 if (q.get("share") === "0") delete LIVE[S.me];
 const has = (m) => m >= 0 && m < S.n;
 const keq = (a, b) => !!a && !!b && a.m === b.m && a.s === b.s;
@@ -707,7 +706,6 @@ function settle() {
       // #151's rules, only as far as the cards need them: four seats, the first one colors the room.
       S.claimable = false;
       S.seats = S.seats.filter(validKey).slice(0, 4);
-      if (!S.seats.length && validKey(S.stage)) S.seats = [S.stage];
       S.stage = S.seats[0] ?? null;
       break;
   }
@@ -715,13 +713,14 @@ function settle() {
 function setMode(m) {
   if (m === S.mode) return;
   if (m === "multi") S.seats = S.stage ? [S.stage] : [];
-  else { if (S.mode === "multi") { S.stage = S.seats[0] ?? null; S.seats = []; } S.base = m; }
+  else if (S.mode === "multi") { S.stage = S.seats[0] ?? null; S.seats = []; }
   S.mode = m; S.claimable = false; S.rr.endsAt = Date.now() + S.rr.turnMs; S.rr.overtime = false;
   settle();
 }
 function initialStage() {
   if (S.mode === "open" && S.claimable) { S.stage = null; return; }
   S.stage = has(1) ? { m: 1, s: "live" } : lives()[0] ?? null;
+  if (S.mode === "multi" && S.stage) S.seats = [S.stage];
   settle();
 }
 
@@ -754,7 +753,7 @@ function allSources() {
 /** Who holds the stage while your own share waits, as YourAudio.svelte's held note names it. */
 function holder() {
   const mineK = { m: S.me, s: "live" };
-  if (!LIVE[S.me] || S.handoff === "off" || onStage(mineK) || !S.stage) return null;
+  if (!LIVE[S.me] || S.handoff === "off" || S.mode === "multi" || onStage(mineK) || !S.stage) return null;
   return S.stage.m === S.me ? "queue" : nameOf(S.stage.m);
 }
 
@@ -793,9 +792,7 @@ function renderRig() {
     seg("fill", [[1, "Songs queued"], [0, "Empty"]], S.fill ? 1 : 0, "Queue") +
     seg("layout", [["wrap", "Wraps ★"], ["scroll", "Scrolls sideways"]], S.layout, "Row") +
     seg("strip", [[0, "Cards"], [1, "Strip"]], folded() ? 1 : 0, "Folded") +
-    seg("multi", [["a", "A: a fifth mode ★"], ["b", "B: a Stage switch"]], S.multi, "Multi (#151)") +
     seg("qcand", [[0, "Fold (today's rule)"], [1, "Can win (rule change)"]], S.qcand ? 1 : 0, "Queues in Elected") +
-    seg("rrboth", [["queue", "Queue first ★"], ["live", "Share first"]], S.rrboth, "Round robin, both") +
     seg("motion", [["full", "Full"], ["reduce", "Reduced"]], S.motion, "Motion") +
     seg("theme", [["dark", "Dark"], ["light", "Light"]], S.theme, "Theme") +
     seg("w", [[1100, "1100"], [860, "860"], [640, "640"]], S.w, "Width") +
@@ -818,23 +815,19 @@ function renderHeader() {
 
 /** The mode as one chip. The host's opens the modes; everyone else's is a label. */
 function modeControl() {
-  const asB = S.multi === "b" && S.mode === "multi";
-  const shown = asB ? S.base : S.mode;
-  const sub = S.mode === "roundRobin" ? `· ${S.rr.turnMs / 1000} s` : asB ? "· Multi" : "";
-  const face = `${icon(MODE_ICON[S.mode], 15, "mi")}<span class="sr-only">Room mode: </span>${MODE_LABEL[shown]}${sub ? ` <span class="sub">${sub}</span>` : ""}`;
+  const sub = S.mode === "roundRobin" ? `· ${S.rr.turnMs / 1000} s` : "";
+  const face = `${icon(MODE_ICON[S.mode], 15, "mi")}<span class="sr-only">Room mode: </span>${MODE_LABEL[S.mode]}${sub ? ` <span class="sub">${sub}</span>` : ""}`;
   if (!isHost()) {
     return `<span class="modebox"><span class="modechip ro" title="The host sets the mode. ${MODE_RULE[S.mode]}.">${face}<span class="sr-only">. The host sets the mode.</span></span></span>`;
   }
   const open = S.pop === "mode";
-  const list = S.multi === "a" ? [...ROOM_MODES, "multi"] : ROOM_MODES;
-  const opts = list.map((m) => {
-    const pressed = (asB ? S.base : S.mode) === m;
+  const opt = (m) => {
     const turn = m === "roundRobin" && S.mode === "roundRobin" ? `<label class="mturn">Turn <input class="input num" type="number" min="10" max="3600" step="1" value="${S.rr.turnMs / 1000}" data-k="turn" aria-label="Turn length in seconds"> s</label>` : "";
-    return `<button class="mopt" data-k="mode:${m}" data-act="setmode:${m}" aria-label="${MODE_LABEL[m]}" aria-describedby="mrule-${m}" aria-pressed="${pressed}">${icon(MODE_ICON[m], 16, "mi")}<span class="mname">${MODE_LABEL[m]}${m === "multi" ? `<span class="tag" aria-hidden="true">#151</span>` : ""}</span>${icon("check", 14, "tick")}<span class="mrule" id="mrule-${m}">${MODE_RULE[m]}</span></button>${turn}`;
-  }).join("");
-  const b = S.multi === "b" ? `<div class="mgroup" id="stage-g">Stage<span class="tag" aria-hidden="true">#151</span></div><span class="seg mseg" role="group" aria-labelledby="stage-g"><button data-k="stage:one" data-act="stagekind:one" aria-pressed="${S.mode !== "multi"}">One at a time</button><button data-k="stage:multi" data-act="stagekind:multi" aria-pressed="${S.mode === "multi"}">Multi</button></span>` : "";
+    return `<button class="mopt" data-k="mode:${m}" data-act="setmode:${m}" aria-label="${MODE_LABEL[m]}" aria-describedby="mrule-${m}" aria-pressed="${S.mode === m}">${icon(MODE_ICON[m], 16, "mi")}<span class="mname">${MODE_LABEL[m]}</span>${icon("check", 14, "tick")}<span class="mrule" id="mrule-${m}">${MODE_RULE[m]}</span></button>${turn}`;
+  };
+  const group = (id, name, modes, tag = "") => `<div class="mg" role="group" aria-labelledby="mg-${id}"><div class="mgroup" id="mg-${id}">${name}${tag}</div>${modes.map(opt).join("")}</div>`;
   return `<span class="modebox"><button class="modechip" data-k="modechip" data-act="pop:mode" aria-expanded="${open}" aria-controls="modepop">${face}${icon("chevron", 14, "chev")}</button>
-    ${open ? `<div class="pop modepop" id="modepop" role="group" aria-label="Room mode">${opts}${b}</div>` : ""}</span>`;
+    ${open ? `<div class="pop modepop" id="modepop" role="group" aria-label="Room mode">${group("one", "One at a time", ROOM_MODES)}${group("all", "Everyone at once", ["multi"], `<span class="tag" aria-hidden="true">#151</span>`)}</div>` : ""}</span>`;
 }
 
 const heldText = (L, who) => `${L.kind === "system" ? "Your players" : `<bdi>${esc(L.label)}</bdi>`} ${S.handoff === "mute" ? "muted" : "paused"} ${who === "queue" ? "while your queued song plays" : `while <bdi>${esc(who)}</bdi> is on stage`}`;
@@ -842,12 +835,15 @@ const heldText = (L, who) => `${L.kind === "system" ? "Your players" : `<bdi>${e
 function audioBar() {
   const L = LIVE[S.me];
   if (!L) return `<div class="myaudio"><div class="aubar idle"><span class="t">You're not sharing</span><button class="btn btn-sm btn-primary" data-k="share" data-act="share">${icon("upload", 14)}Share</button></div></div>`;
-  const open = S.pop === "audio", on = onStage({ m: S.me, s: "live" }), who = holder();
-  const l2 = on ? `<span class="l2 stage trunc">On stage · not played back to you</span>` : who ? `<span class="l2 held trunc">${heldText(L, who)}</span>` : `<span class="l2">Live</span>`;
+  const mk = { m: S.me, s: "live" }, open = S.pop === "audio", on = onStage(mk), who = holder();
+  const multi = S.mode === "multi", seat = S.seats.findIndex((x) => keq(x, mk)) + 1;
+  const full = multi && !on && S.seats.length >= 4 && !S.seats.some((x) => x.m === S.me);
+  const l2 = on ? `<span class="l2 stage trunc">${multi ? `Seat ${seat} of 4` : "On stage"} · not played back to you</span>` : who ? `<span class="l2 held trunc">${heldText(L, who)}</span>` : full ? `<span class="l2">Live · Stage full</span>` : `<span class="l2">Live</span>`;
+  const join = multi && !on && !full ? actionFor(mk, ":a") : "";
   const art = L.song ? cover(L.song.seed, 30, L.song.paused ? "art-paused" : "") : icon(L.kind, 16);
   return `<div class="myaudio"><div class="aubar live ${on ? "onstage" : ""}">
       <button class="aumain" data-k="aubar" data-act="pop:audio" aria-expanded="${open}" aria-controls="aupop"><span class="k">${art}<i class="dot live" aria-hidden="true"></i></span><span class="lines"><span class="l1 trunc"><span class="sr-only">Your audio: </span><bdi>${esc(L.label)}</bdi>${L.song ? ` <span class="song">· <bdi>${esc(L.song.title)}</bdi></span>` : ""}</span>${l2}</span>${L.song?.paused ? `<span class="chip chip-paused">Paused</span>` : ""}${icon("chevron", 14, "chev")}</button>
-      <button class="icon-btn austop" data-k="stop" data-act="stop" aria-label="Stop sharing ${esc(L.label)}" title="Stop sharing">${icon("stop", 13)}</button>
+      ${join}<button class="icon-btn austop" data-k="stop" data-act="stop" aria-label="Stop sharing ${esc(L.label)}" title="Stop sharing">${icon("stop", 13)}</button>
     </div>${open ? audioPanel(L, on, who) : ""}</div>`;
 }
 function audioPanel(L, on, who) {
@@ -875,16 +871,17 @@ function crewButton() {
 function crewPanel() {
   const nextHost = S.heir ?? M.slice(0, S.n).find((m) => m.idx !== host() && !AWAY.has(m.idx))?.idx ?? null;
   const people = M.slice(0, S.n).map((m) => {
+    const seated = S.mode === "multi" ? S.seats.some((x) => x.m === m.idx) : S.stage?.m === m.idx;
     const what = [LIVE[m.idx] ? `Sharing ${LIVE[m.idx].label}` : "", queueOf(m.idx).length ? `${queueOf(m.idx).length} queued` : ""].filter(Boolean).join(" · ") || "Not sharing";
     const hostBtns = isHost() && m.idx !== S.me ? `${m.idx !== nextHost ? `<button class="icon-btn" data-k="heir:${m.idx}" data-act="heir:${m.idx}" aria-label="Make ${esc(m.name)} the next host" title="Make next host">${icon("crown", 15)}</button>` : ""}<button class="icon-btn" data-k="kick:${m.idx}" data-act="kick:${m.idx}" aria-label="Kick ${esc(m.name)}" title="Kick">${icon("kick", 15)}</button>` : "";
     const confirm = S.confirming === m.idx ? `<div class="confirm" role="group" aria-label="Confirm kicking ${esc(m.name)}"><span>Remove <bdi>${esc(m.name)}</bdi>?</span><button class="btn btn-sm btn-danger solid" data-k="kickyes:${m.idx}" data-act="kickyes:${m.idx}">Kick</button><button class="btn btn-sm" data-k="kickno:${m.idx}" data-act="kickno:${m.idx}">Cancel</button></div>` : "";
-    return `<li>${alien(m.av, 24)}<span class="pname trunc"><bdi>${esc(m.name)}</bdi></span>${m.idx === host() ? `<span class="chip chip-host">${icon("crown", 11)}Host</span>` : ""}${m.idx === S.me ? `<span class="chip chip-you">You</span>` : ""}${AWAY.has(m.idx) ? `<span class="chip" title="Their connection dropped. The room keeps their place for a short while.">Reconnecting…</span>` : ""}${m.idx === nextHost && isHost() ? `<span class="chip">Next host</span>` : ""}${hostBtns}<span class="what">${esc(what)}</span>${confirm}</li>`;
+    return `<li>${alien(m.av, 24)}<span class="pname trunc"><bdi>${esc(m.name)}</bdi></span>${seated ? `<span class="chip chip-stage badge" title="On stage"><span class="eq" aria-hidden="true"><i></i><i></i><i></i></span><span class="sr-only">On stage</span></span>` : ""}${m.idx === host() ? `<span class="chip chip-host">${icon("crown", 11)}Host</span>` : ""}${m.idx === S.me ? `<span class="chip chip-you">You</span>` : ""}${AWAY.has(m.idx) ? `<span class="chip" title="Their connection dropped. The room keeps their place for a short while.">Reconnecting…</span>` : ""}${m.idx === nextHost && isHost() ? `<span class="chip">Next host</span>` : ""}${hostBtns}<span class="what">${esc(what)}</span>${confirm}</li>`;
   }).join("");
   const quiet = M.slice(0, S.n).filter((m) => !LIVE[m.idx] && !queueOf(m.idx).length).map((m) => m.name);
   return `<div class="pop crewpop" id="crewpop" role="region" aria-labelledby="crew-h">
     <div class="poph"><h2 class="card-title" id="crew-h">Everyone here</h2><span class="chip num">${S.n}</span></div>
     <ul class="plist" aria-label="Members">${people}</ul>
-    ${quiet.length ? `<p class="quiet">${listNames(quiet)} ${quiet.length === 1 ? "has" : "have"} nothing to play, so ${quiet.length === 1 ? "they have" : "they have"} no card under the stage.</p>` : ""}
+    ${quiet.length ? `<p class="quiet">${listNames(quiet)} ${quiet.length === 1 ? "has" : "have"} nothing to play, so they have no card under the stage.</p>` : ""}
   </div>`;
 }
 
@@ -1001,19 +998,21 @@ function ownerBits(m) {
 }
 const what = (k) => k.s === "queue" ? (k.m === S.me ? "your queue" : `${nameOf(k.m)}'s queue`) : LIVE[k.m].label;
 /** The mode's one button on a card or a puck: take, vote, or join. */
-function actionFor(k, small) {
+function actionFor(k, sfx = "") {
   const mine = k.m === S.me, on = onStage(k), isQ = k.s === "queue";
   if (S.mode === "open" && (!isQ || mine)) {
     const name = isQ ? "Take the stage with your queue" : `Put ${LIVE[k.m].label} on stage`;
-    return `<button class="take" data-k="take:${kid(k)}${small ? ":p" : ""}" data-act="take:${kid(k)}" aria-label="${esc(on ? `${isQ ? "Your queue" : LIVE[k.m].label} is on stage` : name)}" title="${on ? "On stage" : "Put on stage"}" ${on ? "disabled" : ""}>${icon("stage", small ? 13 : 15)}</button>`;
+    return `<button class="take" data-k="take:${kid(k)}${sfx}" data-act="take:${kid(k)}" aria-label="${esc(on ? `${isQ ? "Your queue" : LIVE[k.m].label} is on stage` : name)}" title="${on ? "On stage" : "Put on stage"}" ${on ? "disabled" : ""}>${icon("stage", sfx === ":p" ? 13 : 15)}</button>`;
   }
   if (S.mode === "elected" && (!isQ || S.qcand)) {
     const c = voteCount(k), voted = keq(S.votes[S.me], k);
-    return `<span class="vote"><span class="vcount num ${c ? "" : "zero"}" data-tally="${kid(k)}">${c}<span class="sr-only">${c === 1 ? " vote" : " votes"}</span></span><button data-k="vote:${kid(k)}${small ? ":p" : ""}" data-act="vote:${kid(k)}" aria-label="Vote for ${esc(what(k))}" title="${voted ? "Remove vote" : "Vote"}" aria-pressed="${voted}">${icon("check", 14)}</button></span>`;
+    return `<span class="vote"><span class="vcount num ${c ? "" : "zero"}" data-tally="${kid(k)}">${c}<span class="sr-only">${c === 1 ? " vote" : " votes"}</span></span><button data-k="vote:${kid(k)}${sfx}" data-act="vote:${kid(k)}" aria-label="Vote for ${esc(what(k))}" title="${voted ? "Remove vote" : "Vote"}" aria-pressed="${voted}">${icon("check", 14)}</button></span>`;
   }
   if (S.mode === "multi" && mine) {
-    const full = !on && S.seats.length >= 4;
-    return `<button class="btn btn-sm ${on ? "" : "btn-primary"}" data-k="join:${kid(k)}${small ? ":p" : ""}" data-act="join:${kid(k)}" ${full ? "disabled" : ""} aria-label="${on ? `Leave the stage with ${esc(what(k))}` : full ? "Stage full" : `Join the stage with ${esc(what(k))}`}">${on ? "Leave" : full ? "Stage full" : "Join"}</button>`;
+    const other = S.seats.find((x) => x.m === S.me && !keq(x, k));
+    const full = !on && !other && S.seats.length >= 4;
+    const [label, name] = on ? ["Leave", `Leave the stage with ${what(k)}`] : other ? ["Swap in", `Swap ${what(k)} in for ${what(other)}`] : full ? ["Stage full", "Stage full"] : ["Join", `Join the stage with ${what(k)}`];
+    return `<button class="btn btn-sm ${on ? "" : "btn-primary"}" data-k="join:${kid(k)}${sfx}" data-act="join:${kid(k)}" ${full ? "disabled" : ""} aria-label="${esc(name)}">${label}</button>`;
   }
   return "";
 }
@@ -1049,13 +1048,13 @@ function renderCard(k, next) {
   // A queue card's next songs fold behind its chevron.
   const open = S.unfold === kid(k);
   const unfold = isQ && entries.length > 1 ? `<button class="icon-btn unfold" data-k="unfold:${kid(k)}" data-act="unfold:${kid(k)}" aria-expanded="${open}" aria-controls="songs-${k.m}" aria-label="Up next in ${esc(what(k))}" title="Up next">${icon("chevron", 15, "chev")}</button>` : "";
-  const act = S.mode === "elected" ? "" : actionFor(k, false);
+  const act = S.mode === "elected" ? "" : actionFor(k);
   let foot = "";
   if (S.mode === "elected" && (!isQ || S.qcand)) {
     const c = voteCount(k), total = Math.max(1, Object.keys(S.votes).filter((v) => has(+v)).length);
     const voters = Object.entries(S.votes).filter(([v, t]) => has(+v) && keq(t, k)).map(([v]) => +v);
     const need = (S.stage ? voteCount(S.stage) : 0) - c + 1;
-    foot += `<div class="meter"><span class="voters" aria-label="${voters.length ? `Voted by ${voters.map(nameOf).join(", ")}` : "No votes yet"}" role="img">${voters.map((v) => alien(M[v].av, 16, v === S.lastVoter && keq(S.lastVoteKey, k) ? "newvoter" : "")).join("")}</span><span class="barbox"><i style="width:${(c / total) * 100}%"></i></span>${actionFor(k, false)}</div>`;
+    foot += `<div class="meter"><span class="voters" aria-label="${voters.length ? `Voted by ${voters.map(nameOf).join(", ")}` : "No votes yet"}" role="img">${voters.map((v) => alien(M[v].av, 16, v === S.lastVoter && keq(S.lastVoteKey, k) ? "newvoter" : "")).join("")}</span><span class="barbox"><i style="width:${(c / total) * 100}%"></i></span>${actionFor(k)}</div>`;
     if (!on && c > 0 && need === 1) foot += `<p class="hint">One more vote takes the stage</p>`;
   }
   if (S.mode === "roundRobin" && on) {
@@ -1085,14 +1084,14 @@ function renderPuck(k, next) {
   else if (isNext) mark = `<span class="pm next">Next</span>`;
   else if (S.mode === "queue" && isQ) mark = `<span class="pm num">#${S.queue.findIndex((e) => e.owner === k.m) + 1}</span>`;
   const tip = `${nameOf(k.m)}: ${isQ ? `${queueOf(k.m).length} queued` : song ? `${song.title} on ${L.label}` : L.label}`;
-  return `<li class="puck ${on ? "on-stage" : ""} ${isNext ? "next" : ""} ${k.m === S.me ? "mine" : ""}" data-card="${kid(k)}" data-unfold-to="${kid(k)}" title="${esc(tip)}">${t ? `<span class="turnno num" aria-label="Turn ${t}">${t}</span>` : ""}<span class="pa" data-cover="${kid(k)}">${art}${alien(M[k.m].av, 16)}</span><span class="pn trunc"><bdi>${esc(nameOf(k.m))}</bdi>${isQ ? `<span class="sr-only">'s queue</span>` : `<span class="sr-only">, ${esc(L.label)}</span>`}</span>${mark}${actionFor(k, true)}</li>`;
+  return `<li class="puck ${on ? "on-stage" : ""} ${isNext ? "next" : ""} ${k.m === S.me ? "mine" : ""}" data-card="${kid(k)}" data-unfold-to="${kid(k)}" title="${esc(tip)}">${t ? `<span class="turnno num" aria-label="Turn ${t}">${t}</span>` : ""}<span class="pa" data-cover="${kid(k)}">${art}${alien(M[k.m].av, 16)}</span><span class="pn trunc"><bdi>${esc(nameOf(k.m))}</bdi>${isQ ? `<span class="sr-only">'s queue</span>` : `<span class="sr-only">, ${esc(L.label)}</span>`}</span>${mark}${actionFor(k, ":p")}</li>`;
 }
 
 function rule() {
   switch (S.mode) {
     case "open": return S.claimable ? `<b>The spotlight's free.</b> Press ${icon("stage", 11)}<span class="sr-only">Put on stage</span> on any card to take it.` : `Anyone can put a share on stage. A queue goes on stage only with its owner.`;
     case "elected": return S.qcand ? `One vote each, for a share or a queue. The most voted holds the stage.` : `One vote each. The most voted share holds the stage.`;
-    case "roundRobin": return `Every <b class="num">${S.rr.turnMs / 1000} s</b> the stage moves to the next member: their ${S.rrboth === "queue" ? "queue if it has songs, else their share" : "share, else their queue"}. A song always finishes.`;
+    case "roundRobin": return `The stage moves to the next member in the turn order. The numbers give the order.`;
     case "queue": return `The stage plays the queue, each friend's songs in turn. <b>#</b> is a song's place.`;
     case "multi": return `Up to four play at once. Join with your own share or queue.`;
   }
@@ -1101,7 +1100,7 @@ function rule() {
 function renderReady() {
   const srcs = allSources(), next = nextKey();
   const act = srcs.filter((k) => role(k) === "active"), fold = srcs.filter((k) => role(k) === "fold");
-  const foldTitle = { elected: S.qcand ? "" : "Queues play in Open, Round robin or Queue mode", roundRobin: S.rrboth === "queue" ? "Play on their turn once their queue is empty" : "Play on their turn once they stop sharing", queue: S.queue.length ? "Shares wait while the queue plays" : "Shares wait in Queue mode" }[S.mode] ?? "";
+  const foldTitle = { elected: S.qcand ? "" : "Queues play in Open, Round robin or Queue mode", roundRobin: "Waiting for their turn", queue: S.queue.length ? "Shares wait while the queue plays" : "Shares wait in Queue mode" }[S.mode] ?? "";
   const n = act.length + fold.length, isFolded = folded();
   let body;
   if (!n) body = `<p class="empty-sources">Nobody shares or queues yet. Share some audio from the top bar, or add songs above.</p>`;
@@ -1123,11 +1122,10 @@ function renderNotes() {
   const modeNotes = {
     open: `<p>Every live share has a round ${icon("stage", 11)} button, and so does your own queue. A friend's queue shows its first song and its count, with its next songs behind the chevron, but no button: only its owner puts a queue on stage, where it plays as their table.</p><p>Try <b>The spotlight frees up</b>: the stage empties and every ${icon("stage", 11)} button breathes until someone claims it.</p>`,
     elected: `<p>The pill holds the count and the vote. The voters' aliens sit beside a bar for the card's share of the votes. When a vote lands, the count pops <b>+1</b> and the voter's alien drops in. "One more vote takes the stage" marks the runner-up; a tie keeps the stage. Press <b>A friend votes</b> twice to watch Fen's share win and fly up to the stage.</p>${S.qcand ? `<p class="gap">Shown: a queue with songs can win the vote and plays its owner's songs, as in Open. A rule change, open for the owner.</p>` : `<p>Queues wait in the dashed card at the end: today's Elected plays no queue. Whether a queue may win is open for the owner; the rig's <b>Can win</b> shows it.</p>`}`,
-    roundRobin: `<p>Numbers give the turn order, which is the member order. A member with songs queued takes their turn with their queue. The card on stage drains over its turn, and the next card counts down; at zero it flies to the stage.</p>
-      <p><b>Both a share and a queue:</b> ${S.rrboth === "queue" ? "the queue plays first (the pick), and the share fills in once it is empty." : "the share plays first, so a friend who leaves Spotify shared never hears their queue."} <b>The turn ends mid-song:</b> the song finishes, then the turn passes. <b>The queue runs out early:</b> their share plays the rest of the turn, or the turn passes at once. Try <b>Skip to 3 s before the switch</b> on a queue's turn.</p>
-      <p class="gap">Data gap: <code>view.rs</code> adds <code>turnLeftMs</code>, null while a song runs over. No wire change.</p>`,
+    roundRobin: `<p>Numbers give the turn order. The card on stage drains over its turn, and the next card counts down; at zero it flies to the stage.</p>
+      <p>The turn rules belong to the "Round robin turns that follow the song" session: turns that end with the song, patterns such as ABAB, ABBA and AAABBB, and whether a queue plays on its member's turn. Its view sends the order, who is next and the songs left in the turn, and these cards show them. The order here is a stand-in. Its pattern control goes in the mode chip, under Round robin.</p>`,
     queue: `<p>Each queue card says its first song's <b>#</b> place in the room's one queue, and its chevron unfolds the rest, so the rounds show: Cy has #1, #4, #6 and #7. The card whose song is #2 says Next. Press <b>The song ends</b> to watch the next card fly up to the stage.</p><p>Live shares wait in the dashed card while songs play.</p>`,
-    multi: `<p>Multi is #151's design: up to four play at once. Here it shows only where it sits: in the mode chip, and as <b>Join</b> and <b>Leave</b> on your own cards, or <b>Stage full</b>. A friend's seated card says On stage and has no button. #151 draws the seats on the stage card. Try <b>A friend joins</b>.</p>`,
+    multi: `<p>Multi is #151's design: up to four play at once, one seat each. Here it shows only where it sits. It is the fifth mode in the chip, under "Everyone at once". Your own cards say <b>Join</b>, <b>Swap in</b> when your other source holds your seat, <b>Leave</b>, or <b>Stage full</b>. A friend's seated card says On stage and has no button. Your audio's bar says which seat you hold, and Everyone here marks each seated member. #151 draws the seats on the stage card. Try <b>A friend joins</b>.</p>`,
   }[S.mode];
   document.getElementById("notes").innerHTML = `
     <h3>The owner's edits, 2026-12-08</h3>
@@ -1244,9 +1242,7 @@ document.addEventListener("click", (ev) => {
       else if (key === "fill") { S.fill = v === "1"; S.queue = S.fill ? structuredClone(QUEUE0) : []; settle(); }
       else if (key === "layout") S.layout = v;
       else if (key === "strip") S.strip = v === "1";
-      else if (key === "multi") { S.multi = v; }
       else if (key === "qcand") { S.qcand = v === "1"; settle(); }
-      else if (key === "rrboth") { S.rrboth = v; S.rr.overtime = false; settle(); }
       else if (key === "motion") S.motion = v;
       else if (key === "theme") S.theme = v;
       else if (key === "w") S.w = +v;
@@ -1255,12 +1251,12 @@ document.addEventListener("click", (ev) => {
     }
     case "pop": S.pop = S.pop === arg ? null : arg; S.confirming = null; render(); return;
     case "setmode": setMode(arg); render(); return;
-    case "stagekind": setMode(arg === "multi" ? "multi" : S.base); render(); return;
     case "take": { const k = parseKey(arg); stageChange(() => { S.stage = k; S.claimable = false; }, (s) => `${describe(s)} is on stage.`); return; }
     case "join": {
       const k = parseKey(arg);
       const seated = S.seats.some((x) => keq(x, k));
-      stageChange(() => { S.seats = seated ? S.seats.filter((x) => !keq(x, k)) : [...S.seats, k]; }, (s) => `${describe(s)} joined the stage.`);
+      const at = S.seats.findIndex((x) => x.m === k.m);
+      stageChange(() => { S.seats = seated ? S.seats.filter((x) => !keq(x, k)) : at >= 0 ? S.seats.map((x, i) => (i === at ? k : x)) : [...S.seats, k]; }, (s) => `${describe(s)} ${at >= 0 ? "swapped in" : "joined the stage"}.`);
       if (seated) announce(`${describe(k)} left the stage.`);
       return;
     }
