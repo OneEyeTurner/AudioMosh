@@ -78,7 +78,7 @@
   {#if isHost}
   <div class="invite" bind:this={menuBox}>
     <button class="btn" data-testid="copy-invite" onclick={() => void store.copyInvite()}><Icon name="link" />Copy invite link</button>
-    <button class="btn btn-icon" data-testid="invite-menu" data-menu="invite" aria-expanded={menu} aria-controls="invite-menu-list" aria-label="More invite options" bind:this={menuButton} onclick={() => (menu = !menu)}><Icon name="chevron" /></button>
+    <button class="btn btn-icon" data-testid="invite-menu" data-opens="invite" aria-expanded={menu} aria-controls="invite-menu-list" aria-label="More invite options" bind:this={menuButton} onclick={() => (menu = !menu)}><Icon name="chevron" /></button>
     {#if menu}
       <div class="menu card" id="invite-menu-list" data-testid="invite-menu-list">
         <button data-testid="invite-new" onclick={() => { closeMenu(true); void store.copyInvite(true); }}>New link</button>

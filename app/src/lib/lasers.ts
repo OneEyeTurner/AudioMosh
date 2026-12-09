@@ -376,7 +376,7 @@ export function openMenu(open: { temperament: boolean; settings: boolean; librar
  * menu, else, for a menu this window has no control for (Invite links on a guest's window), the
  * member's own card. */
 export function menuSpots(menu: MenuName, member: number): string[] {
-  return [`[data-menu="${menu}"]`, `[data-aim="${AIM.member(member)}"]`];
+  return [`[data-opens="${menu}"]`, `[data-aim="${AIM.member(member)}"]`];
 }
 
 /** The sideways offset of the `i`th place an alien tries beside a control: 0, then right and left in turn. */

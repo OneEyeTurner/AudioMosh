@@ -36,7 +36,7 @@
 <section class="pane audio">
   <div class="top">
     <h2 class="card-title">Your audio</h2>
-    <button class="btn btn-primary btn-sm" data-testid="share-button" data-menu="share" onclick={() => (store.shareSheet = true)}><Icon name="upload" size={14} />Share</button>
+    <button class="btn btn-primary btn-sm" data-testid="share-button" data-opens="share" onclick={() => (store.shareSheet = true)}><Icon name="upload" size={14} />Share</button>
   </div>
   {#if store.handoffExplain}
     <div class="explain" role="note" data-testid="handoff-explain">

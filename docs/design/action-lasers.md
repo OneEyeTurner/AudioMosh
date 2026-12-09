@@ -233,5 +233,5 @@ This is an upper bound. The prototype rebuilds its SVG markup every frame and he
 | `app/src-tauri/src/lasers.rs` (new), `view.rs`, `settings.rs` | the `room://shot` and `room://busy` events, `set_menu`, each member's laser in the view, and three settings with a fixture |
 | `app/src/lib/Lasers.svelte` (new) and its parts | the overlay, impact marks, outlines and live region |
 | `app/src/lib/` presence | friends' aliens flying to menu controls, your alien on your open menu, the scan |
-| `Room.svelte`, `StageBar.svelte`, `QueuePanel.svelte`, `Members.svelte`, `SourceRow.svelte` and the menu buttons | `data-aim`, `data-alien` and `data-menu` attributes |
+| `Room.svelte`, `StageBar.svelte`, `QueuePanel.svelte`, `Members.svelte`, `SourceRow.svelte` and the menu buttons | `data-aim`, `data-alien` and `data-opens` attributes |
 | `ARCHITECTURE.md` | the shot rules, the board, the wire and the settings |
