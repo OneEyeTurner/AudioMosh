@@ -594,7 +594,9 @@ impl Turns {
     }
 
     /// A new host restarts the turn's clock, because the old deadline was on the old host's clock.
-    /// Slots whose time has passed stay passed.
+    /// Slots whose time has passed stay passed, so the new clock must read at least as much as
+    /// they took (at most [`MAX_RAN_MS`]): a clock below that saturates at 0 and gives the time
+    /// back. The engine's clock starts above it.
     pub fn restart_clock(&mut self, now_ms: u64) {
         let slots = self.now.get(usize::from(self.at)).map_or(0, |p| p.slots);
         let done = self

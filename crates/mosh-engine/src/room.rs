@@ -508,7 +508,6 @@ impl Room {
         let me = join(&mut state, host, me_as.clone(), addr::own_hint(&endpoint))?;
         let first = Next::Host {
             state: state.clone(),
-            started: Instant::now(),
             vouched: vouched.into_iter().collect(),
             changed: None,
             first: Vec::new(),
@@ -1199,6 +1198,14 @@ impl Room {
     }
 }
 
+/// `me` takes over `state` on the clock the host's turns run on ([`crate::turns_clock_ms`]), with
+/// every other member away for the grace time. The clock starts above the longest a turn can have
+/// run, so the slots of the turn on stage that already passed stay passed.
+fn promote_host(state: &mut RoomState, me: MemberIdx) -> Result<(), Reject> {
+    let now_ms = crate::turns_clock_ms();
+    promote(state, me, now_ms, now_ms + AWAY_GRACE.as_millis() as u64)
+}
+
 /// What the driver runs next.
 enum Next {
     /// `vouched` get in on their keys alone: the members of the room a promoted host took over.
@@ -1206,7 +1213,6 @@ enum Next {
     /// hosting starts: the dial that promoted this member.
     Host {
         state: RoomState,
-        started: Instant,
         vouched: Vec<PeerId>,
         changed: Option<RoomEvent>,
         first: Vec<Greeted>,
@@ -1272,11 +1278,10 @@ impl Driver {
         match next {
             Next::Host {
                 state,
-                started,
                 vouched,
                 changed,
                 first,
-            } => Ready::Host(Box::new(self.host(state, started, vouched, changed, first))),
+            } => Ready::Host(Box::new(self.host(state, vouched, changed, first))),
             Next::Search {
                 trusted,
                 from,
@@ -1317,7 +1322,6 @@ impl Driver {
     fn host(
         &self,
         state: RoomState,
-        started: Instant,
         vouched: Vec<PeerId>,
         changed: Option<RoomEvent>,
         first: Vec<Greeted>,
@@ -1389,7 +1393,6 @@ impl Driver {
             presses: self.presses.clone(),
             desk: Desk::new(rand::random()),
             shared: self.shared.clone(),
-            started,
             next_session: LOCAL_SESSION,
             intent_buckets: Default::default(),
             avatar_paces: Default::default(),
@@ -1472,14 +1475,12 @@ impl Driver {
     ) -> Next {
         let me = self.shared.me();
         if to == me {
-            let started = Instant::now();
-            if promote(&mut trusted, me, 0, AWAY_GRACE.as_millis() as u64).is_err() {
+            if promote_host(&mut trusted, me).is_err() {
                 return self.lost().await;
             }
             let vouched = comeback(&trusted).chain(old_host).collect();
             return Next::Host {
                 state: trusted,
-                started,
                 vouched,
                 changed: Some(RoomEvent::HostChanged {
                     from: Some(from),
@@ -1539,14 +1540,12 @@ impl Driver {
                 Next::Guest(*c)
             }
             Found::Host(greeted) => {
-                let started = Instant::now();
-                if promote(&mut trusted, me, 0, AWAY_GRACE.as_millis() as u64).is_err() {
+                if promote_host(&mut trusted, me).is_err() {
                     return self.lost().await;
                 }
                 let vouched = comeback(&trusted).collect();
                 Next::Host {
                     state: trusted,
-                    started,
                     vouched,
                     changed: Some(changed),
                     first: vec![*greeted],
@@ -1654,5 +1653,68 @@ mod tests {
         assert_eq!(replay.restate(me, &stale), [Intent::SetAvatar(mine)]);
         // A state that does not list this member yet gets nothing.
         assert!(replay.restate(MemberIdx(9), &stale).is_empty());
+    }
+
+    /// A new host's clock starts at the process's, which is above any slot's length, so the time
+    /// slots that already passed stay passed.
+    #[test]
+    fn a_new_host_keeps_the_time_the_turn_on_stage_already_played() {
+        use mosh_core::ids::{MemberIdx, SourceId};
+        use mosh_core::room::{SourceInfo, SourceKind, apply, tick};
+        use mosh_core::turns::{DEFAULT_LONG_SONG_MS, Phase, Preset, Sequence, Slot, TurnRule};
+
+        let slot = Slot::Time {
+            ms: 30_000,
+            cut: false,
+        };
+        let state_at = |now_ms: u64| {
+            let mut s = RoomState::default();
+            for n in 0..2u8 {
+                let name = Profile::new(format!("m{n}"), Avatar::default());
+                join(&mut s, PeerId([n; 32]), name, PeerAddr::default()).unwrap();
+            }
+            let info = SourceInfo {
+                label: "tone".into(),
+                kind: SourceKind::Device,
+                remote: Default::default(),
+            };
+            apply(&mut s, MemberIdx(1), Intent::Publish(SourceId(3), info), 0).unwrap();
+            let rule = TurnRule {
+                sequence: Sequence::preset(Preset::InTurn, &[MemberIdx(0), MemberIdx(1)], 2, false),
+                slot,
+                long_song_ms: DEFAULT_LONG_SONG_MS,
+            };
+            apply(
+                &mut s,
+                MemberIdx(0),
+                Intent::SetTurns { rule, seed: 0 },
+                1_000,
+            )
+            .unwrap();
+            tick(&mut s, now_ms);
+            s
+        };
+        // One of the block's two 30 s slots has passed: 30 s are left.
+        let mut s = state_at(31_000);
+        assert_eq!(s.turns.as_ref().unwrap().marked(), 1);
+        promote_host(&mut s, MemberIdx(1)).unwrap();
+        let t = s.turns.as_ref().unwrap();
+        assert_eq!(t.marked(), 1);
+        let left = t.deadline_ms().unwrap() - crate::turns_clock_ms();
+        assert!((29_000..=30_000).contains(&left), "{left}");
+        // Both have passed and the cut is off: the song finishes, at most the long-song limit.
+        let mut s = state_at(70_000);
+        assert!(matches!(
+            s.turns.as_ref().unwrap().phase,
+            Phase::Finishing { .. }
+        ));
+        promote_host(&mut s, MemberIdx(1)).unwrap();
+        let t = s.turns.as_ref().unwrap();
+        assert!(matches!(t.phase, Phase::Finishing { .. }));
+        let left = t.deadline_ms().unwrap() - crate::turns_clock_ms();
+        assert!(
+            (DEFAULT_LONG_SONG_MS as u64 - 1_000..=DEFAULT_LONG_SONG_MS as u64).contains(&left),
+            "{left}"
+        );
     }
 }

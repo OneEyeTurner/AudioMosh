@@ -37,18 +37,24 @@ pub use ticket::{
 };
 
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-fn now_ms_since(start: Instant) -> u64 {
-    start.elapsed().as_millis() as u64
+fn process_start() -> Instant {
+    static ORIGIN: OnceLock<Instant> = OnceLock::new();
+    *ORIGIN.get_or_init(Instant::now)
 }
 
-/// The clock a guest lands the host's round robin turns on: milliseconds of this process's
-/// monotonic time, counted from above the longest a turn can have run, so that landing a turn that
-/// has run for hours never counts below zero. A turn's time left, on a guest, is its deadline
+/// The clock round robin's turns run on, on the host and on a guest alike: milliseconds of this
+/// process's monotonic time, counted from above the longest a turn can have run
+/// ([`mosh_core::turns::MAX_RAN_MS`]). A turn that has run for hours, landed from a host's message
+/// or restarted by a new host, then never counts below zero. A turn's time left is its deadline
 /// minus this.
 pub fn turns_clock_ms() -> u64 {
-    static ORIGIN: OnceLock<Instant> = OnceLock::new();
-    let origin = *ORIGIN.get_or_init(Instant::now);
-    u64::from(mosh_core::turns::MAX_RAN_MS) + now_ms_since(origin)
+    u64::from(mosh_core::turns::MAX_RAN_MS) + process_start().elapsed().as_millis() as u64
+}
+
+/// The moment `ms` on [`turns_clock_ms`] names.
+fn instant_at(ms: u64) -> Instant {
+    let since_start = ms.saturating_sub(u64::from(mosh_core::turns::MAX_RAN_MS));
+    process_start() + Duration::from_millis(since_start)
 }

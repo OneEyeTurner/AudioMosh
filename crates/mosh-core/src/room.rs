@@ -603,6 +603,10 @@ pub fn promote(
             return Err(Reject::NotInRoom);
         }
         s.clock = Clock(now_ms);
+        // First, so that nothing below settles the turn against the old host's clock.
+        if let Some(turns) = &mut s.turns {
+            turns.restart_clock(now_ms);
+        }
         if s.host != me {
             let old = std::mem::replace(&mut s.host, me);
             s.term = s.term.saturating_add(1);
@@ -610,9 +614,6 @@ pub fn promote(
         }
         for (&i, m) in s.members.iter_mut() {
             m.away_until = (i != me).then_some(away_until);
-        }
-        if let Some(turns) = &mut s.turns {
-            turns.restart_clock(now_ms);
         }
         repair(s);
         Ok(())

@@ -36,7 +36,7 @@ use crate::guest::{self, Connected};
 use crate::net::SILENT_MS;
 use crate::room::{ON_KEY, Press, Shared};
 use crate::router::{Bucket, Out, Router, Sink};
-use crate::{Progresses, RoomEvent, RoomTicket, Timed, addr, now_ms_since};
+use crate::{Progresses, RoomEvent, RoomTicket, Timed, addr, instant_at, turns_clock_ms};
 
 /// A new connection must deliver its `Hello` or `Probe` within this time.
 pub(crate) const HELLO_DEADLINE: Duration = Duration::from_secs(4);
@@ -311,8 +311,6 @@ struct Ctx {
     host: PeerId,
     router: Arc<Router>,
     cmd: mpsc::Sender<HostCmd>,
-    /// When the actor started: the zero of the clock its turns run on.
-    started: Instant,
 }
 
 pub(crate) struct Actor {
@@ -332,7 +330,6 @@ pub(crate) struct Actor {
     /// Room control: who may press, the rate limits, and the presses waiting for an answer.
     pub desk: Desk,
     pub shared: Arc<Shared>,
-    pub started: Instant,
     pub next_session: u64,
     /// Guests' intent limits, by index and the peer that holds it. See `take_intent_token`.
     pub intent_buckets: HashMap<MemberIdx, (PeerId, Bucket)>,
@@ -395,7 +392,6 @@ impl Actor {
             host: self.host,
             router: self.router.clone(),
             cmd: self.cmd_tx.clone(),
-            started: self.started,
         });
         for greeted in std::mem::take(&mut self.first) {
             tokio::spawn(enter(greeted, ctx.clone()));
@@ -409,14 +405,14 @@ impl Actor {
         let (probed_tx, mut probed_rx) = mpsc::channel(MAX_MEMBERS * 2);
         let mut joining = false;
         // A queue on stage that its owner has not started gets its wait from this host too.
-        self.watch_start(None, None, now_ms_since(self.started));
+        self.watch_start(None, None, turns_clock_ms());
         let joined = loop {
             let before = self.state.stage;
             // Each arm reads the clock once it wakes: a wait can last a whole tick.
             tokio::select! {
                 _ = &mut *stop => break None,
                 _ = ticker.tick() => {
-                    let now_ms = now_ms_since(self.started);
+                    let now_ms = turns_clock_ms();
                     self.tick(now_ms);
                     self.tick_gate();
                     self.board.tick(now_ms);
@@ -444,17 +440,17 @@ impl Actor {
                 }
                 cmd = self.cmd_rx.recv() => {
                     let Some(cmd) = cmd else { break None };
-                    self.handle(cmd, now_ms_since(self.started));
+                    self.handle(cmd, turns_clock_ms());
                 }
                 cmd = self.local_rx.recv() => {
                     let Some(cmd) = cmd else { break None };
-                    self.handle(cmd, now_ms_since(self.started));
+                    self.handle(cmd, turns_clock_ms());
                 }
             }
             // A song that ends moves the stage, so the start wait below sees the new one.
-            self.watch_song(now_ms_since(self.started));
+            self.watch_song(turns_clock_ms());
             // The stage can move without an intent: a member leaves, a wait runs out.
-            self.watch_start(None, before, now_ms_since(self.started));
+            self.watch_start(None, before, turns_clock_ms());
             self.board.retain(&self.state);
             self.progress.retain(&self.state);
             let songs = &self.board;
@@ -863,7 +859,7 @@ impl Actor {
             .shown()
             .iter()
             .map(|(k, s)| {
-                let at = self.started + Duration::from_millis(s.at_ms);
+                let at = instant_at(s.at_ms);
                 (
                     *k,
                     Timed {
@@ -1702,7 +1698,7 @@ async fn enter(greeted: Greeted, ctx: Arc<Ctx>) {
         progress: ctx.router.progress.subscribe(),
         bubbles: ctx.router.bubbles.subscribe(),
     };
-    control_writer(conn, &mut send, version, idx, watches, ctrl_rx, ctx.started).await;
+    control_writer(conn, &mut send, version, idx, watches, ctrl_rx).await;
 }
 
 /// Tells the guest it is knocking, then waits for the host's answer while watching the guest:
@@ -2136,8 +2132,6 @@ async fn write_turns(
 /// The turns a guest's writer last sent, to send them again only when they change.
 struct TurnsSent {
     last: Option<Box<Turns>>,
-    /// The actor's start: `turns_at` counts from it.
-    started: Instant,
 }
 
 impl TurnsSent {
@@ -2152,7 +2146,7 @@ impl TurnsSent {
             return None;
         }
         self.last = state.turns.clone();
-        Some(HostMsg::Turns(state.turns_at(now_ms_since(self.started))))
+        Some(HostMsg::Turns(state.turns_at(turns_clock_ms())))
     }
 }
 
@@ -2190,7 +2184,6 @@ async fn control_writer(
     you: MemberIdx,
     w: Watches,
     mut ctrl_rx: mpsc::Receiver<HostMsg>,
-    started: Instant,
 ) {
     let Watches {
         state: mut state_rx,
@@ -2202,10 +2195,7 @@ async fn control_writer(
         you,
         state: state_rx.borrow_and_update().clone(),
     };
-    let mut turns_sent = TurnsSent {
-        last: None,
-        started,
-    };
+    let mut turns_sent = TurnsSent { last: None };
     if !write_with_turns(send, version, &welcome, &mut turns_sent).await {
         return;
     }
@@ -2574,7 +2564,6 @@ mod tests {
             host: PeerId(*host_ep.id().as_bytes()),
             router: router(PeerId(*host_ep.id().as_bytes())),
             cmd,
-            started: Instant::now(),
         });
         let addr = host_ep.addr();
         tokio::spawn(async move {
@@ -2632,7 +2621,6 @@ mod tests {
             host: PeerId(*host_ep.id().as_bytes()),
             router: router(PeerId(*host_ep.id().as_bytes())),
             cmd,
-            started: Instant::now(),
         });
         let addr = host_ep.addr();
         let served = tokio::spawn(async move {
@@ -2697,7 +2685,6 @@ mod tests {
             host: PeerId(*host_ep.id().as_bytes()),
             router: router(PeerId(*host_ep.id().as_bytes())),
             cmd,
-            started: Instant::now(),
         });
         let addr = host_ep.addr();
         tokio::spawn(async move {
@@ -2815,7 +2802,6 @@ mod tests {
             presses: mpsc::channel(1).0,
             desk: Desk::default(),
             shared: Arc::new(Shared::new(me, Avatar::default())),
-            started: Instant::now(),
             next_session: 1,
             intent_buckets: Default::default(),
             avatar_paces: Default::default(),
