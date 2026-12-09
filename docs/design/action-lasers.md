@@ -6,6 +6,17 @@ Status: built. On 2026-12-09 the owner answered the four questions (see Decision
 
 #153's sky is not on main yet, so the build draws each laser from the shooter's alien wherever the room shows it: its avatar in the members list, or its flying alien while it is at a menu. Once #153 lands, its saucers carry the same `data-alien` mark and become the origin.
 
+## Screens
+
+The app's page in Chromium at 1180 x 820, with a stand-in backend that sends it room events:
+
+| | |
+|---|---|
+| ![Juno's alien in the members list fires a bolt at a queue row, with the trace still fading behind it](action-lasers/shot.webp) | ![Settings, Profile: the laser type and impact pickers with Comet and Sparkle chosen, over a live preview of the pair](action-lasers/picker.webp) |
+| A friend's shot in flight: Juno skips a row. | Settings: any type with any impact. |
+| ![Four friends' aliens at the controls that open their menus, each with its member's name and the menu](action-lasers/presence.webp) | ![Your own alien on top of your open Settings sheet](action-lasers/my-menu.webp) |
+| Friends at work: each alien at the control of its menu. | Your own alien rides on top of your open menu. |
+
 ## Which actions shoot
 
 A shot means the host changed the room because a member asked. The host's `room::apply` returned `Ok` and the epoch moved, or the host passed on a change it checked, such as a media key the sharer answered `Done`. A rejected action, or one that changes nothing, fires nothing.
@@ -142,7 +153,7 @@ impl Board {
 
 ## Wire
 
-Three new messages, all `/24`-only, at the end of their enums:
+Three new messages, all `/27`-only, at the end of their enums:
 
 | Message | Carries | Limit |
 |---|---|---|
@@ -152,9 +163,9 @@ Three new messages, all `/24`-only, at the end of their enums:
 
 The shooter's laser type and impact are not in `Shot`: they ride in `Looks` (Types and impacts), which the host already paces and restates.
 
-`Message::since` registers them under a new `V24`, `audiomosh/24`, claimed on #91, so `ctl::write_msg` never sends them to a `/21` or `/20` connection. A 0.4.0 peer, or a dev build on `/21`, sees nothing new, and a room whose host runs either has no shots, since only the host makes them. Their guests' actions still shoot for everyone on `/24`. The host's own app gets its shots and the board without the wire.
+`Message::since` registers them under a new `V27`, `audiomosh/27`, so `ctl::write_msg` never sends them to a connection on `/23` or older. A 0.4.0 peer, or a dev build on `/21` to `/23`, sees nothing new, and a room whose host runs either has no shots, since only the host makes them. Their guests' actions still shoot for everyone on `/27`. The host's own app gets its shots and the board without the wire.
 
-The first round planned to ride `/21`. No release has shipped `/21`, but main publishes dev builds that speak it, and a dev peer that gets a `/21` message it does not know closes the connection. ARCHITECTURE.md's rule, that the next additive change takes a new version, exists for that, so the build takes the next free number, after #159's `/22` and #160's `/23`.
+The first round planned to ride `/21`. No release has shipped `/21`, but main publishes dev builds that speak it, and a dev peer that gets a `/21` message it does not know closes the connection. ARCHITECTURE.md's rule, that the next additive change takes a new version, exists for that, Numbers land in ascending order, and the dispatcher gave `/24` to `/26` to #147, #154 and #151, which land first, so this build takes `/27` (#91).
 
 ## The look
 
@@ -213,7 +224,7 @@ This is an upper bound. The prototype rebuilds its SVG markup every frame and he
 | `crates/mosh-core/src/shot.rs` (new) | `Target`, `Aim`, `Feel`, `of_intent`, `is_seek`, `Volley`, with tests |
 | `crates/mosh-core/src/busy.rs` (new) | `Menu`, `Board`, with tests |
 | `crates/mosh-core/src/looks.rs` | the laser's two bytes, 45 and 46 |
-| `crates/mosh-core/src/wire.rs` | the three messages under `V24`, limits, pinned bytes |
+| `crates/mosh-core/src/wire.rs` | the three messages under `V27`, limits, pinned bytes |
 | `crates/mosh-engine/src/host.rs` | derive shots after `apply`, `Desk` answers and seeks; run `Volley` and `Board` |
 | `crates/mosh-engine/src/guest.rs`, `room.rs` | parse `Shot` and `Busy` at the boundary; `Room::shots`, `at_work`, `set_busy` |
 | `crates/mosh-cli` | `--menu` and `--laser`; prints shots and who is at work |

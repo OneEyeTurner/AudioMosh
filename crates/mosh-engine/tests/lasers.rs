@@ -13,7 +13,7 @@ use mosh_core::ids::SourceId;
 use mosh_core::progress::Progress;
 use mosh_core::room::{Intent, Mode, ModeKind, Reject, SourceInfo, SourceKind};
 use mosh_core::shot::{Shot, Target};
-use mosh_core::wire::{ALPN_20, ALPN_21, HostMsg};
+use mosh_core::wire::{ALPN_20, ALPN_21, ALPN_23, HostMsg};
 use mosh_engine::{AtWork, Room, RoomEvent};
 use tokio::sync::broadcast;
 
@@ -181,13 +181,15 @@ async fn the_room_sees_who_works_in_which_menu() {
 }
 
 #[tokio::test]
-async fn peers_on_21_or_20_hear_no_shot_or_board_and_stay() {
+async fn peers_below_27_hear_no_shot_or_board_and_stay() {
     let (h, ticket) = host().await;
     let mut old = RawGuest::join_old(&ticket, "old").await;
-    let mut mid = RawGuest::join_v21(&ticket, "mid").await;
-    assert_eq!((old.conn.alpn(), mid.conn.alpn()), (ALPN_20, ALPN_21));
+    let mut dev = RawGuest::join_speaking(&ticket, "dev", ALPN_21).await;
+    let mut looks = RawGuest::join_speaking(&ticket, "looks", ALPN_23).await;
+    let alpns = [old.conn.alpn(), dev.conn.alpn(), looks.conn.alpn()];
+    assert_eq!(alpns, [ALPN_20, ALPN_21, ALPN_23]);
     let a = guest(&ticket, "ann").await;
-    wait_state(&a, |s| s.members.len() == 4).await;
+    wait_state(&a, |s| s.members.len() == 5).await;
     let mut rx = a.shots();
     h.set_busy(Some(Menu::Settings));
     h.intent(Intent::SetMode(ModeKind::Elected));
@@ -197,7 +199,7 @@ async fn peers_on_21_or_20_hear_no_shot_or_board_and_stay() {
     };
     assert_eq!(shots(&mut rx).await, [want]);
     wait_at_work(&a, |w| *w == [(h.me(), Menu::Settings)]).await;
-    for raw in [&mut old, &mut mid] {
+    for raw in [&mut old, &mut dev, &mut looks] {
         let read = drain(raw).await;
         assert!(
             read.iter()

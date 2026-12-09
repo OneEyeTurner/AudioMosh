@@ -2252,7 +2252,7 @@ enum Next {
 
 /// Writes the welcome, then the latest snapshot after each change, and what each share plays
 /// and, to a guest that speaks [`Version::V21`], how far it has played, whenever that changes. To
-/// a guest that speaks [`Version::V24`] it also writes each shot and who works in which menu. A
+/// a guest that speaks [`Version::V27`] it also writes each shot and who works in which menu. A
 /// slow guest skips snapshots, songs, progress and shots instead of queueing them. A guest never
 /// hears of a song or a progress before the state that lists its share, nor of a shot or a menu
 /// before the state that shows what it hit or who works in it.
@@ -2302,7 +2302,7 @@ async fn control_writer(
     if !table.is_empty() && write_msg(send, &looks_msg(table), version).await.is_err() {
         return;
     }
-    // Then who works in which menu, when anyone does. `write_msg` drops it below `/24`.
+    // Then who works in which menu, when anyone does. `write_msg` drops it below `/27`.
     let at_work = at_work_rx.borrow_and_update().clone();
     if !at_work.is_empty()
         && write_msg(send, &at_work_msg(&at_work), version)
@@ -2373,7 +2373,7 @@ async fn control_writer(
                 }
                 continue;
             }
-            Next::AfterState(_) if version < Version::V24 => continue,
+            Next::AfterState(_) if version < Version::V27 => continue,
             Next::AfterState(msg) => {
                 // Such as the new queue row a shot hit, or the member who just joined.
                 if state_rx.has_changed().unwrap_or(false) {
