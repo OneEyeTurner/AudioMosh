@@ -11,8 +11,15 @@
   import { queueNote } from "./notice";
   import ListenControl from "./ListenControl.svelte";
   import ListenNote from "./ListenNote.svelte";
+  import { stageLine, timeLeft } from "./turns";
+  import { turnClock } from "./turnclock.svelte";
 
   const v = $derived(store.view!);
+  // Round robin with turns: whose turn it is, and how far it has run.
+  const turns = $derived(v.mode.kind === "roundRobin" ? v.turns : null);
+  const clock = turnClock(() => !!turns && turns.rule.slot.kind === "time" && !turns.finishing && turns.onStage !== null);
+  const turnOf = $derived(turns && turns.onStage !== null ? findMember(v, turns.onStage) : undefined);
+  const turnLine = $derived(turns && turnOf ? stageLine(turns, turnOf.name, timeLeft(turns, store.viewAt, clock.now)) : null);
   const np = $derived(v.nowPlaying);
   const owner = $derived(np ? findMember(v, np.key.member) : undefined);
   const playing = $derived(store.stagePlaying);
@@ -47,6 +54,7 @@
 <section class="pane stage" data-testid="stage-card" data-state={paused ? "paused" : playing ? "playing" : "idle"} aria-labelledby="stage-title">
   <div class="top">
     <h2 class="card-title" id="stage-title" tabindex="-1" bind:this={heading}>Stage</h2>
+    {#if turnLine}<span class="turnline num trunc" data-testid="stage-turn"><bdi>{turnLine}</bdi></span>{/if}
     <!-- What you hear sits with what is on stage. Mix's volumes are on the sources in "In the room". -->
     <span class="listen"><span class="muted lab" aria-hidden="true">Listen</span><ListenControl /></span>
   </div>
@@ -85,6 +93,7 @@
   .top { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; min-height: 20px; }
   .listen { display: inline-flex; align-items: center; gap: 8px; }
   .lab { font-size: 12px; }
+  .turnline { flex: 1 1 0; min-width: 0; font-weight: 600; }
   .row { display: flex; align-items: center; gap: 18px; }
   .who { flex: 1; min-width: 0; }
   .title { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

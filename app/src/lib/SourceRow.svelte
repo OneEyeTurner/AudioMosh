@@ -70,6 +70,7 @@
   class="source"
   class:stage={onStage}
   class:next={row.state === "next"}
+  class:out={row.state !== "stage" && row.state !== "next" && row.note === "Not in the sequence"}
   class:mine
   data-testid={`source-${row.member}-${row.source}`}
   bind:this={rowEl}
@@ -126,7 +127,7 @@
       <span class="votes num" class:none={!row.mark.n} data-testid={`tally-${row.member}-${row.source}`}>{row.mark.n}<span class="sr-only">{row.mark.n === 1 ? " vote" : " votes"}</span></span>
       <span class="fl" aria-hidden="true">{row.mark.n === 1 ? "vote" : "votes"}</span>
     {:else if row.mark?.kind === "turn"}
-      <span class="turnno num" aria-hidden="true">{row.mark.n}</span><span class="fl">Turn {row.mark.n}</span>
+      <span class="turnno num" aria-hidden="true">{row.mark.n}</span><span class="fl" data-testid={`turns-${row.member}-${row.source}`}>{row.mark.turns.length > 1 ? `Turns ${row.mark.turns.join(", ")}` : `Turn ${row.mark.n}`}</span>
     {:else if row.mark?.kind === "place"}
       <span class="place num">#{row.mark.n}</span><span class="fl">{onStage ? "playing" : "in the queue"}</span>
     {/if}
@@ -135,11 +136,13 @@
   <div class="state">
     {#if row.state === "stage"}
       <span class="chip chip-stage"><span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>On stage</span>
+      {#if row.note}<span class="note num" data-testid={`note-${row.member}-${row.source}`}>{row.note}</span>{/if}
     {:else if row.state === "next"}
-      <span class="chip chip-next">Next</span>
-    {:else if row.state === "live" && !song?.paused}
+      <span class="chip chip-next" title={row.note ?? undefined} data-testid={`note-${row.member}-${row.source}`}><span class="trunc">{row.note ?? "Next"}</span></span>
+    {:else if row.state === "live" && !song?.paused && !row.note}
       <span class="chip chip-live"><i class="dot live"></i>Live</span>
     {/if}
+    {#if row.state !== "stage" && row.state !== "next" && row.note}<span class="chip chip-out" title={row.note} data-testid={`note-${row.member}-${row.source}`}><span class="trunc">{row.note}</span></span>{/if}
     {#if song?.paused}<span class="chip chip-paused" data-testid={`source-paused-${row.member}-${row.source}`}>Paused</span>{/if}
   </div>
 
@@ -210,6 +213,7 @@
   .source.mine, .source.stage { background: var(--live-soft); }
   .source.stage { box-shadow: 0 0 20px -8px var(--accent); }
   .source.stage::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--live); }
+  .source.out { opacity: 0.6; }
   .source.next { border-color: color-mix(in srgb, var(--accent) 55%, transparent); border-style: dashed; }
 
   .who { grid-area: who; display: flex; align-items: center; gap: 9px; }
@@ -245,10 +249,12 @@
   .next .turnno { border-color: var(--accent); color: var(--accent-text); }
 
   .state { grid-area: state; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-  .state .chip { white-space: nowrap; }
+  .state .chip { white-space: nowrap; max-width: 100%; }
   .chip-stage { color: #fff; border-color: transparent; background: var(--live); }
   .chip-next { color: var(--accent-text); border-color: var(--accent); background: transparent; }
   .chip-live { color: var(--green-text); border-color: color-mix(in srgb, var(--green) 50%, transparent); background: transparent; }
+  .chip-out { color: var(--muted); border-style: dashed; }
+  .note { font-size: 12px; color: var(--muted); white-space: nowrap; }
   .eq { display: inline-flex; align-items: flex-end; gap: 1.5px; height: 9px; }
   .eq i { width: 2px; background: currentColor; border-radius: 1px; height: 4px; animation: eq 0.9s ease-in-out infinite alternate; }
   .eq i:nth-child(2) { animation-delay: -0.3s; }

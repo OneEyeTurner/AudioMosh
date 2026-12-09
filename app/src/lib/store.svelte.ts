@@ -8,6 +8,7 @@ import type { Category, Entry } from "./categories";
 import { EMPTY_INBOX, INVALID_LINK, clock, lapseDelay, linkMessage, newer, tooSoon, type InboxView } from "./invite";
 import { DEFAULT_LINK_SETTINGS, EMPTY_GATE, copiedText, nextSettle, settleCards, type GateUi, type LinkSettings, type Slot } from "./invites";
 import { hostChangedText, iso, lovedText } from "./notice";
+import { turnToast } from "./turns";
 import { claimFor, claimLabel, NO_ENDS, spotlightFreed, type MyEnds } from "./spotlight";
 import { heard, type Heard } from "./progress";
 import {
@@ -95,6 +96,9 @@ class RoomStore {
   editingTurn = false;
   /** The Sequence button sets it; the sequencer clears it when it closes. */
   sequencerOpen = $state(false);
+  /** When the latest room view arrived (`performance.now()`): a timed turn's `timeLeftMs` counts
+   * down from it. */
+  viewAt = $state(0);
 
   inPps = $state(0);
   outPps = $state(0);
@@ -835,6 +839,11 @@ class RoomStore {
     if (this.phase === "lobby" || (this.view && older(v, this.view))) return;
     const prev = this.view;
     this.view = v;
+    this.viewAt = performance.now();
+    // The member whose turn starts hears of it once, as the turn begins.
+    const mine = findMember(v, v.me)?.sources;
+    const turn = turnToast(prev?.turns, v.turns, v.me, v.stage, (id) => mine?.find((s) => s.id === id)?.label ?? null);
+    if (turn) this.toast(turn, "info");
     // Once per empty spell in Open mode; a stage someone took, or another mode, ends the offer.
     if (spotlightFreed(prev, v, this.#ends)) this.#spotlight();
     else if (v.stage || v.mode.kind !== "open") this.#endSpotlight();
