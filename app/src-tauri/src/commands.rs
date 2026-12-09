@@ -983,7 +983,7 @@ struct HostChanged {
 }
 
 /// Names the link of my queued download on stage, for the heart, and the key of each of my
-/// temporary downloads, for its Keep button. The queue maps a new entry to its file when it
+/// entries that has a link, for its Keep button. The queue maps a new entry to its file when it
 /// reads the state that lists it, which can be just after this.
 // shortcut: a download listed since the last state shows no link and no key until the next
 // state; `enqueue_url` emits the room again once it queues one. Read them on the queue's
@@ -991,9 +991,11 @@ struct HostChanged {
 fn with_links(mut view: RoomView, session: &Session) -> RoomView {
     let me = session.room().me();
     for q in view.queue.iter_mut().filter(|q| q.owner == me.0) {
+        // `entry_origin`, not `queued_download`: that one reads the room state, which `enter` and
+        // `resumed` still borrow here.
         q.keep_key = session
-            .queued_download(q.id)
-            .and_then(|d| MediaUrl::parse(d.origin()).ok())
+            .entry_origin(q.id)
+            .and_then(|link| MediaUrl::parse(&link).ok())
             .map(|u| crate::favorites::link_id(&u.library_key()));
     }
     view.stage_link = view

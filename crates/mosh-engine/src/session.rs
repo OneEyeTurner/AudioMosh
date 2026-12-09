@@ -776,9 +776,10 @@ impl Session {
     }
 
     /// My queue entry `id`'s download, so the caller can keep a copy of the file. Some only for
-    /// my own entry whose file is a temporary download: None for a local file, a file the caller
-    /// keeps (see [`Session::enqueue_kept`]), another member's entry, and an entry that has left
-    /// the queue. The temporary file stays until the returned value drops too.
+    /// my own entry whose file has a link: a temporary download, or a saved one queued by
+    /// [`Session::enqueue_kept`] with its origin. None for a local file, a kept file with no
+    /// origin, another member's entry, and an entry that has left the queue. A temporary file
+    /// stays until the returned value drops too.
     pub fn queued_download(&self, id: u32) -> Option<QueuedDownload> {
         let file = self.queue.download(id)?;
         let state = self.room.state();

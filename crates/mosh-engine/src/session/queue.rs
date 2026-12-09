@@ -136,8 +136,8 @@ impl TrackFile {
     }
 }
 
-/// My queued entry's temporary download, held so its file outlives a copy in progress. Like the
-/// queue and the playback thread, it keeps the file: the file is deleted once the last of them lets
+/// My queued entry's download, held so its file outlives a copy in progress. Like the queue and
+/// the playback thread, it keeps the file: a temporary file is deleted once the last of them lets
 /// go. Made by [`crate::Session::queued_download`].
 pub struct QueuedDownload {
     file: Arc<TrackFile>,
@@ -155,14 +155,19 @@ impl QueuedDownload {
         }
     }
 
-    /// The temporary file. It may have no extension: see [`QueuedDownload::ext`].
+    /// The file: temporary, or a saved download queued from the library. A temporary file may have
+    /// no extension: see [`QueuedDownload::ext`].
     pub fn path(&self) -> &Path {
         &self.file.path
     }
 
-    /// The media's own extension, a hint for the decoder.
+    /// The media's own extension, a hint for the decoder. A file with no hint gives the
+    /// extension of its own name.
     pub fn ext(&self) -> Option<&str> {
-        self.file.ext.as_deref()
+        self.file
+            .ext
+            .as_deref()
+            .or_else(|| self.file.path.extension()?.to_str())
     }
 
     /// The link it came from, as [`crate::fetch::MediaUrl::origin`] gives it.
@@ -239,10 +244,10 @@ impl Files {
         self.lock().my_paths.get(&id)?.as_ref()?.origin.clone()
     }
 
-    /// My entry `id`'s file, if it is a temporary download that is still queued.
+    /// My entry `id`'s file, if it is a download (a file with an origin) that is still queued.
     fn download(&self, id: u32) -> Option<Arc<TrackFile>> {
         let file = self.lock().my_paths.get(&id)?.clone()?;
-        file._temp.is_some().then_some(file)
+        file.origin.is_some().then_some(file)
     }
 
     async fn wait_mapped(&self, ticket: u64) {
@@ -855,24 +860,36 @@ mod tests {
     impl TrackHold for NoHold {}
 
     #[test]
-    fn only_my_queued_temporary_downloads_can_be_kept() {
+    fn only_my_queued_downloads_can_be_kept() {
         let files = Files::default();
         let temp = TempDownload::new(tempfile::NamedTempFile::new().unwrap().into_temp_path());
         let link = Some("https://example.com/a.mp3".to_owned());
         let download = TrackFile::temporary(temp, Some("mp3".into()), link, Some("Ann".into()));
         let held = TrackFile::held("h".into(), Arc::new(NoHold), None);
+        let saved = TrackFile::held(
+            "s.mp3".into(),
+            Arc::new(NoHold),
+            Some("https://example.com/s.mp3".into()),
+        );
         {
             let mut inner = files.lock();
             inner.pending.push_back((1, local("a")));
             inner.pending.push_back((2, Arc::new(download)));
             inner.pending.push_back((3, Arc::new(held)));
+            inner.pending.push_back((4, Arc::new(saved)));
         }
         files.sync(
-            &state(ModeKind::Queue, &[(5, 1), (6, 1), (7, 1), (8, 2)]),
+            &state(ModeKind::Queue, &[(5, 1), (6, 1), (7, 1), (10, 1), (8, 2)]),
             ME,
         );
         assert!(files.download(5).is_none(), "a local file");
-        assert!(files.download(7).is_none(), "a file the caller holds");
+        assert!(files.download(7).is_none(), "a held file with no origin");
+        let saved = QueuedDownload::new(files.download(10).unwrap(), "S".into(), None);
+        assert_eq!(
+            (saved.ext(), saved.origin()),
+            (Some("mp3"), "https://example.com/s.mp3"),
+            "a saved download queued from the library, its ext from its name"
+        );
         assert!(files.download(8).is_none(), "another member's entry");
         assert!(files.download(9).is_none(), "an entry that never was");
         let d = QueuedDownload::new(files.download(6).unwrap(), "T".into(), Some(5));
@@ -889,7 +906,8 @@ mod tests {
         let files = Files::default();
         let temp = TempDownload::new(tempfile::NamedTempFile::new().unwrap().into_temp_path());
         let path = temp.path().to_path_buf();
-        let file = Arc::new(TrackFile::temporary(temp, None, None, None));
+        let link = Some("https://example.com/a.mp3".to_owned());
+        let file = Arc::new(TrackFile::temporary(temp, None, link, None));
         files.lock().pending.push_back((1, file));
         files.sync(&state(ModeKind::Queue, &[(5, 1)]), ME);
         let d = QueuedDownload::new(files.download(5).unwrap(), "T".into(), None);

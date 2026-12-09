@@ -1275,8 +1275,8 @@ pub async fn library_queue(
     crate::commands::enqueue_library(&state, library.inner(), ids).await
 }
 
-/// Keeps a copy of my queued download in the library. Refuses anything but a temporary download
-/// of mine that is still queued.
+/// Keeps a copy of my queued download in the library. Refuses anything but a download of mine
+/// that is still queued, and does nothing for one the library already holds.
 #[tauri::command]
 pub async fn keep_queued(
     state: State<'_, crate::commands::AppState>,
@@ -1286,9 +1286,9 @@ pub async fn keep_queued(
     let session = crate::commands::current_session(&state).await?;
     let library = library.inner().clone();
     blocking(move || {
-        let download = session.queued_download(entry).ok_or(
-            "Only a link you pasted, and that your library does not hold yet, can be kept.",
-        )?;
+        let download = session
+            .queued_download(entry)
+            .ok_or("Only a song from a link you pasted can be kept.")?;
         library.keep_queued(
             &DownloadToKeep {
                 path: download.path(),

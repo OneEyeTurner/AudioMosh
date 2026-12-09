@@ -158,7 +158,7 @@ pub struct QueueView {
     pub duration_ms: Option<u32>,
     pub repeat: RepeatView,
     pub effects: EffectsView,
-    /// For my own temporary download: the id (`favorites::link_id`) of its link's library key,
+    /// For my own entry that has a link: the id (`favorites::link_id`) of its link's library key,
     /// which an entry of the library list (`EntryView.link_key`) shares once it is kept. Never
     /// the link itself. None for anything the user cannot keep: set by `commands::with_links`.
     pub keep_key: Option<String>,
