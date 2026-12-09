@@ -81,19 +81,19 @@ The host changes the order or the turn length from the room's mode chip. A new t
 ## Where the host sets it
 
 - **Settings, Rooms, Hosting** (#148, layout A) holds the defaults for rooms the member hosts: the mode, and under Round robin the order, the turn length, the long-song limit or "Cut the song when time is up", and a preview of the letters for 4 members.
-- **The room's mode chip** (#147) opens the mode menu. Under Round robin the host gets the same controls, a preview with the room's own members, and a Pass button. A change here is for this room only. Settings keeps its defaults.
-- **Everyone else** gets the chip as a label, "Round robin · Snake · 2 songs", and its menu shows the rule in one sentence, read-only.
+- **The room's mode chip** (#147) opens the mode menu, 300 px wide. In the sub-row under Round robin the host gets the same controls, a preview with the room's own members, and a Pass button. A change here is for this room only. Settings keeps its defaults.
+- **Everyone else** gets the chip as a label, "Round robin · ABBA · 2 songs", and its menu shows the rule in one sentence, read-only.
 
 The prototype shows two layouts for the host's controls behind its switcher:
 
 - **A, letter chips.** One row of chips labelled with letters: ABAB, ABBA, AABB, Shuffle, Timer. AABB opens a songs-a-turn stepper.
-- **B, two choices (my pick).** Order: In turn, Snake, Shuffle. Turn length: Songs with a stepper, or Time with a field. A strip of letters under them shows the order the choice gives, with the room's avatars.
+- **B, two choices (my pick).** Order: ABAB (in turn), ABBA (snake), Shuffle, each button showing its letters over its name. Turn length: Songs with a stepper, or Time with a field. A strip of letters under them shows the order the choice gives, with the room's avatars.
 
 B wins because order and turn length are separate choices. A gives Snake with 3 songs a turn no chip of its own, and B shows the owner's letters in the strip anyway.
 
 ## What everyone sees
 
-- **The mode chip:** "Round robin · In turn · 1 song", "Round robin · Snake · 2 songs" or "Round robin · 30 s".
+- **The mode chip:** "Round robin · ABAB · 1 song", "Round robin · ABBA · 2 songs", "Round robin · Shuffle · 1 song" or "Round robin · 30 s". The letters are the owner's, agreed with #147.
 - **Ready to play** (#147's row): its header reads "Round 3 · Cy's turn, song 2 of 3 · Next: Eli". Each card's number is its place in this round, not in the member list, so the cards stay in member order and the numbers show the pattern. The next ready member's card says **Next**. A member who is skipped this round says **Skipped · nothing to play**. The cards' order stays put.
 - **The turn strip** under the row's header: this round's turns as small avatars, the one on stage marked, the past ones dimmed, then the next round, faded. In Snake and Shuffle the strip is how members see the order change.
 - **The stage card:** "Cy's turn · song 2 of 3". With Time, the time left in the turn, then "Next · after this song" once the time is up and the song finishes.
