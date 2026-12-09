@@ -59,6 +59,19 @@ const OUT = require('os').tmpdir() + '/';
   await p.keyboard.press('Escape'); log.push(`Escape returns focus to: ${await p.evaluate(() => document.activeElement.getAttribute('aria-label'))}`);
   await p.click('[data-k="more-2"]'); await p.click('[data-k="mi-rename"]'); await p.fill('#rename-in', 'Disco'); await p.keyboard.press('Enter');
   log.push(`rename 3: ${JSON.stringify((await names())[2])}`);
+  // A name with quotes and markup stays text: in the slot, its label, the rename box and the room menu.
+  const nasty = 'Disco "Max" <i>x';
+  await p.click('[data-k="more-2"]'); await p.click('[data-k="mi-rename"]'); await p.fill('#rename-in', nasty); await p.keyboard.press('Enter');
+  assert.strictEqual(await p.textContent('[data-k="slot-2"] .nm'), nasty);
+  assert.strictEqual(await p.getAttribute('[data-k="slot-2"]', 'aria-label'), `Wear saved look 3, ${nasty}, wearing now`);
+  await p.click('[data-k="more-2"]'); await p.click('[data-k="mi-rename"]');
+  assert.strictEqual(await p.inputValue('#rename-in'), nasty); await p.keyboard.press('Escape');
+  await p.click('[data-act="quick"]');
+  assert.strictEqual(await p.textContent('.quick button[data-k="quick-2"] span:last-child'), nasty);
+  assert.strictEqual(await p.$$eval('#members i, #mk-top i', (els) => els.length), 0);
+  await p.click('[data-act="quick"]');
+  log.push(`markup in a name stays text: ${JSON.stringify(nasty)} in the slot, its label, the rename box and the room menu`);
+  await p.click('[data-k="more-2"]'); await p.click('[data-k="mi-rename"]'); await p.fill('#rename-in', 'Disco'); await p.keyboard.press('Enter');
   await p.click('[data-k="more-2"]'); await p.click('[data-k="mi-delete"]'); await p.click('[data-k="delete-yes"]');
   log.push(`delete 3: ${JSON.stringify((await names())[2])}, focus ${await p.evaluate(() => document.activeElement.getAttribute('aria-label'))}`);
   await p.reload(); await p.waitForTimeout(200); log.push(`after reload: ${JSON.stringify(await names())}`);
@@ -66,8 +79,13 @@ const OUT = require('os').tmpdir() + '/';
   // The room's quick switch.
   await p.click('[data-act="quick"]'); await p.waitForTimeout(100);
   await (await p.$('.room')).screenshot({ path: OUT + 'room-quick.png' });
-  await p.click('.quick button[aria-label^="Wear saved look 2"]');
-  log.push(`room switch: wearing ${JSON.parse(await look()).alien.head} head, list ${await p.$$eval('.quick', (q) => q.length)} popovers open`);
+  await p.focus('.quick button[aria-label^="Wear saved look 2"]'); await p.keyboard.press('Enter');
+  const roomFocus = await p.evaluate(() => document.activeElement.dataset.k);
+  assert.strictEqual(roomFocus, 'looks-btn');
+  log.push(`room switch: wearing ${JSON.parse(await look()).alien.head} head, list ${await p.$$eval('.quick', (q) => q.length)} popovers open, focus ${roomFocus}`);
+  await p.keyboard.press('Enter'); await p.keyboard.press('Shift+Tab'); await p.keyboard.press('Enter');
+  log.push(`Looks menu opened and closed by keyboard, focus ${await p.evaluate(() => document.activeElement.dataset.k)}`);
+  assert.strictEqual(await p.evaluate(() => document.activeElement.dataset.k), 'looks-btn');
 
   // Tabs by keyboard: Alien -> Saucer with ArrowRight, parts with End.
   await p.focus('#tab-alien'); await p.keyboard.press('ArrowRight');
@@ -80,6 +98,21 @@ const OUT = require('os').tmpdir() + '/';
   await p.check('input[name="motion"][value="full"]', { force: true });
   log.push(`full: light animation ${await p.$eval('.light', (e) => getComputedStyle(e).animationName)}`);
   log.push(`bytes: ${await bytes()}`);
+  // Unknown test bar values in the URL keep the defaults, and the page still draws.
+  const bad = await ctx.newPage(); const badErrors = [];
+  bad.on('pageerror', (e) => badErrors.push(String(e)));
+  await bad.goto(FILE + '?variant=nope&theme=x&motion=y&size=99&side=z&part=q'); await bad.waitForTimeout(200);
+  const drawn = await bad.evaluate(() => ({ variant: state.variant, theme: state.theme, size: state.size, side: state.side, tiles: document.querySelectorAll('#mk-tiles .tile').length, crafts: document.querySelectorAll('.craft').length }));
+  assert.deepStrictEqual(badErrors, []); assert.strictEqual(drawn.variant, 'sliders'); assert.ok(drawn.tiles > 0 && drawn.crafts > 0);
+  log.push(`bad URL values: ${JSON.stringify(drawn)}`);
+  // Saucer tiles: the ship, its glow and its feet stay above the label, for every hull.
+  await bad.goto(FILE + '?side=saucer&part=hull'); await bad.waitForTimeout(200);
+  const overlap = await bad.evaluate(() => Math.max(...[...document.querySelectorAll('#mk-tiles .tile')].map((t) => {
+    const cap = t.querySelector('.cap').getBoundingClientRect().top;
+    return Math.max(...[...t.querySelectorAll('.pic svg *')].filter((e) => e instanceof SVGGraphicsElement && !e.closest('defs') && !['g', 'svg'].includes(e.tagName)).map((e) => e.getBoundingClientRect().bottom - cap));
+  })));
+  assert.ok(overlap <= 0, `hull tile art reaches ${overlap} px into the label`);
+  log.push(`hull tiles: lowest art ends ${(-overlap).toFixed(1)} px above the label`);
   console.log(log.join('\n'));
   console.log('errors', errors, 'outside requests', reqs.filter((u) => !u.startsWith('file:')).length);
   if (errors.length || reqs.some((u) => !u.startsWith('file:'))) process.exitCode = 1;

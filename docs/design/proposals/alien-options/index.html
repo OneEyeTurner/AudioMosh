@@ -280,6 +280,8 @@
 <script>
 "use strict";
 const $ = (s, el = document) => el.querySelector(s);
+/** Text a person typed, made safe to put in markup or an attribute. */
+const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const INK = "#1e1433";
 
@@ -1089,8 +1091,8 @@ function renderTop() {
       if (!s) return `<div class="slot-wrap"><button type="button" class="slot empty" data-act="save" data-i="${i}" data-k="slot-${i}" aria-label="Save the look you're wearing as saved look ${i + 1}">＋ Save look</button></div>`;
       const wearing = sameLook(s.look, L);
       const menu = state.menu && state.menu.i === i ? slotMenu(s, i) : "";
-      return `<div class="slot-wrap"><button type="button" class="slot${wearing ? " wearing" : ""}" data-act="wear" data-i="${i}" data-k="slot-${i}" aria-label="Wear saved look ${i + 1}, ${s.name}${wearing ? ", wearing now" : ""}">
-          ${alienDisc(s.look.alien, 40)}<span style="min-width:0"><span class="nm" style="display:block">${s.name}</span><span class="st">${wearing ? "Wearing" : `Look ${i + 1}`}</span></span></button>
+      return `<div class="slot-wrap"><button type="button" class="slot${wearing ? " wearing" : ""}" data-act="wear" data-i="${i}" data-k="slot-${i}" aria-label="Wear saved look ${i + 1}, ${esc(s.name)}${wearing ? ", wearing now" : ""}">
+          ${alienDisc(s.look.alien, 40)}<span style="min-width:0"><span class="nm" style="display:block">${esc(s.name)}</span><span class="st">${wearing ? "Wearing" : `Look ${i + 1}`}</span></span></button>
           <button type="button" class="icon-btn more" data-act="menu" data-i="${i}" data-k="more-${i}" aria-label="More for saved look ${i + 1}" aria-haspopup="true" aria-expanded="${!!menu}">⋯</button>${menu}</div>`;
     };
     $("#mk-top").innerHTML = `<div class="head-row">
@@ -1112,9 +1114,9 @@ function renderTop() {
 }
 function slotMenu(s, i) {
   const m = state.menu;
-  if (m.mode === "replace") return `<div class="slot-menu" role="dialog" aria-label="Replace saved look ${i + 1}"><p>Replace “${s.name}” with the look you're wearing?</p><div class="row"><button type="button" class="btn small primary" data-act="replace-yes" data-i="${i}" data-k="replace-yes">Replace</button><button type="button" class="btn small" data-act="menu-close" data-i="${i}" data-k="menu-cancel">Cancel</button></div></div>`;
-  if (m.mode === "delete") return `<div class="slot-menu" role="dialog" aria-label="Delete saved look ${i + 1}"><p>Delete “${s.name}”? The look you're wearing stays.</p><div class="row"><button type="button" class="btn small" data-act="delete-yes" data-i="${i}" data-k="delete-yes">Delete</button><button type="button" class="btn small" data-act="menu-close" data-i="${i}" data-k="menu-cancel">Cancel</button></div></div>`;
-  if (m.mode === "rename") return `<div class="slot-menu" role="dialog" aria-label="Rename saved look ${i + 1}"><label for="rename-in" class="group-label" style="margin:2px 6px 0">Name</label><input id="rename-in" maxlength="24" value="${s.name}" data-i="${i}"><div class="row"><button type="button" class="btn small primary" data-act="rename-yes" data-i="${i}" data-k="rename-yes">Save</button><button type="button" class="btn small" data-act="menu-close" data-i="${i}" data-k="menu-cancel">Cancel</button></div></div>`;
+  if (m.mode === "replace") return `<div class="slot-menu" role="dialog" aria-label="Replace saved look ${i + 1}"><p>Replace “${esc(s.name)}” with the look you're wearing?</p><div class="row"><button type="button" class="btn small primary" data-act="replace-yes" data-i="${i}" data-k="replace-yes">Replace</button><button type="button" class="btn small" data-act="menu-close" data-i="${i}" data-k="menu-cancel">Cancel</button></div></div>`;
+  if (m.mode === "delete") return `<div class="slot-menu" role="dialog" aria-label="Delete saved look ${i + 1}"><p>Delete “${esc(s.name)}”? The look you're wearing stays.</p><div class="row"><button type="button" class="btn small" data-act="delete-yes" data-i="${i}" data-k="delete-yes">Delete</button><button type="button" class="btn small" data-act="menu-close" data-i="${i}" data-k="menu-cancel">Cancel</button></div></div>`;
+  if (m.mode === "rename") return `<div class="slot-menu" role="dialog" aria-label="Rename saved look ${i + 1}"><label for="rename-in" class="group-label" style="margin:2px 6px 0">Name</label><input id="rename-in" maxlength="24" value="${esc(s.name)}" data-i="${i}"><div class="row"><button type="button" class="btn small primary" data-act="rename-yes" data-i="${i}" data-k="rename-yes">Save</button><button type="button" class="btn small" data-act="menu-close" data-i="${i}" data-k="menu-cancel">Cancel</button></div></div>`;
   return `<div class="slot-menu" role="menu" aria-label="Saved look ${i + 1}">
     <button type="button" role="menuitem" data-act="replace" data-i="${i}" data-k="mi-replace">Save what I'm wearing here…</button>
     <button type="button" role="menuitem" data-act="rename" data-i="${i}" data-k="mi-rename">Rename…</button>
@@ -1142,7 +1144,7 @@ function tileFor(side, slotKey, op) {
     return alienDisc(L.alien, 52, { seed: 99 });
   }
   if (slotKey === "trail") return `<div style="position:relative;width:66px;height:54px;overflow:hidden;border-radius:8px"><div style="position:absolute;left:-5px;top:11.5px;transform:scale(.35);transform-origin:0 0">${trailSvg(L)}</div><div style="position:absolute;left:24px;top:8px">${saucerSvg(L, { w: 42 })}</div></div>`;
-  return `<div style="position:relative;width:66px;height:54px"><div style="position:absolute;inset:0">${saucerSvg(L, { w: 66 })}</div></div>`;
+  return `<div style="position:relative;width:66px;height:62px"><div style="position:absolute;left:0;top:-2px">${saucerSvg(L, { w: 66 })}</div></div>`;
 }
 
 function renderPanel() {
@@ -1287,7 +1289,7 @@ document.addEventListener("click", (ev) => {
     case "unlock": state.locks.clear(); renderTabs(); renderPanel(); renderTop(); $('[data-k="random"]')?.focus(); say("Every part changes on Randomize again"); break;
     case "random": { const next = randomize(state.side); cheer(); setLook(next, state.side === "alien" ? `New alien: ${describeAlien(next.alien)}` : `New saucer: ${describeSaucer(next.saucer)}`); break; }
     case "dance": state.dancing = !state.dancing; renderTop(); break;
-    case "wear": { const s = state.slots[i]; cheer(); setLook(structuredClone(s.look), `Wearing ${s.name}`); state.quick = false; renderRoom(); break; }
+    case "wear": { const s = state.slots[i], fromRoom = !!el.closest(".quick"); cheer(); setLook(structuredClone(s.look), `Wearing ${s.name}`); state.quick = false; renderRoom(); if (fromRoom) $('[data-k="looks-btn"]')?.focus(); break; }
     case "save": state.slots[i] = { name: `Look ${i + 1}`, look: structuredClone(state.look) }; persistSlots(); renderTop(); say(`Saved as look ${i + 1}`); break;
     case "menu": state.menu = state.menu?.i === i ? null : { i, mode: "menu" }; renderTop(); if (state.menu) $('[data-k="mi-replace"]')?.focus(); break;
     case "menu-close": state.menu = null; renderTop(); $(`[data-k="more-${i}"]`)?.focus(); break;
@@ -1299,7 +1301,7 @@ document.addEventListener("click", (ev) => {
     case "delete-yes": { const n = state.slots[i].name; state.slots[i] = null; state.menu = null; persistSlots(); renderTop(); renderRoom(); $(`[data-k="slot-${i}"]`)?.focus(); say(`Deleted ${n}`); break; }
     case "hue": { const role = cur().color, [, t] = hslFor(role, state.look[state.side][role]); state.hsl[role] = [+el.dataset.h, t]; const nx = structuredClone(state.look); nx[state.side][role] = hueByte(+el.dataset.h, t); setLook(nx, color(role, nx[state.side][role]).name); $('[data-k="wheel"]')?.focus(); break; }
     case "tone": { const role = el.dataset.role, [h] = hslFor(role, state.look[state.side][role]); state.hsl[role] = [h, +el.dataset.t]; const nx = structuredClone(state.look); nx[state.side][role] = hueByte(h, +el.dataset.t); setLook(nx, color(role, nx[state.side][role]).name); break; }
-    case "quick": state.quick = !state.quick; renderRoom(); if (state.quick) $(".quick button:not(:disabled)")?.focus(); break;
+    case "quick": state.quick = !state.quick; renderRoom(); (state.quick ? $(".quick button:not(:disabled)") : $('[data-k="looks-btn"]'))?.focus(); break;
     case "shuffle": wallSeed++; renderWall(); break;
   }
 });
@@ -1393,14 +1395,14 @@ function renderRoom() {
   const n = state.size, me = { name: $("#name")?.value.trim() || "Pim", look: state.look, old: false };
   const ms = [me, ...ROOM_LOOKS.slice(0, n - 1).map((x, i) => ({ name: NAMES[i], ...x }))];
   $("#room-meta").textContent = `${n} members · ${state.theme} theme${state.motion === "reduce" ? " · reduced motion" : ""}`;
-  const quick = state.quick ? `<div class="quick" role="group" aria-label="Saved looks">${state.slots.map((s, i) => (s ? `<button type="button" data-act="wear" data-i="${i}" aria-pressed="${sameLook(s.look, state.look)}" aria-label="Wear saved look ${i + 1}, ${s.name}">${alienDisc(s.look.alien, 32)}<span>${s.name}</span></button>` : `<button type="button" disabled aria-label="Saved look ${i + 1} is empty">${alienDisc(DEFAULT_LOOK.alien, 32)}<span>Empty</span></button>`)).join("")}</div>` : "";
-  $("#members").innerHTML = ms.map((m, i) => `<li class="${i === 0 ? "me" : ""}">${alienDisc(m.look.alien, 24, { seed: i })}<span class="dot" style="background:${tagColor(color("skin", m.look.alien.skin).hex, state.theme)}"></span><span class="nm">${m.name}</span>${i === 0 ? `<span class="pill">You</span><button type="button" class="looks-btn" data-act="quick" aria-expanded="${state.quick}" aria-label="Switch look">Looks</button>${quick}` : ""}${i === 1 ? '<span class="pill">♛ Host</span>' : ""}${m.old ? '<span class="pill" title="This friend runs 0.4.0">0.4.0</span>' : ""}</li>`).join("");
+  const quick = state.quick ? `<div class="quick" role="group" aria-label="Saved looks">${state.slots.map((s, i) => (s ? `<button type="button" data-act="wear" data-i="${i}" aria-pressed="${sameLook(s.look, state.look)}" data-k="quick-${i}" aria-label="Wear saved look ${i + 1}, ${esc(s.name)}">${alienDisc(s.look.alien, 32)}<span>${esc(s.name)}</span></button>` : `<button type="button" disabled aria-label="Saved look ${i + 1} is empty">${alienDisc(DEFAULT_LOOK.alien, 32)}<span>Empty</span></button>`)).join("")}</div>` : "";
+  $("#members").innerHTML = ms.map((m, i) => `<li class="${i === 0 ? "me" : ""}">${alienDisc(m.look.alien, 24, { seed: i })}<span class="dot" style="background:${tagColor(color("skin", m.look.alien.skin).hex, state.theme)}"></span><span class="nm">${esc(m.name)}</span>${i === 0 ? `<span class="pill">You</span><button type="button" class="looks-btn" data-act="quick" data-k="looks-btn" aria-expanded="${state.quick}" aria-label="Switch look">Looks</button>${quick}` : ""}${i === 1 ? '<span class="pill">♛ Host</span>' : ""}${m.old ? '<span class="pill" title="This friend runs 0.4.0">0.4.0</span>' : ""}</li>`).join("");
   const sky = $("#sky"), W = sky.clientWidth || 600, H = sky.clientHeight || 520;
   const k = n <= 6 ? 1 : n <= 10 ? 0.85 : 0.72, cw = 130 * k, ch = 140 * k;
   const cols = Math.max(2, Math.min(n, Math.floor(W / cw))), rows = Math.ceil(n / cols);
   sky.innerHTML = ms.map((m, i) => {
     const tag = tagColor(color("skin", m.look.alien.skin).hex, state.theme);
-    return `<div class="craft${i === 0 ? " me" : ""}${m.old ? " v040" : ""}" data-i="${i}"><div class="bob" style="--d:${(-i * 0.37).toFixed(2)}s"><div style="transform:scale(${k});transform-origin:60px 104px">${m.look.saucer.trail !== "none" ? `<div class="trail">${trailSvg(m.look)}</div>` : ""}<div class="ship-wrap">${saucerSvg(m.look, { seed: i, w: 120 })}</div></div></div><span class="tag" style="--tag:${tag}"><i></i><span>${m.name}</span></span></div>`;
+    return `<div class="craft${i === 0 ? " me" : ""}${m.old ? " v040" : ""}" data-i="${i}"><div class="bob" style="--d:${(-i * 0.37).toFixed(2)}s"><div style="transform:scale(${k});transform-origin:60px 104px">${m.look.saucer.trail !== "none" ? `<div class="trail">${trailSvg(m.look)}</div>` : ""}<div class="ship-wrap">${saucerSvg(m.look, { seed: i, w: 120 })}</div></div></div><span class="tag" style="--tag:${tag}"><i></i><span>${esc(m.name)}</span></span></div>`;
   }).join("");
   crafts.length = 0;
   $$(".craft", sky).forEach((el, i) => {
@@ -1508,11 +1510,17 @@ function renderFacts() { renderTravel(); }
 loadSlots();
 if (matchMedia("(prefers-reduced-motion: reduce)").matches) { state.motion = "reduce"; document.documentElement.dataset.motion = "reduce"; $('input[name="motion"][value="reduce"]').checked = true; }
 const q = new URLSearchParams(location.search);
-for (const [k, attr] of [["theme", "theme"], ["motion", "motion"]]) if (q.get(k)) { state[k] = q.get(k); document.documentElement.dataset[attr] = q.get(k); const r = $(`input[name="${k}"][value="${q.get(k)}"]`); if (r) r.checked = true; }
-if (q.get("variant")) { state.variant = q.get("variant"); $(`input[name="variant"][value="${state.variant}"]`).checked = true; }
-if (q.get("size")) { state.size = +q.get("size"); $(`input[name="size"][value="${state.size}"]`).checked = true; }
-if (q.get("side")) state.side = q.get("side");
-if (q.get("part")) state.panel[state.side] = q.get("part");
+/* A test bar value from the URL, only if the page offers it; anything else keeps the default. */
+const offered = (name) => { const v = q.get(name); return v && $(`input[name="${name}"][value="${CSS.escape(v)}"]`) ? v : null; };
+for (const k of ["theme", "motion", "variant", "size"]) {
+  const v = offered(k);
+  if (!v) continue;
+  state[k] = k === "size" ? +v : v;
+  $(`input[name="${k}"][value="${CSS.escape(v)}"]`).checked = true;
+  if (k === "theme" || k === "motion") document.documentElement.dataset[k] = v;
+}
+if (["alien", "saucer"].includes(q.get("side"))) state.side = q.get("side");
+if (PANELS[state.side].some((p) => p.key === q.get("part"))) state.panel[state.side] = q.get("part");
 renderMaker(); runChecks(); renderCounts(); renderTravel(); renderChecks(); renderWall(); renderRoom();
 requestAnimationFrame(fly);
 addEventListener("resize", () => renderRoom());
