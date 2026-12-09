@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mosh_audio::capture::AppMatch;
-use mosh_audio::control::Muted;
+use mosh_audio::control::{Muted, Unmuted};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
@@ -242,12 +242,14 @@ pub async fn repair(journal: Journal, control: Arc<dyn Control>) {
 async fn repair_once(journal: &Journal, control: &Arc<dyn Control>, left: Vec<(u64, Muted)>) {
     for (id, muted) in left {
         let c = control.clone();
-        // Unmuted with no stream to see: WirePlumber may still hold the mute for the next one.
-        if let Some(Ok(n)) = blocking(move || c.unmute(&muted)).await
-            && n > 0
-        {
+        match blocking(move || c.unmute(&muted)).await {
             // Not `forget`: that would wake the loop for its own progress.
-            journal.lock().remove(id);
+            Some(Ok(Unmuted::Whole(n))) if n > 0 => journal.lock().remove(id),
+            // The streams read are the user's now, so no later try, even after a restart, undoes
+            // a mute the user puts on one of them.
+            Some(Ok(Unmuted::Part(left))) => journal.update(id, &left),
+            // Unmuted with no stream to see: WirePlumber may still hold the mute for the next one.
+            _ => {}
         }
     }
 }
