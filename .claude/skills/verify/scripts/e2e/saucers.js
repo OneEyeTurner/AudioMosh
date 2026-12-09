@@ -96,11 +96,21 @@
     const banged = await until(() => saucerOf(rex)?.dataset.react === "headbang", 30000);
     await report("REACT member=rex react=" + saucerOf(rex)?.dataset.react + " seen=" + banged + " saucers=" + saucers().length + " errors=" + thrown());
     await sleep(600); // verify.sh screenshots t-react mid-headbang
-    // Crowding is measured in a layout. The room rolls its own pattern, and the mosh pit, which
-    // rushes and crashes on purpose, comes up about one section in three with this loud, loved song.
+    // Crowding is measured in a layout, once the saucers hold their places in it. The room rolls
+    // its own pattern, and the mosh pit, which rushes and crashes on purpose, comes up about one
+    // section in three with this loud, loved song. The wave keeps each saucer's column, and a
+    // saucer that the last pattern left across the room takes seconds to fly there, passing its
+    // neighbours on the way, so the count waits until no saucer drifts 10 px sideways in a second.
     window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: "wave" }));
     await until(() => sky()?.dataset.pattern === "wave", 10000);
-    await sleep(3000);
+    const trail = [];
+    await until(() => {
+      const now = Date.now(), xs = saucers().map((el) => { const b = art(el); return b.left + b.width / 2; });
+      trail.push({ now, xs });
+      while (trail[0].now < now - 1000) trail.shift();
+      const then = trail[0];
+      return now - then.now >= 900 && then.xs.length === xs.length && xs.every((x, i) => Math.abs(x - then.xs[i]) <= 10);
+    }, 10000);
     await report("CROWD saucers=" + saucers().length + " pattern=" + sky()?.dataset.pattern + " crowded=" + (await crowding(3000)) + "%");
     await sleep(300); // verify.sh screenshots t-swarm
     window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: null }));
