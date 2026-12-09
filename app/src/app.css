@@ -140,16 +140,20 @@ button:disabled, input:disabled, select:disabled, button[aria-disabled="true"] {
 .num { font-variant-numeric: tabular-nums; }
 .trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
+/* The solid sheet: dialogs, menus and toasts, which sit over the room and need a ground of their
+   own. */
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
 }
+/* A region of the page: no background and no border, so its text sits on the ground. */
+.pane { background: none; border: 0; }
 .card-title {
   margin: 0;
   font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--muted);
 }
@@ -157,80 +161,76 @@ button:disabled, input:disabled, select:disabled, button[aria-disabled="true"] {
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   min-height: 34px; padding: 0 14px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  background: var(--control);
+  border: 1px solid transparent;
+  border-radius: 999px;
   font-weight: 500;
   white-space: nowrap;
-  transition: background 0.15s, border-color 0.15s;
+  transition: background 0.15s;
 }
-.btn:hover:not(:disabled) { border-color: var(--muted); }
-.btn-primary {
-  background: linear-gradient(135deg, var(--accent-strong), var(--accent-deep));
-  border-color: transparent;
-  color: #fff;
-}
-.btn-primary:hover:not(:disabled) { filter: brightness(1.12); border-color: transparent; }
+.btn:hover:not(:disabled) { background: var(--control-hover); }
+.btn-primary { background: var(--accent-strong); color: #fff; }
+.btn-primary:hover:not(:disabled) { background: var(--accent-strong); filter: brightness(1.1); }
 .btn-danger { color: var(--red-text); }
-.btn-danger.solid { background: var(--red-strong); border-color: transparent; color: #fff; }
+.btn-danger.solid { background: var(--red-strong); color: #fff; }
 .btn-sm { min-height: 28px; padding: 0 10px; font-size: 13px; }
 .icon-btn {
   display: inline-grid; place-items: center;
   width: 30px; height: 30px; padding: 0;
-  background: transparent; border: 1px solid transparent; border-radius: 8px;
+  background: transparent; border: 1px solid transparent; border-radius: 999px;
   color: var(--muted);
 }
-.icon-btn:hover:not(:disabled, [aria-disabled="true"]) { background: var(--surface-2); color: var(--text); }
+.icon-btn:hover:not(:disabled, [aria-disabled="true"]) { background: var(--control); color: var(--text); }
 .icon-btn[aria-pressed="true"] { background: var(--live-soft); color: var(--accent-text); border-color: var(--accent); }
 
 .input {
   min-height: 36px; padding: 0 12px; width: 100%;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  background: var(--field);
+  border: 1px solid transparent;
+  border-radius: 999px;
 }
 .input::placeholder { color: var(--muted); }
-.input:hover:not(:disabled) { border-color: var(--muted); }
+.input:hover:not(:disabled) { background: var(--control); }
 select.input { padding-right: 8px; }
 
 /* A volume slider. `--fill` is how far the track is filled, set with the `vars` action. */
 .range { flex: 1; min-width: 0; height: 18px; margin: 0; background: transparent; appearance: none; -webkit-appearance: none; }
 .range::-webkit-slider-runnable-track {
-  height: 4px; border-radius: 2px;
-  background: linear-gradient(to right, var(--accent) var(--fill, 50%), var(--border) var(--fill, 50%));
+  height: 3px; border-radius: 2px;
+  background: linear-gradient(to right, var(--text) var(--fill, 50%), var(--hairline) var(--fill, 50%));
 }
 .range::-webkit-slider-thumb {
-  -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5px; border-radius: 50%;
-  background: var(--text); border: 2px solid var(--accent);
+  -webkit-appearance: none; width: 12px; height: 12px; margin-top: -4.5px; border-radius: 50%;
+  background: var(--text); border: 0;
 }
-.range::-moz-range-track { height: 4px; border-radius: 2px; background: var(--border); }
-.range::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--accent); }
-.range::-moz-range-thumb { width: 10px; height: 10px; border-radius: 50%; background: var(--text); border: 2px solid var(--accent); }
+.range::-moz-range-track { height: 3px; border-radius: 2px; background: var(--hairline); }
+.range::-moz-range-progress { height: 3px; border-radius: 2px; background: var(--text); }
+.range::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: var(--text); border: 0; }
 
 .seg {
   display: inline-flex; padding: 3px; gap: 2px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  background: var(--field);
+  border: 1px solid transparent;
+  border-radius: 999px;
 }
 .seg button {
   min-height: 28px; padding: 0 12px;
-  background: transparent; border: 0; border-radius: 7px;
+  background: transparent; border: 0; border-radius: 999px;
   color: var(--muted); font-weight: 500; white-space: nowrap;
 }
 .seg button:hover:not(:disabled):not([aria-pressed="true"]) { color: var(--text); }
-.seg button[aria-pressed="true"] { background: var(--accent-strong); color: #fff; }
+.seg button[aria-pressed="true"] { background: var(--control-hover); color: var(--text); }
 .seg button[aria-pressed="true"]:disabled { opacity: 1; }
 
 .chip {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 1px 7px; border-radius: 999px;
   font-size: 11px; font-weight: 600; letter-spacing: 0.02em;
-  background: var(--surface-2); color: var(--muted);
-  border: 1px solid var(--border);
+  background: var(--control); color: var(--muted);
+  border: 1px solid transparent;
 }
-.chip-host { color: var(--amber-text); border-color: var(--amber); background: var(--amber-bg); }
-.chip-you { color: var(--accent-text); border-color: var(--accent); background: var(--live-soft); }
+.chip-host { color: var(--amber-text); background: var(--amber-bg); }
+.chip-you { color: var(--accent-text); border-color: var(--accent); background: transparent; }
 /* A song the sharer's player holds paused: a muted badge, and its art dimmed. */
 .chip-paused { color: var(--text); border-color: var(--muted); }
 .art-paused { opacity: 0.45; filter: grayscale(0.7); }
@@ -268,7 +268,8 @@ select.input { padding-right: 8px; }
 .field-error { font-size: 12px; color: var(--red-text); overflow-wrap: anywhere; }
 
 /* Reduce motion in Settings, or System with the system asking for less motion. The root is in the
-   list for the 2 s fade of the mood colors, which it carries. */
+   list for the 2 s fade of the mood colors, which it carries. The backdrop's own loop stops in
+   `Backdrop.svelte`, which reads the same `data-motion`. */
 :root[data-motion="reduce"], :root[data-motion="reduce"] *, :root[data-motion="reduce"] *::before, :root[data-motion="reduce"] *::after {
   animation-duration: 0.001ms !important;
   animation-iteration-count: 1 !important;
