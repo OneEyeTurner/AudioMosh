@@ -25,7 +25,9 @@ mod wav;
 pub use host::{CLOSE_LEFT, CLOSE_MOVED, CLOSE_ROOM_ENDED, GateView};
 pub use iroh::{Endpoint, SecretKey};
 pub use net::{IDENTITY_FILE, Relays, bind, load_or_create_identity};
-pub use room::{AudioIn, Contact, Handover, Press, Presses, RejoinError, Room, RoomEvent};
+pub use room::{
+    AudioIn, Contact, Handover, Press, Presses, RejoinError, Room, RoomEvent, TransferError,
+};
 pub use router::DropStats;
 pub use session::{
     KeptTrack, Listen, NotListed, Output, QueuedDownload, Session, SessionStats, SourceInput,

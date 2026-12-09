@@ -31,7 +31,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use crate::ctl::{finish_flush, read_msg, write_msg};
 use crate::guest::{self, Connected};
 use crate::net::SILENT_MS;
-use crate::room::{ON_KEY, Press, Shared};
+use crate::room::{ON_KEY, Press, Shared, TransferError};
 use crate::router::{Bucket, Out, Router, Sink};
 use crate::{RoomEvent, RoomTicket, addr, now_ms_since};
 
@@ -231,7 +231,7 @@ pub(crate) enum HostCmd {
     Kick(MemberIdx),
     Transfer {
         to: MemberIdx,
-        reply: oneshot::Sender<Result<(), Reject>>,
+        reply: TransferReply,
     },
     Invite {
         policy: InvitePolicy,
@@ -361,14 +361,16 @@ pub(crate) struct Actor {
     pub fans: Fans,
 }
 
+type TransferReply = oneshot::Sender<Result<(), TransferError>>;
+
 /// Why `run`'s loop ended.
 enum Ending {
     /// The handle dropped, or the room's stop signal fired.
     Stopped,
     /// A claimant let this host in as a guest of its room.
     SteppedDown(Box<Connected>),
-    /// The host gave the room to this member and stays in it.
-    Transferring(MemberIdx),
+    /// This member took the room from the host, who stays in it.
+    Transferred(MemberIdx),
 }
 
 pub(crate) enum Exit {
@@ -406,7 +408,7 @@ impl Actor {
         let (probed_tx, mut probed_rx) = mpsc::channel(MAX_MEMBERS * 2);
         let mut joining = false;
         let ending = loop {
-            let mut transferring = None;
+            let mut handing = None;
             // Each arm reads the clock once it wakes: a wait can last a whole tick.
             tokio::select! {
                 _ = &mut *stop => break Ending::Stopped,
@@ -439,11 +441,22 @@ impl Actor {
                 }
                 cmd = self.cmd_rx.recv() => {
                     let Some(cmd) = cmd else { break Ending::Stopped };
-                    transferring = self.command(cmd, now_ms_since(self.started));
+                    handing = self.command(cmd, now_ms_since(self.started));
                 }
                 cmd = self.local_rx.recv() => {
                     let Some(cmd) = cmd else { break Ending::Stopped };
-                    transferring = self.command(cmd, now_ms_since(self.started));
+                    handing = self.command(cmd, now_ms_since(self.started));
+                }
+            }
+            if let Some((to, reply)) = handing {
+                let taken = self.hand_over(to).await;
+                let _ = reply.send(if taken {
+                    Ok(())
+                } else {
+                    Err(TransferError::NotTaken)
+                });
+                if taken {
+                    break Ending::Transferred(to);
                 }
             }
             self.board.retain(&self.state);
@@ -451,9 +464,6 @@ impl Actor {
             self.publish();
             self.publish_playing();
             self.publish_gate();
-            if let Some(to) = transferring {
-                break Ending::Transferring(to);
-            }
         };
         probed_rx.close();
         while let Ok(probed) = probed_rx.try_recv() {
@@ -462,10 +472,7 @@ impl Actor {
             }
         }
         let moved = match &ending {
-            Ending::Transferring(to) => {
-                self.hand_over(*to).await;
-                Some(*to)
-            }
+            Ending::Transferred(to) => Some(*to),
             Ending::SteppedDown(_) => None,
             Ending::Stopped if self.shared.ends_on_leave() => None,
             Ending::Stopped => self.hand_off().await,
@@ -501,7 +508,7 @@ impl Actor {
         // This member no longer hosts, so it has no invites or knocks to show.
         self.gate_view.send_replace(GateView::default());
         match ending {
-            Ending::Transferring(_) => Exit::Transferred(self.state.clone()),
+            Ending::Transferred(_) => Exit::Transferred(self.state.clone()),
             Ending::SteppedDown(c) => Exit::SteppedDown(c),
             Ending::Stopped => Exit::Done,
         }
@@ -736,15 +743,58 @@ impl Actor {
     }
 
     /// Hands the room to the first connected member of the line. Every guest gets the snapshot
-    /// that names the new host and closes once it has read it, since a close from this side could
-    /// discard a snapshot the guest has not read yet. A guest that has not closed after
-    /// `MOVE_WAIT` is closed with `CLOSE_MOVED` and the new host's index. Returns the new host, or
-    /// `None` when nobody can take over.
+    /// that names the new host, and `close_moved` gives each `MOVE_WAIT` to read it. Returns the
+    /// new host, or `None` when nobody can take over.
     async fn hand_off(&mut self) -> Option<MemberIdx> {
         let to = move_target(&self.state)?;
         move_host(&mut self.state, to).ok()?;
-        let conns: Vec<Connection> = self
-            .router
+        let conns = self.guest_conns();
+        self.publish();
+        close_moved(conns, to, tokio::time::Instant::now() + MOVE_WAIT).await;
+        Some(to)
+    }
+
+    /// Gives the room to `to`, whom `self.state` already names as host. `to` gets that state
+    /// first and alone: a guest closes with `moved` once it reads a state naming another host,
+    /// and only that close shows `to` holds the room. Then the others get the state, and
+    /// `close_moved` gives them `MOVE_WAIT` in the background. When `to` closes any other way, or
+    /// not within `MOVE_WAIT`, nobody else has seen the state: this member takes the room back at
+    /// a higher term, so even a `to` that read it late yields, and returns false.
+    async fn hand_over(&mut self, to: MemberIdx) -> bool {
+        let target =
+            self.router
+                .sinks
+                .read()
+                .unwrap()
+                .get(&to)
+                .and_then(|s| match (&s.out, &s.ctrl) {
+                    (Out::Conn(c), Some(ctrl)) => Some((c.clone(), ctrl.clone())),
+                    _ => None,
+                });
+        let deadline = tokio::time::Instant::now() + MOVE_WAIT;
+        if let Some((conn, ctrl)) = &target {
+            let state = HostMsg::State(self.state.clone());
+            if let Ok(Ok(())) = tokio::time::timeout_at(deadline, ctrl.send(state)).await {
+                let _ = tokio::time::timeout_at(deadline, conn.closed()).await;
+            }
+            if read_the_move(conn) {
+                let conns = self.guest_conns();
+                self.publish();
+                let others = tokio::time::Instant::now() + MOVE_WAIT;
+                tokio::spawn(close_moved(conns, to, others));
+                return true;
+            }
+        }
+        transfer(&mut self.state, self.me).expect("this member hosted a moment ago");
+        // A connection that ended has a reader that reports it: a leave or a loss.
+        if target.is_some_and(|(c, _)| c.close_reason().is_none()) {
+            self.lose(to, now_ms_since(self.started));
+        }
+        false
+    }
+
+    fn guest_conns(&self) -> Vec<Connection> {
+        self.router
             .sinks
             .read()
             .unwrap()
@@ -753,51 +803,7 @@ impl Actor {
                 Out::Conn(c) => Some(c.clone()),
                 Out::Local(_) => None,
             })
-            .collect();
-        self.publish();
-        let deadline = tokio::time::Instant::now() + MOVE_WAIT;
-        for c in &conns {
-            let _ = tokio::time::timeout_at(deadline, c.closed()).await;
-        }
-        for c in &conns {
-            if c.close_reason().is_none() {
-                c.close(CLOSE_MOVED.into(), &[to.0]);
-            }
-        }
-        Some(to)
-    }
-
-    /// A close from this side could discard a state a guest has not read.
-    async fn hand_over(&mut self, to: MemberIdx) {
-        let (new_host, others): (Vec<_>, Vec<_>) = self
-            .router
-            .sinks
-            .read()
-            .unwrap()
-            .iter()
-            .filter_map(|(who, s)| match &s.out {
-                Out::Conn(c) => Some((*who, c.clone())),
-                Out::Local(_) => None,
-            })
-            .partition(|(who, _)| *who == to);
-        self.publish();
-        let deadline = tokio::time::Instant::now() + MOVE_WAIT;
-        tokio::spawn(async move {
-            for (_, c) in &others {
-                let _ = tokio::time::timeout_at(deadline, c.closed()).await;
-            }
-            for (_, c) in &others {
-                if c.close_reason().is_none() {
-                    c.close(CLOSE_MOVED.into(), &[to.0]);
-                }
-            }
-        });
-        for (_, c) in &new_host {
-            let _ = tokio::time::timeout_at(deadline, c.closed()).await;
-            if c.close_reason().is_none() {
-                c.close(CLOSE_MOVED.into(), &[to.0]);
-            }
-        }
+            .collect()
     }
 
     /// States are ordered by (term, epoch): a new host's epoch can be lower than its last host's.
@@ -868,16 +874,19 @@ impl Actor {
         }
     }
 
-    /// Runs `cmd`. A transfer the rules accept returns the new host: the loop ends with it.
-    fn command(&mut self, cmd: HostCmd, now_ms: u64) -> Option<MemberIdx> {
+    /// Runs `cmd`. A transfer the rules accept comes back for `hand_over`, which answers it.
+    fn command(&mut self, cmd: HostCmd, now_ms: u64) -> Option<(MemberIdx, TransferReply)> {
         let HostCmd::Transfer { to, reply } = cmd else {
             self.handle(cmd, now_ms);
             return None;
         };
-        let done = transfer(&mut self.state, to);
-        let moved = done.is_ok().then_some(to);
-        let _ = reply.send(done);
-        moved
+        match transfer(&mut self.state, to) {
+            Ok(()) => Some((to, reply)),
+            Err(r) => {
+                let _ = reply.send(Err(TransferError::Refused(r)));
+                None
+            }
+        }
     }
 
     fn handle(&mut self, cmd: HostCmd, now_ms: u64) {
@@ -1102,17 +1111,7 @@ impl Actor {
             }
             HostCmd::Lost { who, session } => {
                 if self.is_current(who, session) {
-                    let until = now_ms.saturating_add(AWAY_GRACE.as_millis() as u64);
-                    away(&mut self.state, who, until);
-                    let sink = self.router.sinks.write().unwrap().remove(&who);
-                    self.router.forget_member(who);
-                    if let Some(Sink {
-                        out: Out::Conn(conn),
-                        ..
-                    }) = sink
-                    {
-                        conn.close(0u32.into(), b"lost");
-                    }
+                    self.lose(who, now_ms);
                 }
             }
             HostCmd::Transfer { .. } => unreachable!("`command` takes a transfer"),
@@ -1187,6 +1186,21 @@ impl Actor {
         }
         for (who, avatar) in due {
             let _ = apply(&mut self.state, who, Intent::SetAvatar(avatar), now_ms);
+        }
+    }
+
+    /// `who`'s connection is gone: it is away for `AWAY_GRACE`, and may come back to its index.
+    fn lose(&mut self, who: MemberIdx, now_ms: u64) {
+        let until = now_ms.saturating_add(AWAY_GRACE.as_millis() as u64);
+        away(&mut self.state, who, until);
+        let sink = self.router.sinks.write().unwrap().remove(&who);
+        self.router.forget_member(who);
+        if let Some(Sink {
+            out: Out::Conn(conn),
+            ..
+        }) = sink
+        {
+            conn.close(0u32.into(), b"lost");
         }
     }
 
@@ -1857,6 +1871,30 @@ impl Songs {
         }
         self.waiting.pop_front()
     }
+}
+
+/// Gives each guest until `deadline` to read the state that names `to` and close, then closes
+/// the rest with `CLOSE_MOVED` and `to`'s index. A close from this side could discard a state
+/// the guest has not read.
+async fn close_moved(conns: Vec<Connection>, to: MemberIdx, deadline: tokio::time::Instant) {
+    for c in &conns {
+        let _ = tokio::time::timeout_at(deadline, c.closed()).await;
+    }
+    for c in &conns {
+        if c.close_reason().is_none() {
+            c.close(CLOSE_MOVED.into(), &[to.0]);
+        }
+    }
+}
+
+/// Whether the guest closed because it read a state that names another host, as every version
+/// since 0.4.0 does.
+fn read_the_move(conn: &Connection) -> bool {
+    matches!(
+        conn.close_reason(),
+        Some(iroh::endpoint::ConnectionError::ApplicationClosed(c))
+            if c.error_code == 0u32.into() && &c.reason[..] == b"moved"
+    )
 }
 
 /// Whether the guest closed the connection because it left the room.

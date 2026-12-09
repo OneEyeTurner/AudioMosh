@@ -224,6 +224,18 @@ pub struct AudioIn {
     pub payload: Bytes,
 }
 
+/// Why [`Room::transfer`] left this member hosting.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TransferError {
+    /// `to` is not a connected member who is not away (`Reject::BadHeir`). Nothing changed.
+    #[error("the host refused the transfer: {0:?}")]
+    Refused(Reject),
+    /// `to` left, or did not read the state that named it host in time. This member took the
+    /// room back at a higher term, and `to` is away or gone.
+    #[error("the member did not take the room")]
+    NotTaken,
+}
+
 /// How the room changed hands, as [`RoomEvent::HostChanged`] tells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Handover {
@@ -984,10 +996,11 @@ impl Room {
     }
 
     /// Host only: gives the room to `to` and stays in it as a guest, with its shares, queue
-    /// entries and vote. Waits for the host's answer, so an `Err` changes nothing: `to` is this
-    /// member, or the host refused (`Reject::BadHeir`) because `to` is not a connected member who
-    /// is not away. On `Ok` this member is searching for the new host and reports
-    /// [`RoomEvent::HostChanged`] with [`Handover::Stayed`] once it joins.
+    /// entries and vote. Waits until `to` has read the state that names it host, at most two
+    /// seconds. On `Err` this member still hosts: `to` is this member, the host refused
+    /// ([`TransferError::Refused`]), or `to` did not take the room ([`TransferError::NotTaken`]).
+    /// On `Ok` this member is searching for the new host and reports [`RoomEvent::HostChanged`]
+    /// with [`Handover::Stayed`] once it joins.
     pub async fn transfer(&self, to: MemberIdx) -> Result<()> {
         if to == self.me() {
             bail!("cannot hand the room to yourself");
