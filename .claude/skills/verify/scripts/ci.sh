@@ -50,15 +50,40 @@ display() {
   for _ in $(seq 50); do [ -S "/tmp/.X11-unix/X${DISP#:}" ] && break; sleep 0.2; done
 }
 
+# lit <mkv>: the input options "-ss A -to B" that leave out the frames of one solid colour a
+# recording starts with before the window paints and ends with after it closes: black, or the
+# webview's blank page before it draws (#F7F5F4, then #0B0C13). A frame is solid when its luma
+# spans at most 2 levels (signalstats YMAX - YMIN). The cut keeps the first frame that is not solid
+# through the last one, whole. Prints nothing when no frame at either end is solid, when every frame
+# is, or when less than a second would be left, so a dark recording keeps every frame.
+lit() {
+  ffmpeg -nostdin -i "$1" -vf "signalstats,metadata=mode=print:file=-" -an -f null - 2>/dev/null |
+    awk '
+      /^frame:/ { n++; for (i = 1; i <= NF; i++) if ($i ~ /^pts_time:/) t[n] = substr($i, 10) }
+      /signalstats\.YMIN=/ { lo[n] = substr($0, index($0, "=") + 1) }
+      /signalstats\.YMAX=/ { hi[n] = substr($0, index($0, "=") + 1) }
+      END {
+        if (n < 2) exit
+        step = (t[n] - t[1]) / (n - 1)
+        for (i = 1; i <= n; i++) if (hi[i] - lo[i] > 2) { if (!first) first = i; last = i }
+        if (!first || (first == 1 && last == n)) exit
+        from = t[first]; to = t[last] + step
+        if (to - from >= 1) printf "-ss %s -to %.3f\n", from, to
+      }'
+}
+
 # gif <mkv> <out> [fps...]: two-pass palette GIF in real time at the recording's full size, at each
-# frame rate in turn (default 8 6 4 3 2) until it fits GIF_MAX. It never shrinks the picture, so
-# proof-scan.sh reads text at the size its canary proves. On failure it leaves no GIF behind.
+# frame rate in turn (default 8 6 4 3 2) until it fits GIF_MAX, without the solid frames at either
+# end (lit). It never shrinks the picture, so proof-scan.sh reads text at the size its canary
+# proves. On failure it leaves no GIF behind.
 gif() {
-  local src=$1 dst=$2 fps pal=$OUT/palette.png
+  local src=$1 dst=$2 fps pal=$OUT/palette.png cut
   shift 2; [ $# -gt 0 ] || set -- 8 6 4 3 2
+  cut=$(lit "$src")
   for fps in "$@"; do
-    if ! { ffmpeg -nostdin -loglevel error -i "$src" -vf "fps=$fps,palettegen=stats_mode=diff" -y "$pal" &&
-      ffmpeg -nostdin -loglevel error -i "$src" -i "$pal" \
+    # $cut is unquoted on purpose: it is zero or four words.
+    if ! { ffmpeg -nostdin -loglevel error $cut -i "$src" -vf "fps=$fps,palettegen=stats_mode=diff" -y "$pal" &&
+      ffmpeg -nostdin -loglevel error $cut -i "$src" -i "$pal" \
         -lavfi "fps=$fps[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" -y "$dst"; }; then
       break
     fi
