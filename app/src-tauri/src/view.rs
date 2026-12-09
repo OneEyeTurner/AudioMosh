@@ -6,10 +6,13 @@ use mosh_core::avatar::Avatar;
 use mosh_core::controls::{Role, StageKind, stage_controls};
 use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
 use mosh_core::look::Look;
+use mosh_core::looks::Looks;
 use mosh_core::remote::{MediaAction, MediaResult};
 use mosh_core::room::{
     Effects, Mode, ModeKind, Reject, Repeat, RoomState, SourceKind, move_target,
 };
+use mosh_core::temper::{Temperament, Tint};
+use mosh_engine::LooksTable;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,10 +68,16 @@ pub struct MemberView {
     pub away: bool,
     /// The member's alien, as named options. The UI draws it from these alone.
     pub avatar: Avatar,
-    /// The member's look as its 19 bytes. Until the wire carries looks, the nearest to `avatar`.
+    /// The member's look as its 19 bytes: its looks' alien over `avatar`, or `avatar`'s own look
+    /// from a member that sends none.
     pub look: Look,
     /// The song on stage is one of this member's favorites.
     pub loves_current: bool,
+    /// The member's five traits as it shares them, or `None` from a member that shares none (a
+    /// peer on an older version, or one that has not said yet).
+    pub temperament: Option<Temperament>,
+    /// How the member's bubbles are tinted, the default for one that set none.
+    pub tint: Tint,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -352,7 +361,9 @@ fn now_playing(s: &RoomState, me: MemberIdx) -> Option<NowPlayingView> {
     })
 }
 
-pub fn room_view(s: &RoomState, me: MemberIdx) -> RoomView {
+/// The room as the UI shows it. `looks` is the host's table of each member's look, temperament and
+/// tint.
+pub fn room_view(s: &RoomState, me: MemberIdx, looks: &LooksTable) -> RoomView {
     RoomView {
         me: me.0,
         host: s.host.0,
@@ -386,8 +397,13 @@ pub fn room_view(s: &RoomState, me: MemberIdx) -> RoomView {
                 vote: m.vote.map(Into::into),
                 away: m.is_away(),
                 avatar: m.avatar,
-                look: Look::from_old(m.avatar),
+                look: {
+                    let old = Look::from_old(m.avatar);
+                    looks.get(idx).map_or(old, |l| l.alien(old))
+                },
                 loves_current: m.loves_current,
+                temperament: looks.get(idx).map(Looks::temperament),
+                tint: looks.get(idx).map(Looks::tint).unwrap_or_default(),
             })
             .collect(),
         queue: s
@@ -485,7 +501,7 @@ mod tests {
             0,
         )
         .unwrap();
-        let v = serde_json::to_value(room_view(&s, guest)).unwrap();
+        let v = serde_json::to_value(room_view(&s, guest, &LooksTable::new())).unwrap();
         assert_eq!((v["me"].as_u64(), v["host"].as_u64()), (Some(1), Some(0)));
         assert_eq!(
             (v["nextHost"].as_u64(), v["heir"].as_u64()),
@@ -520,7 +536,10 @@ mod tests {
             })
         );
         assert_eq!(
-            room_view(&s, host).now_playing.unwrap().role,
+            room_view(&s, host, &LooksTable::new())
+                .now_playing
+                .unwrap()
+                .role,
             RoleView::Host
         );
     }
@@ -556,7 +575,7 @@ mod tests {
             remote: Default::default(),
         };
         apply(&mut s, guest, Intent::Publish(SourceId::QUEUE, info), 0).unwrap();
-        let np = room_view(&s, host).now_playing.unwrap();
+        let np = room_view(&s, host, &LooksTable::new()).now_playing.unwrap();
         assert_eq!(np.kind, StageKindView::Queued);
         assert_eq!((np.title, np.duration_ms), (title, duration_ms));
         assert_eq!(np.entry, Some(s.queue[0].id));
@@ -573,9 +592,14 @@ mod tests {
                 play_pause: false,
             }
         );
-        let mine = room_view(&s, guest).now_playing.unwrap();
+        let mine = room_view(&s, guest, &LooksTable::new())
+            .now_playing
+            .unwrap();
         assert!(mine.can.seek, "the owner moves its own track");
-        assert_eq!(room_view(&RoomState::default(), host).now_playing, None);
+        assert_eq!(
+            room_view(&RoomState::default(), host, &LooksTable::new()).now_playing,
+            None
+        );
     }
 
     #[test]
@@ -617,12 +641,12 @@ mod tests {
         apply(&mut s, host, Intent::SetEffects { id, effects }, 0).unwrap();
         assert_eq!(s.stage, share, "the share keeps the stage");
         for me in [host, guest] {
-            let np = room_view(&s, me).now_playing.unwrap();
+            let np = room_view(&s, me, &LooksTable::new()).now_playing.unwrap();
             assert_eq!((np.kind, np.entry), (StageKindView::Live, None));
             assert_eq!(np.effects, Effects::NONE.into());
             assert!(!np.can.effects);
         }
-        let v = serde_json::to_value(room_view(&s, host)).unwrap();
+        let v = serde_json::to_value(room_view(&s, host, &LooksTable::new())).unwrap();
         assert_eq!(v["queue"][0]["effects"]["pitch"], 2);
     }
 
@@ -658,7 +682,7 @@ mod tests {
         apply(&mut s, guest, set(b, Repeat::Times(2)), 0).unwrap();
         let ended = Intent::TrackEnded { id: a, play: 0 };
         apply(&mut s, guest, ended, 0).unwrap();
-        let v = serde_json::to_value(room_view(&s, other)).unwrap();
+        let v = serde_json::to_value(room_view(&s, other, &LooksTable::new())).unwrap();
         assert_eq!(v["queue"][0]["repeat"], serde_json::json!({"kind": "loop"}));
         assert_eq!(
             v["queue"][1]["repeat"],
@@ -675,7 +699,13 @@ mod tests {
             "only the owner and the host loop it"
         );
         for who in [host, guest] {
-            assert!(room_view(&s, who).now_playing.unwrap().can.repeat);
+            assert!(
+                room_view(&s, who, &LooksTable::new())
+                    .now_playing
+                    .unwrap()
+                    .can
+                    .repeat
+            );
         }
         let back: RepeatView = serde_json::from_str(r#"{"kind":"times","more":3}"#).unwrap();
         assert_eq!(Repeat::from(back), Repeat::Times(3));
@@ -722,7 +752,7 @@ mod tests {
             0,
         )
         .unwrap();
-        let v = serde_json::to_value(room_view(&s, other)).unwrap();
+        let v = serde_json::to_value(room_view(&s, other, &LooksTable::new())).unwrap();
         let shown = serde_json::json!({"speed": 85, "pitch": null, "bassDb": 0, "reverb": 40});
         assert_eq!(v["queue"][0]["effects"], shown);
         assert_eq!(v["nowPlaying"]["effects"], shown);
@@ -731,7 +761,13 @@ mod tests {
             "only the owner and the host change them"
         );
         for who in [host, guest] {
-            assert!(room_view(&s, who).now_playing.unwrap().can.effects);
+            assert!(
+                room_view(&s, who, &LooksTable::new())
+                    .now_playing
+                    .unwrap()
+                    .can
+                    .effects
+            );
         }
         let back: EffectsView = serde_json::from_value(shown).unwrap();
         assert_eq!(Effects::from(back), slowed);
@@ -770,7 +806,10 @@ mod tests {
         )
         .unwrap();
         let keys = |s: &RoomState, who| {
-            let c = room_view(s, who).now_playing.unwrap().can;
+            let c = room_view(s, who, &LooksTable::new())
+                .now_playing
+                .unwrap()
+                .can;
             (c.next, c.previous, c.play_pause)
         };
         assert_eq!(keys(&s, host), (true, false, true));
@@ -779,7 +818,7 @@ mod tests {
         info.remote.guests = true;
         apply(&mut s, sharer, Intent::Publish(SourceId(0), info), 0).unwrap();
         assert_eq!(keys(&s, guest), (true, false, true));
-        let v = serde_json::to_value(room_view(&s, guest)).unwrap();
+        let v = serde_json::to_value(room_view(&s, guest, &LooksTable::new())).unwrap();
         assert_eq!(v["nowPlaying"]["can"]["playPause"], true);
     }
 
@@ -836,9 +875,36 @@ mod tests {
         let a = join(&mut s, PeerId([1; 32]), "a".into(), PeerAddr::default()).unwrap();
         let b = join(&mut s, PeerId([2; 32]), "b".into(), PeerAddr::default()).unwrap();
         mosh_core::room::move_host(&mut s, a).unwrap();
-        let v = room_view(&s, b);
+        let v = room_view(&s, b, &LooksTable::new());
         assert_eq!((v.host, v.next_host, v.term), (a.0, Some(b.0), 1));
         assert!(v.members.iter().all(|m| m.idx != 0), "the old host is gone");
+    }
+
+    #[test]
+    fn each_member_wears_the_alien_its_looks_carry_or_else_its_avatar() {
+        use mosh_core::avatar::{Avatar, Skin};
+        use mosh_core::temper::{Temperament, Tint};
+        let mut s = RoomState::default();
+        let a = join(&mut s, PeerId([1; 32]), "a".into(), PeerAddr::default()).unwrap();
+        let b = join(&mut s, PeerId([2; 32]), "b".into(), PeerAddr::default()).unwrap();
+        let c = join(&mut s, PeerId([3; 32]), "c".into(), PeerAddr::default()).unwrap();
+        for m in [b, c] {
+            s.members.get_mut(&m).unwrap().avatar.skin = Skin::Orchid;
+        }
+        let mut bytes = Look::from_old(Avatar::default()).bytes();
+        bytes[0] = 9;
+        bytes[11] = 109;
+        let worn = Look::strict(&bytes).unwrap();
+        let plain = Looks::new(Temperament::default(), Tint::default());
+        // a wears a look; b sends looks with no alien, as `mosh` does; c sends none, as 0.4.0.
+        let table = LooksTable::from([(a, plain.clone().with_alien(&worn)), (b, plain)]);
+        let v = room_view(&s, a, &table);
+        let look = |i: MemberIdx| v.members.iter().find(|m| m.idx == i.0).unwrap().look;
+        assert_eq!(look(a), worn);
+        for m in [b, c] {
+            assert_eq!(look(m), Look::from_old(s.members[&m].avatar));
+        }
+        assert_ne!(look(b), Look::from_old(Avatar::default()));
     }
 
     #[test]

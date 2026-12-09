@@ -29,8 +29,9 @@ export const DEFAULT_AVATAR: Avatar = {
   backdrop: "night",
 };
 
-/** What the alien is doing: `idle` blinks now and then, `cheer` hops, `dance` sways. */
-export type Mood = "idle" | "cheer" | "dance";
+/** What the alien is doing: `idle` blinks now and then, `cheer` hops, `dance` sways, `bob` nods
+ * gently along, as an alien does when the room has won it over. */
+export type Mood = "idle" | "cheer" | "dance" | "bob";
 
 const FEATURES = Object.keys(OPTIONS) as Feature[];
 

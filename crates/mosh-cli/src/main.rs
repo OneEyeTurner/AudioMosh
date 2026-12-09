@@ -14,13 +14,16 @@ use args::{Cli, Cmd, Common, QueueItem, parse_key};
 use mosh_audio::control::Target;
 use mosh_audio::{capture, playback};
 use mosh_core::avatar::Avatar;
-use mosh_core::chatter::{Cue, Said, Say, TYPED_EVERY_MS, Words};
+use mosh_core::chatter::{Cue, Feeling, Say, TYPED_EVERY_MS, Words};
 use mosh_core::ids::{SourceId, StreamKey};
 use mosh_core::invite::InvitePolicy;
+use mosh_core::look::Look;
+use mosh_core::looks::Looks;
 use mosh_core::love::{self, Play};
 use mosh_core::progress::Progress;
 use mosh_core::remote::Remote;
 use mosh_core::room::{Intent, Profile, RoomState, SourceInfo, may_enqueue};
+use mosh_core::temper::{Temperament, Tint};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, fetch};
 use mosh_engine::handoff::{self, Handoff, Journal, Policy};
 use mosh_engine::playing::{self, Watcher};
@@ -89,6 +92,7 @@ async fn cli() -> Result<()> {
             common,
         } => {
             let says = args::parse_says(&common.say)?;
+            args::parse_feel(common.feel.as_deref())?;
             let endpoint = open_endpoint(&common, "identity.key").await?;
             let room = Room::host(endpoint, me(&common)).await?;
             let policy = InvitePolicy {
@@ -107,6 +111,7 @@ async fn cli() -> Result<()> {
         }
         Cmd::Join { mut ticket, common } => {
             let says = args::parse_says(&common.say)?;
+            args::parse_feel(common.feel.as_deref())?;
             if ticket == "-" {
                 ticket.clear();
                 std::io::stdin()
@@ -233,6 +238,22 @@ fn describe_aliens(s: &RoomState) -> String {
         })
         .collect();
     format!("aliens: {}", aliens.join(" "))
+}
+
+/// Each member's alien as the app draws it, as its look's 19 bytes: `looks: "ada"=9,1,…`. A
+/// member's looks carry it over its avatar; one that sends none, as 0.4.0, wears its avatar.
+fn describe_looks(s: &RoomState, table: &mosh_engine::LooksTable) -> String {
+    let looks: Vec<String> = s
+        .members
+        .iter()
+        .map(|(idx, m)| {
+            let old = Look::from_old(m.avatar);
+            let look = table.get(idx).map_or(old, |l| l.alien(old));
+            let bytes: Vec<String> = look.bytes().iter().map(u8::to_string).collect();
+            format!("\"{}\"={}", m.name.escape_debug(), bytes.join(","))
+        })
+        .collect();
+    format!("looks: {}", looks.join(" "))
 }
 
 /// The members who love the song on stage: `fans: "ada" "guest"`, or `fans: none`.
@@ -368,16 +389,24 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
     let mut state = session.room().state();
     let mut songs = session.room().playing();
     let mut progress = session.room().progress();
+    let mut table = session.room().looks();
     // What the progress lines last said, per share.
     let mut told = mosh_engine::Progresses::new();
     // Format before printing: a borrow held across a blocked stderr write stalls the host's room.
-    let (line, mut aliens, mut fans) = {
+    let (line, mut aliens, mut fans, mut looks) = {
         let s = state.borrow_and_update();
-        (describe(&s), describe_aliens(&s), describe_fans(&s))
+        let t = table.borrow_and_update();
+        (
+            describe(&s),
+            describe_aliens(&s),
+            describe_fans(&s),
+            describe_looks(&s, &t),
+        )
     };
     eprintln!("joined as member {}: {line}", session.room().me().0);
     eprintln!("{aliens}");
     eprintln!("{fans}");
+    eprintln!("{looks}");
     let mut loved = None;
     if c.love {
         love_new_play(session.room(), &mut loved);
@@ -385,22 +414,30 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
     // The alien and the words borrow the room, so they end before the session closes.
     let outcome = {
         let room = session.room();
+        // The room's Everyone tab shows the temperament `--chatter` sets, with no tint, and the
+        // room draws the alien `--look` sets.
+        let mine = Looks::new(Temperament::from_chatter(c.chatter), Tint::default());
+        room.set_looks(match &c.look {
+            Some(look) => mine.with_alien(look),
+            None => mine,
+        });
         let roll = c.chatter_roll.map_or_else(
             || Box::new(rand::random) as Box<dyn FnMut() -> u32 + Send>,
             |r| Box::new(move || r),
         );
         let mut chat = std::pin::pin!(mosh_engine::chatter::run(
             room,
-            || c.chatter,
+            || Temperament::from_chatter(c.chatter),
             roll,
-            |said| {
-                let line = describe_bubble(&room.state().borrow(), said);
+            |bubble| {
+                let line = describe_bubble(&room.state().borrow(), bubble);
                 eprintln!("{line}");
             },
         ));
+        let feel = args::parse_feel(c.feel.as_deref())?;
         // What `--react` and `--say` ask for, once: reactions at once, words 5 s apart.
         for r in &c.react {
-            room.say(Say::React(*r));
+            room.say(Say::React(*r), Feeling::Plain);
         }
         let mut says = std::pin::pin!(async {
             for (i, w) in says.iter().enumerate() {
@@ -408,7 +445,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                     tokio::time::sleep(std::time::Duration::from_millis(TYPED_EVERY_MS + 100))
                         .await;
                 }
-                room.say(Say::Typed(w.clone()));
+                room.say(Say::Typed(w.clone()), feel);
             }
             std::future::pending::<()>().await
         });
@@ -458,15 +495,19 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                 },
                 r = state.changed() => {
                     if r.is_err() { break }
-                    let (line, now, now_fans) = {
+                    let (line, now, now_fans, now_looks) = {
                         let s = state.borrow_and_update();
-                        (describe(&s), describe_aliens(&s), describe_fans(&s))
+                        (describe(&s), describe_aliens(&s), describe_fans(&s), describe_looks(&s, &table.borrow()))
                     };
                     eprintln!("{line}");
                     // Only when an alien changed, joined or left, so the log stays readable.
                     if now != aliens {
                         eprintln!("{now}");
                         aliens = now;
+                    }
+                    if now_looks != looks {
+                        eprintln!("{now_looks}");
+                        looks = now_looks;
                     }
                     // Likewise only when someone starts or stops loving the song on stage.
                     if now_fans != fans {
@@ -476,6 +517,14 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                     if c.love { love_new_play(session.room(), &mut loved) }
                 }
                 Some(line) = lines.recv() => press(session.room(), &line),
+                r = table.changed() => {
+                    if r.is_err() { break }
+                    let now = describe_looks(&state.borrow(), &table.borrow_and_update());
+                    if now != looks {
+                        eprintln!("{now}");
+                        looks = now;
+                    }
+                }
                 r = songs.changed() => {
                     if r.is_err() { break }
                     let lines = describe_songs(&songs.borrow_and_update());
@@ -561,16 +610,22 @@ fn stdin_lines() -> tokio::sync::mpsc::Receiver<String> {
 
 /// One bubble the room showed, without what it says: the CLI never prints a member's words.
 /// Quips and answers are named by their ids, which index the tables in `mosh_core::chatter`.
-fn describe_bubble(s: &RoomState, said: &Said) -> String {
+/// Typed words name the feeling they came in.
+fn describe_bubble(s: &RoomState, bubble: &mosh_engine::Bubble) -> String {
+    let said = &bubble.said;
     let name = s.members.get(&said.from).map_or("?", |m| m.name.as_str());
     let what = match &said.say {
-        Say::Typed(w) => format!("words ({} graphemes)", w.len()),
+        Say::Typed(w) => format!(
+            "words ({} graphemes) feeling={}",
+            w.len(),
+            bubble.feeling.name()
+        ),
         Say::Quip(q) => {
             let (cue, line): (Cue, u8) = (*q).into();
             format!("quip {} {line}", cue.name())
         }
         Say::Reply(r) => {
-            let (to, line): (u64, u8) = (*r).into();
+            let (to, line): (u64, u16) = (*r).into();
             format!("reply to {to} line {line}")
         }
         Say::React(r) => format!("react {}", r.name()),
@@ -699,6 +754,26 @@ mod tests {
         assert!(line.contains("pwned"), "{line:?}");
         let aliens = describe_aliens(&s);
         assert!(!aliens.contains(['\x1b', '\x07']), "{aliens:?}");
+        let looks = describe_looks(&s, &Default::default());
+        assert!(!looks.contains(['\x1b', '\x07']), "{looks:?}");
+        // The default alien, as its look: no looks sent, so its avatar's.
+        assert!(
+            looks.ends_with("=0,1,1,0,1,0,0,0,0,0,0,200,200,200,200,200,200,200,200"),
+            "{looks:?}"
+        );
+        let mut worn = Look::from_old(Avatar::default()).bytes();
+        worn[0] = 9;
+        let worn = Look::strict(&worn).unwrap();
+        let table = [(
+            MemberIdx(0),
+            Looks::new(Temperament::default(), Tint::default()).with_alien(&worn),
+        )]
+        .into();
+        let looks = describe_looks(&s, &table);
+        assert!(
+            looks.ends_with("=9,1,1,0,1,0,0,0,0,0,0,200,200,200,200,200,200,200,200"),
+            "{looks:?}"
+        );
         assert!(
             aliens.ends_with("=round/two/googly/smile/antennae/plain/lime/night"),
             "{aliens:?}"

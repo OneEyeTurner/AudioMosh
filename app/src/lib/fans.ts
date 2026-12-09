@@ -7,8 +7,10 @@ export const CHEER_MS = 1400;
 /** The most cheers this window remembers, so a long room keeps a bounded set. */
 export const MAX_CHEERS_KEPT = 512;
 
-/** What a member's alien does: dances while its member loves the song on stage, cheering first. */
-export const moodOf = (loves: boolean, cheering: boolean): Mood => (loves ? (cheering ? "cheer" : "dance") : "idle");
+/** What a member's alien does: dances while its member loves the song on stage, cheering first, and
+ * bobs gently along when it does not but the room has won it over (`wonOver` in `feelings.ts`). */
+export const moodOf = (loves: boolean, cheering: boolean, won = false): Mood =>
+  loves ? (cheering ? "cheer" : "dance") : won ? "bob" : "idle";
 
 /** Who has cheered for which song on stage in this window, so an alien cheers once per song, even
  * when its flag goes off and on again or the stage comes back to the song. */

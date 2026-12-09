@@ -31,6 +31,9 @@ thiserror.workspace = true
 ring = "0.17"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+# The hour on the member's own clock, for the aliens' late-night lines. Already in the tree
+# through iroh on Windows.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 # Ends yt-dlp's process group on cancel, raises the open-file limit, and opens the sweep's files
 # without blocking. Already in the tree, with "fs", through tempfile.

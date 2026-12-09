@@ -59,6 +59,10 @@ test("parse matches every case in look.cases.json", () => {
 test("a refused look draws as the member's own nearest old alien", () => {
   const c = CASES.parse.at(-1);
   assert.deepEqual(encode(decode(c.bytes, c.avatar)), encode(fromOld(c.avatar)));
+  // A view from a backend without looks has no array at all.
+  for (const none of [undefined, null, {}, "0,1"]) {
+    assert.deepEqual(encode(decode(none as unknown as number[], c.avatar)), encode(fromOld(c.avatar)));
+  }
 });
 
 test("every list starts with 0.4.0's options in wire order, and each new one names an old stand-in", () => {

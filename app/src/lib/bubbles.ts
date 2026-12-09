@@ -1,6 +1,7 @@
 // Speech bubbles and reactions as this screen shows them, and the limits the UI keeps so it never
 // sends what the host would drop. The rules live in `mosh_core::chatter`; this module has no
 // Svelte or Tauri imports, so `node --test` runs `bubbles.test.ts`.
+import { feelingInfo, safeFeeling, type FeelingName } from "./feelings.ts";
 
 export type ReactionName =
   | "alien"
@@ -40,7 +41,7 @@ export const REACTIONS: readonly ReactionInfo[] = [
 export const reactionInfo = (name: ReactionName): ReactionInfo => REACTIONS.find((r) => r.name === name) ?? REACTIONS[0];
 
 /** As the `room://bubble` event carries it. Text is plain: show it isolated, never as markup. */
-export type BubbleView = { id: number; from: number; auto: boolean } & (
+export type BubbleView = { id: number; from: number; auto: boolean; /** The feeling it shows: `plain` for a reaction and for an older peer's words. */ feeling: FeelingName } & (
   | { kind: "words"; text: string }
   | { kind: "quip"; text: string }
   | { kind: "reply"; text: string; to: number }
@@ -68,6 +69,7 @@ export interface Shown {
   kind: "words" | "quip" | "reply";
   text: string;
   auto: boolean;
+  feeling: FeelingName;
   until: number;
 }
 
@@ -95,7 +97,7 @@ export function receive(board: Board, v: BubbleView, now: number): Board {
     const pop: Pop = { id: v.id, from: v.from, reaction: v.reaction, until: now + REACTION_MS };
     return { ...board, pops: [...board.pops.filter((p) => p.id !== drop), pop] };
   }
-  const shown: Shown = { id: v.id, from: v.from, kind: v.kind, text: v.text, auto: v.auto, until: now + BUBBLE_MS };
+  const shown: Shown = { id: v.id, from: v.from, kind: v.kind, text: v.text, auto: v.auto, feeling: safeFeeling(v.feeling), until: now + BUBBLE_MS };
   return { ...board, bubbles: [...board.bubbles.filter((b) => b.from !== v.from), shown] };
 }
 
@@ -187,15 +189,17 @@ export function reactWait(l: Limits, now: number): number {
   return r.credit > 0 ? 0 : r.since + REACT_EVERY_MS - now;
 }
 
-/** What a screen reader hears of `v` from member `name`, `me` being this member. */
+/** What a screen reader hears of `v` from member `name`, `me` being this member. A bubble with a
+ * feeling says it as a word before the text: "bo's alien says, smug: Called it." */
 export function spoken(v: BubbleView, name: string, mine: boolean): string {
   const who = mine ? "You" : name;
+  const how = v.feeling && v.feeling !== "plain" ? `, ${feelingInfo(v.feeling).label.toLowerCase()}` : "";
   switch (v.kind) {
     case "words":
-      return mine ? `You said: ${v.text}` : `${name} says: ${v.text}`;
+      return mine ? `You said${how}: ${v.text}` : `${name} says${how}: ${v.text}`;
     case "quip":
     case "reply":
-      return mine ? `Your alien says: ${v.text}` : `${name}'s alien says: ${v.text}`;
+      return mine ? `Your alien says${how}: ${v.text}` : `${name}'s alien says${how}: ${v.text}`;
     case "react":
       return `${who} reacted: ${reactionInfo(v.reaction).label}`;
   }

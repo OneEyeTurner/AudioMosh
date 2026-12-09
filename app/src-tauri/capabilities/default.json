@@ -50,6 +50,7 @@
     "allow-enqueue-files",
     "allow-say",
     "allow-react",
+    "allow-temper-preview",
     "allow-update-info",
     "allow-check-update",
     "allow-set-handoff",

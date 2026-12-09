@@ -397,7 +397,7 @@ export const MAX_LOOK_BYTES = 64;
  * missing byte, one that names nothing, or one past slot 18 changes nothing.
  */
 export function parse(bytes: readonly number[], avatar: Avatar): Look | null {
-  if (bytes.length > MAX_LOOK_BYTES) return null;
+  if (!Array.isArray(bytes) || bytes.length > MAX_LOOK_BYTES) return null;
   const look: Record<string, string | number> = { ...fromOld(avatar) };
   SLOTS.forEach((slot, i) => {
     const b = bytes[i];

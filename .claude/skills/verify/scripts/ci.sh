@@ -85,6 +85,7 @@ JOURNEYS=(
   "I 0 - i-room app hosts two mosh guests, and every alien wants to talk: the floor shows a quip, one answer, words and reactions"
   "J 0 - j-keys app shares mpv and offers its keys on the stage bar, presses Next on it, and mosh join presses Previous once the app lets the room"
   "K 0 - - the app shows what macOS shows: it closes the Discord reminder by click and by keyboard, turns it on again in Settings, and a closed reminder stays closed in the next room and after a restart"
+  "L 0 - l-feeling the app's temperament from Settings and the status bar, a guest's words in a feeling, the bubble tint, reduced motion, and a 0.4.0 guest that sees plain words"
   "N 0 - n-room the app hosts in a look with parts 0.4.0 lacks, and a mosh join built from v0.4.0 joins and sees the app's nearest 0.4.0 alien"
 )
 
@@ -96,6 +97,8 @@ SHOTS=(
   "A a-picker the skin's hue and tone sliders, with Orchid picked from the classics"
   "A a-saved a saved look renamed with HTML tags in its name, which show as plain text"
   "A a-worn the saved look worn again after eight Randomize presses"
+  "A a-friend the app's alien beside the guest's, each as the member list draws its look"
+  "A a-looks-tab the temperament sheet's Looks tab in the room, wearing saved look 2"
   "A a-aliens eight aliens from Randomize, side by side"
   "N n-maker the maker beside the alien a friend on 0.4.0 sees: the nearest one 0.4.0 can draw"
   "A a-solo the room listening solo to the guest's tone"
@@ -147,7 +150,7 @@ SHOTS=(
   "H h-claimed Take the stage put the app's share on stage, and the toast is gone"
   "H h-stages who held the stage and what the guest heard over time, with the measured gap between the guest's tracks and how long the stage stayed free"
   "H h-heard spectrogram, 0 to 2 kHz, of what the guest heard: its own 440 and 660 Hz tracks, the free stage, then the app's 523 Hz"
-  "I i-settings Settings, Profile: how often your alien talks on its own, and Show speech bubbles"
+  "I i-settings the temperament sheet over Settings, Profile: Chatty at Lively, how often your alien talks on its own"
   "I i-reply another alien answers the quip once it has gone, in a dashed bubble"
   "I i-words words typed in the say box, over the app's alien"
   "I i-picker the reaction picker, reached by keyboard: End, then Left, is the tractor beam"
@@ -160,6 +163,12 @@ SHOTS=(
   "K k-reminder a room on macOS: the Discord reminder under the header, with its close button"
   "K k-closed the same room after a click on close: the reminder is gone"
   "K k-settings Settings, Discord: Show the Discord screen share reminder in rooms, unticked by the close"
+  "L l-settings Settings, Profile: your alien's temperament, with Tweak temperament"
+  "L l-sheet the temperament sheet over Settings after the Hype preset"
+  "L l-tint the sheet's bubble tint: Glow in pink, with a specimen bubble for each feeling"
+  "L l-everyone the sheet's Everyone tab: each member's title and five traits"
+  "L l-mine the app's words, excited as the say box guessed, inside its pink glow"
+  "L l-still with reduced motion, a confused bubble holds its still look"
 )
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
@@ -192,6 +201,7 @@ gallery() {
     case $j in
       i) add "$room.png" "room as the first song change brings a quip" ;;
       j) add "$room.png" "the stage bar offering the keys mpv has on its first track, the room's control still off" ;;
+      l) add "$room.png" "a guest's words in the feeling it picked: bo's confused bubble" ;;
       n) add "$room.png" "room with the app's alien and the default alien of a guest on 0.4.0" ;;
       *) if [ "$hz" = 0 ]; then add "$room.png" "room showing the first song, its heart full"; else add "$room.png" "room while the tone plays"; fi ;;
     esac
