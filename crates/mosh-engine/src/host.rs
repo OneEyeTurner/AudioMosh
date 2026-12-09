@@ -2598,7 +2598,7 @@ async fn control_writer(
     {
         return;
     }
-    // Then each guest's delay, when there is a row. `write_msg` drops it below `/29`.
+    // Then each guest's delay, when there is a row. `write_msg` drops it below `/30`.
     let delays = delays_rx.borrow_and_update().clone();
     if !delays.is_empty()
         && write_msg(send, &HostMsg::Delays(delays), version)
