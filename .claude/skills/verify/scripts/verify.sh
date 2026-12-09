@@ -286,10 +286,13 @@ null_sink() {
   pw_objects | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
+# A removal pw-dump prints after an object, {"id": N, "info": null}, means it went away while it read.
+gone = lambda i, n: any(r.get("id") == n and "info" in r and r["info"] is None for r in d[i + 1:])
 sys.exit(0 if any(o.get("type") == "PipeWire:Interface:Node"
                   and o.get("info", {}).get("props", {}).get("node.name") == sys.argv[1]
                   and o["info"]["props"].get("factory.name") == "support.null-audio-sink"
-                  for o in d) else 1)' "$1"
+                  and not gone(i, o.get("id"))
+                  for i, o in enumerate(d)) else 1)' "$1"
 }
 # The only way to start mpv. It plays at volume 0, into the null sink $1 only, with no window, and
 # never moves to another sink; loud_player alone turns it up.
