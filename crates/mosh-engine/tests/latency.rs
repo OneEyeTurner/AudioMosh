@@ -5,7 +5,7 @@ use std::time::Duration;
 use common::*;
 use mosh_core::ids::MemberIdx;
 use mosh_core::latency::{self, Delay};
-use mosh_core::wire::{ALPN_28, HostMsg};
+use mosh_core::wire::{ALPN_28, GuestMsg, HostMsg};
 use mosh_engine::{Delays, Output, Room, Session};
 
 const LONG: Duration = Duration::from_millis(latency::EVERY_MS * 6);
@@ -123,5 +123,30 @@ async fn a_guest_on_28_is_listed_without_its_own_delay_and_sent_no_table() {
     assert!(old.conn.close_reason().is_none());
     new.close().await;
     extra.leave().await;
+    h.leave().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_flood_of_own_delays_sends_the_table_once_per_read() {
+    let (h, ticket) = host().await;
+    let mut flood = RawGuest::join(&ticket, "flood").await;
+    let mut watch = RawGuest::join(&ticket, "watch").await;
+    let (f, w) = (flood.me, watch.me);
+    wait_delays(&h, |d| row(d, f).is_some() && row(d, w).is_some()).await;
+    while let Ok(Some(_)) = tokio::time::timeout(Duration::from_millis(300), watch.next_msg()).await
+    {
+    }
+
+    for i in 0..5_000u16 {
+        flood.send_msg(&GuestMsg::OwnDelay(i % 2)).await;
+    }
+    let window = Duration::from_millis(latency::EVERY_MS * 3 / 2);
+    let end = tokio::time::Instant::now() + window;
+    let mut tables = 0;
+    while let Ok(Some(msg)) = tokio::time::timeout_at(end, watch.next_msg()).await {
+        tables += usize::from(matches!(msg, HostMsg::Delays(_)));
+    }
+    assert!(tables <= 2, "{tables} tables in {window:?}");
+    assert!(flood.conn.close_reason().is_none());
     h.leave().await;
 }

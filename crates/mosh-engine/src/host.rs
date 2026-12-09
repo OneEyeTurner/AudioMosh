@@ -482,7 +482,11 @@ impl Actor {
                     self.board.tick(now_ms);
                 }
                 _ = prober.tick() => self.probe(&probed_tx),
-                _ = reader.tick() => self.read_round_trips(),
+                // Reports only write the board, so a guest that floods them sends nothing more.
+                _ = reader.tick() => {
+                    self.read_round_trips();
+                    self.publish_delays();
+                }
                 Some(probed) = probed_rx.recv() => match probed {
                     Probed::Claim { peer, addr, term } => {
                         if !joining && self.alone() && yields(&self.state, self.host, term, peer) {
@@ -533,7 +537,6 @@ impl Actor {
             self.publish_looks();
             // After the state, so a writer that sends a shot can send the state it hit first.
             self.publish_lasers(turns_clock_ms());
-            self.publish_delays();
             self.publish_gate();
         };
         probed_rx.close();
