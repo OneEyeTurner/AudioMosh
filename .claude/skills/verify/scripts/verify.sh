@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
-#   run     doctor, build, then journeys A to D, G, H and J against a `mosh` peer, E and F between
+#   run     doctor, build, then journeys A to D, G, H, J and L against a `mosh` peer, E and F between
 #           two `mosh` peers, I between the app and two `mosh` peers, and K with the app alone. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
 # Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`,
@@ -1287,6 +1287,81 @@ PY
   grep -q '^same=1 ' <<<"$r"; check "I both guests saw the same words, quips and answers as the app" $? "$(grep '^same=' <<<"$r")"
 }
 
+# Run L: the app hosts in Open mode, and a `mosh join --publish app:mpv --show-playing` guest, dee, shares
+# mpv, silent and into a null sink, and takes the empty stage. A second guest, eve, listens. A guest's
+# share is not the app's own track, so the app's line must show how far mpv has played, and its time
+# left, with no slider. verify.sh reads mpv's own position and length over its IPC socket and holds the
+# app's line, and eve's `progress` lines, against them.
+run_app_shows_friend_progress() {
+  media_sink L || return
+  local sink=$MEDIA_SINK
+  say "--- L: a guest shares mpv, the app and mosh join show how far it has played"
+  local log=$OUT/l-app.log; : >"$log"
+  rm -r -f -- "$OUT/l-media" && mkdir -p "$OUT/l-media" &&
+    ffmpeg -nostdin -loglevel error -f lavfi -i sine=frequency=330:duration=200 \
+      -metadata title="Friend Song" -metadata artist="Mosh Test" -c:a flac "$OUT/l-media/track.flac"
+  check "L media fixture" $?
+  wait_for 10 null_sink "$sink"; check "L $sink is a null sink" $?
+  [ -s "$OUT/l-media/track.flac" ] && null_sink "$sink" || return
+  local ipc=$MPV_DIR/l-ipc
+  launch_player "$sink" "$ipc" "$OUT/l-mpv.log" "$OUT/l-media/track.flac"
+  local player=$LAUNCHED
+  wait_for 20 test -S "$ipc"
+  cat "$E2E/lib.js" "$E2E/friend.js" >"$OUT/l-script.js"
+  rec_start l
+  launch_app none "$OUT/l-script.js" "$SECRET/l-app.key" "$OUT/l-app.fifo" "$OUT/l-app.err"
+  local app=$LAUNCHED
+  wait_for 60 has_line "$log" LOBBY && shot l-lobby
+  wait_for 60 has_file "$SECRET/l.ticket"; check "L app hosted (ticket issued)" $?
+  [ -s "$SECRET/l.ticket" ] || { kill "$app" "$player" 2>/dev/null; rec_stop; return; }
+  launch_mosh none "$SECRET/l.ticket" /dev/null "$OUT/l-dee.err" \
+    join - --name dee --identity "$SECRET/l-dee.key" --publish app:mpv --show-playing --relays disabled --duration 60
+  local dee=$LAUNCHED
+  launch_mosh none "$SECRET/l.ticket" /dev/null "$OUT/l-eve.err" \
+    join - --name eve --identity "$SECRET/l-eve.key" --listen stage --relays disabled --duration 60
+  local eve=$LAUNCHED
+  # mpv's position and length when the app reports its line, and its position when eve prints dee's
+  # progress, each to within the 0.2 s poll. The host sends a share's progress when it starts, then only
+  # when it changes, so eve prints one line, a moment after it joins.
+  local pos= dur= pos2= last= end=$((SECONDS + 60))
+  local snap=
+  while [ $SECONDS -lt $end ] && { [ -z "$pos" ] || [ -z "$last" ]; }; do
+    if [ -z "$last" ] && grep -q '^progress dee/0 [0-9]' "$OUT/l-eve.err"; then
+      pos2=$(mpv_get "$ipc" time-pos)
+      last=$(grep '^progress dee/0 [0-9]' "$OUT/l-eve.err" | head -n1)
+    fi
+    if [ -z "$pos" ] && has_line "$log" FRIEND; then
+      pos=$(mpv_get "$ipc" time-pos); dur=$(mpv_get "$ipc" duration); snap=1
+    fi
+    sleep 0.2
+  done
+  # The screenshot waits until both are read, as it takes a second.
+  [ -n "$snap" ] && shot l-friend && crop_card l-friend "$log" FRIEND
+  wait "$app"; local rc=$?
+  rec_stop
+  kill "$dee" "$eve" "$player" 2>/dev/null; wait "$dee" "$eve" "$player" 2>/dev/null
+  check "L app exit 0" "$rc" "exit $rc"
+  grep -q '^E2E GUESTS_JOINED' "$log"; check "L both guests joined the app's room" $?
+  local friend; friend=$(grep '^E2E FRIEND ' "$log")
+  grep -q '^E2E FRIEND line=true seek=false thumb=false ' <<<"$friend"
+  check "L dee's share on stage shows the line, with no slider, which only a track's owner gets" $? "$friend"
+  local left length
+  left=$(sed -nE 's/.* left=([0-9]+) .*/\1/p' <<<"$friend"); length=$(sed -nE 's/.* length=([0-9]+) .*/\1/p' <<<"$friend")
+  # The line's time left is the whole length less mpv's position, to the second the page rounds to and the 2 s allowed.
+  awk -v l="${left:-x}" -v d="${dur:-x}" -v p="${pos:-x}" 'BEGIN { exit !(l ~ /^[0-9]+$/ && d + 0 > 150 && p + 0 > 0 && (d - p - l <= 2 && l - (d - p) <= 2)) }'
+  check "L the app's line stands where mpv is, within 2 s" $? "time left ${left:-?} s, mpv ${dur:-?} s long at ${pos:-?} s"
+  awk -v l="${length:-x}" -v d="${dur:-x}" 'BEGIN { exit !(l ~ /^[0-9]+$/ && d + 0 > 150 && (l - d <= 1 && d - l <= 1)) }'
+  check "L the app's line has mpv's length, within 1 s" $? "line ${length:-?} s, mpv ${dur:-?} s"
+  grep -q '^E2E FRIEND_RUN down=true ' "$log"; check "L the app's time left counts down as mpv plays" $? "$(grep '^E2E FRIEND_RUN' "$log")"
+  local at len
+  at=$(sed -nE 's#^progress dee/0 ([0-9]+):([0-9]{2}) of ([0-9]+):([0-9]{2}) playing$#\1 \2#p' <<<"$last" | awk '{ print $1 * 60 + $2 }')
+  len=$(sed -nE 's#^progress dee/0 ([0-9]+):([0-9]{2}) of ([0-9]+):([0-9]{2}) playing$#\3 \4#p' <<<"$last" | awk '{ print $1 * 60 + $2 }')
+  awk -v a="${at:-x}" -v p="${pos2:-x}" 'BEGIN { exit !(a ~ /^[0-9]+$/ && p + 0 > 0 && (a - p <= 2 && p - a <= 2)) }'
+  check "L mosh join's progress line for dee stands where mpv is, within 2 s" $? "line '${last:-none}', mpv at ${pos2:-?} s"
+  awk -v l="${len:-x}" -v d="${dur:-x}" 'BEGIN { exit !(l ~ /^[0-9]+$/ && d + 0 > 150 && (l - d <= 1 && d - l <= 1)) }'
+  check "L mosh join's progress line has mpv's length, within 1 s" $? "line ${len:-?} s, mpv ${dur:-?} s"
+}
+
 mode=${1:-run}
 case $mode in doctor | run) ;; *) echo "usage: verify.sh [doctor|run]" >&2; exit 2 ;; esac
 mkdir -p "$OUT"; chmod 700 "$OUT"
@@ -1308,7 +1383,7 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
@@ -1323,6 +1398,7 @@ strip "$SECRET/i.ticket" "$OUT/i-app.log" <"$OUT/i-app.fifo" & PIDS+=($!)
 strip "$SECRET/j.ticket" "$OUT/j-app.log" <"$OUT/j-app.fifo" & PIDS+=($!)
 strip "$SECRET/k.ticket" "$OUT/k-app.log" <"$OUT/k-app.fifo" & PIDS+=($!)
 strip "$SECRET/k.ticket" "$OUT/k-restart.log" <"$OUT/k-restart.fifo" & PIDS+=($!)
+strip "$SECRET/l.ticket" "$OUT/l-app.log" <"$OUT/l-app.fifo" & PIDS+=($!)
 
 run_app_hosts
 run_app_joins
@@ -1335,6 +1411,7 @@ run_personal_queue
 run_app_chatters
 run_app_offers_keys
 run_app_closes_reminder
+run_app_shows_friend_progress
 rec_stop
 
 cleanup
