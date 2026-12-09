@@ -4,6 +4,7 @@
   import { store } from "./store.svelte";
   import { fmtDuration } from "./util";
   import { effectsLabel, playMs } from "./effects";
+  import { repeatLabel, repeatWords } from "./repeat";
   import Avatar from "./Avatar.svelte";
   import { decode } from "./look";
   import EffectsPanel from "./EffectsPanel.svelte";
@@ -217,8 +218,9 @@
               <span class="grip gap" aria-hidden="true"></span>
             {/if}
             <span class="pos num">{place(songs[i].place)}</span>
-            <span class="t trunc"><bdi>{s.entry.title}</bdi></span>
+            <span class="t trunc"><bdi>{s.entry.title}</bdi>{#if s.entry.repeat.kind !== "off"}<span class="sr-only">, {repeatWords(s.entry.repeat)}</span>{/if}</span>
             {#if i === 0}<span class="tag">{playing ? "playing" : "up first"}</span>{/if}
+            {#if s.entry.repeat.kind !== "off"}<span class="chip rep" data-testid={`fold-repeat-${s.id}`} aria-hidden="true"><Icon name="repeat" size={11} />{repeatLabel(s.entry.repeat)}</span>{/if}
             {#if fx}<span class="chip fxchip" aria-hidden="true"><Icon name="sliders" size={11} /><span class="trunc">{fx}</span></span>{/if}
             <span class="dur num">{fmtDuration(s.ms)}</span>
             {#if mine}
@@ -307,6 +309,7 @@
   .t { flex: 1; min-width: 0; }
   .tag { font-size: 11px; color: var(--accent-text); flex: none; }
   .current .tag { color: var(--green-text); }
+  .rep { flex: none; color: var(--accent-text); border-color: var(--accent); background: none; }
   .fxchip { flex: none; max-width: 22ch; min-width: 0; color: var(--accent-text); border-color: var(--accent); background: var(--live-soft); }
   .dur { font-size: 12px; color: var(--muted); flex: none; }
   .tools { display: inline-flex; flex: none; }
