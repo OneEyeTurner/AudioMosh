@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { HandoffPolicy } from "./api";
-  import { store, type MyShare } from "./store.svelte";
+  import { store } from "./store.svelte";
+  import type { MyShare } from "./shares";
   import { QUEUE_SOURCE, findMember } from "./util";
   import { ownNote, rowState } from "./join";
   import Icon from "./Icon.svelte";

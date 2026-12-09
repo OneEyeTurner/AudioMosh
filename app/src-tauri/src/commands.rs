@@ -1070,18 +1070,18 @@ async fn host_changed(app: &AppHandle, session: &Arc<Session>, from: Option<Stri
 
 /// Stops reading the player of a share whose capture stopped on its own, once the room no longer
 /// lists it. Under the share lock, and only while the room still does not list it, so a new share
-/// that took the id since keeps its own reading.
+/// that took the id since keeps its own reading. `me` finds this member whatever its index.
 async fn untrack_stopped(
     mut state: watch::Receiver<RoomState>,
-    me: MemberIdx,
+    me: PeerId,
     source: SourceId,
     watcher: Arc<Watcher>,
     share_lock: Arc<Mutex<()>>,
 ) {
     let listed = |s: &RoomState| {
         s.members
-            .get(&me)
-            .is_some_and(|m| m.sources.contains_key(&source))
+            .values()
+            .any(|m| m.peer == me && m.sources.contains_key(&source))
     };
     let gone = state.wait_for(|s| !listed(s));
     if !matches!(tokio::time::timeout(UNTRACK_WAIT, gone).await, Ok(Ok(_))) {
@@ -1218,7 +1218,7 @@ fn forward(
                         );
                         untracking.spawn(untrack_stopped(
                             session.room().state(),
-                            session.room().me(),
+                            session.room().peer(),
                             s.source,
                             watcher.clone(),
                             share_lock.clone(),
@@ -2340,7 +2340,7 @@ mod tests {
         let session = Session::start(guest, Output::None).await.unwrap();
         // Nothing is shared, so the hand-off never acts.
         let (handoff, _) = mosh_engine::handoff::Handoff::start(
-            session.room().me(),
+            session.handoff_me(),
             session.room().state(),
             Arc::new(mosh_engine::handoff::System),
             mosh_engine::handoff::Journal::in_memory(),
@@ -3087,6 +3087,48 @@ mod tests {
         host.end().await;
     }
 
+    /// The room drops a stopped share by its member's peer id, whatever the member's index. After
+    /// I join again under a new index, a new share that took the id keeps its reading, though the
+    /// newcomer at my old index lists no such source.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stopped_share_is_looked_for_under_its_members_new_index() {
+        use mosh_core::ids::{PeerAddr, PeerId};
+        use mosh_core::room::{Intent, apply, away, join, tick};
+        let me = PeerId([1; 32]);
+        let id = SourceId(3);
+        let info = || SourceInfo {
+            label: "Spotify".into(),
+            kind: SourceKind::Apps,
+            remote: Default::default(),
+        };
+        let mut s = RoomState::default();
+        join(&mut s, PeerId([0; 32]), "host".into(), PeerAddr::default()).unwrap();
+        join(&mut s, me, "me".into(), PeerAddr::default()).unwrap();
+        let old = MemberIdx(1);
+        apply(&mut s, old, Intent::Publish(id, info()), 0).unwrap();
+        let (tx, rx) = watch::channel(s);
+        let announce: mosh_engine::playing::Announce = Arc::new(|_, _| Ok(()));
+        let watcher = Arc::new(Watcher::new(Arc::new(Spotify), announce));
+        watcher.track(id, spotify_target(), true);
+        let lock = Arc::new(Mutex::new(()));
+        let untrack = spawn(untrack_stopped(rx, me, id, watcher.clone(), lock));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // The host dropped me and a newcomer took my index. I joined again, and a new share took
+        // the id.
+        tx.send_modify(|s| {
+            away(s, old, 0);
+            tick(s, 1);
+            let newcomer = join(s, PeerId([9; 32]), "new".into(), PeerAddr::default()).unwrap();
+            assert_eq!(newcomer, old);
+            let moved = join(s, me, "me".into(), PeerAddr::default()).unwrap();
+            apply(s, moved, Intent::Publish(id, info()), 0).unwrap();
+        });
+        drop(tx);
+        untrack.await.unwrap();
+        assert_eq!(watcher.show(id), Some(true), "the new share's reading");
+        watcher.close();
+    }
+
     /// A share whose capture stopped is no longer read once the room drops it, unless a new share
     /// took its id first.
     #[tokio::test(flavor = "multi_thread")]
@@ -3115,7 +3157,7 @@ mod tests {
         watcher.track(SourceId(1), spotify_target(), true);
         let untrack = spawn(untrack_stopped(
             session.room().state(),
-            me,
+            session.room().peer(),
             SourceId(1),
             watcher.clone(),
             lock.clone(),
@@ -3130,7 +3172,7 @@ mod tests {
         let held = lock.lock().await;
         let untrack = spawn(untrack_stopped(
             session.room().state(),
-            me,
+            session.room().peer(),
             SourceId(2),
             watcher.clone(),
             lock.clone(),

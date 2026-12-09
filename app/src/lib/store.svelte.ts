@@ -1,5 +1,5 @@
 import * as api from "./api";
-import type { AppEntry, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Held, Intent, KeyView, MemberView, ModeKind, ProgressView, RoomView, ShareSpec, SongView, SourceKind } from "./api";
+import type { AppEntry, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Intent, KeyView, MemberView, ModeKind, ProgressView, RoomView, ShareSpec, SongView, SourceKind } from "./api";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./util";
@@ -13,6 +13,7 @@ import { joinOffer, multiNotice } from "./join";
 import { modeToast } from "./modes";
 import { SEAT_LEVEL_MS, throttle, type Throttled } from "./throttle";
 import { heard, type Heard } from "./progress";
+import { settleShare, syncShares, type MyShare, type ShareHandoff } from "./shares";
 import {
   EMPTY_BOARD, FRESH_LIMITS, MAX_WORDS, announces, expire, nextExpiry, reactWait, reacted, receive, relive, spoken, typed,
   typedWait, wordsOk, type Board, type Limits, type ReactionName,
@@ -29,11 +30,6 @@ export interface ToastAction { label: string; aria: () => string; run: () => voi
  * Multi, with a button to join. Both stay until used, dismissed or no longer on offer. */
 export interface Toast { id: number; text: string; kind: "error" | "info" | "love" | "spotlight" | "join"; action?: ToastAction }
 const isOffer = (k: Toast["kind"]) => k === "spotlight" || k === "join";
-// stopped: still listed in the room. ended: no longer listed. A listed id whose record is not live is a reuse.
-export type ShareState = "live" | "stopped" | "ended";
-export interface MyShare { id: number; label: string; kind: SourceKind; state: ShareState; reason: string }
-/** A live share's "When someone else takes the stage" and what it holds. */
-export interface ShareHandoff { policy: HandoffPolicy; held: Held }
 
 /** Where the lobby kept the name and the output before settings had a file. Read once, to move
  * them into settings. */
@@ -856,20 +852,7 @@ class RoomStore {
   }
 
   #syncShares(v: RoomView) {
-    const mine = (findMember(v, v.me)?.sources ?? []).filter((s) => s.id !== QUEUE_SOURCE);
-    for (const s of mine) {
-      const r = this.shares.find((x) => x.id === s.id);
-      if (!r) this.shares.push({ id: s.id, label: s.label, kind: s.kind, state: "live", reason: "" });
-      else if (r.state === "ended") Object.assign(r, { label: s.label, kind: s.kind, state: "live", reason: "" });
-      else Object.assign(r, { label: s.label, kind: s.kind });
-    }
-    for (const r of this.shares) {
-      if (mine.some((s) => s.id === r.id)) continue;
-      if (r.state === "live") r.reason ||= "Ended";
-      r.state = "ended";
-      delete this.handoff[r.id];
-      delete this.showPlaying[r.id];
-    }
+    syncShares(this, (findMember(v, v.me)?.sources ?? []).filter((s) => s.id !== QUEUE_SOURCE));
   }
   #record(id: number): MyShare {
     let r = this.shares.find((x) => x.id === id);
@@ -878,10 +861,7 @@ class RoomStore {
   }
   /** A share the user or the engine stopped. The room view tells whether it is still listed. */
   #settle(r: MyShare, reason: string) {
-    if (r.state === "live") r.state = findMember(this.view, this.view?.me ?? -1)?.sources.some((s) => s.id === r.id) ? "stopped" : "ended";
-    r.reason = reason;
-    delete this.handoff[r.id];
-    delete this.showPlaying[r.id];
+    settleShare(this, r, reason, !!findMember(this.view, this.view?.me ?? -1)?.sources.some((s) => s.id === r.id));
   }
 
   async #pollStats() {

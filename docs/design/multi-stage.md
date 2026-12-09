@@ -36,7 +36,7 @@ Status: designed and signed off on 2026-12-09, built in #151. On 2026-12-08 the 
 
 ## 0.4.0 peers
 
-Multi takes `audiomosh/26`. `/21`, which #144 added, shipped in the dev builds from 0.4.1-dev.98, so it keeps the layout it had, and `/22` to `/25` are the steps of the changes that land before Multi. On a `/20` or `/21` connection the host sends 0.4.0's shapes (`wire::v20`), with song progress on `/21`. Multi shows as Open, the one stage is the receiver's own seat or else the first seat, and seat levels never go out. `StageFull` goes out as `WrongMode`. A new member that joins a 0.4.0 host reads its one stage as one seat at full level. `downgrade/wire-interop.sh` joins the `v0.4.0` CLI to a Multi host and checks that it stays connected and sees Open with one stage.
+Multi takes `audiomosh/27`. `/21`, which #144 added, shipped in the dev builds from 0.4.1-dev.98, so it keeps the layout it had, and `/22` to `/26` are the steps of the changes that land before Multi. On a connection before `/27` the host sends 0.4.0's shapes (`wire::v20`), with song progress from `/21`. Multi shows as Open, the one stage is the receiver's own seat or else the first seat, and seat levels never go out. `StageFull` goes out as `WrongMode`. A new member that joins a 0.4.0 host reads its one stage as one seat at full level. `downgrade/wire-interop.sh` joins the `v0.4.0` CLI to a Multi host and checks that it stays connected and sees Open with one stage.
 
 ## Not in this change
 

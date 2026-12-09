@@ -1,5 +1,6 @@
-//! The room as AudioMosh 0.4.0 lays it out on `audiomosh/20`, and the dev builds since it on
-//! `audiomosh/21`, which added only `Progress` at the end of `HostMsg`.
+//! The room as AudioMosh 0.4.0 lays it out on `audiomosh/20`, and the builds since it on
+//! `audiomosh/21` and `audiomosh/22`, which added only `Progress` at the end of `HostMsg` and new
+//! chatter lines.
 //!
 //! Both read one stream on stage and four modes. [`RoomState20`], [`Mode20`] and [`HostMsg20`]
 //! are 0.4.0's `RoomState`, `Mode` and `HostMsg` field for field, in its order, and nothing else
@@ -173,7 +174,7 @@ fn reject_for_v20(reject: &Reject) -> Reject {
 }
 
 impl HostMsg20 {
-    /// `msg` as a peer before `/26` reads it when `receiver` is the member it goes to. A
+    /// `msg` as a peer before `/27` reads it when `receiver` is the member it goes to. A
     /// `Welcome` names its receiver itself.
     pub fn of(msg: &super::HostMsg, receiver: Option<MemberIdx>) -> HostMsg20 {
         use super::HostMsg as H;

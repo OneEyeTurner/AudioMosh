@@ -1002,14 +1002,15 @@ mpv_is() { [ "$(mpv_get "$1" "$2")" = "$3" ]; }
 
 # mpris_keys <mpv pid>: the stage bar's keys that mpv says over MPRIS it takes now, in the bar's
 # order. Play/Pause reads CanPause, since mpv plays throughout. mpv-mpris adds an instance suffix
-# when the name is taken, so the name is the one that pid owns.
+# when the name is taken, so the name is the one that pid owns. Each busctl call is capped at 5 s,
+# as sd-bus would wait 25 s on a player that does not answer.
 mpris_keys() {
   local name k out=()
-  name=$(busctl --user list --no-legend 2>/dev/null |
+  name=$(timeout 5 busctl --user list --no-legend 2>/dev/null |
     awk -v pid="$1" '$1 ~ /^org\.mpris\.MediaPlayer2\.mpv/ && $2 == pid { print $1; exit }')
   [ -n "$name" ] || { echo "no MPRIS name for pid $1"; return 1; }
   for k in CanGoPrevious:previous CanPause:playPause CanGoNext:next; do
-    [ "$(busctl --user get-property "$name" /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player "${k%%:*}" 2>/dev/null)" = "b true" ] &&
+    [ "$(timeout 5 busctl --user get-property "$name" /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player "${k%%:*}" 2>/dev/null)" = "b true" ] &&
       out+=("${k#*:}")
   done
   local IFS=,; echo "${out[*]}"
@@ -1218,9 +1219,9 @@ run_app_follows_beat() {
   grep -q '^E2E LEFT' "$log"; check "G app left cleanly" $?
 }
 
-# Run I: the app hosts, and two `mosh join` guests bring their aliens. Every alien draws 0 for each
-# choice, so each one wants to speak at every chance: only the host's floor and each alien's own
-# gaps keep the room quiet. The app queues a 5 s tone 16 times in Queue mode, so the song changes
+# Run I: the app hosts, and two `mosh join` guests bring their aliens. Every alien draws 400 for each
+# choice, so each one wants to quip at every new song and to answer every quip, and keeps quiet on
+# other cues: only the host's floor and each alien's own gaps keep the room quiet. The app queues a 5 s tone 16 times in Queue mode, so the song changes
 # every 5 s. Its script logs each song change and each bubble and reaction the member list shows,
 # with its time. timeline.py checks them against the floor's limits and draws i-timeline.png.
 run_app_chatters() {
@@ -1236,7 +1237,7 @@ PY
   local js; js=$(cat "$E2E/lib.js" "$E2E/chatter.js"); js=${js//__TRACK__/$track}
   printf '%s' "${js//__TRACKS__/16}" >"$OUT/i-script.js"
   rec_start i
-  MOSH_E2E_ROLL=0 APP_TIMEOUT=180 launch_app none "$OUT/i-script.js" "$SECRET/i-app.key" "$OUT/i-app.fifo" "$OUT/i-app.err"
+  MOSH_E2E_ROLL=400 APP_TIMEOUT=180 launch_app none "$OUT/i-script.js" "$SECRET/i-app.key" "$OUT/i-app.fifo" "$OUT/i-app.err"
   local app=$LAUNCHED
   wait_for 60 has_line "$log" LOBBY && shot i-lobby
   wait_for 30 has_line "$log" CHATTER && shot i-settings
@@ -1245,12 +1246,12 @@ PY
   # The guests' aliens talk as eagerly as the app's. As it joins, cy pops one reaction and bo four
   # at once, one past the burst, so the host hushes at least one try whatever the timing.
   launch_mosh none "$SECRET/i.ticket" /dev/null "$OUT/i-bo.err" \
-    join - --name bo --identity "$SECRET/i-bo.key" --relays disabled --duration 170 --chatter lively --chatter-roll 0 \
+    join - --name bo --identity "$SECRET/i-bo.key" --relays disabled --duration 170 --chatter lively --chatter-roll 400 \
     --react ufo --react planet --react comet --react invader
   local bo=$LAUNCHED
   wait_for 30 grep -q '^joined as member' "$OUT/i-bo.err"
   launch_mosh none "$SECRET/i.ticket" /dev/null "$OUT/i-cy.err" \
-    join - --name cy --identity "$SECRET/i-cy.key" --relays disabled --duration 170 --chatter lively --chatter-roll 0 --react flyby
+    join - --name cy --identity "$SECRET/i-cy.key" --relays disabled --duration 170 --chatter lively --chatter-roll 400 --react flyby
   local cy=$LAUNCHED
   wait_for 90 has_line "$log" QUIP && shot i-room
   wait_for 30 has_line "$log" REPLY && shot i-reply

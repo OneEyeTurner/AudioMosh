@@ -330,7 +330,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
     // The room's presses on each share's player. The CLI leaves the player alone when the stage
     // moves on, so the hand-off runs only for the keys.
     let (keys, _) = Handoff::start(
-        session.room().me(),
+        session.handoff_me(),
         session.room().state(),
         Arc::new(handoff::System),
         Journal::in_memory(),
@@ -644,7 +644,7 @@ fn describe_bubble(s: &RoomState, said: &Said) -> String {
             format!("quip {} {line}", cue.name())
         }
         Say::Reply(r) => {
-            let (to, line): (u64, u8) = (*r).into();
+            let (to, line): (u64, u16) = (*r).into();
             format!("reply to {to} line {line}")
         }
         Say::React(r) => format!("react {}", r.name()),
