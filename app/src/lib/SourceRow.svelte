@@ -1,8 +1,8 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import { TAG_WORD, type Row } from "./ready";
+  import { TAG_WORD, noSong, seatWords, type Row } from "./ready";
   import { store } from "./store.svelte";
-  import { KIND_LABEL, fmtDuration } from "./util";
+  import { fmtDuration } from "./util";
   import { effectsLabel, playMs } from "./effects";
   import Avatar from "./Avatar.svelte";
   import { decode } from "./look";
@@ -31,6 +31,8 @@
   const showVolume = $derived(!!share && store.heard(row.member, row.source));
   // What the share's player plays or holds paused, if its owner shows it.
   const song = $derived(row.queue ? undefined : store.songFor({ member: row.member, source: row.source }));
+
+  const plain = $derived(noSong(kind, label, mine));
 
   const songs = $derived(
     row.tracks.flatMap((t) => {
@@ -123,8 +125,8 @@
         {#if song}
           <span class="title trunc" class:muted={song.paused}><bdi>{song.title}</bdi></span>{#if song.artist}<span class="sr-only">{" · "}</span><span class="sub trunc"><bdi>{song.artist}</bdi></span>{/if}
         {:else}
-          <span class="title trunc"><bdi>{label}</bdi></span>
-          <span class="sub trunc">{KIND_LABEL[kind]}</span>
+          <span class="title trunc"><bdi>{plain.title}</bdi></span>
+          <span class="sub trunc">{plain.sub}</span>
         {/if}
       </span>
     {/if}
@@ -146,7 +148,7 @@
     {:else if row.mark?.kind === "turn"}
       <span class="turnno num" aria-hidden="true">{row.mark.turns[0]}</span><span class="fl" data-testid={`turns-${row.member}-${row.source}`}>{row.mark.turns.length > 1 ? `Turns ${row.mark.turns.join(", ")}` : `Turn ${row.mark.turns[0]}`}</span>
     {:else if row.mark?.kind === "seat"}
-      <span class="turnno num" aria-hidden="true">{row.mark.n}</span><span class="fl">Seat {row.mark.n}</span>
+      <span class="turnno num" aria-hidden="true">{row.mark.n}</span><span class="fl">{seatWords(row.mark.n)}</span>
     {:else if row.mark?.kind === "place"}
       <span class="place num">#{row.mark.n}</span><span class="fl">{onStage ? "playing" : "in the queue"}</span>
     {/if}

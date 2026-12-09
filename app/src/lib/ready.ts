@@ -1,5 +1,6 @@
 import type { KeyView, TurnsView } from "./api";
 import { countdown, savedRule, slotOf, songs } from "./turns.ts";
+import { MAX_STAGE } from "./seats.ts";
 import { QUEUE_SOURCE, sameKey } from "./util.ts";
 
 export interface ReadyView {
@@ -44,6 +45,15 @@ export interface Row {
   tracks: Track[];
   note: string | null;
   tag: Tag;
+}
+
+/** The Multi row's mark: "Seat 2 of 4". */
+export const seatWords = (n: number) => `Seat ${n} of ${MAX_STAGE}`;
+
+/** What a share's row says when its player shows no song: the title and the line under it. A share of everything
+ * has no app name to show, so the title says whose computer it is. */
+export function noSong(kind: string, label: string, mine: boolean): { title: string; sub: string } {
+  return { title: kind === "system" ? `Everything on ${mine ? "your" : "their"} computer` : label, sub: "No song shown" };
 }
 
 function rotation(v: ReadyView): KeyView[] {

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readyRows } from "./ready.ts";
+import { noSong, readyRows, seatWords } from "./ready.ts";
 
 const Q = 255;
 const view = (over = {}) => ({
@@ -313,4 +313,14 @@ test("no turns, no notes: the other modes and a 0.4.0 host's round robin carry n
   for (const r of [readyRows(view()), readyRows(view({ mode: { kind: "queue" } })), readyRows(view({ mode: { kind: "roundRobin", turnMs: 30000 }, turns: null }))]) {
     assert.ok(r.every((x) => x.note === null));
   }
+});
+
+test("a row with no song says whose computer it shows, and that no song shows", () => {
+  assert.deepEqual(noSong("system", "Everything", true), { title: "Everything on your computer", sub: "No song shown" });
+  assert.deepEqual(noSong("system", "Everything", false), { title: "Everything on their computer", sub: "No song shown" });
+  assert.deepEqual(noSong("apps", "mpv", false), { title: "mpv", sub: "No song shown" });
+});
+
+test("a Multi seat says how many there are", () => {
+  assert.equal(seatWords(2), "Seat 2 of 4");
 });
