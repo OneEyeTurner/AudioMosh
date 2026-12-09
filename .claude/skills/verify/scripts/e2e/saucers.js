@@ -39,7 +39,8 @@
     // uses, and holds them while verify.sh screenshots t-seat-<phase>: a magenta dot at the centre
     // of the alien's own SVG, and a green square around its seat, drawn in the rider. WebKit lays
     // out HTML in a foreignObject where it belongs and may paint it elsewhere, so only the pixels
-    // tell. Waits up to 10 s for the pose `ready` asks for.
+    // tell. While it holds, dj's saucer flies over the others at full opacity, and the bubbles'
+    // layer hides, so nothing covers or fades the two. Waits up to 10 s for the pose `ready` asks for.
     const pin = async (who, phase, ready) => {
       await until(() => !!saucerOf(who) && ready(saucerOf(who)), 10000);
       const el = saucerOf(who), a = el?.querySelector("svg.alien"), g = el?.querySelector(".rider")?.firstElementChild;
@@ -52,13 +53,18 @@
       const h = a.width.baseVal.value / 2;
       const dot = rect(a, { x: 40, y: 40, width: 20, height: 20, fill: "#f0f" });
       const square = rect(g, { x: h - 17, y: h - 17, width: 34, height: 34, fill: "none", stroke: "#0f0", "stroke-width": 6 });
-      await sleep(100);
+      const talk = document.querySelector(".talk");
+      Object.assign(el.style, { opacity: "1", zIndex: "1" });
+      if (talk) talk.style.visibility = "hidden";
+      await sleep(300);
       const b = art(el), pad = 80;
       await report(`SEATSHOT phase=${phase} marked=${marked(el)} move=${el.dataset.move || "-"} bank=${bankOf(el).toFixed(0)}` +
         ` view=${innerWidth}x${innerHeight}@${devicePixelRatio} near=${[b.left - pad, b.top - pad, b.width + 2 * pad, b.height + 2 * pad].map(Math.round).join(",")}`);
       await sleep(2500);
       dot.remove();
       square.remove();
+      Object.assign(el.style, { opacity: "", zIndex: "" });
+      if (talk) talk.style.visibility = "";
     };
     // The share of saucers whose art another saucer covers by more than a tenth of the smaller of
     // the two, sampled every 100 ms for `ms`; a pair that is crashing is left out.
