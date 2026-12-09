@@ -434,7 +434,7 @@ A reader takes a missing byte, 255 (`UNSET`), or a byte past a part's options as
 
 **The saucer's data.** `MemberView.saucer` is always a whole saucer, `{"hull":"classic","paint":"silver","lights":"lemon","dome":"clear","trim":"plain"}`: the member's looks' parts, or `Saucer::from_alien` of its avatar for every part the table lacks, or for a member it does not list (`view.rs`). The settings keep the member's own pick as `saucer`, an object of the same shape or `null` (see Settings, Saucer). The `mosh` CLI sends none, so its alien flies `from_alien`.
 
-**The saucer.** The marks are not on the saucer yet. When #153 builds it, body marks hide while a saucer plays a showpiece, and head marks stay on.
+**The saucer.** The on-stage member's mark rides its alien in the saucer, drawn on the bare rider (`StageMark` with `bare`). Body marks hide while that saucer plays a showpiece, and head marks stay on (`sky.markShows`, see Saucers).
 
 ## Speech bubbles
 
@@ -496,7 +496,7 @@ On 2026-12-09 the owner signed off a menu to see and tweak your alien's temperam
 
 ## Saucers
 
-Each member's alien flies its own saucer over the room, which is only a picture of what the room already shares: the sky reads the member list, the song's position and the stage levels, and puts nothing on the wire of its own (the saucer's five bytes are in Avatars). `docs/design/proposals/alien-saucers/README.md` holds the rules and `review.html` the page that shows them.
+Each member's alien flies its own saucer over the room, which is only a picture of what the room already shares: the sky reads the member list, the song's position and the stage levels, and puts nothing on the wire of its own (the saucer's five bytes are in Avatars). `docs/design/proposals/alien-saucers/README.md` holds the rules the owner signed off. The prototype page that showed them lives in #153's history.
 
 **The sky.** `Sky.svelte` is one layer over `.room` that takes no pointer events and is `aria-hidden`; an "Aliens in the room" list (`data-testid="sky-list"`) says who is in it. `sky.svelte.ts` runs one animation frame loop for it (`Flight`) and writes each saucer through `Saucer.svelte`'s `apply` and the CSSOM, because the CSP drops style attributes. Reduced motion parks the saucers and runs no frame loop, only a 120 ms tick for cues, cries, reactions and stills. A hidden window stops the loop. `saucerBox(member)` is a plain map of each saucer's box in viewport pixels, and `sky.plays` says which member plays a showpiece: the on-stage mark rides the saucer's rider, its body marks hide for that showpiece and its head marks stay.
 
