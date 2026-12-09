@@ -73,8 +73,8 @@ const seq = (...fs) => async (p) => { for (const f of fs) await f(p); };
   await still(page, "lobby", "open=1&room=lobby", keys("ArrowDown"), ".fm");
 
   // Layouts, covers and the icons for a song with none.
-  for (const l of ["compact", "list", "grid"]) await still(page, `layout-${l}`, `open=1&layout=${l}`, null, ".fm");
-  for (const ph of ["note", "vinyl", "bars"]) await still(page, `no-cover-${ph}`, `open=1&ph=${ph}`, type("mp3"), ".fm .list");
+  for (const l of ["compact", "list", "grid"]) await still(page, l, `open=1&layout=${l}`, null, ".fm");
+  for (const ph of ["note", "vinyl", "bars"]) await still(page, ph, `open=1&ph=${ph}`, type("mp3"), ".fm .list");
   for (const t of ["64", "128"]) await still(page, `grid-${t}`, `open=1&layout=grid&thumb=${t}`, null, ".fm .list");
 
   // Themes, motion and a narrow window.
