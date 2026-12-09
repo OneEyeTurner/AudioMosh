@@ -109,7 +109,27 @@ const KINDS = {
 const PER_KIND = 40;
 const covers = Object.entries(KINDS).flatMap(([kind, make], k) => Array.from({ length: PER_KIND }, (_, i) => ({ name: `${kind} #${i}`, art: artOf(make(seeded(k * 1000 + i + 1))) })));
 
-/** The ratio of a color against both corners of a look, whichever is worse. */
+/** A white layer's alpha, as `app.css` writes it. */
+const white = (v) => Number(v.match(/rgba\(255, 255, 255, ([\d.]+)\)/)[1]);
+/** The darkest and lightest color the room can show under a stack of `app.css`'s white layers: the
+ * ground's colors and the solid sheets, the stack over the lightest, the grain tile's black specks
+ * under the darkest and its white ones over the lightest. Built here from `app.css`, apart from
+ * `look`, so a stack that `look` leaves out fails. */
+function stack(l, shown, theme, layers) {
+  const css = tokens(theme, "violet");
+  const colors = [l.ground.base, ...l.ground.fields.map((f) => f.color), rgb(shown["--surface"]), rgb(shown["--surface-2"])];
+  const a = 1 - [...layers.map((k) => white(css[k])), GRAIN].reduce((p, x) => p * (1 - x), 1);
+  const lo = [0, 1, 2].map((i) => Math.round(Math.min(...colors.map((c) => c[i])) * (1 - GRAIN)));
+  const hi = [0, 1, 2].map((i) => { const v = Math.max(...colors.map((c) => c[i])); return Math.round(v * (1 - a) + 255 * a); });
+  return { lo, hi };
+}
+/** The stacks the room draws, each as the `app.css` layers over the ground: a row; a pressed control
+ * on a row, whose fill is no deeper than a row; and the deepest, a hovered control on a row. A row
+ * never holds another row, so nothing sits deeper. */
+const ROW = ["--row"];
+const PRESSED = ["--row", "--row"];
+const HOVERED = ["--row", "--control-hover"];
+/** The ratio of a color against both corners, whichever is worse. */
 const worst = (c, corners) => Math.min(contrast(c, corners.hi), contrast(c, corners.lo));
 
 /** The looks a cover gives, in both themes. The tokens are laid over `app.css`'s, as the page shows them. */
@@ -126,42 +146,53 @@ function* defaultLooks() {
   }
 }
 
-/** What each token must reach against both corners, as the room draws it. */
-const RULES_ON_CORNERS = { "--text": 7, "--muted": 4.5, "--accent-text": 4.5, "--focus": 3, "--green-text": 4.5, "--red-text": 4.5, "--amber-text": 4.5 };
-
-test("every generated cover reads in both themes, and so does every named accent on the default ground", () => {
+test("every generated cover holds AA on a row in both themes, and so does every named accent on the default ground", () => {
   const fails = [];
   let n = 0;
-  for (const { at, l, base } of [...coverLooks(), ...defaultLooks()]) {
+  for (const { at, theme, l, base } of [...coverLooks(), ...defaultLooks()]) {
     n++;
     const shown = { ...base, ...l.tokens };
-    fails.push(...contrastFails(at, shown, l.corners));
-    for (const [k, min] of Object.entries(RULES_ON_CORNERS)) {
-      const r = worst(rgb(shown[k]), l.corners);
-      if (r < min) fails.push(`${at} ${k}: ${r.toFixed(2)} < ${min}`);
-    }
+    const row = stack(l, shown, theme, ROW);
+    fails.push(...contrastFails(at, shown, row));
+    const text = worst(rgb(shown["--text"]), row);
+    if (text < 7) fails.push(`${at} --text: ${text.toFixed(2)} < 7`);
+    const accent = worst(rgb(shown["--accent"]), row);
+    if (accent < 3) fails.push(`${at} --accent: ${accent.toFixed(2)} < 3`);
   }
   assert.ok(n > 400);
   assert.deepEqual(fails.slice(0, 10), []);
 });
 
-test("text, muted text and the status colors also hold AA under a hovered control on a row", () => {
+test("text, muted text and the status colors hold AA under a hovered control on a row", () => {
   const fails = [];
-  for (const { at, l, base } of [...coverLooks(), ...defaultLooks()]) {
+  for (const { at, theme, l, base } of [...coverLooks(), ...defaultLooks()]) {
     const shown = { ...base, ...l.tokens };
-    for (const k of ["--text", "--muted", "--green-text", "--red-text", "--amber-text"]) {
-      const r = worst(rgb(shown[k]), l.pressed);
-      if (r < 4.5) fails.push(`${at} ${k}: ${r.toFixed(2)} < 4.5`);
+    const hovered = stack(l, shown, theme, HOVERED);
+    for (const bg of [hovered.lo, hovered.hi]) {
+      for (const k of ["--text", "--muted", "--green-text", "--red-text"]) {
+        const r = contrast(rgb(shown[k]), bg);
+        if (r < 4.5) fails.push(`${at} ${k}: ${r.toFixed(2)} < 4.5`);
+      }
+      const amber = contrast(rgb(shown["--amber-text"]), rgb(shown["--amber-bg"], bg));
+      if (amber < 4.5) fails.push(`${at} --amber-text on its wash: ${amber.toFixed(2)} < 4.5`);
     }
   }
   assert.deepEqual(fails.slice(0, 10), []);
 });
 
-test("a cover's own accent holds against its ground", () => {
+test("a pressed control's accent icon keeps 3:1 on a row", () => {
+  const fails = [];
+  for (const { at, theme, l, base } of [...coverLooks(), ...defaultLooks()]) {
+    const shown = { ...base, ...l.tokens };
+    const r = worst(rgb(shown["--accent-text"]), stack(l, shown, theme, PRESSED));
+    if (r < 3) fails.push(`${at} --accent-text: ${r.toFixed(2)} < 3`);
+  }
+  assert.deepEqual(fails.slice(0, 10), []);
+});
+
+test("a cover's buttons keep white text", () => {
   const fails = [];
   for (const { at, l } of coverLooks()) {
-    const accent = worst(rgb(l.tokens["--accent"]), l.corners);
-    if (accent < 3) fails.push(`${at} --accent: ${accent.toFixed(2)} < 3`);
     for (const k of ["--accent-strong", "--accent-deep"]) {
       const r = contrast([255, 255, 255], rgb(l.tokens[k]));
       if (r < 4.5) fails.push(`${at} white on ${k}: ${r.toFixed(2)} < 4.5`);

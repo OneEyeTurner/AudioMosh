@@ -137,7 +137,7 @@
   .spacer { visibility: hidden; flex: none; }
   .tools { display: flex; align-items: center; gap: 2px; flex: none; margin-left: auto; }
   .keep-error { flex-basis: 100%; margin: -2px 0 0 calc(2ch + 10px); font-size: 12px; color: var(--red-text); overflow-wrap: anywhere; }
-  .rep { flex: none; color: var(--accent-text); border-color: var(--accent); background: var(--live-soft); }
+  .rep { flex: none; color: var(--accent-text); border-color: var(--accent); background: none; }
   .empty { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 22px 12px; text-align: center; color: var(--muted); border: 1px dashed var(--border); border-radius: var(--radius-sm); }
   .empty p:first-of-type { color: var(--text); font-weight: 500; }
   .empty p { max-width: 46ch; }

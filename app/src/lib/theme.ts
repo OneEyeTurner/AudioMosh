@@ -41,8 +41,9 @@ export interface Field {
   alpha: number;
 }
 
-/** What the backdrop paints: a base color under four fields. */
+/** What the backdrop paints: a base color under four fields, in one theme's band. */
 export interface Ground {
+  theme: Shade;
   base: RGB;
   fields: [Field, Field, Field, Field];
 }
@@ -53,24 +54,20 @@ export interface Look {
   ground: Ground;
   /** Every color token the root takes. A named accent's own tokens stay with `app.css`. */
   tokens: TokenSet;
-  /** The darkest and lightest color the room can show under text at rest: the ground, a row and the
-   * grain. Every text and accent token holds its contrast on both, the named accents' fixed ones
-   * from `app.css` too. */
-  corners: Corners;
-  /** The same with a hovered control on a row. Text, muted text and the status colors, which `look`
-   * settles, hold 4.5:1 on these as well; accent text turns to `--text` on hover. At 7:1 the dark
-   * ground could hold only the near black, so `--text` keeps its 7:1 on the `corners` alone. */
-  pressed: Corners;
 }
-export interface Corners {
+/** The darkest and lightest color the room can show under text, over the ground and the solid
+ * sheets with the layers of one stack. */
+interface Corners {
   lo: RGB;
   hi: RGB;
 }
 
 /** The translucent layers the room draws over the ground, as `app.css` writes them (`--row`,
  * `--control-hover`, and the grain tile `Backdrop.svelte` lays down). `theme.test.ts` checks that
- * `app.css` uses the same alphas. A row holds at most one control, so a hovered control on a row is
- * the deepest stack. */
+ * `app.css` uses the same alphas. A row holds at most one layer, a control, a hovered control or a
+ * pressed one, and never another row (`--live-soft` marks a row in place of `--row`), so a hovered
+ * control on a row is the deepest stack, and a pressed one, whose fill is no deeper than a row,
+ * shows its accent icon on two rows' worth. */
 export const GRAIN = 0.025;
 export const LAYERS = {
   dark: { row: 0.07, controlHover: 0.14 },
@@ -310,7 +307,7 @@ function groundOf(art: Art | null, theme: Shade, band: readonly [number, number]
     const tones = toBand(DEFAULT_GROUND.map(([h, s, l]) => fromHsl(h, s, l)), theme, band, squeeze, chroma);
     const fields = ANCHORS.map(([x, y], i) => ({ color: tones[i], x, y, size: 1, alpha: 0.8 })) as Ground["fields"];
     const sorted = [...tones].sort((a, b) => luminance(a) - luminance(b));
-    return { base: theme === "dark" ? sorted[0] : sorted[sorted.length - 1], fields };
+    return { theme, base: theme === "dark" ? sorted[0] : sorted[sorted.length - 1], fields };
   }
   const tones = toBand(art.swatches.map((s) => s.color), theme, band, squeeze, chroma);
   const left = art.swatches.map((s, i) => ({ ...s, color: tones[i] }));
@@ -325,21 +322,20 @@ function groundOf(art: Art | null, theme: Shade, band: readonly [number, number]
     const s = best < 0 ? heaviest : left.splice(best, 1)[0];
     return { color: s.color, x, y, size: 0.5 + Math.sqrt(s.weight), alpha: Math.min(1, 0.45 + 1.4 * s.weight) };
   }) as Ground["fields"];
-  return { base: heaviest.color, fields };
+  return { theme, base: heaviest.color, fields };
 }
 
 /** The darkest and lightest color the room can show under text, with `over` the white layers drawn
  * on the ground. Every blend of the ground's colors and the layers stays channel by channel between
  * the channel-wise darkest and lightest color, so a text color with the ratio against both corners
  * has it everywhere. */
-function cornersOf(colors: RGB[], theme: Shade, over: number[]): Corners {
+function cornersOf(colors: RGB[], over: number[]): Corners {
   const lo: RGB = [255, 255, 255];
   const hi: RGB = [0, 0, 0];
   for (const c of colors) for (let i = 0; i < 3; i++) [lo[i], hi[i]] = [Math.min(lo[i], c[i]), Math.max(hi[i], c[i])];
   const combine = (alphas: number[]) => 1 - alphas.reduce((p, a) => p * (1 - a), 1);
-  const ink: RGB = theme === "dark" ? [0, 0, 0] : [30, 25, 20];
   return {
-    lo: mix(lo, ink, combine([GRAIN])),
+    lo: mix(lo, [0, 0, 0], combine([GRAIN])),
     hi: mix(hi, [255, 255, 255], combine([...over, GRAIN])),
   };
 }
@@ -369,7 +365,7 @@ export function look(art: Art | null, theme: Shade): Look {
     const chroma = Math.max(0, 1 - Math.max(0, n - closes) / 10);
     const ground = groundOf(art, theme, band, squeeze, chroma);
     const built = tokensOf(ground, art, theme);
-    if (built.textContrast >= 7 || chroma === 0) return { ground, tokens: built.tokens, corners: built.corners, pressed: built.pressed };
+    if (built.textContrast >= 7 || chroma === 0) return { ground, tokens: built.tokens };
   }
 }
 
@@ -380,8 +376,12 @@ function tokensOf(ground: Ground, art: Art | null, theme: Shade) {
   const surface = mix(base, white, dark ? 0.05 : 0.55);
   const surface2 = mix(base, white, dark ? 0.08 : 0.35);
   const colors = [base, ...ground.fields.map((f) => f.color), surface, surface2];
-  const corners = cornersOf(colors, theme, [LAYERS[theme].row]);
-  const pressed = cornersOf(colors, theme, [LAYERS[theme].row, LAYERS[theme].controlHover]);
+  // Text, the accent and the focus ring sit on a row (`corners`), where `--text` keeps 7:1. Text,
+  // muted text and the status colors also sit on a hovered control on a row (`pressed`), where they
+  // keep AA; at 7:1 there the dark ground could hold only the near black. Accent text turns to
+  // `--text` on a hovered control.
+  const corners = cornersOf(colors, [LAYERS[theme].row]);
+  const pressed = cornersOf(colors, [LAYERS[theme].row, LAYERS[theme].controlHover]);
   const holds = (on: Corners, min: number) => (c: RGB) => contrast(c, on.hi) >= min && contrast(c, on.lo) >= min;
   const ok = (min: number) => holds(corners, min);
   const step = dark ? 0.01 : -0.01;
@@ -431,5 +431,5 @@ function tokensOf(ground: Ground, art: Art | null, theme: Shade) {
       "--mood-2": hex(mood2),
     });
   }
-  return { tokens, corners, pressed, textContrast: Math.min(contrast(text, corners.hi), contrast(text, corners.lo)) };
+  return { tokens, textContrast: Math.min(contrast(text, corners.hi), contrast(text, corners.lo)) };
 }
