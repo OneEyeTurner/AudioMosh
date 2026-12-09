@@ -285,7 +285,7 @@
   @media (max-width: 719px) {
     .source {
       --acts: 70px; padding: 8px 10px;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 0.9fr) 82px 34px var(--acts);
+      grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.9fr) 82px 34px var(--acts);
       grid-template-areas: "who flair state solo acts" "cover more more solo acts";
     }
     .who { gap: 7px; }
