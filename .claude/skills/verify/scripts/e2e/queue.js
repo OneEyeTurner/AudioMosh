@@ -197,7 +197,7 @@
     for (let i = 0; i < 100 && q("queue-keep-" + mine.id)?.dataset.state !== "kept"; i++) await sleep(100);
     const keepAfter = q("queue-keep-" + mine.id);
     q("queue-panel").scrollIntoView({ block: "center" });
-    await report("KEEP_PRESSED first=" + keepFirst + " state=" + keepAfter?.dataset.state + " disabled=" + keepAfter?.getAttribute("aria-disabled"));
+    await report("KEEP_PRESSED first=" + keepFirst + " state=" + keepAfter?.dataset.state + " pressed=" + keepAfter?.getAttribute("aria-pressed") + " disabled=" + keepAfter?.getAttribute("aria-disabled"));
     await sleep(2500); // verify.sh screenshots the queue after KEEP_PRESSED
     // The song ends and leaves the queue. The library holds it, its file there.
     for (let i = 0; i < 300 && (await queueSize()) > 0; i++) await sleep(100);
@@ -245,7 +245,11 @@
       for (let i = 0; i < 300 && (await queueNow()).length === before; i++) await sleep(100);
       return (await queueNow()).length - before;
     };
-    await report("LIB_LINK queued=" + (await paste()));
+    // Save every download is on, so the new row says Kept.
+    const pasted = await paste();
+    const row = (await queueNow()).at(-1);
+    for (let i = 0; i < 50 && q("queue-keep-" + row?.id)?.dataset.state !== "kept"; i++) await sleep(100);
+    await report("LIB_LINK queued=" + pasted + " keep=" + q("queue-keep-" + row?.id)?.dataset.state);
     // A local file is listed where it is. A folder and a missing file are refused.
     const added = await invoke("library_add_files", { paths: ["__TRACK__", "/", "/no/such/file.wav"] });
     const entries = added.library.entries;

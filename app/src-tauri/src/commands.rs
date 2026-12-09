@@ -2596,6 +2596,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_link_saved_twice_lists_once() {
+        let base = serve().await;
+        let d = crate::library::tests::dir("keep-twice");
+        let lib = crate::library::tests::open(&d, 1);
+        let link = format!("{base}/Twice.wav");
+        let (a, url) = fetched(&link).await;
+        let (b, _) = fetched(&link).await;
+        let Kept::Track(first) = lib.keep(a, &url, 1) else {
+            panic!("kept")
+        };
+        let Kept::Track(second) = lib.keep(b, &url, 2) else {
+            panic!("kept")
+        };
+        assert_eq!(second.path, first.path, "the second queues the listed file");
+        assert_eq!(lib.list().entries.len(), 1);
+        assert_eq!(files_in(&d.0.join("library")), 1);
+    }
+
+    #[tokio::test]
     async fn a_link_too_long_to_store_stays_temporary() {
         let base = serve().await;
         let d = crate::library::tests::dir("keep-long");
@@ -2652,6 +2671,11 @@ mod tests {
         // A favorite of a saved download's entry finds its link, as one of a fresh paste does.
         let session = current_session(&state).await.unwrap();
         assert_eq!(session.entry_origin(first), Some(link.clone()));
+        // Save every download kept it, so its row says Kept.
+        let me = session.room().me();
+        let row = with_links(room_view(&session.room().state().borrow(), me), &session);
+        assert!(e.link_key.is_some());
+        assert_eq!(row.queue[0].keep_key, e.link_key);
         host.intent(Intent::RemoveQueued(first));
         let mut rx = host.state();
         rx.wait_for(|s| s.queue.is_empty()).await.unwrap();

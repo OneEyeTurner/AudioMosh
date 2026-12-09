@@ -598,8 +598,8 @@ impl Library {
     }
 
     /// Keeps a download of `url`: moves it into the library folder, checks that it plays, and
-    /// adds its entry, which replaces one of the same link whose file is gone. Blocks on the
-    /// file system.
+    /// adds its entry, which replaces one of the same link whose file is gone. A link listed in
+    /// the meantime gives that entry's file, and the new one goes. Blocks on the file system.
     pub fn keep(&self, fetched: Fetched, url: &MediaUrl, now_ms: u64) -> Kept {
         let Some(dir) = self.0.dir.clone() else {
             return Kept::Temporary(fetched);
@@ -643,7 +643,6 @@ impl Library {
             artist,
             duration_ms,
             now_ms,
-            dedupe: false,
         };
         let shared = &self.0;
         let title = |file: &FileSource| {
@@ -659,7 +658,13 @@ impl Library {
         };
         match self.add_download(meta, title) {
             Added::Unplayable(why) => Kept::Failed(why),
-            Added::Already => unreachable!("a keep does not look for its link"),
+            Added::Already(entry, mut inner) => {
+                let _ = std::fs::remove_file(&path);
+                let held = shared
+                    .path_of(&entry.source)
+                    .expect("a listed download has a path");
+                Kept::Track(shared.track(&mut inner, &entry, held))
+            }
             Added::Listed(entry, mut inner) => {
                 let track = shared.track(&mut inner, &entry, path);
                 drop(inner);
@@ -720,13 +725,13 @@ impl Library {
         drop(file);
         let mut inner = self.0.lock();
         // Another keep or a paste may have listed the link while the file was copied.
-        if fresh.dedupe
-            && inner
-                .entries
-                .iter()
-                .any(|e| self.0.holds_link(e, fresh.key))
+        if let Some(held) = inner
+            .entries
+            .iter()
+            .find(|e| self.0.holds_link(e, fresh.key))
+            .cloned()
         {
-            return Added::Already;
+            return Added::Already(held, inner);
         }
         let id = inner.next_id;
         let entry = Entry {
@@ -805,7 +810,6 @@ impl Library {
             artist: d.artist.map(str::to_owned),
             duration_ms: d.duration_ms,
             now_ms,
-            dedupe: true,
         };
         let title = |file: &FileSource| {
             [Some(d.title.to_owned()), tagged_title(file)]
@@ -819,7 +823,8 @@ impl Library {
                 (self.0.changed)();
                 Ok(())
             }
-            Added::Already => {
+            Added::Already(_, inner) => {
+                drop(inner);
                 let _ = std::fs::remove_file(&path);
                 Ok(())
             }
@@ -993,15 +998,14 @@ struct Fresh<'a> {
     artist: Option<String>,
     duration_ms: Option<u32>,
     now_ms: u64,
-    /// Under the lock, find the link already listed and add nothing.
-    dedupe: bool,
 }
 
 enum Added<'a> {
     /// The file does not play, and was deleted.
     Unplayable(String),
-    /// With `dedupe`: the link is listed already. The file is the caller's to delete.
-    Already,
+    /// The link is listed already, with its file there: that entry, and the library's lock. The
+    /// new file is the caller's to delete.
+    Already(Entry, std::sync::MutexGuard<'a, Inner>),
     /// Listed and saved. The guard is the library's lock, so the caller can queue the entry
     /// before anything removes it.
     Listed(Entry, std::sync::MutexGuard<'a, Inner>),
@@ -1284,9 +1288,20 @@ pub async fn keep_queued(
     let session = crate::commands::current_session(&state).await?;
     let library = library.inner().clone();
     blocking(move || {
-        let download = session
-            .queued_download(entry)
-            .ok_or("Only a song from a link you pasted can be kept.")?;
+        let download = session.queued_download(entry).ok_or_else(|| {
+            let queued = session
+                .room()
+                .state()
+                .borrow()
+                .queue
+                .iter()
+                .any(|e| e.id == entry);
+            if queued {
+                "Only a song from a link you pasted can be kept."
+            } else {
+                "That song has left the queue."
+            }
+        })?;
         library.keep_queued(
             &DownloadToKeep {
                 path: download.path(),
