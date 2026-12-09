@@ -1,8 +1,3 @@
-//! Latency to the host on real loopback endpoints: the host reads each guest's round trip, each
-//! guest says its own buffer and output delay, and every member ends up with the table. A guest
-//! that holds its packets reports a larger own delay, and a guest on `audiomosh/28` is listed
-//! with a round trip only and is sent no table.
-
 mod common;
 
 use std::time::Duration;
@@ -13,8 +8,7 @@ use mosh_core::latency::{self, Delay};
 use mosh_core::wire::{ALPN_28, HostMsg};
 use mosh_engine::{Delays, Output, Room, Session};
 
-/// Two reports at 2 s, a round trip read, and the loopback.
-const LONG: Duration = Duration::from_secs(12);
+const LONG: Duration = Duration::from_millis(latency::EVERY_MS * 6);
 
 async fn wait_delays(room: &Room, mut pred: impl FnMut(&Delays) -> bool) -> Delays {
     let mut rx = room.delays();
@@ -64,7 +58,6 @@ async fn every_member_sees_each_guests_delay_and_a_held_guest_is_later() {
         row(&table, q).unwrap().own_ms.unwrap(),
         row(&table, s).unwrap().own_ms.unwrap(),
     );
-    // The 200 ms target and nothing else for a WAV, and the hold on top.
     assert!((150..400).contains(&quick_own), "{quick_own}");
     assert!(
         held_own >= quick_own + 500,
@@ -73,14 +66,12 @@ async fn every_member_sees_each_guests_delay_and_a_held_guest_is_later() {
     for (_, d) in &table {
         assert!(d.rtt_ms < 500, "loopback: {d:?}");
     }
-    // The same table reaches both guests.
     for g in [&quick, &held] {
         let seen = wait_delays(g.room(), |d| *d == table).await;
         assert_eq!(seen, table);
     }
     assert!(latency::check(&table).is_ok());
 
-    // The lever ends: the held guest falls back to the room's own delay.
     held.set_hold(Duration::ZERO);
     let table = wait_delays(&h, |d| {
         row(d, s).and_then(|d| d.own_ms).is_some_and(|o| o < 400)
@@ -108,13 +99,10 @@ async fn a_guest_on_28_is_listed_without_its_own_delay_and_sent_no_table() {
     })
     .await;
     assert_eq!(row(&table, o).unwrap().own_ms, None, "{table:?}");
-    // The guest on this build sees it too, and the host reads the old guest's network half.
     let seen = wait_delays(new.room(), |d| row(d, o).is_some() && row(d, n).is_some()).await;
     assert_eq!(row(&seen, o).unwrap().own_ms, None);
     assert!(row(&seen, o).unwrap().heard().ms() < 250);
 
-    // Another guest joins and the table changes: a guest on this build is sent both, the `/28`
-    // guest the new state and no table.
     let extra = guest(&ticket, "extra").await;
     let e = extra.me();
     wait_delays(&h, |d| row(d, e).is_some()).await;

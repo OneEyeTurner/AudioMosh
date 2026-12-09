@@ -2146,7 +2146,6 @@ mod tests {
             (MemberIdx(1), delay(40, Some(260))),
             (MemberIdx(3), delay(9, None)),
         ]);
-        // `Busy` is 14 and `OwnDelay` follows it; `Delays` follows `Turns` (17).
         assert_eq!(hex(&postcard::to_stdvec(&own).unwrap()), "0fac02");
         assert_eq!(
             hex(&postcard::to_stdvec(&table).unwrap()),

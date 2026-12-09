@@ -21,6 +21,5 @@
   .good .ms { color: var(--green-text); }
   .fair .ms { color: var(--amber-text); }
   .poor .ms { color: var(--red-text); }
-  /* A narrow list keeps the bars; the figure stays in the name and the title. */
   @container crew (max-width: 260px) { .ms { display: none; } }
 </style>

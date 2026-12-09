@@ -291,7 +291,6 @@ class RoomStore {
         this.#limits = FRESH_LIMITS;
         // The new host's board starts empty; each member tells it their menu again.
         this.busy = [];
-        // So does its table of delays: it reads each round trip again.
         this.latency = [];
       },
       reconnecting: (on) => {

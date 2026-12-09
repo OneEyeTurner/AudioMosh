@@ -464,7 +464,6 @@ async fn run(room: Room, c: Common, says: Vec<Words>, hold: Duration) -> Result<
     let mut shots = session.room().shots();
     let mut at_work = session.room().at_work();
     let mut delays = session.room().delays();
-    // The level each member's latency line last said.
     let mut said_latency = HashMap::new();
     session.room().set_busy(c.menu);
     // What the progress lines last said, per share.
@@ -821,31 +820,37 @@ fn describe_at_work(s: &RoomState, at_work: &mosh_engine::AtWork) -> String {
     format!("at work: {}", each.join(", "))
 }
 
-/// A line for each member whose latency to the host first shows or changes its level or kind
-/// since `said` last had it, and none for the rest, so a figure that wobbles inside its level
-/// stays quiet. `said` forgets a member the table drops.
 fn latency_lines(
     s: &RoomState,
     table: &mosh_engine::Delays,
-    said: &mut HashMap<MemberIdx, (Level, bool)>,
+    said: &mut HashMap<MemberIdx, LatencySaid>,
 ) -> Vec<String> {
     said.retain(|m, _| table.iter().any(|(t, _)| t == m));
     let mut lines = Vec::new();
     for (m, delay) in table {
         let heard = delay.heard();
-        let shown = (heard.level(), matches!(heard, Heard::Network(_)));
+        let shown = LatencySaid {
+            level: heard.level(),
+            network_only: matches!(heard, Heard::Network(_)),
+        };
         if said.insert(*m, shown) == Some(shown) {
             continue;
         }
         let name = s.members.get(m).map_or("?", |m| m.name.as_str());
-        let network = if shown.1 { " network" } else { "" };
+        let network = if shown.network_only { " network" } else { "" };
         lines.push(format!(
             "latency {name:?} {} {} ms{network}",
-            shown.0.name(),
+            shown.level.name(),
             heard.ms()
         ));
     }
     lines
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct LatencySaid {
+    level: Level,
+    network_only: bool,
 }
 
 /// What each share in the room plays, one line each. Titles are quoted and escaped like names.
@@ -1009,16 +1014,13 @@ mod tests {
                 "latency \"bo\\u{1b}\" good 20 ms network"
             ]
         );
-        // Inside the level: quiet, though the figure moved.
         let same = vec![row(1, 60, Some(300)), row(2, 40, None)];
         assert_eq!(latency_lines(&s, &same, &mut said), Vec::<String>::new());
-        // Past the floor by more than 100 ms: fair.
         let slow = vec![row(1, 60, Some(550)), row(2, 40, None)];
         assert_eq!(
             latency_lines(&s, &slow, &mut said),
             ["latency \"ann\" fair 580 ms"]
         );
-        // A member that left and came back says its level again.
         assert_eq!(
             latency_lines(&s, &vec![row(2, 40, None)], &mut said).len(),
             0
@@ -1027,7 +1029,6 @@ mod tests {
             latency_lines(&s, &slow, &mut said),
             ["latency \"ann\" fair 580 ms"]
         );
-        // A member that reports its own delay after being network only changes kind.
         let own = vec![row(1, 60, Some(550)), row(2, 40, Some(200))];
         assert_eq!(
             latency_lines(&s, &own, &mut said),

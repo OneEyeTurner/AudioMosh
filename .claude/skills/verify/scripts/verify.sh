@@ -1292,11 +1292,9 @@ run_app_hands_over() {
   launch_mosh "wav:$OUT/m-join.wav" "$SECRET/m.ticket" "$OUT/m-join.fifo" "$peer_err" \
     join - --name guest --identity "$SECRET/m-guest.key" --listen solo:0:0 --publish tone:330 --relays disabled --duration 90
   local peer=$LAUNCHED
-  # bo and cy hold each packet they hear 250 ms and 600 ms before it plays, as a slow network would,
-  # and say so in the own delay they report, so the list shows a guest at each level. They publish
-  # nothing, and knock once the guest is in, so the guest stays member 1. Either can end up hosting
-  # as the room closes, and a new host prints an invite, so their stdout goes nowhere.
-  wait_for 60 has_line "$log" GUEST
+  wait_for 60 has_line "$log" GUEST_IS_MEMBER_1
+  # bo or cy may take over as the room closes, and a new host prints its invite to stdout, so
+  # theirs goes nowhere.
   launch_mosh "wav:$OUT/m-bo.wav" "$SECRET/m.ticket" /dev/null "$OUT/m-bo.err" \
     join - --name bo --identity "$SECRET/m-bo.key" --hold-ms 250 --relays disabled --duration 90
   local bo=$LAUNCHED
@@ -1305,7 +1303,6 @@ run_app_hands_over() {
   local cy=$LAUNCHED
   if wait_for 60 has_line "$log" LATENCY; then
     shot m-latency
-    # A close-up of Everyone here at twice the size, so the bars read in the gallery.
     cp "$OUT/m-latency.png" "$OUT/m-bars.png" && crop_card m-bars "$log" LATENCY &&
       convert "$OUT/m-bars.png" -filter point -resize 200% "$OUT/m-bars.png"
   fi

@@ -74,9 +74,7 @@ pub struct PlaybackHandle {
     levels: Arc<Levels>,
     device_underruns: Arc<AtomicU64>,
     device_errors: Arc<AtomicU64>,
-    /// What the mix thread keeps in the ring, in ms.
     ring_ms: f64,
-    /// The device's own latency in microseconds, as the output callback last read it.
     device_us: Arc<AtomicU32>,
 }
 

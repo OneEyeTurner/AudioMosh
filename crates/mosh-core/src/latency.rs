@@ -1,7 +1,7 @@
 //! Latency to the host: how long after the host sends audio a member hears it. The host reads
 //! each guest's network round trip, each guest says its own buffer and output delay, and the host
 //! sends everyone the table. The figure is half the round trip (the way out) plus the member's own
-//! delay, or the network half alone for a build that reports none. Pure: no clock.
+//! delay, or the network half alone for a member that reports none. Pure: no clock.
 
 use std::collections::BTreeMap;
 
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::ids::MemberIdx;
 use crate::wire::MAX_MEMBERS;
 
-/// The host reads the round trips and publishes, and members report their own delay, this often.
+/// The host reads the round trips, and members report their own delay, this often.
 pub const EVERY_MS: u64 = 2_000;
 /// No figure on the wire is over this. Senders clamp to it and a receiver refuses more.
 pub const MAX_MS: u16 = 10_000;
@@ -23,7 +23,7 @@ pub const GOOD_MS: u16 = 100;
 pub const FAIR_MS: u16 = 350;
 
 /// What the host knows of one member: the network round trip it measured, and the member's own
-/// buffer and output delay when its build reports one.
+/// buffer and output delay when it reports one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Delay {
     pub rtt_ms: u16,
@@ -100,19 +100,24 @@ impl Heard {
 /// report their own delay again every [`EVERY_MS`].
 #[derive(Debug, Default)]
 pub struct Board {
-    /// Each member's round trip and own delay, as far as they are known.
-    rows: BTreeMap<MemberIdx, (Option<u16>, Option<u16>)>,
+    rows: BTreeMap<MemberIdx, Row>,
+}
+
+#[derive(Debug, Default)]
+struct Row {
+    rtt_ms: Option<u16>,
+    own_ms: Option<u16>,
 }
 
 impl Board {
     /// Member `who`'s network round trip, in ms. `who` comes from the connection.
     pub fn rtt(&mut self, who: MemberIdx, ms: u16) {
-        self.rows.entry(who).or_default().0 = Some(ms.min(MAX_MS));
+        self.rows.entry(who).or_default().rtt_ms = Some(ms.min(MAX_MS));
     }
 
     /// Member `who` says its own buffer and output delay, in ms. `who` comes from the connection.
     pub fn own(&mut self, who: MemberIdx, ms: u16) {
-        self.rows.entry(who).or_default().1 = Some(ms.min(MAX_MS));
+        self.rows.entry(who).or_default().own_ms = Some(ms.min(MAX_MS));
     }
 
     /// Member `who` left or dropped.
@@ -124,13 +129,12 @@ impl Board {
     pub fn table(&self) -> Vec<(MemberIdx, Delay)> {
         self.rows
             .iter()
-            .filter_map(|(who, (rtt, own))| {
-                let rtt_ms = (*rtt)?;
+            .filter_map(|(who, row)| {
                 Some((
                     *who,
                     Delay {
-                        rtt_ms,
-                        own_ms: *own,
+                        rtt_ms: row.rtt_ms?,
+                        own_ms: row.own_ms,
                     },
                 ))
             })

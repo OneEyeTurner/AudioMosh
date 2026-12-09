@@ -31,11 +31,10 @@ use tokio::task::JoinHandle as TaskHandle;
 
 use self::queue::{Naming, Queue, TrackFile};
 pub use self::queue::{NotListed, QueuedDownload, TrackHold};
-use crate::Room;
 use crate::fetch::Fetched;
-use crate::room::AudioIn;
 use crate::router::DropStats;
 use crate::wav::WavWriter;
+use crate::{AudioIn, Room};
 
 mod queue;
 
@@ -372,9 +371,6 @@ impl Sink {
         }
     }
 
-    /// How long audio waits here before a listener hears it, in ms: the 200 ms buffer target,
-    /// how far the fullest stream's buffer stands off it, what the device adds (a WAV adds
-    /// nothing), and `hold`. `None` for a sink that plays nothing, which hears nothing.
     fn own_delay_ms(&self, hold: Duration) -> Option<u16> {
         let device = match self {
             Sink::None => return None,
@@ -382,13 +378,13 @@ impl Sink {
             Sink::Wav { .. } => 0.0,
         };
         let buffer = TARGET_FRAMES as f64 * 1_000.0 / f64::from(SAMPLE_RATE);
-        let off = self
+        let over_target = self
             .streams()
             .iter()
             .map(|(_, s)| s.error_ms)
             .reduce(f64::max)
             .unwrap_or(0.0);
-        let ms = buffer + off + device + hold.as_secs_f64() * 1_000.0;
+        let ms = buffer + over_target + device + hold.as_secs_f64() * 1_000.0;
         Some(ms.round().clamp(0.0, f64::from(latency::MAX_MS)) as u16)
     }
 }
@@ -627,7 +623,6 @@ pub struct Session {
     stage_beats: AtomicU32,
     /// Whether anyone shows the stage bars. Nothing is measured while no one does.
     measure: watch::Sender<bool>,
-    /// How long each received packet waits before the sink. See [`Session::set_hold`].
     hold: watch::Sender<Duration>,
     tasks: [AbortOnDrop; 3],
     queue: Queue,
@@ -1105,8 +1100,7 @@ impl Session {
     }
 }
 
-/// Hands each packet the room received to the sink, `hold` after it arrived. Held packets wait in
-/// order in a queue of this task, never in an audio callback.
+/// Held packets wait in this task's queue, never in an audio callback.
 async fn receive(
     room: Arc<Room>,
     sink: watch::Receiver<Arc<Sink>>,
@@ -1145,8 +1139,6 @@ async fn receive(
     }
 }
 
-/// Tells the room, every [`latency::EVERY_MS`], how long this member's sink takes to play what it
-/// receives. A member that plays nothing says nothing.
 async fn report_own_delay(
     room: Arc<Room>,
     sink: watch::Receiver<Arc<Sink>>,

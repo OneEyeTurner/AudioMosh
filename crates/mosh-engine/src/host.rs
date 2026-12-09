@@ -250,7 +250,6 @@ pub(crate) enum HostCmd {
         session: u64,
         menu: Option<Menu>,
     },
-    /// A guest's own buffer and output delay in ms. See [`mosh_core::latency`].
     OwnDelay {
         who: MemberIdx,
         session: u64,
@@ -407,7 +406,6 @@ pub(crate) struct Actor {
     pub volley: Volley,
     /// Who works in which menu. See [`mosh_core::busy`].
     pub at_work: busy::Board,
-    /// Each guest's round trip and own delay. See [`mosh_core::latency`].
     pub delays: latency::Board,
     /// For each owner whose queue plays, the play of its track (entry id and play count) that
     /// the owner's last progress was for, so a seek is told from the next track or the next play.
@@ -644,8 +642,6 @@ impl Actor {
         }
     }
 
-    /// Reads each guest connection's round trip on its selected path into the board. A guest
-    /// whose connection has no selected path yet keeps what it had.
     fn read_round_trips(&mut self) {
         let sinks = self.router.sinks.read().unwrap();
         for (who, sink) in sinks.iter() {
@@ -657,7 +653,6 @@ impl Actor {
         }
     }
 
-    /// Shows the guests' delays when they changed.
     fn publish_delays(&self) {
         let table = self.delays.table();
         self.router.delays.send_if_modified(|shown| {
@@ -2598,7 +2593,6 @@ async fn control_writer(
     {
         return;
     }
-    // Then each guest's delay, when there is a row. `write_msg` drops it below `/30`.
     let delays = delays_rx.borrow_and_update().clone();
     if !delays.is_empty()
         && write_msg(send, &HostMsg::Delays(delays), version)

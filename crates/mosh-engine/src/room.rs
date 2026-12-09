@@ -1112,12 +1112,11 @@ impl Room {
         }
     }
 
-    /// Each guest's delay to the host, as the host shows it, in member order: the network half of
-    /// the round trip and the own delay the guest said, which together are how long after the host
-    /// sends audio that guest hears it. The host is not in it, and a guest has no row until the
-    /// host reads its round trip. It changes about every 2 s. Empty for a moment after a host
-    /// change, and always empty in a room whose host speaks no `audiomosh/30`. See
-    /// [`mosh_core::latency`].
+    /// Each guest's delay to the host, as the host shows it, in member order: the round trip the
+    /// host measured and the own delay the guest said, which [`Delay::heard`] turns into how long
+    /// after the host sends audio that guest hears it. The host is not in it, and a guest has no
+    /// row until the host reads its round trip. Empty for a moment after a host change, and always
+    /// empty in a room whose host speaks no `audiomosh/30`. See [`mosh_core::latency`].
     pub fn delays(&self) -> watch::Receiver<Delays> {
         self.delays.clone()
     }
@@ -1130,7 +1129,6 @@ impl Room {
         if let Link::Guest { cmd, .. } =
             &*self.shared.link.read().unwrap_or_else(|e| e.into_inner())
         {
-            // A full queue drops it: the next report is two seconds away.
             let _ = cmd.try_send(GuestMsg::OwnDelay(ms));
         }
     }
@@ -1830,8 +1828,6 @@ impl Driver {
         Next::Guest(c)
     }
 
-    /// Forgets what the last host showed: each share's song and progress, every member's looks,
-    /// who was at work, and each member's delay.
     fn clear_boards(&self) {
         self.playing_tx.send_replace(Shown::new());
         self.progress_tx.send_replace(Progresses::new());

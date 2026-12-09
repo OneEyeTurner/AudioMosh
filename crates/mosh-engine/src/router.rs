@@ -104,7 +104,6 @@ pub(crate) struct Router {
     pub shots: broadcast::Sender<Shot>,
     /// Who works in which menu, as the host's board shows it.
     pub at_work: watch::Sender<AtWork>,
-    /// Each guest's delay to the host, as the host's board shows it.
     pub delays: watch::Sender<Delays>,
     pub sinks: RwLock<HashMap<MemberIdx, Sink>>,
     buckets: Mutex<HashMap<StreamKey, Bucket>>,
@@ -113,7 +112,7 @@ pub(crate) struct Router {
 
 impl Router {
     /// Every channel is the room handle's own, so every host the handle runs publishes to the
-    /// same receivers. One argument per channel, so a new board adds one.
+    /// same receivers.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         state: watch::Sender<RoomState>,

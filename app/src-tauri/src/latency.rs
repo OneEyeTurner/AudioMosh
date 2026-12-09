@@ -1,6 +1,3 @@
-//! Latency to the host on this screen: each guest's delay as the host last said it, for the
-//! members list. The rules live in `mosh_core::latency`; the engine carries the table.
-
 use std::sync::Arc;
 
 use mosh_core::latency::Level;
@@ -15,12 +12,12 @@ use tauri::{AppHandle, Emitter};
 pub struct LatencyView {
     pub member: u8,
     /// How long after the host sends audio the member hears it, in ms: `network_ms` plus
-    /// `own_ms`, or `network_ms` alone from a build that reports no own delay.
+    /// `own_ms`, or `network_ms` alone from a member that reports no own delay.
     pub heard_ms: u16,
     pub level: Level,
     /// The way out: half the round trip the host measured.
     pub network_ms: u16,
-    /// The member's own buffer and output, or `None` from a build that reports none.
+    /// The member's own buffer and output, or `None` from a member that reports none.
     pub own_ms: Option<u16>,
 }
 
@@ -41,7 +38,7 @@ pub fn latency_views(delays: &Delays) -> Vec<LatencyView> {
 }
 
 /// While `session` is open, sends the UI the host's table as `room://latency` each time it
-/// changes: about every 2 s while anyone's delay moves.
+/// changes.
 pub fn forward(app: &AppHandle, session: &Arc<Session>) -> JoinHandle<()> {
     let (app, session) = (app.clone(), session.clone());
     spawn(async move {
