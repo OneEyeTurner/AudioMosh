@@ -20,6 +20,8 @@ export interface LibraryEntry {
   fileName: string | null;
   /** The file is gone, or is no longer a regular file. */
   missing: boolean;
+  /** A download's link id, shared with `QueueView.keepKey`. Never the link. Null for a file. */
+  linkKey: string | null;
 }
 
 export interface LibraryView {
@@ -171,4 +173,29 @@ export function removeQuestion(e: LibraryEntry): string {
   return e.kind === "download"
     ? `Delete the saved download (${fmtBytes(e.bytes)})? You would need to download it again.`
     : "Remove it from your library? The file stays on your computer.";
+}
+
+/** What a queue row's Keep button is: the song can be kept, is being saved, is in the library, or
+ * the last try failed. */
+export type Keep = { kind: "keep" } | { kind: "saving" } | { kind: "kept" } | { kind: "failed"; reason: string };
+
+/** The button for a queue entry, or null for none (a song with no link: a local file, or another
+ * member's). Kept wins whenever the library holds the link with its file there, however the song
+ * got there. Then a save in progress, then the last failure. */
+export function keepOf(keepKey: string | null, view: LibraryView, saving: boolean, failed: string | null): Keep | null {
+  if (keepKey === null) return null;
+  if (view.entries.some((e) => e.linkKey === keepKey && !e.missing)) return { kind: "kept" };
+  if (saving) return { kind: "saving" };
+  if (failed !== null) return { kind: "failed", reason: failed };
+  return { kind: "keep" };
+}
+
+/** What the button says to a screen reader, and its tooltip. */
+export function keepWords(k: Keep, title: string): { label: string; tip: string } {
+  switch (k.kind) {
+    case "keep": return { label: `Keep ${title} in your library`, tip: "Keep in your library" };
+    case "saving": return { label: `Saving ${title} to your library`, tip: "Saving to your library" };
+    case "kept": return { label: `${title} is in your library`, tip: "In your library" };
+    case "failed": return { label: `Keep ${title} in your library. The last try failed: ${k.reason}`, tip: "Could not keep it. Press to try again." };
+  }
 }

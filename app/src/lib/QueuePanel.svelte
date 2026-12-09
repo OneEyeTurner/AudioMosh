@@ -9,6 +9,8 @@
   import Icon from "./Icon.svelte";
   import LinkBox from "./LinkBox.svelte";
   import LibraryButton from "./LibraryButton.svelte";
+  import KeepButton from "./KeepButton.svelte";
+  import { library } from "./library.svelte";
 
   const v = $derived(store.view!);
   const live = $derived(v.mode.kind === "queue");
@@ -35,6 +37,12 @@
   let fxFor = $state<number | null>(null);
   $effect(() => {
     if (fxFor !== null && !v.queue.some((e) => e.id === fxFor && (e.owner === v.me || v.me === v.host))) fxFor = null;
+  });
+
+  // A failed keep waits under its row until the next try. An entry that left the queue drops it.
+  $effect(() => {
+    const queued = new Set(v.queue.map((e) => e.id));
+    library.forget(Object.keys(library.keepFailed).map(Number).filter((id) => !queued.has(id)));
   });
 
   function remove(id: number) {
@@ -84,10 +92,14 @@
               <button class="icon-btn" data-testid={`queue-again-${q.id}`} aria-label={`Play ${q.title} again`} title="Play again" aria-disabled={!canAddPlay(q.repeat)} onclick={() => press(q, canAddPlay, oneMore)}><Icon name="plus" /></button>
               <button class="icon-btn" data-testid={`queue-fx-${q.id}`} aria-label={`Effects for ${q.title}`} aria-expanded={fxFor === q.id} aria-controls={`queue-fx-panel-${q.id}`} title="Effects" onclick={() => (fxFor = fxFor === q.id ? null : q.id)}><Icon name="sliders" /></button>
               <button class="icon-btn" data-testid={`queue-loop-${q.id}`} aria-label={`Loop ${q.title}`} aria-pressed={q.repeat.kind === "loop"} title="Loop until turned off" onclick={() => press(q, () => true, toggleLoop)}><Icon name="repeat" /></button>
+              <KeepButton entry={q.id} title={q.title} keepKey={q.keepKey} testid={`queue-keep-${q.id}`} />
               <button class="icon-btn" data-testid={`queue-remove-${q.id}`} aria-label={`Remove ${q.title} from the queue`} title="Remove" onclick={() => remove(q.id)}><Icon name="trash" /></button>
             </span>
           {:else}
             <span class="icon-btn spacer" aria-hidden="true"></span>
+          {/if}
+          {#if library.keepFailed[q.id] !== undefined && q.keepKey !== null}
+            <p class="keep-error" id={`queue-keep-error-${q.id}`} data-testid={`queue-keep-error-${q.id}`}>Could not keep <bdi>{q.title}</bdi>: {library.keepFailed[q.id]}</p>
           {/if}
           {#if fxFor === q.id}
             <EffectsPanel id={q.id} effects={q.effects} title={q.title} panelId={`queue-fx-panel-${q.id}`} testid={`queue-fx-panel-${q.id}`} />
@@ -117,12 +129,14 @@
   .queue li.current { background: var(--live-soft); }
   .queue li.current::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px; border-radius: 2px; background: var(--live); }
   .n { color: var(--muted); width: 2ch; text-align: right; flex: none; }
-  .text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  /* A narrow row keeps 12 characters of its title and wraps its buttons under it, right-aligned. */
+  .text { flex: 1; min-width: min(12ch, 100%); display: flex; flex-direction: column; }
   .title { font-weight: 500; }
   .owner { font-size: 12px; }
   .dur { font-size: 13px; flex: none; }
   .spacer { visibility: hidden; flex: none; }
-  .tools { display: flex; align-items: center; gap: 2px; flex: none; }
+  .tools { display: flex; align-items: center; gap: 2px; flex: none; margin-left: auto; }
+  .keep-error { flex-basis: 100%; margin: -2px 0 0 calc(2ch + 10px); font-size: 12px; color: var(--red-text); overflow-wrap: anywhere; }
   .rep { flex: none; color: var(--accent-text); border-color: var(--accent); background: var(--live-soft); }
   .empty { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 22px 12px; text-align: center; color: var(--muted); border: 1px dashed var(--border); border-radius: var(--radius-sm); }
   .empty p:first-of-type { color: var(--text); font-weight: 500; }

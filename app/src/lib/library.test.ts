@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { EMPTY_LIBRARY, capBytes, fmtBytes, fmtDay, matches, removeQuestion, replaces, sortEntries, suggestRemoval, summary, type LibraryEntry, type LibraryView } from "./library.ts";
+import { EMPTY_LIBRARY, keepOf, keepWords, capBytes, fmtBytes, fmtDay, matches, removeQuestion, replaces, sortEntries, suggestRemoval, summary, type LibraryEntry, type LibraryView } from "./library.ts";
 
 const MB = 1024 * 1024;
 
@@ -17,6 +17,7 @@ function entry(id: number, over: Partial<LibraryEntry> = {}): LibraryEntry {
     source: "YouTube",
     fileName: null,
     missing: false,
+    linkKey: null,
     ...over,
   };
 }
@@ -127,4 +128,32 @@ test("an older list never replaces a newer one, whatever order answers arrive in
   assert.ok(!replaces(removed, at(3, [1, 2])), "the removed row stays gone");
   assert.ok(replaces(removed, at(4, [1])), "the same changes, sizes read again");
   assert.ok(replaces(removed, at(5, [1, 3])));
+});
+
+test("keepOf shows no button without a link key", () => {
+  assert.equal(keepOf(null, view([entry(1, { linkKey: "k" })]), false, null), null);
+});
+
+test("keepOf is keep until the library holds the link with its file", () => {
+  assert.deepEqual(keepOf("k", view([]), false, null), { kind: "keep" });
+  assert.deepEqual(keepOf("k", view([entry(1, { linkKey: "other" }), entry(2)]), false, null), { kind: "keep" });
+  assert.deepEqual(keepOf("k", view([entry(1, { linkKey: "k", missing: true })]), false, null), { kind: "keep" });
+  assert.deepEqual(keepOf("k", view([entry(1, { linkKey: "k" })]), false, null), { kind: "kept" });
+});
+
+test("keepOf ranks kept, then saving, then the last failure", () => {
+  const held = view([entry(1, { linkKey: "k" })]);
+  assert.deepEqual(keepOf("k", held, true, "no room"), { kind: "kept" });
+  assert.deepEqual(keepOf("k", view([]), true, "no room"), { kind: "saving" });
+  assert.deepEqual(keepOf("k", view([]), false, "no room"), { kind: "failed", reason: "no room" });
+});
+
+test("keepWords names the song and the state", () => {
+  assert.deepEqual(keepWords({ kind: "keep" }, "A"), { label: "Keep A in your library", tip: "Keep in your library" });
+  assert.deepEqual(keepWords({ kind: "saving" }, "A"), { label: "Saving A to your library", tip: "Saving to your library" });
+  assert.deepEqual(keepWords({ kind: "kept" }, "A"), { label: "A is in your library", tip: "In your library" });
+  assert.deepEqual(keepWords({ kind: "failed", reason: "full" }, "A"), {
+    label: "Keep A in your library. The last try failed: full",
+    tip: "Could not keep it. Press to try again.",
+  });
 });

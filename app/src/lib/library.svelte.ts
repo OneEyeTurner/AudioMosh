@@ -24,6 +24,9 @@ class Library {
   adding = $state(false);
   /** Entry ids being removed or queued, so their buttons wait. */
   busy = $state<Record<number, true>>({});
+  /** Queue entries being kept, and the reason the last try for an entry failed. */
+  keeping = $state<Record<number, true>>({});
+  keepFailed = $state<Record<number, string>>({});
   /** Saved downloads' bytes at the last list, so a save that crosses the limit warns once. */
   #bytes: number | null = null;
 
@@ -147,6 +150,29 @@ class Library {
       if (failed.length) report(failed, "songs could not be queued");
       else store.toast(`Queued ${e.title}.`, "info");
     });
+  }
+
+  /** Keeps a copy of my queued download. A press while it saves only says so. */
+  async keep(entry: number, title: string) {
+    if (this.keeping[entry]) {
+      store.toast(`Still saving ${title}.`, "info");
+      return;
+    }
+    this.keeping[entry] = true;
+    delete this.keepFailed[entry];
+    try {
+      this.#show(await api.keepQueued(entry));
+      store.toast(`Kept ${title} in your library.`, "info");
+    } catch (e) {
+      this.keepFailed[entry] = errText(e);
+    } finally {
+      delete this.keeping[entry];
+    }
+  }
+
+  /** Forgets the failures of entries that left the queue. */
+  forget(ids: number[]) {
+    for (const id of ids) delete this.keepFailed[id];
   }
 }
 
