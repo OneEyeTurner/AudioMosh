@@ -1034,6 +1034,44 @@ mod tests {
     }
 
     #[test]
+    fn a_new_host_learns_a_members_version_before_its_queue_can_take_a_turn() {
+        let mut host = room(3);
+        enqueue(&mut host, 1, "b");
+        enqueue(&mut host, 2, "c");
+        legacy(&mut host, 1);
+        play(&mut host, row(&[(2, 1), (1, 1)]));
+        assert_eq!(title_on_stage(&host).as_deref(), Some("c"));
+        // C takes over from its own copy: a frame carries neither the turns nor `legacy_queue`.
+        let mut state: RoomState =
+            postcard::from_bytes(&postcard::to_stdvec(&host).unwrap()).unwrap();
+        state.keep_turns_of(&host, 90);
+        assert!(!state.members[&MemberIdx(1)].legacy_queue);
+        promote(&mut state, MemberIdx(2), 500, 5_500).unwrap();
+        assert!(
+            state.members[&MemberIdx(1)].is_away(),
+            "B is away until it reconnects"
+        );
+        end_song(&mut state);
+        assert_ne!(state.stage, Some(queue_of(1)), "so its queue takes no turn");
+        let mut on_new = state.clone();
+        join_as(
+            &mut on_new,
+            peer(1),
+            "m1".into(),
+            PeerAddr::default(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            on_new.stage,
+            Some(queue_of(1)),
+            "B back on a new build plays it"
+        );
+        legacy(&mut state, 1);
+        assert_ne!(state.stage, Some(queue_of(1)), "B back on 0.4.0 does not");
+    }
+
+    #[test]
     fn a_following_rule_fills_its_row_from_the_room() {
         let mut s = room(3);
         publish(&mut s, 1, 0);
@@ -1232,6 +1270,37 @@ mod tests {
             tick(&mut s, MAX_TURN_MS);
             assert_eq!(s.stage, Some(key(1, 0)), "bo's turn");
             assert_eq!(titles(&s), ["a6", "a7"], "a6 played 36 s, and starts over");
+        }
+
+        #[test]
+        fn each_silent_queued_song_of_a_song_slot_turn_gets_its_own_limit() {
+            let mut s = room(2);
+            for t in ["a1", "a2", "a3"] {
+                enqueue(&mut s, 0, t);
+            }
+            publish(&mut s, 1, 0);
+            // Ada's player names no song and shows no progress, so only the turn's count of
+            // played slots tells the watch that a2 is a new song.
+            play(&mut s, row(&[(0, 2), (1, 1)]));
+            let mut w = SongWatch::new();
+            let a1_ends = LIMIT - 60_000;
+            for now in (0..a1_ends).step_by(250) {
+                host_tick(&mut s, &mut w, None, None, now, 0);
+            }
+            let e = s.current_track().cloned().expect("a1 on stage");
+            apply(&mut s, e.owner, ended(e.id, e.played), a1_ends).unwrap();
+            for now in (a1_ends..a1_ends + LIMIT).step_by(250) {
+                host_tick(&mut s, &mut w, None, None, now, 0);
+            }
+            assert_eq!(
+                title_on_stage(&s).as_deref(),
+                Some("a2"),
+                "a2 gets a limit of its own"
+            );
+            host_tick(&mut s, &mut w, None, None, a1_ends + LIMIT, 0);
+            assert_eq!(s.stage, Some(key(1, 0)), "bo's turn");
+            assert_eq!(marks(&s)[0], [Mark::Ended, Mark::Limit]);
+            assert_eq!(titles(&s), ["a3"], "a2 counted as played");
         }
 
         fn end_song_of_share(s: &mut RoomState, now: u64) {
