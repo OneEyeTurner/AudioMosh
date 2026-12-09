@@ -1745,6 +1745,8 @@ run_app_shows_marks() {
   check "N Everyone here draws the guest's moon on its card, and nothing on the app's own alien off stage" $? "$(grep '^E2E CREW' "$log")"
   grep -q '^E2E TURN mode=roundRobin stage=1:0 who=moon turn=moon size=20 orbit=0\.[3-9][0-9] still=false next=none row=moon owner=moon$' "$log"
   check "N in round robin the turn line's Now pill draws the moon of the guest whose turn is on stage, at 20 px on its orbit, and no Next pill wears a mark" $? "$(grep '^E2E TURN' "$log")"
+  grep -q '^E2E SKY hidden=true,true$' "$log"
+  check "N hides the sky and its bubbles in the room, so no saucer covers a mark its shots prove" $? "$(grep '^E2E SKY' "$log")"
   grep -q '^E2E RING turn=ring row=ring owner=ring saved=ring back=moon$' "$log"
   check "N Appearance's Just the ring turns the guest's moon into the ring on the turn line, its row and the owner line, and Each member's pick brings it back" $? "$(grep '^E2E RING' "$log")"
   grep -q '^E2E STILL motion=reduce row=moon still=true running=0 owner=0 turn=0 turnStill=true mc=0\.732 orbit=0\.[3-9][0-9] held=true$' "$log"

@@ -104,7 +104,15 @@
       " still=" + (moon?.dataset.still !== undefined) + " loop=" + (sp1 !== "" && sp1 !== sp2) + " crew=" + q("crew-button")?.getAttribute("aria-expanded") +
       " crewMarks=" + (q("crew-button")?.querySelectorAll('[data-testid="stage-mark"]').length ?? -1));
     q("stage-card")?.closest(".body")?.scrollTo(0, 0);
-    await sleep(2500); // verify.sh screenshots n-room
+    await sleep(2500); // verify.sh screenshots n-room, with the sky on
+
+    // N's other shots prove marks on the page, and the sky's saucers and bubbles fly over its rows
+    // and lines: no pattern keeps them off a given mark, and reduced motion parks them on the rows
+    // when the sky has no room. So from here N hides the sky layer and the bubbles, from this script
+    // alone. Journey T proves the sky.
+    const above = [q("sky"), document.querySelector(".talk")];
+    for (const el of above) if (el) el.style.visibility = "hidden";
+    await report("SKY hidden=" + above.map((el) => el && getComputedStyle(el).visibility === "hidden").join(","));
 
     // Everyone here: the guest's card wears the moon, the app's own alien, off stage, nothing.
     await openIn("crew-button", "member-1");
