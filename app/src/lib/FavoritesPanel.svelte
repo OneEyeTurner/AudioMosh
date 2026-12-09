@@ -313,7 +313,7 @@
       tabindex="0"
       aria-multiselectable="true"
       aria-label="Favorites"
-      aria-activedescendant={activeAt >= 0 ? `favorites-row-${activeAt}` : undefined}
+      aria-activedescendant={activeAt >= span.start && activeAt < span.end ? `favorites-row-${activeAt}` : undefined}
       data-testid="favorites-list"
       style:--rowh={`${ROW_H}px`}
       bind:this={listEl}

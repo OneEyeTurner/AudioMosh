@@ -81,7 +81,7 @@ impl Favorite {
     pub fn matches(&self, title: &str, artist: &str, url: Option<&str>) -> bool {
         song_key(&self.title, &self.artist) == song_key(title, artist)
             && match (self.url.as_deref(), url) {
-                (Some(a), Some(b)) => a == b,
+                (Some(a), Some(b)) => link_key(a) == link_key(b),
                 _ => true,
             }
     }
@@ -220,7 +220,8 @@ fn read_capped(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
 }
 
 impl Favorites {
-    /// Loads `path`, and sweeps `covers` of what no favorite owns when the file read in full.
+    /// Loads `path`, and sweeps `covers` of what no favorite owns, in the file or a backup beside
+    /// it, when the file read in full or was missing.
     /// `now_secs` names the backup of a file that does not read in full.
     pub fn load(path: Option<PathBuf>, covers: Option<PathBuf>, now_secs: u64) -> Self {
         let read = match path {
@@ -242,8 +243,13 @@ impl Favorites {
             (Some(file), Some(covers)) => unlinked_covers_beside(covers, file),
             _ => None,
         };
-        if let Some(dir) = covers.as_deref().filter(|_| read.may_sweep) {
-            sweep_covers(dir, &wanted_covers(&read.list));
+        if let (Some(dir), Some(file)) = (covers.as_deref(), &read.path)
+            && read.may_sweep
+            && let Some(backed_up) = backed_up_covers(file)
+        {
+            let mut wanted = wanted_covers(&read.list);
+            wanted.extend(backed_up);
+            sweep_covers(dir, &wanted);
         }
         Favorites {
             path: read.path,
@@ -498,6 +504,32 @@ fn wanted_covers(list: &[Favorite]) -> HashSet<String> {
     list.iter().map(|f| cover_name(&f.key())).collect()
 }
 
+/// The covers of every favorite in the files kept aside beside `file` (`favorites.bad-*.json`),
+/// so a backup keeps its covers for as long as it is there. None when a backup does not read in
+/// full: it may name any cover, so the sweep waits.
+fn backed_up_covers(file: &Path) -> Option<HashSet<String>> {
+    let stem = file.file_stem()?.to_string_lossy().into_owned();
+    let prefix = format!("{stem}.bad-");
+    let folder = file
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut wanted = HashSet::new();
+    for entry in std::fs::read_dir(folder).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !(name.starts_with(&prefix) && name.ends_with(".json")) {
+            continue;
+        }
+        let bytes = read_capped(&entry.path()).ok()??;
+        let text = std::str::from_utf8(&bytes).ok()?;
+        let parsed = (bytes.len() as u64 <= MAX_FILE)
+            .then(|| parse(text))
+            .flatten()?;
+        wanted.extend(wanted_covers(&parsed.favorites));
+    }
+    Some(wanted)
+}
+
 fn already(list: &[Favorite], f: &Favorite) -> bool {
     list.iter()
         .any(|x| x.matches(&f.title, &f.artist, f.url.as_deref()))
@@ -745,7 +777,7 @@ pub struct FavoriteView {
 pub struct LinkView {
     /// The link's host, to show where the song came from.
     host: String,
-    /// The same for the same link and nothing else, for the heart: [`link_id`].
+    /// The same for every form of the same link and nothing else, for the heart: [`link_key`].
     id: String,
 }
 
@@ -760,12 +792,23 @@ pub fn link_id(url: &str) -> String {
     format!("{h:016x}")
 }
 
+/// The id the webview compares a link by: the same in the favorites, on the stage card, in the
+/// queue and in the library. [`MediaUrl::library_key`], so a share link and a watch link of one
+/// YouTube video are one link. A favorite keeps its link whole, so this needs no migration.
+pub fn link_key(url: &str) -> String {
+    link_id(
+        &MediaUrl::parse(url)
+            .map(|m| m.library_key())
+            .unwrap_or_else(|_| url.to_owned()),
+    )
+}
+
 fn link_view(url: &str) -> LinkView {
     LinkView {
         host: MediaUrl::parse(url)
             .map(|m| m.host().to_owned())
             .unwrap_or_default(),
-        id: link_id(url),
+        id: link_key(url),
     }
 }
 
@@ -1389,6 +1432,27 @@ mod tests {
         assert_eq!(link_id("a"), "af63dc4c8601ec8c");
     }
 
+    #[test]
+    fn a_youtube_favorite_has_the_id_the_library_gives_its_video_in_any_form() {
+        let share = "https://youtu.be/dQw4w9WgXcQ";
+        let watch = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+        // A favorite saved before this id changed: its file holds the link as it was queued.
+        let f = fav("Song", "", Some(share), 1);
+        let library = link_id(&MediaUrl::parse(watch).unwrap().library_key());
+        assert_eq!(views(vec![f.clone()])[0].link.as_ref().unwrap().id, library);
+        assert_eq!(link_key(share), link_key(watch));
+        assert!(f.matches("Song", "", Some(watch)));
+        assert!(!f.matches("Song", "", Some("https://youtu.be/aaaaaaaaaaa")));
+        // Its key, and so its cover's name, still comes from the link as saved.
+        assert_eq!(
+            f.key(),
+            format!("{}{SEP}{}", song_key("Song", ""), link_id(share))
+        );
+        // Any other link is its own id, as before.
+        let mp3 = "https://cdn.a.test/audio.mp3?token=s3cret";
+        assert_eq!(link_key(mp3), link_id(mp3));
+    }
+
     fn song_in(title: &str, artist: &str, entry: Option<u32>) -> SongIn {
         SongIn {
             title: title.into(),
@@ -1921,6 +1985,44 @@ mod tests {
             );
             assert_eq!(names(&covers), [cover_name(&a.key())], "{text}");
         }
+    }
+
+    #[test]
+    fn a_backup_keeps_its_covers_on_every_later_launch() {
+        let d = dir("sweep-backup");
+        let (a, b) = (fav("a", "", None, 1), fav("b", "", None, 2));
+        let covers = cover_dir(&d, &[&a, &b]);
+        std::fs::write(covers.join("0123456789abcdef.jpg"), cover(1)).unwrap();
+        let backup = serde_json::to_string(&File {
+            favorites: std::slice::from_ref(&a),
+        })
+        .unwrap();
+        std::fs::write(d.0.join("favorites.bad-5.json"), backup).unwrap();
+        let file = serde_json::to_string(&File {
+            favorites: std::slice::from_ref(&b),
+        })
+        .unwrap();
+        std::fs::write(d.0.join(FILE), file).unwrap();
+        for launch in 1..=2 {
+            Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), launch);
+            let mut want = vec![cover_name(&a.key()), cover_name(&b.key())];
+            want.sort();
+            assert_eq!(names(&covers), want, "launch {launch}");
+        }
+    }
+
+    #[test]
+    fn a_backup_that_does_not_read_stops_the_sweep() {
+        let d = dir("sweep-bad-backup");
+        let a = fav("a", "", None, 1);
+        let covers = cover_dir(&d, &[&a]);
+        std::fs::write(covers.join("0123456789abcdef.jpg"), cover(1)).unwrap();
+        std::fs::write(d.0.join(FILE), "{ not json").unwrap();
+        for launch in 1..=3 {
+            Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), launch);
+            assert_eq!(names(&covers).len(), 2, "launch {launch}");
+        }
+        assert!(d.0.join("favorites.bad-1.json").exists() && !d.0.join(FILE).exists());
     }
 
     #[test]

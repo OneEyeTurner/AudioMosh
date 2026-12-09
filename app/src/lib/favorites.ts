@@ -123,8 +123,10 @@ export function searchKey(s: string): SearchKey {
     for (const c of folded) {
       if (c === " " && (text === "" || text.endsWith(" "))) continue;
       text += c;
-      from.push(start);
-      to.push(at);
+      for (let unit = 0; unit < c.length; unit++) {
+        from.push(start);
+        to.push(at);
+      }
     }
   }
   if (text.endsWith(" ")) {
