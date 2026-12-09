@@ -24,6 +24,7 @@ use mosh_core::wire::{
     ALPN_20, ALPN_21, ALPN_22, ALPN_23, ALPN_24, ALPN_25, ALPN_26, ALPN_27, GuestMsg, HostMsg,
     Version,
 };
+use mosh_engine::chatter::Deaf;
 use mosh_engine::{Bubble, Output, Room, Session};
 use tokio::sync::{broadcast, mpsc};
 
@@ -214,7 +215,7 @@ fn alien_drawing(room: &Arc<Room>, level: Chatter, roll: u32) -> mpsc::Unbounded
             let _ = tx.send(b.said.clone());
         };
         let temper = || Temperament::from_chatter(level);
-        mosh_engine::chatter::run(&room, temper, || roll, show).await;
+        mosh_engine::chatter::run(&room, &Deaf, temper, || roll, show).await;
     });
     rx
 }
