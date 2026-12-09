@@ -14,7 +14,7 @@ use mosh_core::wire::CHANNELS;
 use rtrb::{Consumer, Producer, RingBuffer};
 use thiserror::Error;
 
-use crate::levels::{BANDS, Levels};
+use crate::levels::{Levels, Reading};
 use crate::receive::{Mixer, ReceiveError, StreamStats};
 
 /// Ring depth in 10 ms mix blocks when the device period is small.
@@ -96,8 +96,9 @@ impl PlaybackHandle {
         let _ = self.commands.send(Command::Analyze(stream));
     }
 
-    /// The analyzed stream's band levels as the mix thread last rendered them. Lock-free.
-    pub fn levels(&self) -> [f32; BANDS] {
+    /// The analyzed stream's band levels and beat count as the mix thread last rendered them.
+    /// Lock-free.
+    pub fn levels(&self) -> Reading {
         self.levels.load()
     }
 

@@ -29,13 +29,24 @@
     }
     throw new Error(`timeout waiting for a ${kind} toast`);
   }
+  // The stage visual of a new install, Halo + Ribbons, over `ms` ms: whether it has ink and how many
+  // different pictures it showed. A paused stage rests on one, a playing one never does.
+  async function inkLine(ms = 1000) {
+    const sums = new Set();
+    let drawn = 0;
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(40)) {
+      const i = ink();
+      if (i) { sums.add(i.sum); drawn = Math.max(drawn, i.drawn); }
+    }
+    return `look=${q("stage-card").dataset.look} drawn=${drawn >= 0.01} frames=${sums.size}`;
+  }
   const song = async () =>
     `title=${text("stage-label")} artist=${text("stage-artist")} art=${await art()} bar=${!!q("stage-bar")} barSong=${text("stage-song") || "none"} mine=${text("my-song-0")} ${text("my-stage-0")}`;
   // The stage card, the share's row in the room and "Your audio" while mpv holds its song paused.
   const held = async () =>
     `state=${text("stage-state")} ${await song()} dim=${q("stage-art").classList.contains("art-paused")}` +
     ` row=${q("source-song-0-0")?.querySelector(".song")?.textContent.trim() ?? ""} rowPaused=${!!q("source-paused-0-0")}` +
-    ` minePaused=${!!q("my-paused-0")} bars=${q("stage-eq").classList.contains("on") ? "on" : "idle"}`;
+    ` minePaused=${!!q("my-paused-0")} ${await inkLine()}`;
   // The root's accent, in the page's own words: what `--accent` and the two mood colors compute to,
   // and the contrast of white text on `--accent-strong`, which must be at least 4.5.
   const root = document.documentElement;
@@ -152,10 +163,12 @@
     await report("THEME2 " + (await theme(t1.accent)).line);
     // verify.sh screenshots the second song and pauses mpv: the song stays, marked paused.
     await waitText("stage-state", "Paused", 30000);
+    // The visual comes to rest in a second or two, and then holds one picture: the card's rest frame.
+    await sleep(3000);
     await report("PAUSED " + (await held()));
     // verify.sh screenshots the paused song and plays mpv again: the same song goes live.
     await waitText("stage-state", "Playing", 30000);
-    await report("RESUMED state=" + text("stage-state") + " " + (await song()) + " dim=" + q("stage-art").classList.contains("art-paused") + " rowPaused=" + !!q("source-paused-0-0"));
+    await report("RESUMED state=" + text("stage-state") + " " + (await song()) + " dim=" + q("stage-art").classList.contains("art-paused") + " rowPaused=" + !!q("source-paused-0-0") + " " + (await inkLine()));
     // The stage card's Favorites button opens the manager, with Night Drive and the cover saved
     // from its art. verify.sh screenshots it, then the manager removes the song and undoes that.
     const key = (k, mods = {}) => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...mods }));

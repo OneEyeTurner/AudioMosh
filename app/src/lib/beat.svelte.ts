@@ -8,7 +8,7 @@ import { untrack } from "svelte";
 import * as api from "./api";
 import { store } from "./store.svelte";
 import { Groove } from "./groove";
-import { wantLevels } from "./levels";
+import { parseFrame, wantLevels } from "./levels";
 import { POSE_KEYS, SILENT, STILL, pose, spinRate, type Pose } from "./marks";
 
 /** How long the drop's confetti and burst play. */
@@ -62,9 +62,11 @@ class Beat {
         let off: (() => void) | undefined;
         let gone = false;
         void api
-          .onStageLevels((l) => {
+          .onStageLevels((payload) => {
             // A frame already on its way when the page stopped asking must not stay up.
-            if (!this.want) return;
+            const frame = parseFrame(payload);
+            if (!this.want || !frame) return;
+            const l = frame.bands.map((b) => Math.round(b * 255));
             this.levels = l;
             if (this.#groove.feed(l, performance.now()).drop) {
               this.dropping = true;

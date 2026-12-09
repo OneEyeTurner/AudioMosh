@@ -7,7 +7,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use mosh_audio::capture::{self, Capture, CaptureTarget};
 use mosh_audio::codec::FRAME_LEN;
-use mosh_audio::levels::{Analyzer, BANDS, Levels};
+use mosh_audio::levels::{Analyzer, CarriedBeats, Levels, Meter, Reading};
 use mosh_audio::playback::{Playback, PlaybackHandle};
 use mosh_audio::receive::{Mixer, StreamStats};
 use mosh_audio::send::Sender;
@@ -328,9 +328,9 @@ impl Sink {
         }
     }
 
-    fn levels(&self) -> [f32; BANDS] {
+    fn levels(&self) -> Reading {
         match self {
-            Sink::None => [0.0; BANDS],
+            Sink::None => Reading::default(),
             Sink::Device { handle, .. } => handle.levels(),
             Sink::Wav { levels, .. } => levels.load(),
         }
@@ -434,6 +434,8 @@ struct StageTap<'a> {
     source: SourceId,
     own: OwnStage,
     analyzer: Analyzer,
+    /// The analyzer's count when this tap last added to my shared one.
+    counted: u8,
     on: bool,
     dry: u32,
 }
@@ -446,6 +448,7 @@ impl<'a> StageTap<'a> {
             source,
             own,
             analyzer: Analyzer::new(SAMPLE_RATE),
+            counted: 0,
             on: false,
             dry: 0,
         }
@@ -472,14 +475,19 @@ impl<'a> StageTap<'a> {
             self.dry = 0;
             self.analyzer.push(samples);
         }
-        self.own.levels.store(&self.analyzer.levels());
+        self.own
+            .levels
+            .add(&self.analyzer.reading(), &mut self.counted);
     }
 
     /// The source left the stage or stopped, or no one asks: it no longer speaks for the bars.
     fn leave(&mut self) {
         if std::mem::take(&mut self.on) {
+            // The count stays, so the bands fall to 0 and the count does not move.
             self.analyzer.reset();
-            self.own.levels.store(&[0.0; BANDS]);
+            self.own
+                .levels
+                .add(&self.analyzer.reading(), &mut self.counted);
         }
     }
 }
@@ -571,6 +579,9 @@ pub struct Session {
     received: Arc<AtomicU64>,
     /// The band levels of my own live source while it holds the stage, from its `StageTap`.
     own_stage: Arc<Levels>,
+    /// The beat count [`Session::stage_levels`] gives, kept as one count while the stage moves
+    /// between my share's tap and the mixer ([`CarriedBeats::to_bits`]).
+    stage_beats: AtomicU32,
     /// Whether anyone shows the stage bars. Nothing is measured while no one does.
     measure: watch::Sender<bool>,
     tasks: [AbortOnDrop; 2],
@@ -631,6 +642,7 @@ impl Session {
             sent,
             received,
             own_stage: Arc::default(),
+            stage_beats: AtomicU32::new(CarriedBeats::START.to_bits()),
             measure,
             tasks: [AbortOnDrop(follow), AbortOnDrop(receive)],
             queue,
@@ -909,21 +921,40 @@ impl Session {
         self.measure.send_replace(on);
     }
 
-    /// The stage's seven band levels, 0 to 1 from bass to treble, as this member hears it, while
-    /// [`Session::measure_stage`] is on: measured after decode from the stage stream before its
-    /// local volume, or for my own live share on stage, from what it sends. They fall to 0 within
-    /// `mosh_audio::levels::DECAY_MS` when the stage goes quiet or stops, when this member listens
-    /// to something else, or when measuring stops, and read 0 at once when the stage empties.
-    /// Lock-free.
-    pub fn stage_levels(&self) -> [f32; BANDS] {
+    /// The stage's seven band levels, 0 to 1 from bass to treble, and its beat count, as this
+    /// member hears it, while [`Session::measure_stage`] is on: measured after decode from the
+    /// stage stream before its local volume, or for my own live share on stage, from what it
+    /// sends. The bands fall to 0 within `mosh_audio::levels::DECAY_MS` when the stage goes quiet
+    /// or stops, when this member listens to something else, or when measuring stops, and read 0
+    /// at once when the stage empties. The count goes up by one on each bass onset and keeps its value
+    /// as the bands fall. My share's tap and the mixer each count on their own, so the count given
+    /// here moves only by what the analyzer measuring now counted since this was last called, and
+    /// not at all when the stage moves from one to the other ([`CarriedBeats`]): a reader takes a
+    /// beat from a change. It is no count of the whole room. Lock-free.
+    pub fn stage_levels(&self) -> Reading {
         let stage = self.room.state().borrow().stage;
-        match stage {
-            Some(k) if !k.audible_to(self.room.me()) => self.own_stage.load(),
+        let (mut reading, meter) = match stage {
+            Some(k) if !k.audible_to(self.room.me()) => (self.own_stage.load(), Meter::Tap),
             // `follow` points the sink at the stage while this member hears it, and at nothing
             // otherwise.
-            Some(_) => self.sink.borrow().levels(),
-            None => [0.0; BANDS],
-        }
+            Some(_) => (self.sink.borrow().levels(), Meter::Mixer),
+            None => (Reading::default(), Meter::None),
+        };
+        let mut bits = self.stage_beats.load(Ordering::Relaxed);
+        let carried = loop {
+            let next = CarriedBeats::from_bits(bits).next(meter, reading.beats);
+            match self.stage_beats.compare_exchange_weak(
+                bits,
+                next.to_bits(),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break next,
+                Err(now) => bits = now,
+            }
+        };
+        reading.beats = carried.shown();
+        reading
     }
 
     /// Tells the room which keys each share's player offers, for
@@ -1363,5 +1394,75 @@ mod tests {
             assert!(!tone_ok(hz), "{hz}");
         }
         assert!(tone_ok(440.0));
+    }
+
+    /// 10 ms blocks of 48 kHz stereo: a 55 Hz burst of 80 ms every 400 ms, silence between.
+    fn kicks(ms: usize) -> Vec<Vec<f32>> {
+        let block = SAMPLE_RATE as usize / 100;
+        (0..ms / 10)
+            .map(|b| {
+                (0..block)
+                    .flat_map(|i| {
+                        let n = b * block + i;
+                        let s =
+                            if n % (SAMPLE_RATE as usize * 2 / 5) < SAMPLE_RATE as usize * 2 / 25 {
+                                0.8 * (std::f32::consts::TAU * 55.0 * n as f32 / SAMPLE_RATE as f32)
+                                    .sin()
+                            } else {
+                                0.0
+                            };
+                        [s, s]
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn my_shares_on_stage_in_turn_add_to_one_beat_count() {
+        let endpoint = crate::bind(iroh::SecretKey::generate(), crate::Relays::Disabled)
+            .await
+            .unwrap();
+        let room = Room::host(endpoint, "host".into()).await.unwrap();
+        let me = room.me();
+        let mut state = room.state();
+        for s in [1, 2] {
+            let info = SourceInfo {
+                label: "app".into(),
+                kind: SourceKind::Apps,
+                remote: Default::default(),
+            };
+            room.intent(Intent::Publish(SourceId(s), info));
+        }
+        let (_asking, measure) = watch::channel(true);
+        let levels = Arc::new(Levels::default());
+        let own = || OwnStage {
+            levels: levels.clone(),
+            measure: measure.clone(),
+        };
+        let mut a = StageTap::new(&room, SourceId(1), own());
+        let mut b = StageTap::new(&room, SourceId(2), own());
+        for (tap, s) in [(&mut a, 1), (&mut b, 2)] {
+            room.intent(Intent::TakeStage(key(me.0, s)));
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                state.wait_for(|st| st.stage == Some(key(me.0, s))),
+            )
+            .await
+            .expect("the stage did not move")
+            .unwrap();
+            for block in kicks(4_000) {
+                tap.feed(&block);
+            }
+            assert!(tap.analyzer.beats() > 3, "source {s} heard no kicks");
+        }
+        // The share that left stores once more, after the one now on stage.
+        a.feed(&[]);
+        assert_eq!(
+            levels.load().beats,
+            a.analyzer.beats().wrapping_add(b.analyzer.beats())
+        );
+        drop((a, b));
+        room.end().await;
     }
 }

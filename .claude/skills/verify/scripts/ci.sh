@@ -133,6 +133,7 @@ SHOTS=(
   "A a-elected-other Elected, the guest on stage"
   "A a-elected-me Elected, the app's own share on stage"
   "A a-queue-other Queue, the guest's queued track on stage"
+  "B b-visual the stage card of a new install while mosh host plays 440 Hz: Halo + Ribbons, the default look"
   "B b-bars the stage card while mosh host plays 440 Hz: the bars stand at the tone's band, not a canned animation"
   "C c-progress the stage card at rest: the line above the stage bar shows how far the queued track has played, and the time left"
   "C c-repeat stage bar looping the track on stage"
@@ -209,6 +210,13 @@ CLIPS=(
   "G g-mirror 20,15,10 the Mirror style: each bar grows from the middle with its band"
   "G g-peaks 20,15,10 the Peaks style: a cap rides above each bar and falls slowly"
   "G g-wave 20,15,10 the Wave style: a smooth curve through the seven bands"
+  "G g-halo-ribbons 20,15,10 Halo + Ribbons, the default look: ribbons flow across the card and a ring around the cover swells with the spectrum"
+  "G g-ribbons 20,15,10 Ribbons: four ribbons flow out from behind the cover, the thick low one with the bass and the thin fast one with the treble"
+  "G g-halo 20,15,10 Halo: a ring hugs the cover and bulges with the spectrum, and the cover bumps on each beat"
+  "G g-moons 20,15,10 Moons: a moon for each band circles the cover, the louder the band the bigger and faster, passing behind and in front of it"
+  "G g-sparks 20,15,10 Sparks: each beat throws sparks off the cover, and embers rise with the volume"
+  "G g-aurora 20,15,10 Aurora: three soft fields of the cover's colors light the card from behind"
+  "G g-river 20,15,10 River: the last six seconds of the song flow right from the cover, with a line on each beat"
 )
 
 # add <file> <caption>: list a gallery file in the journey's `files`, if it was made.
