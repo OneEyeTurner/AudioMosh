@@ -32,6 +32,9 @@ pub const MIN_LONG_SONG_MS: u32 = 5 * 60_000;
 pub const MAX_LONG_SONG_MS: u32 = 30 * 60_000;
 /// The default "A long song ends after" setting.
 pub const DEFAULT_LONG_SONG_MS: u32 = 10 * 60_000;
+/// The highest round number a peer's turns may hold. A host never gets there; a hostile one
+/// would otherwise overflow the next round's number.
+pub const MAX_ROUND: u32 = 1 << 31;
 /// The longest a turn can have run when the host sends it: 9 slots of 60 minutes and the long-song
 /// limit after the last, rounded up.
 pub const MAX_RAN_MS: u32 = 10 * 60 * 60_000;
@@ -632,7 +635,7 @@ impl Turns {
         if let Some(next) = &self.next {
             next.check(members)?;
         }
-        if self.round == 0 {
+        if !(1..=MAX_ROUND).contains(&self.round) {
             return Err(limit("round"));
         }
         check_round(&self.now, members)?;
@@ -849,15 +852,26 @@ impl Turns {
         let mut rule = self.next.clone().unwrap_or_else(|| self.rule.clone());
         let reset = rule.refresh(members);
         let last = self.now.last().and_then(|p| p.member);
-        let blocks = round_blocks(&rule.sequence, members, self.round + 1, self.seed, last);
+        let blocks = round_blocks(
+            &rule.sequence,
+            members,
+            self.next_round_number(),
+            self.seed,
+            last,
+        );
         (rule, blocks, reset)
+    }
+
+    /// The number of the round after this one: the same at [`MAX_ROUND`].
+    fn next_round_number(&self) -> u32 {
+        self.round.saturating_add(1).min(MAX_ROUND)
     }
 
     /// This round is over: it moves to `past` and the next one is built.
     fn roll(&mut self, members: &[MemberIdx], out: &mut Step) {
         let (rule, blocks, reset) = self.plan(members);
         out.reset |= reset;
-        self.round += 1;
+        self.round = self.next_round_number();
         self.rule = rule;
         self.next = None;
         self.past.push(std::mem::take(&mut self.now));
@@ -1143,6 +1157,28 @@ mod tests {
             }
             panic!("round never ended");
         }
+    }
+
+    #[test]
+    fn a_round_number_stops_at_the_limit() {
+        let mut r = Rig::new(row_rule(&[(0, 1), (1, 1)], Slot::Song), 2);
+        r.t.round = MAX_ROUND + 1;
+        let members = ids(2);
+        assert!(r.t.check(&members).is_err());
+        r.t.round = 0;
+        assert!(r.t.check(&members).is_err());
+        r.t.round = MAX_ROUND;
+        r.audit();
+        r.ended();
+        r.ended();
+        assert_eq!(
+            r.t.round, MAX_ROUND,
+            "it does not overflow, and still checks"
+        );
+        assert!(r.t.next_up(&r.roster).is_some());
+        r.audit();
+        r.t.round = u32::MAX;
+        assert!(r.t.check(&members).is_err());
     }
 
     // An idle stage never waits for a member who is ready.
