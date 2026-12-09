@@ -104,14 +104,8 @@ async fn cli() -> Result<()> {
             if mode != mosh_core::room::ModeKind::Open {
                 room.intent(Intent::SetMode(mode));
             }
-            if let Some(spec) = turns {
-                // The host is the first member, so it is the only one in the row. The row
-                // follows the room as it grows.
-                let rule = spec.rule(&[mosh_core::ids::MemberIdx(0)]);
-                room.intent(Intent::SetTurns {
-                    rule,
-                    seed: rand::random(),
-                });
+            if let Some(rule) = turns {
+                room.set_turns(rule);
             }
             run(room, common, says).await?;
         }

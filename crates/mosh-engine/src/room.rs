@@ -26,6 +26,7 @@ use mosh_core::remote::{Desk, MediaAction, MediaResult, Remote};
 use mosh_core::room::{
     Intent, Profile, Reject, RoomState, SourceInfo, join, move_host, promote, succession,
 };
+use mosh_core::turns::TurnRule;
 use mosh_core::wire::{AudioHeader, GuestMsg, MAX_SUBSCRIPTIONS, encode_datagram};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -795,6 +796,15 @@ impl Room {
             }
             Link::Down => {}
         }
+    }
+
+    /// Host only: round robin plays `rule`, from the next round when it already does. The host's
+    /// engine draws the random value Shuffle needs, once, here (see `Intent::SetTurns`).
+    pub fn set_turns(&self, rule: TurnRule) {
+        self.intent(Intent::SetTurns {
+            rule,
+            seed: rand::random(),
+        });
     }
 
     /// Presses a media key on the stage stream `key`, the live share the caller sees on stage.

@@ -1830,12 +1830,10 @@ pub async fn room_intent(state: State<'_, AppState>, intent: IntentSpec) -> Res<
             Intent::SetEffects { id, effects }
         }
         IntentSpec::SetTurns { rule } => {
-            let rule = turn_rule(rule, &current(&state).await?.0)?;
-            // The host draws the random value Shuffle needs once, here.
-            Intent::SetTurns {
-                rule,
-                seed: rand::random(),
-            }
+            let (session, _) = current(&state).await?;
+            let rule = turn_rule(rule, &session)?;
+            session.room().set_turns(rule);
+            return Ok(());
         }
         IntentSpec::PassTurn => Intent::PassTurn,
     };

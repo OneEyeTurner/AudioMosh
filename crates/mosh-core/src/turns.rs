@@ -427,6 +427,22 @@ impl TurnRule {
         }
     }
 
+    /// A rule that follows the room as `preset` fills it, `each` slots to a member: the row is
+    /// empty, and the room fills it with the members it has, and again as they come and go.
+    pub fn following(
+        preset: Preset,
+        each: u8,
+        shuffle: bool,
+        slot: Slot,
+        long_song_ms: u32,
+    ) -> TurnRule {
+        TurnRule {
+            sequence: Sequence::preset(preset, &[], each, shuffle),
+            slot,
+            long_song_ms,
+        }
+    }
+
     pub fn check(&self, members: &[MemberIdx]) -> Result<(), &'static str> {
         self.sequence.check(members)?;
         if let Slot::Time { ms, .. } = self.slot

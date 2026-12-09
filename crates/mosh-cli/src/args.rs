@@ -13,7 +13,7 @@ use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::remote::MediaAction;
 use mosh_core::room::{ModeKind, SourceKind};
 use mosh_core::turns::{
-    MAX_BLOCK_SLOTS, MAX_LONG_SONG_MS, MIN_LONG_SONG_MS, Preset, Sequence, Slot, TurnRule,
+    MAX_BLOCK_SLOTS, MAX_LONG_SONG_MS, MIN_LONG_SONG_MS, Preset, Slot, TurnRule,
 };
 use mosh_core::wire::{MAX_SOURCES_PER_MEMBER, MAX_TURN_MS, MIN_TURN_MS};
 use mosh_engine::fetch::MediaUrl;
@@ -56,7 +56,7 @@ pub enum Cmd {
         /// `,cut` the turn ends at the time) and `,long:<minutes>` (5 to 30, the longest song).
         /// Examples: `in-turn`, `snake:2`, `in-turn,time:30,cut`. Not with `--mode`.
         #[arg(long, value_name = "SPEC", value_parser = parse_turns, conflicts_with = "mode")]
-        turns: Option<TurnsSpec>,
+        turns: Option<TurnRule>,
         /// The invite admits new people for this many minutes, 1 to 10080. By default it lasts
         /// as long as the room.
         #[arg(long, value_name = "MINUTES", value_parser = clap::value_parser!(u64).range(1..=10_080))]
@@ -288,29 +288,9 @@ pub fn parse_mode(s: &str) -> Result<ModeKind> {
     })
 }
 
-/// A round robin that follows the song, as `--turns` spells it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TurnsSpec {
-    pub preset: Preset,
-    pub shuffle: bool,
-    pub each: u8,
-    pub slot: Slot,
-    pub long_song_ms: u32,
-}
-
-impl TurnsSpec {
-    /// The rule for a room of `members`, following the room as it grows.
-    pub fn rule(&self, members: &[MemberIdx]) -> TurnRule {
-        TurnRule {
-            sequence: Sequence::preset(self.preset, members, self.each, self.shuffle),
-            slot: self.slot,
-            long_song_ms: self.long_song_ms,
-        }
-    }
-}
-
 /// `<in-turn|snake|shuffle>[:<each>][,time:<secs>[,cut]][,long:<minutes>]`.
-pub fn parse_turns(s: &str) -> Result<TurnsSpec> {
+/// The rule it spells follows the room as it grows (see [`TurnRule::following`]).
+pub fn parse_turns(s: &str) -> Result<TurnRule> {
     let mut parts = s.split(',');
     let head = parts.next().unwrap_or_default();
     let (kind, each) = match head.split_once(':') {
@@ -370,13 +350,14 @@ pub fn parse_turns(s: &str) -> Result<TurnsSpec> {
         (None, false) => Slot::Song,
         (None, true) => bail!("cut needs time:<secs>"),
     };
-    Ok(TurnsSpec {
+    let long_song_ms = long.unwrap_or(mosh_core::turns::DEFAULT_LONG_SONG_MS);
+    Ok(TurnRule::following(
         preset,
-        shuffle,
         each,
+        shuffle,
         slot,
-        long_song_ms: long.unwrap_or(mosh_core::turns::DEFAULT_LONG_SONG_MS),
-    })
+        long_song_ms,
+    ))
 }
 
 /// Something to queue: a file on this machine, or a link only this machine fetches.
@@ -547,12 +528,13 @@ mod tests {
     fn turns_specs() {
         use mosh_core::turns::DEFAULT_LONG_SONG_MS;
         let spec = |s: &str| parse_turns(s).unwrap();
-        let plain = |preset, shuffle, each| TurnsSpec {
-            preset,
-            shuffle,
-            each,
-            slot: Slot::Song,
-            long_song_ms: DEFAULT_LONG_SONG_MS,
+        let plain = |preset, shuffle, each| {
+            TurnRule::following(preset, each, shuffle, Slot::Song, DEFAULT_LONG_SONG_MS)
+        };
+        let with = |slot, long_song_ms, rule: TurnRule| TurnRule {
+            slot,
+            long_song_ms,
+            ..rule
         };
         assert_eq!(spec("in-turn"), plain(Preset::InTurn, false, 1));
         assert_eq!(spec("snake:2"), plain(Preset::Snake, false, 2));
@@ -560,24 +542,25 @@ mod tests {
         assert_eq!(spec("in-turn:1"), spec("in-turn"));
         assert_eq!(
             spec("in-turn,time:30,cut"),
-            TurnsSpec {
-                slot: Slot::Time {
+            with(
+                Slot::Time {
                     ms: 30_000,
                     cut: true
                 },
-                ..plain(Preset::InTurn, false, 1)
-            }
+                DEFAULT_LONG_SONG_MS,
+                plain(Preset::InTurn, false, 1)
+            )
         );
         assert_eq!(
             spec("snake:3,time:10,long:30"),
-            TurnsSpec {
-                slot: Slot::Time {
+            with(
+                Slot::Time {
                     ms: 10_000,
                     cut: false
                 },
-                long_song_ms: 30 * 60_000,
-                ..plain(Preset::Snake, false, 3)
-            }
+                30 * 60_000,
+                plain(Preset::Snake, false, 3)
+            )
         );
         assert_eq!(spec("shuffle,long:5").long_song_ms, 5 * 60_000);
         assert!(matches!(

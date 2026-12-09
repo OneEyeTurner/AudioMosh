@@ -4613,6 +4613,20 @@ mod tests {
         }
 
         #[test]
+        fn a_following_rule_fills_its_row_from_the_room() {
+            let mut s = room(3);
+            publish(&mut s, 1, 0);
+            let rule =
+                TurnRule::following(Preset::Snake, 2, false, Slot::Song, DEFAULT_LONG_SONG_MS);
+            assert_eq!(rule.check(&[]), Ok(()));
+            play(&mut s, rule);
+            let t = turns(&s);
+            assert_eq!(t.rule.sequence.follows, Some(Preset::Snake));
+            assert_eq!(t.now.len(), 6, "each of the three members, there and back");
+            assert_eq!(s.stage, Some(key(1, 0)));
+        }
+
+        #[test]
         fn a_guest_takes_the_turns_the_host_sent_on_its_own_clock() {
             let mut host = room(2);
             publish(&mut host, 1, 0);
