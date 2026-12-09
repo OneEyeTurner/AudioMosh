@@ -136,7 +136,14 @@ export class Flight {
     document.addEventListener("pointerleave", leave);
     document.addEventListener("focusin", focus);
     document.addEventListener("focusout", focus);
-    const remeasure = () => this.measure();
+    // A scroll fires many times a frame, and each measure reads every name tag's width: one a frame.
+    let queued = 0;
+    const remeasure = () => {
+      queued ||= requestAnimationFrame(() => {
+        queued = 0;
+        this.measure();
+      });
+    };
     const resize = new ResizeObserver(remeasure);
     resize.observe(this.refs.layer);
     room?.addEventListener("scroll", remeasure, { passive: true, capture: true });
@@ -149,6 +156,7 @@ export class Flight {
       resize.disconnect();
       room?.removeEventListener("scroll", remeasure, { capture: true });
       window.removeEventListener("resize", remeasure);
+      cancelAnimationFrame(queued);
     });
     if (store.appInfo?.e2e) {
       const swarm = (e: Event) => {
@@ -234,8 +242,11 @@ export class Flight {
     sizeWorld(w, this.#crafts, (c) => this.#rigOf(c)?.tag.offsetWidth ?? 0);
     w.sky = openSky(bounds, panels, 50 * scaleFor(this.#crafts.length));
     if (!w.swarm.until) Object.assign(w.swarm, { x: r.width / 2, y: r.height / 2, tx: r.width / 2, ty: r.height / 2 });
-    w.swarm.until = 0;
-    this.#sized = `${r.width}x${r.height}x${this.#crafts.length}`;
+    // A new size or crowd picks a new target; panels that only scrolled keep it, so the swarm does
+    // not wander while a list scrolls.
+    const sized = `${r.width}x${r.height}x${this.#crafts.length}`;
+    if (sized !== this.#sized) w.swarm.until = 0;
+    this.#sized = sized;
     if (this.#reduce) this.#park();
   }
   #origin = { x: 0, y: 0 };

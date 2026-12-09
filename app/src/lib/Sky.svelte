@@ -45,8 +45,10 @@
     if (f) void tick().then(() => f.sync());
   });
 
+  // Behind Settings, whose backdrop blurs the room, the saucers hold where they are and no loop
+  // runs, as in a hidden window.
   $effect(() => {
-    const f = flight, reduce = beat.reduce, visible = beat.visible;
+    const f = flight, reduce = beat.reduce, visible = beat.visible && !store.settingsOpen;
     untrack(() => f?.run(reduce, visible));
   });
 
