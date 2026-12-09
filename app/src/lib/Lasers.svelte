@@ -196,7 +196,7 @@
     });
     const a = w.aim;
     const told = toldRows.get(w.from) ?? firstRow;
-    if (a.kind === "queue-row" && newRows.has(a.id) && v.queue.some((e) => e.id === a.id)) {
+    if (a.kind === "queue-row" && newRows.has(a.id) && v.queue.find((e) => e.id === a.id)?.owner === w.from) {
       toldRows.set(w.from, Math.max(told, a.id));
       for (const e of v.queue) if (e.owner === w.from && e.id > told && e.id <= a.id) queuedAt.delete(e.id);
     }
