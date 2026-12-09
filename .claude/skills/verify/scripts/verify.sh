@@ -787,7 +787,7 @@ PY
   grep -q '^E2E REMOVED focus=queue-title$' "$log"; check "C focus stays on the queue heading after a removal" $? "$(grep '^E2E REMOVED' "$log")"
   grep -q '^E2E FALLBACK mode=queue stage=0:0 state=playing note=Queue mode: playing your audio until someone queues a song.$' "$log"
   check "C with the queue empty, a live share holds the stage in Queue mode and the card says so" $? "$(grep '^E2E FALLBACK' "$log")"
-  grep -q '^E2E QUEUE_BACK failed=0 stage=0:255 note=none$' "$log"; check "C a queued song takes the stage back from the share" $? "$(grep '^E2E QUEUE_BACK' "$log")"
+  grep -q '^E2E QUEUE_BACK failed=0 stage=0:255 note=none share=Next$' "$log"; check "C a queued song takes the stage back from the share, and the share is Next, since that song is the last" $? "$(grep '^E2E QUEUE_BACK' "$log")"
   grep -q '^E2E SHARE_BACK stage=0:0 note=Queue mode: playing your audio until someone queues a song.$' "$log"
   check "C the share gets the stage back when the queue empties" $? "$(grep '^E2E SHARE_BACK' "$log")"
   grep -q '^E2E SHARE_STOPPED live=false stage=none note=Queue mode: queue a song or share some audio to start the stage.$' "$log"

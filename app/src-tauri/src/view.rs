@@ -10,7 +10,7 @@ use mosh_core::looks::{Laser, Looks};
 use mosh_core::mark::StageMark;
 use mosh_core::remote::{MediaAction, MediaResult};
 use mosh_core::room::{
-    Effects, Mode, ModeKind, Reject, Repeat, RoomState, SourceKind, move_target,
+    Effects, Mode, ModeKind, Reject, Repeat, RoomState, SourceKind, move_target, queue_next,
 };
 use mosh_core::saucer::{Saucer, SaucerLook};
 use mosh_core::temper::{Temperament, Tint};
@@ -357,6 +357,8 @@ pub struct RoomView {
     pub host_speaks: u16,
     /// `Some` exactly while the room's round robin plays turns (an `audiomosh/27` host).
     pub turns: Option<TurnsView>,
+    /// In Queue mode, what takes the stage when the stream on it ends (`queue_next`).
+    pub queue_next: Option<KeyView>,
 }
 
 fn short_id(p: &PeerId) -> String {
@@ -502,6 +504,7 @@ pub fn room_view(
             .turns
             .as_ref()
             .map(|t| turns_view(s, t, mosh_engine::turns_clock_ms())),
+        queue_next: queue_next(s).map(Into::into),
     }
 }
 

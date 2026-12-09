@@ -162,7 +162,7 @@ SHOTS=(
   "C c-effects-pitch stage card with the pitch apart from the speed: 125%, +2 semitones"
   "C c-effects-queue queued entry with Slowed + reverb and its effects panel"
   "C c-fallback Queue mode with the queue empty: a live share holds the stage, and the card says until when"
-  "C c-queue-back a queued song takes the stage back from the share"
+  "C c-queue-back a queued song takes the stage back from the share, whose row reads Next"
   "C c-youtube the queue bar offering Enable YouTube links while its link box is in use, before any download"
   "C c-youtube-on YouTube links on, installed from a local stand-in for the GitHub releases"
   "C c-youtube-settings Settings, Library: YouTube links, showing the installed yt-dlp and Deno"
