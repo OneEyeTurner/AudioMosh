@@ -249,3 +249,26 @@ test("a card with no cover element draws from the left padding", () => {
 test("seven bands is what every painter reads", () => {
   assert.equal(BANDS, 7);
 });
+
+test("the Sparks' still scatter moves with the cover when the card is laid out again", () => {
+  const sparksAt = (over) => {
+    const painter = painterFor("sparks");
+    const live = makeLive();
+    stillLive(live);
+    live.sounding = true;
+    const rec = fakeCanvas();
+    const draw = (o) => {
+      rec.clear();
+      painter.draw(rec.ctx, fakeCanvas().ctx, scene(true, o), live);
+      return rec.calls.filter((x) => x.op === "arc").map((x) => x.args.slice(0, 2));
+    };
+    return { first: draw({}), moved: draw(over), back: draw({}) };
+  };
+  const { first, moved, back } = sparksAt({ cx: 182, cy: 120, coverX: 126, coverY: 64 });
+  assert.ok(first.length > 40, `${first.length} arcs`);
+  assert.equal(moved.length, first.length);
+  moved.forEach(([x, y], i) => {
+    assert.ok(Math.abs(x - first[i][0] - 100) < 1e-9 && Math.abs(y - first[i][1] - 20) < 1e-9, `spark ${i} at ${x},${y}, from ${first[i]}`);
+  });
+  assert.deepEqual(back, first, "laid out as before, the same scatter");
+});

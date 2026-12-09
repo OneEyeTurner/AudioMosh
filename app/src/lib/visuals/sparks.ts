@@ -21,16 +21,15 @@ interface Spark {
 export function sparks(): Painter {
   const pool: Spark[] = Array.from({ length: POOL }, () => ({ x: 0, y: 0, vx: 0, vy: 0, age: 0, life: 1, size: 1, hue: 0, tw: 0 }));
   let alive = 0;
-  const r = rng(5);
+  const chance = rng(5);
   let seen = 0;
   let embers = 0;
-  let stillDone = false;
   const col: Rgb = [0, 0, 0];
   const core: Rgb = [0, 0, 0];
 
-  /** Throws a spark off the cover's edge: `fast` from a beat of strength `s`, else an ember. When
-   * the pool is full the oldest spark goes. */
-  const emit = (g: Scene, fast: boolean, s: number) => {
+  /** Throws a spark off the cover's edge: `fast` from a beat of strength `s`, else an ember, with
+   * `r` for its chances. When the pool is full the oldest spark goes. */
+  const emit = (g: Scene, fast: boolean, s: number, r: () => number) => {
     const R = g.coverS / 2;
     const th = (r() * 2 - 1) * Math.PI * (fast ? 0.85 : 0.6);
     const rr = squircleR(th, R + 1, g.hasCover ? 5 : 2);
@@ -64,18 +63,17 @@ export function sparks(): Painter {
       lighter(b, c);
       glowAt(b, c1, c2, g.cx, g.cy, R * 0.3, R + 18 + 36 * L.bass, (c.dark ? 0.25 : 0.18) + (c.dark ? 0.45 : 0.3) * L.bass);
       if (L.still) {
-        // One scatter that is the same every time: bursts frozen in the air.
-        if (!stillDone) {
-          const rr = rng(21);
-          for (let i = 0; i < 44; i++) {
-            emit(g, i < 30, 0.8);
-            const q = pool[alive - 1];
-            const a = rr() * 0.9;
-            q.x += q.vx * a;
-            q.y += q.vy * a;
-            q.age = a * q.life * 0.8;
-          }
-          stillDone = true;
+        // Bursts frozen in the air, thrown again from the same seed on every still frame, which
+        // comes only when something changed: the same scatter, around the cover where it is now.
+        alive = 0;
+        const rr = rng(21);
+        for (let i = 0; i < 44; i++) {
+          emit(g, i < 30, 0.8, rr);
+          const q = pool[alive - 1];
+          const a = rr() * 0.9;
+          q.x += q.vx * a;
+          q.y += q.vy * a;
+          q.age = a * q.life * 0.8;
         }
       } else {
         for (let i = 0; i < L.beats.length; i++) {
@@ -83,13 +81,13 @@ export function sparks(): Painter {
           if (bt.at <= seen) continue;
           seen = bt.at;
           const n = 18 + 40 * bt.s;
-          for (let k = 0; k < n; k++) emit(g, true, bt.s);
+          for (let k = 0; k < n; k++) emit(g, true, bt.s, chance);
         }
         if (L.sounding) {
           embers += L.dt * (3 + 36 * L.loud * L.loud);
           while (embers >= 1) {
             embers--;
-            emit(g, false, 0);
+            emit(g, false, 0, chance);
           }
         }
         const drag = Math.exp(-L.dt * 1.7);
