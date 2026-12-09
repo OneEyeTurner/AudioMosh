@@ -96,15 +96,18 @@
       await sleep(300);
       return r;
     };
+    // A slider step is spoken by the slider's own value text alone: the live region keeps quiet.
+    const spoken = said();
     await slide("saucer-hue", 5);
     const tone = await slide("saucer-tone", 4);
     const tinted = await until(async () => (await saved()).saucerLook?.[7] === 5 * 8 + 4);
-    const tintSaid = said() === tone.getAttribute("aria-valuetext");
+    await sleep(500);
+    const tintQuiet = spoken !== "" && said() === spoken && said() !== tone.getAttribute("aria-valuetext");
     await click("saucer-part-lights");
     const swatch = await pick("saucer-swatch-203", (s) => s.saucerLook?.[9] === 203);
     const afterPicks = await saved();
     await report("PICKS parts=" + results.length + " saved=" + results.filter((r) => r.done).length + " focus=" + results.every((r) => r.focus) +
-      " said=" + results.every((r) => r.said) + " hue=" + tinted + " hueSaid=" + tintSaid + " tintName=" + JSON.stringify(tone.getAttribute("aria-valuetext")) +
+      " said=" + results.every((r) => r.said) + " hue=" + tinted + " hueQuiet=" + tintQuiet + " tintName=" + JSON.stringify(tone.getAttribute("aria-valuetext")) +
       " swatch=" + (swatch.done && swatch.focus && swatch.said) + " bytes=" + bytesOf(afterPicks) + " errors=" + thrown());
 
     // 4. Keep the hull on Randomize, and randomize six times: the hull and its paint stay.

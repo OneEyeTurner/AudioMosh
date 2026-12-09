@@ -2125,8 +2125,8 @@ run_app_makes_saucer() {
   local bad=()
   for slot in "${slots[@]}"; do grep -qE "^E2E PART $slot tiles=([0-9]+)/\1 swatches=true box=" "$log" || bad+=("$slot"); done
   [ ${#bad[@]} = 0 ]; check "U each part shows a tile for every option (10, 6, 6, 6, 10, 7 and 8) and its colors' classics and greys" $? "${bad[*]:+bad: ${bad[*]}}$(grep -c '^E2E PART' "$log") parts"
-  grep -qE '^E2E PICKS parts=7 saved=7 focus=true said=true hue=true hueSaid=true tintName="[^"]+" swatch=true bytes=([0-9]+,){12}[0-9]+ errors=0$' "$log"
-  check "U an option on every part, a hue and a tone on the hull's paint and a classic on the lights: each saves at once, keeps the focus and is announced" $? "$(grep '^E2E PICKS' "$log")"
+  grep -qE '^E2E PICKS parts=7 saved=7 focus=true said=true hue=true hueQuiet=true tintName="[^"]+" swatch=true bytes=([0-9]+,){12}[0-9]+ errors=0$' "$log"
+  check "U an option on every part, a hue and a tone on the hull's paint and a classic on the lights: each saves at once and keeps the focus, a tile or swatch is announced, and a slider step speaks only through its value text" $? "$(grep '^E2E PICKS' "$log")"
   grep -q '^E2E KEEP pressed=true said=true tab=true unlock="Unlock all (1)" randomized=6 held=6 changed=6 alien=6 announced=6 errors=0$' "$log"
   check "U with the hull kept, six Randomizes keep its shape and paint, change other parts, leave the alien alone and say the new saucer" $? "$(grep '^E2E KEEP' "$log")"
   grep -q '^E2E UNLOCK pressed=false button=false tab=false said="Every saucer part changes on Randomize again" errors=0$' "$log"

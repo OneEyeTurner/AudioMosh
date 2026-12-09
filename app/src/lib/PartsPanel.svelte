@@ -28,7 +28,8 @@
     /** What `byte` passes as the color of `slot`. */
     badgesFor: (slot: C, byte: number) => Badge[];
     /** A shape or a color was picked: the new look and what to say. */
-    onpick: (next: Worn<S, C>, what: string) => void;
+    /** `what` is said once the pick saves; none for a slider step, whose own value text speaks. */
+    onpick: (next: Worn<S, C>, what?: string) => void;
     onlock: (part: Part<K, S, C>) => void;
   }
   let { side, look, partKey = $bindable(), locked, prefix, wide = false, pic, badgesFor, onpick, onlock }: Props = $props();
@@ -39,7 +40,7 @@
   let tabs: HTMLButtonElement[] = [];
 
   const byteOf = (slot: C): number => look[slot] as number;
-  const pick = (slot: S | C, value: string | number, what: string) => onpick({ ...look, [slot]: value }, what);
+  const pick = (slot: S | C, value: string | number, what?: string) => onpick({ ...look, [slot]: value }, what);
 
   /** Arrow keys, Home and End move between the parts, as they do between any tabs. */
   async function onTabKeys(e: KeyboardEvent, i: number) {
@@ -63,8 +64,7 @@
 
   function slide(slot: C, which: "hue" | "tone", value: number) {
     const [h, t] = restAt(slot);
-    const byte = hueByte(which === "hue" ? value : h, which === "tone" ? value : t);
-    pick(slot, byte, color(side.role(slot), byte).name);
+    pick(slot, hueByte(which === "hue" ? value : h, which === "tone" ? value : t));
   }
 
   const chip = (hex: string | null) => hex ?? "repeating-linear-gradient(45deg, var(--surface-2) 0 4px, var(--bg) 4px 8px)";
