@@ -72,16 +72,19 @@ export function effectsWords(e: Effects): string {
 /** How long `ms` of the track takes to play at this speed. */
 export const playMs = (ms: number, e: Effects) => Math.floor((ms * 100) / e.speed);
 
-/**
- * Where a play is in the track, in track milliseconds. The bar's clock runs on the wall clock,
- * and a speed change moves the track faster or slower from then on, so the play keeps a mark:
- * the track position `at` the wall time `since`, and the speed since then.
- */
-export type PlayMark = { since: number; at: number; speed: number };
+/** One row of the effects chip's tip: an effect that is on, how much, and a word on it. */
+export type TipRow = { name: string; value: string; note?: string };
 
-export const trackPos = (m: PlayMark, now: number) => m.at + (Math.max(0, now - m.since) * m.speed) / 100;
-
-/** The mark after the speed changes at `now`. The same mark when the speed is the same. */
-export function respeed(m: PlayMark, speed: number, now: number): PlayMark {
-  return m.speed === speed ? m : { since: now, at: trackPos(m, now), speed };
+/** What the effects chip's tip lists: the preset's name when the effects are one, and a row for
+ * each effect that is on, Loop last. */
+export function effectsTip(e: Effects, loop: boolean): { preset: string | null; rows: TipRow[] } {
+  const rows: TipRow[] = [];
+  if (e.speed !== 100) rows.push({ name: "Speed", value: `${e.speed}%` });
+  if (e.pitch === null && e.speed !== 100) rows.push({ name: "Pitch", value: `${semis(pitchOfSpeed(e.speed), 1)} st`, note: "moves with speed" });
+  else if (e.pitch === 0 && e.speed !== 100) rows.push({ name: "Pitch", value: "kept", note: "apart from speed" });
+  else if (e.pitch) rows.push({ name: "Pitch", value: `${semis(e.pitch)} st` });
+  if (e.bassDb > 0) rows.push({ name: "Bass boost", value: `+${e.bassDb} dB` });
+  if (e.reverb > 0) rows.push({ name: "Reverb", value: `${e.reverb}%` });
+  if (loop) rows.push({ name: "Loop", value: "on" });
+  return { preset: presetOf(e), rows };
 }

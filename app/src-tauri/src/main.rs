@@ -15,6 +15,7 @@ mod library;
 mod links;
 mod playing;
 mod presence;
+mod progress;
 mod recent;
 mod settings;
 mod tools;
@@ -76,6 +77,7 @@ macro_rules! handler {
             update::check_update,
             handoff::set_handoff,
             playing::set_show_playing,
+            progress::seek_queue,
             levels::set_stage_levels,
             commands::enqueue_url,
             commands::cancel_url,

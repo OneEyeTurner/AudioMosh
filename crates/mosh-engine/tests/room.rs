@@ -230,23 +230,17 @@ async fn host_intents_use_the_same_reducer() {
     wait_state(&host, |s| s.epoch > 1).await;
 }
 
-/// AudioMosh 0.2 spoke `audiomosh/1`, with a room secret, and 0.4.0 `audiomosh/20`, with fewer
-/// canned lines. Peers on two versions part at the TLS handshake, before any frame, so an old peer
-/// never gets a line it lacks: the guest says why, and the host goes on serving its own version.
+/// AudioMosh 0.2 spoke `audiomosh/1`, with a room secret. Peers on two versions part at the TLS
+/// handshake, before any frame: the guest says why, and the host goes on serving its own version.
 #[tokio::test]
 async fn peers_on_another_version_part_at_the_handshake() {
-    for old in [b"audiomosh/1".as_slice(), b"audiomosh/20"] {
-        parts_at_the_handshake(old).await;
-    }
-}
-
-async fn parts_at_the_handshake(old: &'static [u8]) {
+    const V1: &[u8] = b"audiomosh/1";
     let old_host = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
         .relay_mode(iroh::RelayMode::Disabled)
         .clear_ip_transports()
         .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))
         .unwrap()
-        .alpns(vec![old.to_vec()])
+        .alpns(vec![V1.to_vec()])
         .bind()
         .await
         .unwrap();
@@ -269,8 +263,8 @@ async fn parts_at_the_handshake(old: &'static [u8]) {
     assert!(why.contains("another version of AudioMosh"), "{why}");
 
     let (host, ticket) = host().await;
-    let old_guest = endpoint().await.connect(ticket.addr.clone(), old).await;
-    assert!(old_guest.is_err(), "a guest on an old version connected");
+    let old_guest = endpoint().await.connect(ticket.addr.clone(), V1).await;
+    assert!(old_guest.is_err(), "a guest on audiomosh/1 connected");
     let _g = guest(&ticket, "bo").await;
     wait_state(&host, |s| s.members.len() == 2).await;
 }

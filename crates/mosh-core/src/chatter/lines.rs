@@ -1,14 +1,21 @@
 //! The canned lines: every quip by its cue, and every answer with what it suits, each with the
 //! feeling it says it in. Every app shows these, so they travel as ids, and a line's index is its
 //! id on the wire. Append only: never reorder, edit or remove a line, and add a cue's new lines at
-//! the end of its table. A build that adds a line must speak a new ALPN, so a peer whose tables
-//! lack it never meets it (see `released_peers_never_get_a_line_they_lack`).
+//! the end of its table. A line past an older version's tables never goes to a peer on that
+//! version: [`super::Say::since`] names the version a line came with, from the counts below (see
+//! `older_peers_never_get_a_line_they_lack`).
 //!
 //! Every line is original: no lyrics, no real song, artist, brand or person, nothing hateful or
 //! sexual. A line fits a bubble as typed words do (`MAX_WORDS_GRAPHEMES`).
 
 use super::Feeling::{Chill, Confused, Excited, Smug, Weird, Wholesome};
 use super::{Cue, Feeling, Fit};
+
+/// How many quips each cue had in AudioMosh 0.4.0, on `audiomosh/20`, which `audiomosh/21` kept.
+/// Every line past them came with `audiomosh/22`.
+pub(super) const V20_QUIPS: [usize; 6] = [6, 4, 4, 4, 4, 4];
+/// How many answers 0.4.0 had.
+pub(super) const V20_REPLIES: usize = 14;
 
 /// The canned quips, by [`Cue`] in declaration order.
 pub const QUIPS: [&[(Feeling, &str)]; Cue::COUNT] = [
@@ -1088,12 +1095,11 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
-    use crate::chatter::Words;
-    use crate::wire::ALPN;
+    use crate::chatter::{Quip, Reply, Say, Words};
+    use crate::wire::Version;
 
-    /// The last release, AudioMosh 0.4.0: its ALPN, its quips by cue and its answers, copied from
-    /// the `v0.4.0` tag.
-    const RELEASED_ALPN: &[u8] = b"audiomosh/20";
+    /// The last release, AudioMosh 0.4.0: its quips by cue and its answers, copied from the
+    /// `v0.4.0` tag. `audiomosh/21` has the same.
     const RELEASED_QUIPS: [&[&str]; 6] = [
         // SongChange
         &[
@@ -1215,7 +1221,7 @@ mod tests {
     }
 
     #[test]
-    fn released_peers_never_get_a_line_they_lack() {
+    fn older_peers_never_get_a_line_they_lack() {
         // A line keeps its id: the release's lines come first, in its order.
         for (cue, released) in Cue::ALL.iter().zip(RELEASED_QUIPS) {
             let now: Vec<&str> = cue.lines().iter().map(|l| l.1).collect();
@@ -1223,17 +1229,24 @@ mod tests {
         }
         let now: Vec<&str> = REPLIES.iter().map(|r| r.2).collect();
         assert_eq!(&now[..RELEASED_REPLIES.len()], RELEASED_REPLIES);
-        // A release decodes only the cues and lines it has, and a peer on its ALPN can join this
-        // one's room: tables that grew need another ALPN, which the release cannot connect to.
-        let grew = Cue::COUNT > RELEASED_QUIPS.len()
-            || REPLIES.len() > RELEASED_REPLIES.len()
-            || Cue::ALL
-                .iter()
-                .zip(RELEASED_QUIPS)
-                .any(|(c, r)| c.lines().len() > r.len());
-        assert!(
-            !grew || ALPN != RELEASED_ALPN,
-            "new lines on the release's ALPN"
-        );
+        // `audiomosh/20` and `/21` know exactly the release's lines, and any other needs `/22`.
+        assert_eq!(V20_QUIPS, RELEASED_QUIPS.map(<[&str]>::len));
+        assert_eq!(V20_REPLIES, RELEASED_REPLIES.len());
+        let needs = |known: bool| if known { Version::V20 } else { Version::V22 };
+        for cue in Cue::ALL {
+            let released = RELEASED_QUIPS.get(cue as usize).map_or(0, |r| r.len());
+            for line in 0..cue.lines().len() {
+                let quip = Say::Quip(Quip::new(cue, line as u8).unwrap());
+                assert_eq!(quip.since(), needs(line < released), "{cue:?} {line}");
+            }
+        }
+        for line in 0..REPLIES.len() {
+            let reply = Say::Reply(Reply::new(0, line as u16).unwrap());
+            assert_eq!(
+                reply.since(),
+                needs(line < RELEASED_REPLIES.len()),
+                "{line}"
+            );
+        }
     }
 }

@@ -563,6 +563,12 @@ impl Chain {
         self.fx
     }
 
+    /// Where in the track the next frame starts, in frames of the input read since the chain was
+    /// built.
+    pub fn position(&self) -> u64 {
+        self.path.as_ref().map_or(0, |p| p.position().max(0) as u64)
+    }
+
     /// Takes new settings at the next frame, and crossfades them in over that frame: a change of
     /// way (direct, a resampler for a speed, or a stretcher), of bass, of reverb, or of whether
     /// the limiter runs.

@@ -44,7 +44,7 @@
   });
 </script>
 
-<section class="card stage" data-testid="stage-card" data-state={paused ? "paused" : playing ? "playing" : "idle"} aria-labelledby="stage-title">
+<section class="pane stage" data-testid="stage-card" data-state={paused ? "paused" : playing ? "playing" : "idle"} aria-labelledby="stage-title">
   <div class="top">
     <h2 class="card-title" id="stage-title" tabindex="-1" bind:this={heading}>Stage</h2>
     <!-- What you hear sits with what is on stage. Mix's volumes are on the sources in "In the room". -->
@@ -81,8 +81,7 @@
 </section>
 
 <style>
-  .stage { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; background: var(--surface); }
-  .stage[data-state="playing"] { border-color: var(--accent); background: linear-gradient(var(--surface), var(--surface)) padding-box, var(--live) border-box; border: 1px solid transparent; box-shadow: 0 0 22px -8px var(--mood-1); }
+  .stage { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
   .top { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; min-height: 20px; }
   .listen { display: inline-flex; align-items: center; gap: 8px; }
   .lab { font-size: 12px; }
@@ -90,11 +89,9 @@
   .who { flex: 1; min-width: 0; }
   .title { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .idle-text { color: var(--muted); }
+  /* The wrapper holds the art's place while the image loads. The art floats on the ground. */
   .art-glow { position: relative; flex: none; width: 112px; height: 112px; }
-  /* The cover's mood color, blurred behind it. */
-  .art-glow::before { content: ""; position: absolute; inset: 6px; border-radius: 50%; background: linear-gradient(135deg, var(--mood-1), var(--mood-2)); filter: blur(22px); opacity: 0.55; }
-  :global(:root[data-theme="light"]) .art-glow::before { opacity: 0.4; }
-  .art { position: relative; display: block; width: 112px; height: 112px; border-radius: var(--radius); object-fit: cover; background: var(--surface-2); }
+  .art { position: relative; display: block; width: 112px; height: 112px; border-radius: var(--radius); object-fit: cover; background: var(--row); box-shadow: var(--art-shadow); }
   .owner { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
   .owner :global(svg) { flex: none; }
   .side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }

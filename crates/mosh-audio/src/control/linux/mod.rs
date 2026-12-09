@@ -217,7 +217,7 @@ mod live {
             crate::playing::read(&target)
                 .ok()
                 .flatten()
-                .map(|f| f.title)
+                .map(|f| f.song.title)
         };
         let before = title();
         let pressed = press(&target, MediaAction::Next).expect("press Next");

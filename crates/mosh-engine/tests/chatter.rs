@@ -1,20 +1,25 @@
 //! Speech bubbles on real loopback endpoints: what one alien says reaches every member with its
 //! sender stamped by the host, the host's floor keeps the room quiet, an answer follows the bubble
-//! it answers, and a malformed bubble ends the sender's session.
+//! it answers, a malformed bubble ends the sender's session, and a peer on an older version never
+//! gets a line it lacks.
 
 mod common;
 
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use common::*;
+use iroh::endpoint::presets;
+use iroh::{Endpoint, RelayMode, SecretKey};
 use mosh_core::chatter::{
     AUTO_GAP_MS, BUBBLE_MS, Chatter, Cue, Quip, REPLIES, REPLY_WINDOW_MS, Reaction, Reply, Said,
     Say, TYPED_EVERY_MS, Words,
 };
 use mosh_core::ids::SourceId;
+use mosh_core::invite::InvitePolicy;
 use mosh_core::room::Intent;
-use mosh_core::wire::{GuestMsg, HostMsg};
+use mosh_core::wire::{ALPN_20, ALPN_21, GuestMsg, HostMsg};
 use mosh_engine::{Output, Room, Session};
 use tokio::sync::{broadcast, mpsc};
 
@@ -336,4 +341,86 @@ async fn a_friend_who_joins_gets_a_welcome() {
     assert_eq!((quip.from, q.cue()), (h.me(), Cue::Join));
     // The newcomer sees it too.
     assert_eq!(next(&mut on_a).await, quip);
+}
+
+/// A quip, an answer to it and then words, in a room with a guest on `audiomosh/20` (0.4.0) and
+/// one on `/21`. Returns the three bubbles, and the ids of the bubbles each older guest read.
+async fn past_older_guests(first: Say, answer: u16) -> ([Said; 3], [Vec<u64>; 2]) {
+    let (h, ticket) = host().await;
+    let a = guest(&ticket, "ann").await;
+    let b = guest(&ticket, "bo").await;
+    let mut older = [
+        RawGuest::join_speaking(&ticket, "v20", ALPN_20).await,
+        RawGuest::join_speaking(&ticket, "v21", ALPN_21).await,
+    ];
+    wait_state(&b, |s| s.members.len() == 5).await;
+    let mut rx = b.bubbles();
+    a.say(first);
+    let q = next(&mut rx).await;
+    tokio::time::sleep(Duration::from_millis(BUBBLE_MS)).await;
+    b.say(Say::Reply(Reply::new(q.id, answer).unwrap()));
+    let r = next(&mut rx).await;
+    a.say(words("after"));
+    let w = next(&mut rx).await;
+    let mut read = [Vec::new(), Vec::new()];
+    for (g, ids) in older.iter_mut().zip(&mut read) {
+        let quiet = Duration::from_millis(500);
+        while let Ok(Some(msg)) = tokio::time::timeout(quiet, g.next_msg()).await {
+            if let HostMsg::Said(said) = msg {
+                ids.push(said.id);
+            }
+        }
+        assert!(g.conn.close_reason().is_none(), "an older guest stays");
+        assert!(h.state().borrow().members.contains_key(&g.me));
+    }
+    ([q, r, w], read)
+}
+
+#[tokio::test]
+async fn older_peers_see_only_the_lines_they_know() {
+    let newest = REPLIES.len() as u16 - 1;
+    let (([_, r, w], new_quip), ([q, _, w2], new_answer)) = tokio::join!(
+        // A quip past 0.4.0's lines, answered with one 0.4.0 knows ("Good pick, captain.").
+        past_older_guests(quip(Cue::Join, 0), 7),
+        // A quip 0.4.0 knows, answered with one past its lines.
+        past_older_guests(quip(Cue::SongChange, 0), newest),
+    );
+    for ids in new_quip {
+        assert_eq!(ids, [r.id, w.id], "the quip skipped");
+    }
+    for ids in new_answer {
+        assert_eq!(ids, [q.id, w2.id], "the answer skipped");
+    }
+}
+
+/// A loopback endpoint that accepts only `alpn`, as a build that speaks only it binds.
+async fn endpoint_speaking(alpn: &[u8]) -> Endpoint {
+    Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .clear_ip_transports()
+        .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .secret_key(SecretKey::generate())
+        .alpns(vec![alpn.to_vec()])
+        .bind()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_guest_of_an_older_host_sends_only_the_lines_it_knows() {
+    for alpn in [ALPN_20, ALPN_21] {
+        let h = Room::host(endpoint_speaking(alpn).await, "host".into())
+            .await
+            .unwrap();
+        let (_, ticket) = h.invite(InvitePolicy::OPEN, None).await.unwrap();
+        let g = guest(&ticket, "ann").await;
+        let mut rx = h.bubbles();
+        // The host reads at `alpn`: a line past 0.4.0's would end the guest's session.
+        g.say(quip(Cue::Join, 0));
+        g.say(words("still here"));
+        assert_eq!(next(&mut rx).await.say, words("still here"));
+        assert!(quiet_for(&mut rx, 300).await);
+        assert!(h.state().borrow().members.contains_key(&g.me()));
+    }
 }

@@ -44,7 +44,7 @@ const MAX_GAIN: f32 = 2.0;
 
 pub(crate) type Res<T> = Result<T, String>;
 
-fn err(e: impl std::fmt::Display) -> String {
+pub(crate) fn err(e: impl std::fmt::Display) -> String {
     format!("{e:#}")
 }
 
@@ -445,6 +445,7 @@ async fn enter(
     tasks.push(handoff::forward(app, events));
     tasks.extend(handoff::serve_presses(&session, &handoff));
     tasks.push(crate::playing::forward(app, &session));
+    tasks.push(crate::progress::forward(app, &session));
     tasks.push(crate::chatter::follow(app, &session));
     tasks.push(crate::presence::follow(app, &session));
     // A pending invite link lapses once the app is in a room.
@@ -812,6 +813,8 @@ pub struct Resumed {
     /// What the room's shares play, and the switch on each of this member's shares.
     playing: Vec<crate::playing::SongView>,
     show_playing: Vec<crate::playing::ShowView>,
+    /// How far each share has played, as of now.
+    progress: Vec<crate::progress::ProgressView>,
 }
 
 #[tauri::command]
@@ -848,6 +851,7 @@ fn resumed(a: &Active) -> Resumed {
         handoff: handoff::status(&a.handoff),
         playing: Vec::new(),
         show_playing: crate::playing::status(&a.watcher),
+        progress: crate::progress::views(&s.room().progress().borrow()),
     }
 }
 

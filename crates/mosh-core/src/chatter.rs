@@ -25,7 +25,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::ids::{MemberIdx, PeerId};
-use crate::wire::{MAX_COUNT, breaks_text, is_ignorable};
+use crate::wire::{MAX_COUNT, Version, breaks_text, is_ignorable};
 
 mod lines;
 pub mod scene;
@@ -480,6 +480,20 @@ impl Say {
     /// A quip or a reply: something an alien said on its own.
     pub fn is_automatic(&self) -> bool {
         matches!(self, Say::Quip(_) | Say::Reply(_))
+    }
+
+    /// The first version that knows this bubble. A line keeps its index for good, and the quips
+    /// and answers past 0.4.0's came with `audiomosh/22`, so a peer on an older version never
+    /// gets one (see [`crate::wire::Message::since`]).
+    pub fn since(&self) -> Version {
+        let known = match self {
+            Say::Typed(_) | Say::React(_) => true,
+            Say::Quip(q) => lines::V20_QUIPS
+                .get(q.cue as usize)
+                .is_some_and(|&n| usize::from(q.line) < n),
+            Say::Reply(r) => usize::from(r.line) < lines::V20_REPLIES,
+        };
+        if known { Version::V20 } else { Version::V22 }
     }
 }
 

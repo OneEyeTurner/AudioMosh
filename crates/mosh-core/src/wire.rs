@@ -15,11 +15,46 @@ use crate::ids::{MemberIdx, PeerAddr, SourceId, StreamKey};
 use crate::invite::InviteToken;
 use crate::love::Play;
 use crate::playing::{self, Playing};
+use crate::progress::{self, Progress};
 use crate::remote::{MediaAction, MediaResult};
 use crate::room::{Effects, Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo};
 
-/// The protocol version. A host and a guest on different versions never exchange a frame.
+/// The newest protocol version, which this build offers first.
 pub const ALPN: &[u8] = b"audiomosh/22";
+/// The protocol of the builds from song progress to the aliens' new lines, which this build still
+/// speaks: it differs only in the messages it lacks (see [`Message::since`]).
+pub const ALPN_21: &[u8] = b"audiomosh/21";
+/// The protocol of AudioMosh 0.4.0, which this build still speaks: it differs only in the
+/// messages it lacks (see [`Message::since`]).
+pub const ALPN_20: &[u8] = b"audiomosh/20";
+/// Every protocol this build speaks, newest first: the order an accepting endpoint prefers.
+pub const ALPNS: [&[u8]; 3] = [ALPN, ALPN_21, ALPN_20];
+
+/// A protocol version this build speaks. A connection speaks the one its ALPN negotiated, and
+/// never carries a message newer than that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Version {
+    /// `audiomosh/20`, AudioMosh 0.4.0.
+    V20,
+    /// `audiomosh/21`: song progress.
+    V21,
+    /// `audiomosh/22`: quips and answers past 0.4.0's (see [`crate::chatter::Say::since`]).
+    V22,
+}
+
+impl Version {
+    pub const NEWEST: Version = Version::V22;
+
+    /// The version a negotiated ALPN names, or `None` for one this build does not speak.
+    pub fn from_alpn(alpn: &[u8]) -> Option<Version> {
+        match alpn {
+            ALPN => Some(Version::V22),
+            ALPN_21 => Some(Version::V21),
+            ALPN_20 => Some(Version::V20),
+            _ => None,
+        }
+    }
+}
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;
@@ -74,6 +109,8 @@ pub enum WireError {
     Limit(&'static str),
     #[error("frame decoder already failed")]
     Poisoned,
+    #[error("message newer than the connection's version")]
+    TooNew,
     #[error("bad datagram kind {0:#04x}")]
     BadKind(u8),
     #[error("datagram shorter than its header")]
@@ -114,6 +151,9 @@ pub enum GuestMsg {
     /// The play on stage that is one of the sender's favorites, or None. Sets or clears the
     /// sender's `loves_current` flag. See [`crate::love::Fans`].
     LovesCurrent(Option<Play>),
+    /// How far one of the sender's shares, the queue source included, has played, or `None` to
+    /// show nothing. Since [`Version::V21`].
+    Progress(SourceId, Option<Progress>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,11 +199,18 @@ pub enum HostMsg {
     /// A bubble the room shows: what one member's alien says. Sent to every member, the sender
     /// included, once the host's floor lets it through.
     Said(Said),
+    /// How far a share has played, aged to when the host sent it, or `None` to show nothing.
+    /// After `Welcome` and the songs, one for each share with progress, then one whenever that
+    /// changes. Since [`Version::V21`].
+    Progress(StreamKey, Option<Progress>),
 }
 
 /// A control message that can be framed and that knows its own limits.
 pub trait Message: Serialize + DeserializeOwned {
     fn validate(&self) -> Result<(), WireError>;
+    /// The first version that knows this message. A variant added later goes last in its enum,
+    /// so every older message keeps its bytes, and registers its version here.
+    fn since(&self) -> Version;
 }
 
 impl Message for GuestMsg {
@@ -187,6 +234,39 @@ impl Message for GuestMsg {
             GuestMsg::Playing(_, p) => check_playing(p),
             // Decoding cleaned and checked typed words, quips, replies and reactions.
             GuestMsg::Say(_) => Ok(()),
+            GuestMsg::Progress(_, p) => check_progress(p),
+        }
+    }
+
+    fn since(&self) -> Version {
+        // No wildcard: a new message, or a new intent, does not build until it names its version.
+        match self {
+            GuestMsg::Hello { .. }
+            | GuestMsg::Subscribe(_)
+            | GuestMsg::Bye
+            | GuestMsg::Probe
+            | GuestMsg::Playing(..)
+            | GuestMsg::Love(_)
+            | GuestMsg::Press(..)
+            | GuestMsg::Answer(..)
+            | GuestMsg::LovesCurrent(_) => Version::V20,
+            GuestMsg::Say(say) => say.since(),
+            GuestMsg::Intent(
+                Intent::Publish(..)
+                | Intent::Unpublish(_)
+                | Intent::SetMode(_)
+                | Intent::TakeStage(_)
+                | Intent::Vote(_)
+                | Intent::Enqueue { .. }
+                | Intent::RemoveQueued(_)
+                | Intent::Skip(_)
+                | Intent::TrackEnded { .. }
+                | Intent::SetRepeat { .. }
+                | Intent::SetEffects { .. }
+                | Intent::SetHeir(_)
+                | Intent::SetAvatar(_),
+            ) => Version::V20,
+            GuestMsg::Progress(..) => Version::V21,
         }
     }
 }
@@ -209,6 +289,26 @@ impl Message for HostMsg {
             HostMsg::Playing(_, p) => check_playing(p),
             HostMsg::Said(s) if s.id > MAX_COUNT => Err(WireError::Limit("counter too large")),
             HostMsg::Said(_) => Ok(()),
+            HostMsg::Progress(_, p) => check_progress(p),
+        }
+    }
+
+    fn since(&self) -> Version {
+        // No wildcard: a new message does not build until it names its version.
+        match self {
+            HostMsg::Welcome { .. }
+            | HostMsg::State(_)
+            | HostMsg::Rejected(_)
+            | HostMsg::Kicked
+            | HostMsg::Knocking
+            | HostMsg::Claim { .. }
+            | HostMsg::Ended
+            | HostMsg::Playing(..)
+            | HostMsg::Loved { .. }
+            | HostMsg::Press { .. }
+            | HostMsg::Answer { .. } => Version::V20,
+            HostMsg::Said(said) => said.say.since(),
+            HostMsg::Progress(..) => Version::V21,
         }
     }
 }
@@ -341,6 +441,11 @@ fn check_title(title: &str) -> Result<(), WireError> {
 fn check_playing(p: &Option<Playing>) -> Result<(), WireError> {
     p.as_ref()
         .map_or(Ok(()), |p| playing::check(p).map_err(WireError::Limit))
+}
+
+fn check_progress(p: &Option<Progress>) -> Result<(), WireError> {
+    p.as_ref()
+        .map_or(Ok(()), |p| progress::check(p).map_err(WireError::Limit))
 }
 
 fn check_turn(turn_ms: u64) -> Result<(), WireError> {
@@ -480,7 +585,14 @@ pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
     Ok(())
 }
 
-/// `u32` little-endian length, then the postcard body.
+/// The frame of `msg` for a connection that speaks `version`, or `None` when `msg` is newer, so
+/// a peer never reads a message its version does not know.
+pub fn encode_frame_for<T: Message>(msg: &T, version: Version) -> Option<Vec<u8>> {
+    (msg.since() <= version).then(|| encode_frame(msg))
+}
+
+/// `u32` little-endian length, then the postcard body. Checks no version: a connection sends
+/// with [`encode_frame_for`].
 pub fn encode_frame<T: Message>(msg: &T) -> Vec<u8> {
     let body = postcard::to_stdvec(msg).expect("postcard serializes these types infallibly");
     debug_assert!(
@@ -494,10 +606,12 @@ pub fn encode_frame<T: Message>(msg: &T) -> Vec<u8> {
 }
 
 /// Reassembles control frames from arbitrary byte chunks. After any error the stream cannot be
-/// resynchronised, so the decoder stays failed and the caller should drop the connection.
+/// resynchronised, so the decoder stays failed and the caller should drop the connection. A
+/// message newer than the decoder's version is such an error: the peer broke its protocol.
 pub struct FrameDecoder<T> {
     buf: Vec<u8>,
     failed: bool,
+    version: Version,
     _msg: PhantomData<fn() -> T>,
 }
 
@@ -508,10 +622,17 @@ impl<T: Message> Default for FrameDecoder<T> {
 }
 
 impl<T: Message> FrameDecoder<T> {
+    /// A decoder for the newest version.
     pub fn new() -> Self {
+        Self::speaking(Version::NEWEST)
+    }
+
+    /// A decoder for a connection that negotiated `version`.
+    pub fn speaking(version: Version) -> Self {
         Self {
             buf: Vec::new(),
             failed: false,
+            version,
             _msg: PhantomData,
         }
     }
@@ -551,6 +672,9 @@ impl<T: Message> FrameDecoder<T> {
             return Err(WireError::Trailing);
         }
         msg.validate()?;
+        if msg.since() > self.version {
+            return Err(WireError::TooNew);
+        }
         self.buf.drain(..4 + len);
         Ok(Some(msg))
     }
@@ -743,7 +867,25 @@ mod tests {
             }),
             GuestMsg::LovesCurrent(Some(Play::Queued { entry: 1 })),
             GuestMsg::LovesCurrent(None),
+            GuestMsg::Progress(SourceId(0), Some(progress())),
+            GuestMsg::Progress(
+                SourceId::QUEUE,
+                Some(Progress {
+                    at_ms: progress::MAX_LENGTH_MS,
+                    length_ms: progress::MAX_LENGTH_MS,
+                    paused: true,
+                }),
+            ),
+            GuestMsg::Progress(SourceId(1), None),
         ]
+    }
+
+    fn progress() -> Progress {
+        Progress {
+            at_ms: 72_000,
+            length_ms: 200_000,
+            paused: false,
+        }
     }
 
     fn song() -> Playing {
@@ -795,7 +937,133 @@ mod tests {
                     song: 7,
                 },
             },
+            HostMsg::Progress(key(1, 0), Some(progress())),
+            HostMsg::Progress(key(1, 255), None),
         ]
+    }
+
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    /// One message of every variant 0.4.0 knows, and its postcard bytes. A peer on
+    /// `audiomosh/20` reads exactly these bytes, so reordering or changing an old variant, or
+    /// anything inside it, fails here. A new variant goes last, behind [`Message::since`].
+    fn golden_guest() -> Vec<(GuestMsg, &'static str)> {
+        use crate::chatter::Reaction;
+        vec![
+            (
+                GuestMsg::Hello {
+                    invite: invite(),
+                    name: "ann".into(),
+                    addr: relay(),
+                    avatar: Avatar::default(),
+                },
+                "000707070707070707070707070707070703616e6e011668747470733a2f2f72656c61792e6578616d706c652f01007f000001d1220001010001000000",
+            ),
+            (GuestMsg::Intent(Intent::Skip(3)), "010703"),
+            (GuestMsg::Subscribe(vec![key(1, 2)]), "02010102"),
+            (GuestMsg::Bye, "03"),
+            (GuestMsg::Probe, "04"),
+            (
+                GuestMsg::Playing(
+                    SourceId(1),
+                    Some(Playing {
+                        title: "Song".into(),
+                        artist: String::new(),
+                        art: None,
+                        paused: true,
+                    }),
+                ),
+                "05010104536f6e67000001",
+            ),
+            (GuestMsg::Love(Play::Queued { entry: 1 }), "060001"),
+            (GuestMsg::Press(key(1, 2), MediaAction::Next), "07010200"),
+            (GuestMsg::Answer(7, MediaResult::Done), "080700"),
+            (GuestMsg::Say(Say::React(Reaction::Alien)), "090300"),
+            (GuestMsg::LovesCurrent(None), "0a00"),
+        ]
+    }
+
+    fn golden_host() -> Vec<(HostMsg, &'static str)> {
+        use crate::chatter::Reaction;
+        let mut state = RoomState::default();
+        join(
+            &mut state,
+            PeerId([1; 32]),
+            "ann".into(),
+            PeerAddr::default(),
+        )
+        .unwrap();
+        vec![
+            (
+                HostMsg::Welcome {
+                    you: MemberIdx(0),
+                    state: state.clone(),
+                },
+                "000000000000000000000000000000000000010000000100010101010101010101010101010101010101010101010101010101010101010103616e6e0000000000000001010001000000000000000000000100",
+            ),
+            (
+                HostMsg::State(state),
+                "0100000000000000000000000000000000010000000100010101010101010101010101010101010101010101010101010101010101010103616e6e0000000000000001010001000000000000000000000100",
+            ),
+            (HostMsg::Rejected(Reject::RoomFull), "0200"),
+            (HostMsg::Kicked, "03"),
+            (HostMsg::Knocking, "04"),
+            (HostMsg::Claim { term: 5 }, "0505"),
+            (HostMsg::Ended, "06"),
+            (HostMsg::Playing(key(1, 0), None), "07010000"),
+            (
+                HostMsg::Loved {
+                    by: MemberIdx(2),
+                    play: Play::Queued { entry: 3 },
+                },
+                "08020003",
+            ),
+            (
+                HostMsg::Press {
+                    id: 1,
+                    from: MemberIdx(2),
+                    source: SourceId(0),
+                    action: MediaAction::PlayPause,
+                },
+                "0901020002",
+            ),
+            (
+                HostMsg::Answer {
+                    key: key(1, 0),
+                    action: MediaAction::Next,
+                    result: MediaResult::TooFast,
+                },
+                "0a01000004",
+            ),
+            (
+                HostMsg::Said(Said {
+                    id: 4,
+                    from: MemberIdx(1),
+                    say: Say::React(Reaction::Ufo),
+                }),
+                "0b04010301",
+            ),
+        ]
+    }
+
+    #[test]
+    fn every_message_0_4_0_knows_keeps_its_bytes() {
+        fn check<T: Message + std::fmt::Debug>(golden: Vec<(T, &str)>, first_new: T) {
+            // The first byte is the variant's index: the list holds one of each, in order, and
+            // the first variant 0.4.0 lacks comes right after them.
+            for (i, (m, want)) in golden.iter().enumerate() {
+                assert_eq!(hex(&postcard::to_stdvec(m).unwrap()), *want, "{m:?}");
+                assert_eq!(want[..2], format!("{i:02x}"), "{m:?}");
+                assert_eq!(m.since(), Version::V20, "{m:?}");
+            }
+            let tag = postcard::to_stdvec(&first_new).unwrap()[0];
+            assert_eq!(usize::from(tag), golden.len(), "{first_new:?}");
+            assert_eq!(first_new.since(), Version::V21);
+        }
+        check(golden_guest(), GuestMsg::Progress(SourceId(0), None));
+        check(golden_host(), HostMsg::Progress(key(0, 0), None));
     }
 
     fn roundtrip<T: Message + Clone + PartialEq + std::fmt::Debug>(msgs: Vec<T>) {
@@ -978,6 +1246,154 @@ mod tests {
         }
         flipped(&GuestMsg::Playing(SourceId(0), Some(paused.clone())));
         flipped(&HostMsg::Playing(key(0, 0), Some(paused)));
+    }
+
+    #[test]
+    fn progress_over_its_limits_is_refused_both_ways() {
+        let p = |at_ms, length_ms| Progress {
+            at_ms,
+            length_ms,
+            paused: false,
+        };
+        for bad in [
+            p(0, 0),
+            p(1, 0),
+            p(0, progress::MAX_LENGTH_MS + 1),
+            p(0, u32::MAX),
+            p(201, 200),
+            p(u32::MAX, progress::MAX_LENGTH_MS),
+        ] {
+            rejected(&GuestMsg::Progress(SourceId(0), Some(bad)));
+            rejected(&HostMsg::Progress(key(0, 0), Some(bad)));
+        }
+        // The paused flag is the frame's last byte, and only 0 or 1 decodes.
+        let paused = Progress {
+            paused: true,
+            ..progress()
+        };
+        fn flipped<T: Message + std::fmt::Debug>(msg: &T) {
+            let mut frame = encode_frame(msg);
+            assert_eq!(frame.last(), Some(&1), "{msg:?}");
+            for bad in [2, 0x80, 0xFF] {
+                *frame.last_mut().unwrap() = bad;
+                let mut d = FrameDecoder::<T>::new();
+                d.push(&frame);
+                assert!(matches!(d.next_msg(), Err(WireError::Decode(_))), "{bad}");
+            }
+        }
+        flipped(&GuestMsg::Progress(SourceId(0), Some(paused)));
+        flipped(&HostMsg::Progress(key(0, 0), Some(paused)));
+    }
+
+    #[test]
+    fn each_alpn_names_its_version_and_the_newest_comes_first() {
+        let alpns = [b"audiomosh/22".as_slice(), b"audiomosh/21", b"audiomosh/20"];
+        assert_eq!(ALPNS, alpns);
+        assert_eq!(Version::from_alpn(ALPN), Some(Version::NEWEST));
+        assert_eq!(Version::from_alpn(ALPN_21), Some(Version::V21));
+        assert_eq!(Version::from_alpn(ALPN_20), Some(Version::V20));
+        assert!(Version::V20 < Version::V21 && Version::V21 < Version::V22);
+        for other in [&b"audiomosh/19"[..], b"audiomosh/23", b"audiomosh/2", b""] {
+            assert_eq!(Version::from_alpn(other), None);
+        }
+    }
+
+    /// A connection on `audiomosh/20` never sends a message 0.4.0 does not know, and a peer that
+    /// sends one on it broke the protocol.
+    #[test]
+    fn a_message_newer_than_the_connection_is_never_sent_and_refused_when_read() {
+        let newer = [
+            encode_frame(&GuestMsg::Progress(SourceId(0), Some(progress()))),
+            encode_frame(&GuestMsg::Progress(SourceId(0), None)),
+        ];
+        assert_eq!(
+            encode_frame_for(&GuestMsg::Progress(SourceId(0), None), Version::V20),
+            None
+        );
+        assert_eq!(
+            encode_frame_for(
+                &HostMsg::Progress(key(0, 0), Some(progress())),
+                Version::V20
+            ),
+            None
+        );
+        assert_eq!(
+            encode_frame_for(&GuestMsg::Progress(SourceId(0), None), Version::V21),
+            Some(newer[1].clone())
+        );
+        for m in guest_msgs() {
+            let want = (m.since() == Version::V20).then(|| encode_frame(&m));
+            assert_eq!(encode_frame_for(&m, Version::V20), want, "{m:?}");
+            assert_eq!(encode_frame_for(&m, Version::V21), Some(encode_frame(&m)));
+        }
+        for m in host_msgs() {
+            let want = (m.since() == Version::V20).then(|| encode_frame(&m));
+            assert_eq!(encode_frame_for(&m, Version::V20), want, "{m:?}");
+        }
+        // A /20 reader takes what 0.4.0 sends, then fails for good on a newer message.
+        for frame in newer {
+            let mut d = FrameDecoder::<GuestMsg>::speaking(Version::V20);
+            d.push(&encode_frame(&GuestMsg::Bye));
+            d.push(&frame);
+            assert_eq!(d.next_msg(), Ok(Some(GuestMsg::Bye)));
+            assert_eq!(d.next_msg(), Err(WireError::TooNew));
+            assert_eq!(d.next_msg(), Err(WireError::Poisoned));
+        }
+        let mut d = FrameDecoder::<HostMsg>::speaking(Version::V20);
+        d.push(&encode_frame(&HostMsg::Progress(key(0, 0), None)));
+        assert_eq!(d.next_msg(), Err(WireError::TooNew));
+        // A /21 reader takes both.
+        let mut d = FrameDecoder::<HostMsg>::speaking(Version::V21);
+        let msg = HostMsg::Progress(key(0, 0), Some(progress()));
+        d.push(&encode_frame(&msg));
+        assert_eq!(d.next_msg(), Ok(Some(msg)));
+    }
+
+    /// Every quip and answer 0.4.0 knows keeps its bytes, though an answer's line is now a `u16`.
+    /// A peer on `audiomosh/20` or `/21` is never sent a line past 0.4.0's, and a peer that sends
+    /// one on either broke the protocol.
+    #[test]
+    fn a_line_past_0_4_0s_goes_only_to_a_peer_on_22() {
+        use crate::chatter::{Cue, Quip, REPLIES, Reply, Said};
+        let quips = Cue::ALL.into_iter().flat_map(|cue| {
+            (0..cue.lines().len()).map(move |l| Say::Quip(Quip::new(cue, l as u8).unwrap()))
+        });
+        let replies = (0..REPLIES.len()).map(|l| Say::Reply(Reply::new(5, l as u16).unwrap()));
+        let mut old = 0;
+        for say in quips.chain(replies) {
+            let known = say.since() == Version::V20;
+            if known {
+                old += 1;
+                // 0.4.0's `Say::Quip((cue, line))` and `Say::Reply((to, line))`, one byte each.
+                let want = match say {
+                    Say::Quip(q) => vec![1, q.cue() as u8, <(Cue, u8)>::from(q).1],
+                    Say::Reply(r) => vec![2, 5, <(u64, u16)>::from(r).1 as u8],
+                    _ => unreachable!(),
+                };
+                assert_eq!(postcard::to_stdvec(&say).unwrap(), want, "{say:?}");
+            }
+            let guest = GuestMsg::Say(say.clone());
+            let from = MemberIdx(1);
+            let host = HostMsg::Said(Said { id: 9, from, say });
+            for v in [Version::V20, Version::V21] {
+                assert_eq!(encode_frame_for(&guest, v).is_some(), known, "{guest:?}");
+                assert_eq!(encode_frame_for(&host, v).is_some(), known, "{host:?}");
+                let mut d = FrameDecoder::<HostMsg>::speaking(v);
+                d.push(&encode_frame(&host));
+                let read = d.next_msg();
+                let want = if known {
+                    Ok(Some(host.clone()))
+                } else {
+                    Err(WireError::TooNew)
+                };
+                assert_eq!(read, want, "{host:?}");
+            }
+            assert_eq!(
+                encode_frame_for(&host, Version::V22),
+                Some(encode_frame(&host))
+            );
+        }
+        assert_eq!(old, 26 + 14, "0.4.0's quips and answers");
     }
 
     /// Postcard bytes of `msg` with the avatar's wire bytes, found by their value, replaced.

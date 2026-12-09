@@ -11,9 +11,10 @@ use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as DecodeError;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::{MetadataOptions, StandardTag};
+use symphonia::core::units::{Time, Timestamp};
 use thiserror::Error;
 
 use crate::resample::RATE_RANGE;
@@ -49,6 +50,9 @@ pub struct FileSource {
     scratch: Vec<f32>,
     stereo: Vec<f32>,
     ended: bool,
+    /// Where a seek asked to land, in the track's time base: a seek lands before it, and what
+    /// decodes before it is dropped.
+    seek_to: Option<Timestamp>,
 }
 
 impl FileSource {
@@ -131,6 +135,7 @@ impl FileSource {
             scratch: Vec::new(),
             stereo: Vec::new(),
             ended: false,
+            seek_to: None,
         };
         file.fill()?;
         if file.ready.is_empty() {
@@ -173,6 +178,41 @@ impl FileSource {
         n
     }
 
+    /// Plays on from `at_ms` into the track, to the frame. Audio read before the seek and not yet
+    /// taken is dropped. A file that cannot seek there fails, and plays on where it was.
+    pub fn seek(&mut self, at_ms: u32) -> Result<(), FileError> {
+        let to = SeekTo::Time {
+            time: Time::from_millis_u64(at_ms.into()),
+            track_id: Some(self.track),
+        };
+        let seeked = self.format.seek(SeekMode::Accurate, to)?;
+        self.decoder.reset();
+        self.ready.clear();
+        self.ended = false;
+        if let Some(r) = &self.resample {
+            self.resample = Some(Resample::new(r.rate)?);
+        }
+        self.seek_to = Some(seeked.required_ts);
+        Ok(())
+    }
+
+    /// The frames at the file's own rate from `from` to `to`, both in the track's time base.
+    fn frames_between(&self, from: Timestamp, to: Timestamp) -> usize {
+        let base = self
+            .format
+            .tracks()
+            .iter()
+            .find(|t| t.id == self.track)
+            .and_then(|t| t.time_base);
+        let (Some(base), Some((rate, _))) = (base, self.native) else {
+            return 0;
+        };
+        let ticks = u128::try_from(to.get().saturating_sub(from.get())).unwrap_or(0);
+        let frames =
+            ticks * u128::from(base.numer.get()) * u128::from(rate) / u128::from(base.denom.get());
+        usize::try_from(frames).unwrap_or(usize::MAX)
+    }
+
     fn fill(&mut self) -> Result<(), FileError> {
         while self.ready.is_empty() {
             let packet = match self.format.next_packet() {
@@ -189,6 +229,7 @@ impl FileSource {
             if packet.track_id != self.track {
                 continue;
             }
+            let pts = packet.pts;
             let buf = match self.decoder.decode(&packet) {
                 Ok(b) => b,
                 Err(DecodeError::DecodeError(_) | DecodeError::IoError(_)) => continue,
@@ -219,6 +260,16 @@ impl FileSource {
                 return Err(DecodeError::Unsupported("the format changes mid-stream").into());
             }
             to_stereo(&buf, &mut self.scratch, &mut self.stereo);
+            if let Some(to) = self.seek_to {
+                // Timed by the packet, not by where the seek said it landed: a decoder such as
+                // Vorbis gives nothing for the first packet after a reset.
+                let frames = self.stereo.len() / CHANNELS;
+                let early = self.frames_between(pts, to).min(frames);
+                self.stereo.drain(..early * CHANNELS);
+                if early < frames {
+                    self.seek_to = None;
+                }
+            }
             match &mut self.resample {
                 Some(r) => r.push(&self.stereo, &mut self.ready),
                 None => self.ready.append(&mut self.stereo),
@@ -333,9 +384,20 @@ mod tests {
         title: Option<&str>,
     ) -> Vec<u8> {
         let frames = (f64::from(rate) * secs) as usize;
+        let samples = (0..frames)
+            .map(|i| ((TAU * hz * i as f64 / f64::from(rate)).sin() * 0.5 * 32767.0) as i16);
+        riff(samples, rate, channels, title)
+    }
+
+    /// A 16-bit PCM WAV of `samples`, each in every channel.
+    fn riff(
+        samples: impl Iterator<Item = i16>,
+        rate: u32,
+        channels: u16,
+        title: Option<&str>,
+    ) -> Vec<u8> {
         let mut data = Vec::new();
-        for i in 0..frames {
-            let s = ((TAU * hz * i as f64 / f64::from(rate)).sin() * 0.5 * 32767.0) as i16;
+        for s in samples {
             for _ in 0..channels {
                 data.extend(s.to_le_bytes());
             }
@@ -604,6 +666,52 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs ffmpeg"]
+    fn a_seek_in_every_listed_format_lands_where_it_was_asked() {
+        let dir = Dir::new("seekformats");
+        // Lossless: the very frame.
+        let clock = clock(&dir, 44_100);
+        let flac = dir.0.join("clock.flac");
+        let status = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&clock)
+            .args(["-c:a", "flac"])
+            .arg(&flac)
+            .status()
+            .expect("ffmpeg");
+        assert!(status.success());
+        for path in [&clock, &flac] {
+            let mut f = FileSource::open(path).unwrap();
+            f.seek(1_234).unwrap();
+            let out = rest(&mut f);
+            let frames = out.len() / CHANNELS;
+            let mid = ms(out[frames / 2 * CHANNELS]);
+            let want = 1_234.0 + (3_000.0 - 1_234.0) / 2.0;
+            assert!((mid - want).abs() < 3.0, "{path:?}: {mid}, not {want}");
+        }
+        // Lossy: what is left after the seek.
+        let cases: [(&str, &[&str]); 4] = [
+            ("t.mp3", &["-c:a", "libmp3lame"]),
+            ("t.ogg", &["-c:a", "libvorbis"]),
+            ("t.m4a", &["-c:a", "aac"]),
+            ("t.wav", &["-c:a", "pcm_s24le"]),
+        ];
+        for (name, args) in cases {
+            let path = ffmpeg_tone(&dir, name, 2, 44_100, args);
+            let whole = decode_all(&path).1.len() / CHANNELS;
+            let mut f = FileSource::open(&path).unwrap();
+            f.seek(1_500).unwrap();
+            let left = rest(&mut f).len() / CHANNELS;
+            println!("{name}: {left} of {whole} frames left after 1.5 s");
+            assert!(
+                (whole - left).abs_diff(1_500 * 48) <= 48 * 5,
+                "{name}: {} frames skipped",
+                whole - left
+            );
+        }
+    }
+
+    #[test]
     #[ignore = "needs ffmpeg, prints a timing"]
     fn decoding_an_mp3_runs_far_ahead_of_real_time() {
         let dir = Dir::new("speed");
@@ -623,5 +731,53 @@ mod tests {
             audio / took
         );
         assert!(audio / took > 20.0);
+    }
+
+    /// 3 s at `rate` whose every sample holds the millisecond it plays at.
+    fn clock(dir: &Dir, rate: u32) -> std::path::PathBuf {
+        let samples = (0..rate * 3).map(|i| (u64::from(i) * 1000 / u64::from(rate)) as i16);
+        dir.write(&format!("clock{rate}.wav"), &riff(samples, rate, 1, None))
+    }
+
+    fn rest(f: &mut FileSource) -> Vec<f32> {
+        let mut out = Vec::new();
+        while f.read(&mut out) > 0 {}
+        out
+    }
+
+    fn ms(sample: f32) -> f32 {
+        sample * 32768.0
+    }
+
+    #[test]
+    fn a_seek_plays_on_from_that_very_frame() {
+        let dir = Dir::new("seek48");
+        let mut f = FileSource::open(&clock(&dir, 48_000)).unwrap();
+        let mut head = Vec::new();
+        f.read(&mut head);
+        f.seek(1_234).unwrap();
+        let out = rest(&mut f);
+        assert_eq!(ms(out[0]), 1_234.0, "it starts at the frame asked for");
+        assert_eq!(out.len(), (3_000 - 1_234) * 48 * CHANNELS);
+        // And back.
+        f.seek(500).unwrap();
+        let out = rest(&mut f);
+        assert_eq!(ms(out[0]), 500.0);
+        assert_eq!(out.len(), 2_500 * 48 * CHANNELS);
+    }
+
+    #[test]
+    fn a_seek_in_a_file_at_another_rate_comes_out_48k_from_there() {
+        let dir = Dir::new("seek441");
+        let mut f = FileSource::open(&clock(&dir, 44_100)).unwrap();
+        f.seek(2_000).unwrap();
+        let out = rest(&mut f);
+        let frames = out.len() / CHANNELS;
+        assert!(
+            frames.abs_diff(1_000 * 48) <= 48,
+            "{frames} frames for the last second"
+        );
+        let mid = ms(out[frames / 2 * CHANNELS]);
+        assert!((mid - 2_500.0).abs() < 3.0, "{mid}");
     }
 }

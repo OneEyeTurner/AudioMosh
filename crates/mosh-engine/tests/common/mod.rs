@@ -13,7 +13,7 @@ use mosh_core::ids::{MemberIdx, PeerAddr, SourceId, StreamKey};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::room::{Intent, RoomState, SourceInfo, SourceKind};
 use mosh_core::wire::{
-    ALPN, AudioHeader, FrameDecoder, GuestMsg, HostMsg, encode_datagram, encode_frame,
+    ALPN, ALPN_20, AudioHeader, FrameDecoder, GuestMsg, HostMsg, encode_datagram, encode_frame,
 };
 use mosh_engine::{Relays, Room, RoomTicket, bind};
 
@@ -119,7 +119,31 @@ impl RawGuest {
         addr: PeerAddr,
         avatar: mosh_core::avatar::Avatar,
     ) -> RawGuest {
-        let conn = ep.connect(ticket.addr.clone(), ALPN).await.unwrap();
+        RawGuest::join_offering(ep, ticket, name, addr, avatar, ALPN).await
+    }
+
+    /// Joins as AudioMosh 0.4.0 does, offering only `audiomosh/20`. It still decodes every
+    /// message this build knows, so a test sees any message 0.4.0 could not read.
+    pub async fn join_old(ticket: &RoomTicket, name: &str) -> RawGuest {
+        RawGuest::join_speaking(ticket, name, ALPN_20).await
+    }
+
+    /// Joins as a build that speaks only `alpn` does. Like [`RawGuest::join_old`], it decodes
+    /// every message this build knows.
+    pub async fn join_speaking(ticket: &RoomTicket, name: &str, alpn: &[u8]) -> RawGuest {
+        let (addr, avatar) = (PeerAddr::default(), Default::default());
+        RawGuest::join_offering(endpoint().await, ticket, name, addr, avatar, alpn).await
+    }
+
+    async fn join_offering(
+        ep: Endpoint,
+        ticket: &RoomTicket,
+        name: &str,
+        addr: PeerAddr,
+        avatar: mosh_core::avatar::Avatar,
+        alpn: &[u8],
+    ) -> RawGuest {
+        let conn = ep.connect(ticket.addr.clone(), alpn).await.unwrap();
         let (mut send, mut recv) = conn.open_bi().await.unwrap();
         let hello = GuestMsg::Hello {
             invite: ticket.invite,
