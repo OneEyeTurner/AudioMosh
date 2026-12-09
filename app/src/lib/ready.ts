@@ -193,3 +193,15 @@ export function readyRows(v: ReadyView, left = 0): Row[] {
   }
   return rows;
 }
+
+/** What waits instead of playing: in Queue mode every share that neither holds the stage nor plays next, because the
+ * queue plays. They leave the list for one dashed card at its end. Round robin keeps its "Not in the sequence" rows. */
+export function splitWaiting(rows: Row[], mode: string, queued: number): { active: Row[]; waiting: Row[]; title: string } {
+  if (mode !== "queue") return { active: rows, waiting: [], title: "" };
+  const waits = (r: Row) => !r.queue && r.state !== "stage" && r.state !== "next";
+  return {
+    active: rows.filter((r) => !waits(r)),
+    waiting: rows.filter(waits),
+    title: queued > 0 ? "Shares wait while the queue plays" : "Shares wait in Queue mode",
+  };
+}

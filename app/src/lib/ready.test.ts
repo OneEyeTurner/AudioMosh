@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { noSong, readyRows, seatWords, startingOwner } from "./ready.ts";
+import { noSong, readyRows, seatWords, splitWaiting, startingOwner } from "./ready.ts";
 
 const Q = 255;
 const view = (over = {}) => ({
@@ -339,4 +339,27 @@ test("a queue on stage that its owner has not published is starting, until the s
 test("an owner who is away, and Multi's seats, are not starting", () => {
   assert.equal(startingOwner(withMembers({ 3: { away: true } })(view({ stage: { member: 3, source: Q } }))), null);
   assert.equal(startingOwner(view({ mode: { kind: "multi" }, stage: { member: 3, source: Q } })), null);
+});
+
+test("Queue mode: shares that do not hold the stage wait, and the queue's rows and a share on stage play", () => {
+  const v = view({ mode: { kind: "queue" }, stage: { member: 2, source: 1 } });
+  const { active, waiting, title } = splitWaiting(readyRows(v), "queue", v.queue.length);
+  assert.deepEqual(ids(waiting), ["1:0", "2:0"]);
+  assert.deepEqual(ids(active), ["0:255", "1:255", "2:1", "3:255"]);
+  assert.equal(title, "Shares wait while the queue plays");
+  assert.equal(splitWaiting(readyRows(v), "queue", 0).title, "Shares wait in Queue mode");
+});
+
+test("Queue mode: on the last song, the share that plays next keeps its row, and the others wait", () => {
+  const v = view({ mode: { kind: "queue" }, stage: { member: 3, source: Q }, queue: [{ id: 10, owner: 3 }], queueNext: { member: 2, source: 1 } });
+  const { active, waiting } = splitWaiting(readyRows(v), "queue", v.queue.length);
+  assert.ok(ids(active).includes("2:1"));
+  assert.deepEqual(ids(waiting), ["1:0", "2:0"]);
+});
+
+test("no other mode sets a row aside", () => {
+  for (const kind of ["open", "elected", "roundRobin", "multi"]) {
+    const rows = readyRows(view({ mode: { kind }, seats: [] }));
+    assert.deepEqual(splitWaiting(rows, kind, 4), { active: rows, waiting: [], title: "" }, kind);
+  }
 });

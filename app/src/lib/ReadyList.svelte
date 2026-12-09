@@ -2,11 +2,12 @@
   import { store } from "./store.svelte";
   import { fmtTurn, findMember } from "./util";
   import { MODE_LABEL } from "./modes";
-  import { readyRows } from "./ready";
+  import { readyRows, splitWaiting } from "./ready";
   import { AIM } from "./lasers";
   import { roundSummary, slotsOf, MARK_PATH } from "./turns";
   import { turnLeft } from "./turnclock.svelte";
   import SourceRow from "./SourceRow.svelte";
+  import WaitingCard from "./WaitingCard.svelte";
   import TurnSlots from "./TurnSlots.svelte";
   import TurnStatus from "./TurnStatus.svelte";
   import Icon from "./Icon.svelte";
@@ -15,6 +16,7 @@
   const mode = $derived(v.mode);
   const count = turnLeft(() => v.turns);
   const rows = $derived(readyRows(v, count.left));
+  const split = $derived(splitWaiting(rows, mode.kind, v.queue.length));
   const isHost = $derived(v.me === v.host);
   // A 0.4.0 host sends no turns: the old line stays.
   const turns = $derived(v.turns);
@@ -65,9 +67,10 @@
   </div>
   {#if rows.length}
     <ul class="rows" aria-label="Sources">
-      {#each rows as row, i (`${row.member}:${row.source}`)}
-        <SourceRow {row} first={rows[i - 1]?.member !== row.member} {heading} />
+      {#each split.active as row, i (`${row.member}:${row.source}`)}
+        <SourceRow {row} first={split.active[i - 1]?.member !== row.member} {heading} />
       {/each}
+      {#if split.waiting.length}<WaitingCard rows={split.waiting} title={split.title} />{/if}
     </ul>
   {:else}
     <p class="empty muted">Nobody shares or queues yet. Share some audio from the top bar, or add songs above.</p>
