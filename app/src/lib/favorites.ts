@@ -99,9 +99,9 @@ const IGNORABLE_CHAR = new RegExp(IGNORABLE.source, "u");
 const SPACE_CHAR = new RegExp(`^${SPACE.source}$`, "u");
 const MARKS = /\p{M}/gu;
 
-/** `s` folded the way `textKey` folds it, then without accents: NFKD drops the marks, and ß, æ,
- * œ, ø, ł, đ, ð, þ and ı fold by hand. "Señor" and "senor" share a key, and so do "Cœur" and
- * "coeur". The map lets a match be marked on the text as written. */
+/** `s` folded the way `textKey` folds it, then without accents: the marks NFKD splits off are
+ * dropped, and ß, æ, œ, ø, ł, đ, ð, þ and ı fold by hand. "Señor" and "senor" share a key, and
+ * so do "Cœur" and "coeur". The map lets a match be marked on the text as written. */
 export function searchKey(s: string): SearchKey {
   let text = "";
   const from: number[] = [];
@@ -112,8 +112,8 @@ export function searchKey(s: string): SearchKey {
     at += ch.length;
     if (IGNORABLE_CHAR.test(ch)) continue;
     const folded = SPACE_CHAR.test(ch) ? " " : (SPECIAL[ch] ?? ch.normalize("NFKD").replace(MARKS, "").toLowerCase());
-    // A mark with nothing to fold to belongs to the letter before it, so a match covers it.
-    if (folded === "" && to.length) to[to.length - 1] = at;
+    const joinsPrevious = folded === "";
+    if (joinsPrevious && to.length) to[to.length - 1] = at;
     for (const c of folded) {
       if (c === " " && (text === "" || text.endsWith(" "))) continue;
       text += c;
@@ -161,38 +161,43 @@ export function marks(text: string, words: string[]): Segment[] {
   for (const w of words) {
     for (let i = k.text.indexOf(w); i >= 0; i = k.text.indexOf(w, i + 1)) spans.push([k.from[i], k.to[i + w.length - 1]]);
   }
-  spans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   const out: Segment[] = [];
   let at = 0;
-  for (const [a, b] of spans) {
-    // Matches that overlap or touch are one mark.
-    if (b <= at) continue;
-    const last = out[out.length - 1];
+  for (const [a, b] of mergeSpans(spans)) {
     if (a > at) out.push({ text: text.slice(at, a), mark: false });
-    if (a <= at && last?.mark) last.text += text.slice(at, b);
-    else out.push({ text: text.slice(Math.max(a, at), b), mark: true });
+    out.push({ text: text.slice(a, b), mark: true });
     at = b;
   }
   if (at < text.length) out.push({ text: text.slice(at), mark: false });
   return out.length ? out : [{ text, mark: false }];
 }
 
+function mergeSpans(spans: [number, number][]): [number, number][] {
+  const merged: [number, number][] = [];
+  for (const [a, b] of [...spans].sort((x, y) => x[0] - y[0] || x[1] - y[1])) {
+    const last = merged[merged.length - 1];
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+    else merged.push([a, b]);
+  }
+  return merged;
+}
+
 export type FavoriteSort = "newest" | "title" | "artist";
 
 const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
 
+const noArtistLast = (a: FavoriteView, b: FavoriteView) => Number(a.artist.trim() === "") - Number(b.artist.trim() === "");
+
 const SORTS: Record<FavoriteSort, (a: FavoriteView, b: FavoriteView) => number> = {
   newest: (a, b) => b.atMs - a.atMs || collator.compare(a.title, b.title),
   title: (a, b) => collator.compare(a.title, b.title) || b.atMs - a.atMs,
-  // A song with no artist comes last.
-  artist: (a, b) => Number(a.artist.trim() === "") - Number(b.artist.trim() === "") || collator.compare(a.artist, b.artist) || collator.compare(a.title, b.title) || b.atMs - a.atMs,
+  artist: (a, b) => noArtistLast(a, b) || collator.compare(a.artist, b.artist) || collator.compare(a.title, b.title) || b.atMs - a.atMs,
 };
 
 /** `list` in the order `by` names. Title and artist ignore case and accents and read numbers as
  * numbers, so "Track 2" comes before "Track 10". */
 export const sortFavorites = (list: readonly FavoriteView[], by: FavoriteSort): FavoriteView[] => [...list].sort(SORTS[by]);
 
-/** The hues a cover's note icon is tinted with, in degrees. They read well on both themes. */
 const HUES = [0, 16, 30, 150, 172, 188, 204, 222, 245, 262, 280, 300, 322, 340] as const;
 
 /** The same favorite has the same hue everywhere: FNV-1a 32 of its key picks one of 14. */
@@ -229,6 +234,19 @@ export function libraryEntryFor(f: FavoriteView, entries: readonly LibraryEntry[
 
 /** What Enter does with a favorite: queue its link, queue the library file that is the same song,
  * or copy its name. Copy is also what a friend's live share and the lobby get. */
+const ROW_ACTS = ["queue", "copy", "open", "remove"] as const;
+/** What a row's buttons and the selection bar do. */
+export type RowAct = (typeof ROW_ACTS)[number];
+export const isRowAct = (s: string | undefined): s is RowAct => (ROW_ACTS as readonly (string | undefined)[]).includes(s);
+
+/** The key the highlight moves to when the songs in `gone` leave `shown`: the highlighted song if
+ * it stays, else the next one that stays, else the nearest one before it. */
+export function activeAfterRemoval(shown: readonly { key: string }[], activeAt: number, gone: ReadonlySet<string>): string | null {
+  const from = Math.max(0, activeAt);
+  const stays = (f: { key: string }) => !gone.has(f.key);
+  return (shown.slice(from).find(stays) ?? shown.slice(0, from).reverse().find(stays))?.key ?? null;
+}
+
 export type FavoriteAction = { kind: "queueLink" } | { kind: "queueLibrary"; entry: LibraryEntry } | { kind: "copy" };
 
 export function mainAction(f: FavoriteView, entries: readonly LibraryEntry[], inRoom: boolean): FavoriteAction {

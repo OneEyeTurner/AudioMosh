@@ -3,16 +3,14 @@
   import { store } from "./store.svelte";
   import { library } from "./library.svelte";
   import { favorites } from "./favorites.svelte";
-  import { mainAction, matchesQuery, queryWords, revealRow, sortFavorites, visibleRange, type FavoriteSort, type FavoriteView } from "./favorites";
+  import { activeAfterRemoval, isRowAct, mainAction, matchesQuery, queryWords, revealRow, sortFavorites, visibleRange, type FavoriteSort, type FavoriteView, type RowAct } from "./favorites";
   import { trapTab } from "./dialog";
   import { fmtMegabytes } from "./util";
   import FavoriteRow from "./FavoriteRow.svelte";
   import Icon from "./Icon.svelte";
   import Toasts from "./Toasts.svelte";
 
-  /** Every row is this tall, so the rows in view are arithmetic. */
   const ROW_H = 56;
-  /** Rows drawn past the edge of the list on each side. */
   const OVERSCAN = 6;
   const SORTS: { by: FavoriteSort; label: string }[] = [
     { by: "newest", label: "Newest" },
@@ -25,12 +23,9 @@
   let listEl = $state<HTMLDivElement>();
   let query = $state("");
   let selected = $state.raw<ReadonlySet<string>>(new Set());
-  /** Where Shift extends the selection from. */
   let anchor: string | null = null;
-  /** The row the keys act on. Null means the first. */
   let activeKey = $state<string | null>(null);
-  /** The last key moved the highlight, so it shows. A click hides it. */
-  let kb = $state(false);
+  let keyboard = $state(false);
   let scrollTop = $state(0);
   let viewport = $state(0);
 
@@ -45,7 +40,6 @@
     return at >= 0 ? at : shown.length ? 0 : -1;
   });
   const chosen = $derived(shown.filter((f) => selected.has(f.key)));
-  /** What a key or the bar acts on: the selection, else the highlighted song. */
   const targets = $derived(chosen.length ? chosen : activeAt >= 0 ? [shown[activeAt]] : []);
   const entries = $derived(library.view.entries);
   const queueable = $derived(chosen.filter((f) => mainAction(f, entries, inRoom).kind !== "copy").length);
@@ -56,20 +50,17 @@
     dlg.showModal();
     // showModal focuses the close button, which comes first. A search starts here.
     search.focus();
-    // A drop over the manager must not queue files the user cannot see land.
     store.dropInto = () => store.toast("Close Favorites to add files.", "info");
     return () => {
       store.dropInto = null;
     };
   });
 
-  // The selection keeps only the songs still shown: a narrower search drops the rest.
   $effect.pre(() => {
     const keys = new Set(shown.map((f) => f.key));
     if ([...selected].some((k) => !keys.has(k))) selected = new Set([...selected].filter((k) => keys.has(k)));
   });
 
-  // Undo selects what it put back, whether the toast's button or Ctrl+Z asked.
   $effect(() => {
     const keys = favorites.restored;
     if (!keys) return;
@@ -82,8 +73,6 @@
     void tick().then(() => reveal());
   });
 
-  // Esc and the close button both end here. Focus goes back to the Favorites button the page shows
-  // now, which may be the stage card's or the lobby's.
   async function onclose() {
     favorites.close();
     await tick();
@@ -101,7 +90,6 @@
     reveal();
   }
 
-  /** A new search or sort starts at the first song. */
   function restart() {
     activeKey = null;
     anchor = null;
@@ -130,7 +118,6 @@
     selected = next;
     anchor = key;
   }
-  /** The songs from the anchor to `at`, both ends in. */
   function between(at: number): string[] {
     const from = anchor === null ? -1 : shown.findIndex((f) => f.key === anchor);
     const a = from >= 0 ? from : Math.max(0, activeAt);
@@ -149,32 +136,29 @@
 
   async function removeNow(list: FavoriteView[]) {
     if (!list.length) return;
-    // The highlight stays where it is, or moves to the song that takes its place.
-    const gone = new Set(list.map((f) => f.key));
-    const near = [...shown.slice(activeAt), ...shown.slice(0, Math.max(0, activeAt)).reverse()].find((f) => !gone.has(f.key));
+    const next = activeAfterRemoval(shown, activeAt, new Set(list.map((f) => f.key)));
     if (!(await favorites.remove(list))) return;
     selected = new Set();
     anchor = null;
-    activeKey = near?.key ?? null;
+    activeKey = next;
     await tick();
-    // A button that was pressed goes with the selection bar, which takes the focus with it.
     const at = document.activeElement;
     if (!at || at === document.body || at === dlg) (listEl ?? search).focus();
     reveal();
   }
 
-  function run(act: string, list: FavoriteView[]) {
+  function run(act: RowAct, list: FavoriteView[]) {
     if (!list.length) return;
     if (act === "queue") void favorites.queue(list, inRoom);
     else if (act === "copy") void favorites.copy(list);
     else if (act === "open") void favorites.openLink(list[0]);
-    else if (act === "remove") void removeNow(list);
+    else void removeNow(list);
   }
 
   function onSearchKey(e: KeyboardEvent) {
     if (e.key === "ArrowDown" && shown.length) {
       e.preventDefault();
-      kb = true;
+      keyboard = true;
       listEl?.focus();
       setActive(Math.max(0, activeAt));
     } else if (e.key === "Enter" && shown.length) {
@@ -187,7 +171,7 @@
     const mod = e.ctrlKey || e.metaKey;
     const k = e.key;
     const page = Math.max(1, Math.floor(viewport / ROW_H) - 1);
-    kb = true;
+    keyboard = true;
     const go = (to: number) => {
       e.preventDefault();
       move(to, e.shiftKey);
@@ -219,7 +203,6 @@
       e.preventDefault();
       void favorites.copy(targets);
     } else if ([...k].length === 1 && !mod && !e.altKey) {
-      // Typing anywhere in the list searches.
       e.preventDefault();
       setQuery(query + k, true);
     }
@@ -230,10 +213,10 @@
     const row = e.target.closest<HTMLElement>("[data-key]");
     const f = shown.find((x) => x.key === row?.dataset.key);
     if (!row || !f) return;
-    kb = false;
+    keyboard = false;
     const act = e.target.closest<HTMLElement>("[data-act]")?.dataset.act;
     activeKey = f.key;
-    if (act && act !== "check") return run(act, [f]);
+    if (isRowAct(act)) return run(act, [f]);
     if (act || e.ctrlKey || e.metaKey) toggle(f.key);
     else if (e.shiftKey) selected = new Set([...selected, ...between(shown.indexOf(f))]);
     else if (selected.size) toggle(f.key);
@@ -262,7 +245,6 @@
   }
 
   const fetching = $derived(store.fetching);
-  // Cancel goes with the progress, so the focus moves to the list it came from.
   function cancelFetch() {
     void store.cancelUrl();
     (listEl ?? search).focus();
@@ -322,11 +304,9 @@
       <button type="button" class="btn btn-sm" data-testid="favorites-clear-search" onclick={() => setQuery("", true)}>Clear the search</button>
     </div>
   {:else}
-    <!-- Rows share one height, so only the ones in view are drawn, with spacers for the rest. The
-         option buttons are for the pointer: the keys and the bar below do the same. -->
     <div
       class="list"
-      class:kb
+      class:keyboard
       class:selecting={selected.size > 0}
       id="favorites-list"
       role="listbox"
@@ -424,7 +404,6 @@
   }
   .favorites:not([open]) { display: none; }
   .favorites::backdrop { background: rgba(5, 6, 10, 0.6); backdrop-filter: blur(3px); }
-  /* Toasts sit in the dialog, above the footer, so they never cover its buttons. */
   .favorites :global(.toasts) { position: absolute; bottom: 64px; }
   header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .title { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
@@ -458,7 +437,6 @@
   .selacts { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
   .fetching { display: inline-flex; align-items: center; gap: 8px; min-width: 0; margin-left: auto; }
 
-  /* A narrow window gives the manager the whole window. */
   @media (max-width: 719px) {
     .favorites { width: 100vw; height: 100vh; border: 0; border-radius: 0; padding: 14px 14px 0; }
     .favorites :global(.toasts) { bottom: 112px; }

@@ -7,8 +7,7 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const songs = (n: number) => (n === 1 ? "1 song" : `${n.toLocaleString("en")} songs`);
 const named = (f: FavoriteView) => (f.artist ? `${f.title} by ${f.artist}` : f.title);
 
-/** How long the Undo toast stays. Ctrl+Z works after it goes, until the next removal. */
-const UNDO_MS = 10_000;
+const UNDO_TOAST_MS = 10_000;
 
 /** The favorites manager: whether it is open, the covers it has fetched, the sort it was left
  * on, and what its buttons and keys do. `store.favorites` stays the one list; every command that
@@ -18,14 +17,13 @@ class Favorites {
   open = $state(false);
   /** Kept while the app runs, and never saved to settings. */
   sort = $state<FavoriteSort>("newest");
-  /** `data:` URLs by favorite key. A cover never changes for its key, so these are kept. */
+  /** `data:` URLs by favorite key, as the last open read them. */
   covers = $state.raw<Record<string, string>>({});
   /** The last removal can be undone. */
   undoable = $state(false);
   /** The keys Undo put back, for the panel to select once. The panel clears it. */
   restored = $state.raw<string[] | null>(null);
-  /** A removal or an undo is waiting for Rust. */
-  busy = false;
+  #busy = false;
   #removed: string[] = [];
   #toast: number | null = null;
   #timer: ReturnType<typeof setTimeout> | undefined;
@@ -44,7 +42,7 @@ class Favorites {
 
   async #loadCovers() {
     try {
-      this.covers = { ...this.covers, ...(await api.favoriteCovers()) };
+      this.covers = await api.favoriteCovers();
     } catch (e) {
       console.warn("Favorites:", errText(e));
     }
@@ -52,15 +50,15 @@ class Favorites {
 
   /** Removes `list`, and offers to put it back. Resolves true once they are gone. */
   async remove(list: FavoriteView[]): Promise<boolean> {
-    if (!list.length || this.busy) return false;
-    this.busy = true;
+    if (!list.length || this.#busy) return false;
+    this.#busy = true;
     try {
       store.favorites = await api.removeFavorites(list.map((f) => f.key));
     } catch (e) {
       store.toast(errText(e));
       return false;
     } finally {
-      this.busy = false;
+      this.#busy = false;
     }
     this.#endOffer();
     this.#removed = list.map((f) => f.key);
@@ -72,21 +70,21 @@ class Favorites {
       run: () => void this.undo(),
     });
     this.#toast = id;
-    this.#timer = setTimeout(() => store.dismissToast(id), UNDO_MS);
+    this.#timer = setTimeout(() => store.dismissToast(id), UNDO_TOAST_MS);
     return true;
   }
 
   /** Puts the last removal back, and hands its keys to the panel to select. */
   async undo(): Promise<void> {
-    if (!this.undoable || this.busy) return;
-    this.busy = true;
+    if (!this.undoable || this.#busy) return;
+    this.#busy = true;
     try {
       store.favorites = await api.undoRemoveFavorites();
     } catch (e) {
       store.toast(errText(e));
       return;
     } finally {
-      this.busy = false;
+      this.#busy = false;
     }
     const have = new Set(store.favorites.map((f) => f.key));
     const back = this.#removed.filter((k) => have.has(k));
@@ -136,7 +134,6 @@ class Favorites {
         queued++;
         title = store.linkAdded;
       } else {
-        // A cancel leaves no error, and ends the rest.
         if (store.linkError) store.toast(store.linkError);
         break;
       }

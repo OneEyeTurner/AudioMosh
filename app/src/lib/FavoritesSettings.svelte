@@ -2,7 +2,6 @@
   import { store } from "./store.svelte";
   import { favorites } from "./favorites.svelte";
 
-  // The manager is the one place to manage favorites. It replaces Settings, which closes first.
   function openManager() {
     store.settingsOpen = false;
     store.settingsAt = null;

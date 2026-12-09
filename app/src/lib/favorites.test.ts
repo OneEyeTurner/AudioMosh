@@ -4,10 +4,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
+  activeAfterRemoval,
   coverHue,
   favoriteDate,
   heart,
   isFavorite,
+  isRowAct,
   libraryEntryFor,
   loveKey,
   mainAction,
@@ -205,6 +207,20 @@ test("only the rows in view and a few more either side are drawn", () => {
   assert.deepEqual(visibleRange(0, 560, 56, 0, 6), { start: 0, end: 0, before: 0, after: 0 });
   assert.deepEqual(visibleRange(0, 560, 56, 3, 6), { start: 0, end: 3, before: 0, after: 0 });
   assert.deepEqual(visibleRange(99999, 560, 56, 3, 6), { start: 3, end: 3, before: 168, after: 0 }, "scrolled past a list that shrank");
+});
+
+test("after a removal the highlight stays, else moves to the next song, else the one before", () => {
+  const shown = ["a", "b", "c", "d"].map((key) => ({ key }));
+  assert.equal(activeAfterRemoval(shown, 1, new Set(["c"])), "b", "the highlighted song stays");
+  assert.equal(activeAfterRemoval(shown, 1, new Set(["b", "c"])), "d");
+  assert.equal(activeAfterRemoval(shown, 2, new Set(["c", "d"])), "b", "nothing after it stays");
+  assert.equal(activeAfterRemoval(shown, 3, new Set(["a", "b", "c", "d"])), null);
+  assert.equal(activeAfterRemoval([], -1, new Set()), null);
+});
+
+test("only the four row actions run from a click", () => {
+  for (const act of ["queue", "copy", "open", "remove"]) assert.ok(isRowAct(act), act);
+  for (const act of ["check", "", undefined, "Remove"]) assert.ok(!isRowAct(act), String(act));
 });
 
 test("a row is revealed with the least scroll", () => {

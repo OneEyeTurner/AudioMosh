@@ -3,8 +3,6 @@
   import type { LibraryEntry } from "./library";
   import Icon from "./Icon.svelte";
 
-  // One favorite in the manager's list. The list handles every click and key, by `data-key` and
-  // `data-act`, so a row holds no handler and no control a screen reader must reach.
   let { f, pos, size, words, cover, active, selected, entries, inRoom }: {
     f: FavoriteView;
     /** Its place in the shown list, from 0. */
@@ -19,7 +17,6 @@
   } = $props();
 
   const main = $derived(mainAction(f, entries, inRoom).kind === "copy" ? "copy" : "queue");
-  // Where the song came from. It shows in the lobby too, where nothing queues.
   const inLibrary = $derived(!f.link && libraryEntryFor(f, entries) !== null);
   const date = $derived(favoriteDate(f.atMs));
   const label = $derived(
@@ -47,7 +44,7 @@
     {#if cover}
       <img src={cover} alt="" width="40" height="40" decoding="async" data-testid="favorite-cover" />
     {:else}
-      <span class="ph" style:--h={coverHue(f.key)} data-testid="favorite-icon"><Icon name="file" size={22} /></span>
+      <span class="no-cover" style:--h={coverHue(f.key)} data-testid="favorite-icon"><Icon name="file" size={22} /></span>
     {/if}
   </span>
   <span class="text" aria-hidden="true">
@@ -79,7 +76,7 @@
     height: var(--rowh); padding: 0 6px 0 8px; border-radius: 10px; cursor: default; user-select: none;
   }
   .row:hover, .row.active { background: var(--row); }
-  :global(.list.kb) .row.active { box-shadow: inset 0 0 0 2px var(--focus); }
+  :global(.list.keyboard) .row.active { box-shadow: inset 0 0 0 2px var(--focus); }
   .row[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 17%, transparent); }
   .row[aria-selected="true"].active { background: color-mix(in srgb, var(--accent) 24%, transparent); }
   .check { width: 18px; height: 18px; border-radius: 5px; border: 1.5px solid var(--muted); display: grid; place-items: center; opacity: 0; transition: opacity 0.12s; cursor: pointer; color: transparent; }
@@ -89,13 +86,12 @@
   :global(:root[data-motion="reduce"]) .check { transition: none; }
   .thumb { width: var(--thumb); height: var(--thumb); border-radius: 7px; overflow: hidden; background: var(--row); position: relative; display: block; }
   .thumb img { width: 100%; height: 100%; display: block; object-fit: cover; }
-  /* A favorite with no cover: a note on a tile tinted by its key, so the same song keeps its color. */
-  .ph {
+  .no-cover {
     position: absolute; inset: 0; display: grid; place-items: center;
     --a: hsl(var(--h) 42% 30%); --b: hsl(calc(var(--h) + 38) 46% 19%); --ink: hsl(var(--h) 85% 84%);
     background: linear-gradient(135deg, var(--a), var(--b)); color: var(--ink);
   }
-  :global(:root[data-theme="light"]) .ph { --a: hsl(var(--h) 70% 90%); --b: hsl(calc(var(--h) + 38) 60% 80%); --ink: hsl(var(--h) 55% 32%); }
+  :global(:root[data-theme="light"]) .no-cover { --a: hsl(var(--h) 70% 90%); --b: hsl(calc(var(--h) + 38) 60% 80%); --ink: hsl(var(--h) 55% 32%); }
   .text { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
   .t { font-weight: 600; }
   .a { font-size: 12.5px; display: flex; align-items: center; gap: 6px; }
@@ -109,7 +105,6 @@
   .row:hover .acts, .row.active .acts { display: flex; }
   .row:hover .date, .row.active .date { display: none; }
 
-  /* A narrow window keeps one action and Remove. The selection bar has the rest. */
   @media (max-width: 719px) {
     .row { grid-template-columns: 20px var(--thumb) minmax(0, 1fr) auto; gap: 10px; }
     .acts .main { width: 30px; min-height: 30px; padding: 0; }
