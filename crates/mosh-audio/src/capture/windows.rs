@@ -1042,7 +1042,10 @@ mod tests {
 
     mod live {
         use super::super::super::{AppMatch, Capture, CaptureTarget, open};
-        use super::super::{Com, list_apps};
+        use super::super::{
+            Client, Com, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, WaitForSingleObject,
+            list_apps,
+        };
         use super::SessionLevel;
         use crate::codec::testutil::{left, peak, sine_stereo, wav};
         use std::process::{Child, Command};
@@ -1201,23 +1204,35 @@ mod tests {
             assert_heard(&[660.0], &heard[1..]);
         }
 
-        /// The level of the `hz` tone over the next second, from 300 ms on, after a change.
-        fn level(cap: &mut Capture, hz: f64) -> f64 {
+        /// The level of the `hz` tone over the next second, from 300 ms on, after a change: through
+        /// `cap`, and from `raw`, a loopback client read straight, before any undo. A `raw` that
+        /// sends nothing reads as silence.
+        fn levels(cap: &mut Capture, raw: &mut Client, hz: f64) -> (f64, f64) {
             std::thread::sleep(Duration::from_millis(300));
             cap.read(&mut Vec::new());
-            let (mut got, end) = (Vec::new(), Instant::now() + Duration::from_secs(3));
+            raw.drain(&mut Vec::new()).unwrap();
+            let (mut got, mut raw_got) = (Vec::new(), Vec::new());
+            let end = Instant::now() + Duration::from_secs(3);
             while got.len() < 48_000 * 2 && Instant::now() < end {
-                std::thread::sleep(Duration::from_millis(50));
+                // SAFETY: `raw` keeps its event open.
+                unsafe { WaitForSingleObject(*raw.event, 50) };
+                raw.drain(&mut raw_got).unwrap();
                 cap.read(&mut got);
             }
             assert!(got.len() >= 48_000 * 2, "only {} samples", got.len());
-            peak(&left(&got), 48_000.0, hz - 4.0, hz + 4.0).1
+            println!("{} samples before the undo", raw_got.len());
+            let level = |s: &[f32]| peak(&left(s), 48_000.0, hz - 4.0, hz + 4.0).1;
+            (level(&got), level(&raw_got))
         }
 
-        /// Whether process loopback hears an app before or after its Volume Mixer slider has no
-        /// Microsoft documentation. Undone right, the level holds at a quarter of the volume. If
-        /// it comes back at a quarter, nothing undoes it; if it comes back louder, Windows
-        /// captures before the slider and the undo must go.
+        /// Whether process loopback hears an app before or after its Volume Mixer slider and its
+        /// mute has no Microsoft documentation. Undone right, the level holds at a quarter of the
+        /// volume. If it comes back at a quarter, nothing undoes it; if it comes back louder,
+        /// Windows captures before the slider and the undo must go. The capture sends silence for
+        /// a muted tree whatever Windows does, so a second loopback client of the player's tree,
+        /// read before any undo, shows whether Windows silences a muted session itself: an app on
+        /// another output device keeps gain 1 and relies on that. It must hear the tone again once
+        /// the session is unmuted, since it reads nothing as silence.
         #[test]
         #[ignore = "plays a tone aloud and turns powershell down in the Volume Mixer for a few seconds: stop any screen share with audio, then run with MOSH_TEST_TONE=1 and -- --ignored --test-threads=1"]
         fn undoes_the_session_volume_and_a_mute_stays_silent() {
@@ -1227,26 +1242,55 @@ mod tests {
             }
             let com = Com::init().unwrap();
             let players = Players::start(&[440.0], &[]);
-            let session = SessionLevel::of(&com, players.ours[0].id());
+            let pid = players.ours[0].id();
+            let session = SessionLevel::of(&com, pid);
             session.set(1.0, false);
             let target = CaptureTarget::Apps(vec![AppMatch::Binary("powershell".into())]);
             let mut cap = open(target).unwrap();
-            let full = level(&mut cap, 440.0);
+            let mut raw = Client::start(pid, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE)
+                .unwrap()
+                .expect("the player quit");
+            let (full, raw_full) = levels(&mut cap, &mut raw, 440.0);
             session.set(0.25, false);
-            let quarter = level(&mut cap, 440.0);
+            let (quarter, raw_quarter) = levels(&mut cap, &mut raw, 440.0);
             session.set(1.0, true);
-            let muted = level(&mut cap, 440.0);
+            let (muted, raw_muted) = levels(&mut cap, &mut raw, 440.0);
+            // An empty read is silence too, so the second client must hear the tone again once
+            // the session is unmuted: a client that stalled would pass the muted check.
+            session.set(1.0, false);
+            let (_, raw_back) = levels(&mut cap, &mut raw, 440.0);
             println!(
                 "440 Hz at session volume 1: {full:.4}, at 0.25: {quarter:.4} ({:.2} dB), muted: {muted:.5}",
                 20.0 * (quarter / full).log10()
             );
+            println!(
+                "before the undo: {raw_full:.4}, at 0.25: {raw_quarter:.4} ({:.2} dB), muted: {raw_muted:.5}, unmuted again: {raw_back:.4}",
+                20.0 * (raw_quarter / raw_full).log10()
+            );
             assert!(full > 0.05, "the tone is missing at full volume: {full}");
+            assert!(
+                raw_full > 0.05,
+                "the tone is missing before the undo: {raw_full}"
+            );
             assert!(
                 (quarter / full - 1.0).abs() < 0.12,
                 "at session volume 0.25 the level is {:.2} of full: 0.25 means it is not undone, more than 1 that Windows captures before the session volume",
                 quarter / full
             );
+            assert!(
+                (raw_quarter / raw_full / 0.25 - 1.0).abs() < 0.12,
+                "before the undo, session volume 0.25 reads {:.2} of full, not a quarter",
+                raw_quarter / raw_full
+            );
             assert!(muted < 0.001, "a muted session leaked at {muted}");
+            assert!(
+                raw_muted < 0.001,
+                "process loopback heard a muted session at {raw_muted}: Windows applies the mute after it, so a muted app on another output device reaches friends"
+            );
+            assert!(
+                raw_back > 0.05,
+                "the second client heard nothing once the session was unmuted ({raw_back}), so its muted reading proves nothing"
+            );
         }
 
         #[test]

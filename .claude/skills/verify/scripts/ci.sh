@@ -71,8 +71,8 @@ gif() {
 # about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-). E and F
 # run two `mosh` peers and no app, so their proof is their checks and charts: no screenshot (-) and no
 # recording. G plays a beat, not a tone: its chart and its room screenshot are in SHOTS, its close-up
-# GIF in CLIPS. H, K and L run the app and are recorded, but their moments are their SHOTS, so they have
-# no room screenshot (-) either. L's WAV is the app's recording cut at the hand-over.
+# GIF in CLIPS. H, K, L and M run the app and are recorded, but their moments are their SHOTS, so they
+# have no room screenshot (-) either. M's WAV is the app's recording cut at the hand-over.
 JOURNEYS=(
   "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
   "B 440 b-app.wav b-room mosh hosts a 440 Hz tone, the app joins and records it"
@@ -85,7 +85,8 @@ JOURNEYS=(
   "I 0 - i-room app hosts two mosh guests, and every alien wants to talk: the floor shows a quip, one answer, words and reactions"
   "J 0 - j-keys app shares mpv and offers its keys on the stage bar, presses Next on it, and mosh join presses Previous once the app lets the room"
   "K 0 - - the app shows what macOS shows: it closes the Discord reminder by click and by keyboard, turns it on again in Settings, and a closed reminder stays closed in the next room and after a restart"
-  "L 330 l-heard.wav - the app hands the room to a mosh peer from its host menu and stays in it as a guest, and the 330 Hz it hears after the hand-over is the peer's tone"
+  "L 0 - - a guest shares mpv with Show what's playing on, the app and mosh join show how far its song has played, as far as mpv says"
+  "M 330 m-heard.wav - the app hands the room to a mosh peer from its host menu and stays in it as a guest, and the 330 Hz it hears after the hand-over is the peer's tone"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -156,9 +157,10 @@ SHOTS=(
   "K k-reminder a room on macOS: the Discord reminder under the header, with its close button"
   "K k-closed the same room after a click on close: the reminder is gone"
   "K k-settings Settings, Discord: Show the Discord screen share reminder in rooms, unticked by the close"
-  "L l-menu the guest's host menu: Make host now alone, since the guest is the next host already"
-  "L l-confirm Make host now's confirm: what the guest gets, what stops, and that the app stays in the room"
-  "L l-after the app as a guest after the hand-over: the guest is the host, no Copy invite link, the mode buttons disabled, and the toast says so"
+  "L l-friend the stage card while a guest's mpv share plays: the line shows how far the song has played and the time left, with no slider"
+  "M m-menu the guest's host menu: Make host now alone, since the guest is the next host already"
+  "M m-confirm Make host now's confirm: what the guest gets, what stops, and that the app stays in the room"
+  "M m-after the app as a guest after the hand-over: the guest is the host, no Copy invite link, the mode buttons disabled, and the toast says so"
 )
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
