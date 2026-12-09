@@ -6,12 +6,14 @@
   import StageMark from "./StageMark.svelte";
   import { INK, palette, type Look } from "./look";
   import { clamp01, type Pose } from "./pose";
-  import { DOME_RGB, LIGHT_RGB, PAINT_RGB, RAINBOW, RIM, type Saucer } from "./saucer";
+  import { RAINBOW, type SaucerLook } from "./saucer";
+  import { TRAIL_AT, drawSaucer } from "./saucerArt";
   import type { MarkId } from "./marks";
 
   interface Props {
     look: Look;
-    saucer: Saucer;
+    /** The saucer, as `decode` gives it, so every part is one this build draws. */
+    saucer: SaucerLook;
     /** Staggers the lights and the blink, so a row of saucers does not flash in step. */
     seed?: number;
     mark?: MarkId | null;
@@ -21,22 +23,10 @@
   let { look, saucer, seed = 0, mark = null, out = false }: Props = $props();
 
   const uid = $props.id();
-  const paint = $derived(PAINT_RGB[saucer.paint]);
   const skin = $derived(palette(look).skin);
-  const dome = $derived(saucer.dome === "open" ? null : DOME_RGB[saucer.dome]);
-  const rainbow = $derived(saucer.lights === "rainbow");
-  const glowColor = $derived(saucer.lights === "rainbow" ? "#c084fc" : LIGHT_RGB[saucer.lights]);
-  const rim = $derived(RIM[saucer.hull]);
-  const riderTop = $derived(dome ? 8 : 14);
-  const lightAt = (i: number) => (rainbow ? RAINBOW[i % RAINBOW.length] : LIGHT_RGB[saucer.lights as Exclude<Saucer["lights"], "rainbow">]);
-  const lights = $derived(
-    Array.from({ length: 7 }, (_, i) => {
-      const t = (Math.PI * (i + 1)) / 8;
-      return { x: 60 - Math.cos(t) * rim.rx * 0.82, y: rim.cy + Math.sin(t) * rim.ry * 0.45, fill: lightAt(i), delay: (i * 0.14 + seed * 0.37) % 1.2 };
-    }),
-  );
-  const CHECKS = Array.from({ length: 14 }, (_, i) => i);
-  const STARS = [[22, -3], [40, 3], [80, 3], [98, -3]] as const;
+  const art = $derived(drawSaucer(saucer, uid, seed));
+  const rim = $derived(art.rim);
+  const glowColor = $derived(art.glow);
   const SPARKS = [[14, 38, 6], [108, 44, 5], [22, 94, 5], [100, 92, 6], [60, 4, 5]] as const;
 
   /** A five-pointed star around (cx, cy). */
@@ -70,11 +60,19 @@
   let meteor: SVGGElement;
   let streak: SVGGElement;
   let trail: SVGGElement;
+  let wake: SVGGElement;
   const domes: SVGGElement[] = [];
   const arms: SVGGElement[] = [];
   const bits: SVGRectElement[] = [];
   const orbits: SVGPathElement[] = [];
   let clones: SVGUseElement[] = [];
+
+  // The app's CSP drops style attributes, so a drawn element carries its own style in `data-css`,
+  // set here through the CSSOM, which the CSP allows, after each new drawing is in the page.
+  $effect(() => {
+    void art;
+    for (const el of ship.querySelectorAll<SVGElement>("[data-css]")) el.style.cssText = el.dataset.css ?? "";
+  });
 
   const seen = new Map<string, string>();
   function put(name: string, el: Element | undefined, attr: string, v: string): void {
@@ -161,6 +159,7 @@
     put("streak", streak, "transform", P.streakUp ? "translate(0 140) scale(1 -1)" : "");
     put("trail", trail, "opacity", f2(P.trail));
     put("trail", trail, "transform", flip ? "translate(120 0) scale(-1 1)" : "");
+    put("wake", wake, "transform", flip ? "translate(120 0) scale(-1 1)" : "");
   }
 </script>
 
@@ -189,15 +188,14 @@
   </g>
   <path bind:this={orbits[0]} d="M-22 70 A82 17 0 0 1 142 70" fill="none" stroke={glowColor} stroke-width="5" stroke-dasharray="4 6" stroke-linecap="round" opacity="0" />
   <g id="m{uid}" bind:this={body}>
+    <!-- The trail leaves the box, behind the saucer, on the side it flies from. -->
+    <g bind:this={wake}><g transform="translate({TRAIL_AT.x} {TRAIL_AT.y})">{@html art.trail}</g></g>
     <ellipse bind:this={glow} cx="60" cy="91" rx="38" ry="14" fill="url(#g{uid})" opacity="0.35" />
-    {#if dome}<g bind:this={domes[0]}><ellipse cx="60" cy="54" rx="31" ry="40" fill={dome} fill-opacity="0.22" /></g>{/if}
-    {#if saucer.hull === "ringed"}
-      <ellipse cx="60" cy="72" rx="58" ry="10" fill="none" stroke={INK} stroke-width="7" />
-      <ellipse cx="60" cy="72" rx="58" ry="10" fill="none" stroke={paint} stroke-width="3.5" />
-    {/if}
+    <g bind:this={domes[0]}>{@html art.domeBack}</g>
+    {@html art.ringBack}
     <g bind:this={hide}>
       <g bind:this={rider} class="rider" class:out>
-        <g transform="translate(31 {riderTop})">
+        <g transform="translate(31 {art.riderTop})">
           {#if mark}
             <foreignObject width="58" height="58" overflow="visible"><StageMark {look} size={58} {seed} {mark} ground="var(--surface)" bare /></foreignObject>
           {:else}
@@ -215,42 +213,12 @@
         {/each}
       </g>
     </g>
-    {#if dome}
-      <g bind:this={domes[1]}>
-        <path d="M29 66 A31 40 0 0 1 91 66" fill="none" stroke={INK} stroke-width="2.5" />
-        <path d="M40 34 A24 30 0 0 1 58 21" fill="none" stroke="#fff" stroke-opacity="0.7" stroke-width="3" stroke-linecap="round" />
-      </g>
-    {/if}
-    <g stroke={INK} stroke-linejoin="round">
-      {#if saucer.hull === "classic"}
-        <ellipse cx="60" cy="78" rx="30" ry="9" fill={paint} stroke-width="2.5" /><ellipse cx="60" cy="70" rx="54" ry="11" fill={paint} stroke-width="3" />
-      {:else if saucer.hull === "flat"}
-        <ellipse cx="60" cy="76" rx="18" ry="5" fill={paint} stroke-width="2.5" /><ellipse cx="60" cy="71" rx="58" ry="8" fill={paint} stroke-width="3" />
-        <path d="M6 71 Q60 76 114 71" fill="none" stroke-width="1.5" stroke-opacity="0.5" />
-      {:else if saucer.hull === "ringed"}
-        <ellipse cx="60" cy="72" rx="36" ry="13" fill={paint} stroke-width="3" />
-      {:else}
-        <path d="M18 70 L6 82 L24 78 Z M102 70 L114 82 L96 78 Z" fill={paint} stroke-width="2.5" /><rect x="20" y="60" width="80" height="24" rx="12" fill={paint} stroke-width="3" />
-      {/if}
-    </g>
-    <g clip-path="url(#r{uid})">
-      {#if saucer.trim === "stripe"}
-        <rect x="0" y={rim.cy - 2.5} width="120" height="5" fill={INK} fill-opacity="0.75" />
-      {:else if saucer.trim === "checks"}
-        {#each CHECKS as i (i)}<rect x={4 + i * 8} y={rim.cy + (i % 2 ? 0 : -4)} width="4" height="4" fill={INK} fill-opacity="0.8" />{/each}
-      {:else if saucer.trim === "flames"}
-        <path d="M8 {rim.cy + 4} q8 -12 14 -4 q4 -10 10 -2 q4 -8 10 0 q-10 10 -34 6 Z" fill="#f97316" stroke={INK} stroke-width="1.2" />
-      {:else if saucer.trim === "stars"}
-        {#each STARS as [x, y] (x)}<circle cx={x} cy={rim.cy + y} r="2" fill="#fff" stroke={INK} stroke-width="0.8" />{/each}
-      {/if}
-    </g>
-    {#if saucer.hull === "ringed"}
-      <path d="M2 72 A58 10 0 0 0 118 72" fill="none" stroke={INK} stroke-width="7" />
-      <path d="M2 72 A58 10 0 0 0 118 72" fill="none" stroke={paint} stroke-width="3.5" />
-    {/if}
-    {#each lights as l, i (i)}
-      <circle class="light" cx={l.x.toFixed(1)} cy={l.y.toFixed(1)} r="2.8" fill={l.fill} stroke={INK} stroke-width="1" style:animation-delay="{l.delay.toFixed(2)}s" />
-    {/each}
+    <g bind:this={domes[1]}>{@html art.domeFront}</g>
+    {@html art.under}
+    <g stroke={INK} stroke-linejoin="round">{@html art.hull}</g>
+    <g clip-path="url(#r{uid})">{@html art.over}</g>
+    {@html art.ringFront}
+    {@html art.lights}
   </g>
   <path bind:this={orbits[1]} d="M-22 70 A82 17 0 0 0 142 70" fill="none" stroke={glowColor} stroke-width="5" stroke-dasharray="4 6" stroke-linecap="round" opacity="0" />
   <g bind:this={disco} opacity="0">
@@ -282,10 +250,16 @@
 
 <style>
   .ship { position: absolute; inset: 0; width: 120px; height: 100px; overflow: visible; transform-origin: 60px 70px; }
-  .light { animation: chase 1.2s steps(2, jump-none) infinite; }
+  /* The lights and the trail's pieces are drawn as markup, so Svelte cannot see their classes. */
+  .ship :global(.light) { animation: chase 1.2s steps(2, jump-none) infinite; }
   @keyframes chase { 50% { fill-opacity: 0.35; } }
+  /* The glow strip is a stroke, so it pulses by its stroke. */
+  .ship :global(path.light) { animation-name: pulse; }
+  @keyframes pulse { 50% { stroke-opacity: 0.35; } }
+  .ship :global(.tr) { animation: drift 1.6s linear infinite; }
+  @keyframes drift { from { transform: translateX(10px); opacity: 1; } to { transform: translateX(-26px); opacity: 0.15; } }
   .rider { transition: opacity 0.25s; }
   .rider.out { opacity: 0; }
-  :global(:root[data-motion="reduce"]) .light { animation: none; }
+  :global(:root[data-motion="reduce"]) .ship :global(.light), :global(:root[data-motion="reduce"]) .ship :global(.tr) { animation: none; }
   :global(:root[data-motion="reduce"]) .rider { transition: none; }
 </style>

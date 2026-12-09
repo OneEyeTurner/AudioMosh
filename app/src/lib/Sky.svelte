@@ -4,7 +4,7 @@
   import { beat } from "./beat.svelte";
   import { Flight, sky, type Handle, type Refs } from "./flying.svelte";
   import { kindOf } from "./reactions";
-  import { safeSaucer } from "./saucer";
+  import { decode as decodeSaucer, fromOld, safeSaucer } from "./saucer";
   import { safe } from "./avatar";
   import { decode, palette } from "./look";
   import { DEFAULT_TINT } from "./feelings";
@@ -53,6 +53,12 @@
     untrack(() => f?.run(reduce, visible));
   });
 
+  /** The saucer `m` flies: its look over its #153 saucer. While `mosh-e2e:old-saucers` is on, its #153 saucer alone, as a build before the saucer look draws it. */
+  const saucerOf = (m: (typeof members)[number]) => {
+    const base = safeSaucer(m.saucer, safe(m.avatar));
+    return sky.old ? fromOld(base) : decodeSaucer(m.saucerLook, base);
+  };
+
   const stageMark = (m: (typeof members)[number]) => {
     const mark = store.stageMarkOf(m);
     return mark && sky.markShows(mark, m.idx) ? mark : null;
@@ -77,7 +83,7 @@
       data-member={m.idx}
       data-alien={m.idx}
     >
-      <Saucer bind:this={ship[m.idx]} look={decode(m.look, m.avatar)} saucer={safeSaucer(m.saucer, safe(m.avatar))} seed={m.idx} mark={stageMark(m)} out={!!store.away[m.idx]} />
+      <Saucer bind:this={ship[m.idx]} look={decode(m.look, m.avatar)} saucer={saucerOf(m)} seed={m.idx} mark={stageMark(m)} out={!!store.away[m.idx]} />
       <span bind:this={tag[m.idx]} class="tag" class:me={m.idx === me}>
         <span class="nm"><bdi>{m.name}</bdi></span>
         {#if m.idx === host}<span class="host"><Icon name="crown" size={10} /></span>{/if}

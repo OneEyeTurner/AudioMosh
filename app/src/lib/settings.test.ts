@@ -102,6 +102,7 @@ test("the defaults match the Rust defaults", () => {
     // `Settings::default()`. A first run and a reset draw a random alien instead.
     avatar: DEFAULT_AVATAR,
     saucer: null,
+    saucerLook: null,
     stageMark: "ring",
     othersMarks: "theirs",
     look: encode(fromOld(DEFAULT_AVATAR)),

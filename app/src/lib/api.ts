@@ -35,6 +35,8 @@ export interface MemberView { idx: number; name: string; peerShort: string; sour
   stageMark: MarkId;
   /** The saucer this member flies, always resolved: its pick from the looks table, else the one drawn from its alien. Each part the app does not know is drawn from the alien too (`safeSaucer`). */
   saucer: Saucer;
+  /** The 13 bytes of this member's saucer look (`saucer.ts`), from the room's looks table over `fromOld(saucer)`. A build that does not send them leaves this absent: `decode` reads that as the #153 saucer. */
+  saucerLook: number[];
   /** The bytes of this member's laser type and impact, 0 and 0 for a member with none. `lasers.ts` names them. */
   laser: Laser }
 export type { Saucer };
