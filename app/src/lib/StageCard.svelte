@@ -159,6 +159,7 @@
     {#if np && owner}<StageBar {np} {song} ownerName={owner.name} />{/if}
     {#if np && owner && note}<p class="hint muted" data-testid="stage-queue-note">{note}</p>{/if}
   {/if}
+  <p class="sr-only" aria-live="polite" data-testid="stage-said">{store.stageSaid}</p>
 </section>
 
 <style>

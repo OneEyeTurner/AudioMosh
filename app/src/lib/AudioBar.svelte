@@ -1,12 +1,13 @@
 <script lang="ts">
   import { store } from "./store.svelte";
-  import { ownNote, rowState } from "./join";
+  import { otherSeat, ownNote, rowState } from "./join";
   import { pop } from "./popovers.svelte";
   import Icon from "./Icon.svelte";
   import PopPanel from "./PopPanel.svelte";
   import ShareSheet from "./ShareSheet.svelte";
   import HeldNote from "./HeldNote.svelte";
   import YourAudio from "./YourAudio.svelte";
+  import JoinButton from "./JoinButton.svelte";
   import { AIM } from "./lasers";
 
   const live = $derived(store.shares.filter((s) => s.state === "live").sort((a, b) => a.id - b.id));
@@ -14,10 +15,12 @@
   const held = $derived(share ? store.handoff[share.id] : undefined);
   const seat = $derived(share && store.view ? rowState(store.view, store.view.me, share.id) : null);
   const onStage = $derived(!!seat?.onStage);
-  // In Multi the line says which seat the share holds, or why it waits.
+  const other = $derived(share && store.view ? otherSeat(store.view, share.id) : null);
+  // In Multi the line says which seat the share holds, which seat my queue holds instead, or why it
+  // waits; Join or Swap in sits beside Stop.
   const multiNote = $derived(
     share && store.view?.mode.kind === "multi"
-      ? ownNote({ seat: seat?.seat ?? null, taken: store.view.seats.length, held: held?.held ?? "nothing", label: share.label, everything: share.kind === "system" })
+      ? ownNote({ seat: seat?.seat ?? null, other, taken: store.view.seats.length, held: held?.held ?? "nothing", label: share.label, everything: share.kind === "system" })
       : null,
   );
   const song = $derived(share && store.view ? store.songFor({ member: store.view.me, source: share.id }) : undefined);
@@ -39,7 +42,7 @@
         </span>
         <span class="lines">
           <span class="l1 trunc"><span class="sr-only">Your audio: </span><bdi>{share.label}</bdi>{#if song}<span class="song">{" · "}<bdi>{song.title}</bdi></span>{/if}</span>
-          <span class="l2 trunc" class:stage={onStage} class:held={!onStage && !!held && held.held !== "nothing"} data-testid="audio-note">
+          <span class="l2 trunc" class:stage={onStage || !!other} class:held={!onStage && !other && !!held && held.held !== "nothing"} data-testid="audio-note">
             {#if multiNote}<bdi>{multiNote}</bdi>
             {:else if onStage}On stage · not played back to you
             {:else if held && held.held !== "nothing"}<HeldNote share={share} />
@@ -50,6 +53,7 @@
         {#if live.length > 1}<span class="chip" title={`${live.length} shares are live`}>+{live.length - 1}</span>{/if}
         <span class="chev"><Icon name="chevron" size={14} /></span>
       </button>
+      {#if seat?.action === "join" || seat?.action === "swap"}<span class="aujoin"><JoinButton member={store.view?.me ?? 0} source={share.id} label={share.label} testid="audio-join" /></span>{/if}
       <button class="icon-btn austop" data-testid="audio-stop" aria-label={`Stop sharing ${share.label}`} title="Stop sharing" onclick={() => void store.stopShare(share.id)}><Icon name="stop" size={13} /></button>
     </div>
     {#if open}<PopPanel id="audio-pop" label="Your audio" align="right" width={360}><YourAudio /></PopPanel>{/if}
@@ -89,6 +93,7 @@
   .l2.stage { color: var(--accent-text); }
   .chev { flex: none; color: var(--muted); display: inline-grid; transition: transform 0.2s; }
   .aumain[aria-expanded="true"] .chev { transform: rotate(180deg); }
+  .aujoin { flex: none; display: inline-flex; }
   .austop { color: var(--red-text); }
   @media (max-width: 719px) {
     .myaudio { flex: 1 1 100%; max-width: none; margin-left: 0; }
