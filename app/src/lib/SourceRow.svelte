@@ -77,8 +77,11 @@
     if (stays && neighbour) rowEl.querySelector<HTMLElement>(`[data-testid="fold-remove-${neighbour.id}"]`)?.focus();
     else {
       await tick();
-      (rowEl.querySelector<HTMLElement>(".acts button:not(:disabled)") ?? heading)?.focus();
+      focusRowOnceFoldCloses();
     }
+  }
+  function focusRowOnceFoldCloses() {
+    (rowEl.querySelector<HTMLElement>(".play button:not(:disabled)") ?? heading)?.focus();
   }
 </script>
 
