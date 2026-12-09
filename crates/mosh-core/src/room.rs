@@ -490,13 +490,20 @@ pub fn move_target(s: &RoomState) -> Option<MemberIdx> {
         .find(|i| s.members.get(i).is_some_and(|m| !m.is_away()))
 }
 
+/// Whether `who` may host next, as heir, as the target of a hand-off or as the target of a
+/// transfer: another member who is present and not away. `Reject::BadHeir` otherwise.
+fn may_host_next(s: &RoomState, who: MemberIdx) -> Result<(), Reject> {
+    if who == s.host || s.members.get(&who).is_none_or(Member::is_away) {
+        return Err(Reject::BadHeir);
+    }
+    Ok(())
+}
+
 /// The host leaves and `to` takes over: `term` rises, and the old host goes with its sources and
 /// queue entries, its key kept in `former`. `to` must be another member who is not away.
 pub fn move_host(state: &mut RoomState, to: MemberIdx) -> Result<(), Reject> {
     transact(state, |s| {
-        if to == s.host || s.members.get(&to).is_none_or(Member::is_away) {
-            return Err(Reject::BadHeir);
-        }
+        may_host_next(s, to)?;
         let old = std::mem::replace(&mut s.host, to);
         s.term = s.term.saturating_add(1);
         retire(s, old);
@@ -510,9 +517,7 @@ pub fn move_host(state: &mut RoomState, to: MemberIdx) -> Result<(), Reject> {
 /// absent, or away.
 pub fn transfer(state: &mut RoomState, to: MemberIdx) -> Result<(), Reject> {
     transact(state, |s| {
-        if to == s.host || s.members.get(&to).is_none_or(Member::is_away) {
-            return Err(Reject::BadHeir);
-        }
+        may_host_next(s, to)?;
         s.host = to;
         s.term = s.term.saturating_add(1);
         repair(s);
@@ -722,10 +727,8 @@ pub fn apply(
                 if from != s.host {
                     return Err(Reject::NotHost);
                 }
-                let bad =
-                    |h: MemberIdx| h == s.host || s.members.get(&h).is_none_or(Member::is_away);
-                if heir.is_some_and(bad) {
-                    return Err(Reject::BadHeir);
+                if let Some(h) = heir {
+                    may_host_next(s, h)?;
                 }
                 s.heir = heir;
             }
@@ -2830,17 +2833,8 @@ mod tests {
             Op::MoveHost(m) => move_host(s, MemberIdx(m)).is_ok(),
             Op::Transfer(m) => transfer(s, MemberIdx(m)).is_ok(),
             Op::Promote(m) => promote(s, MemberIdx(m), now, now + 5_000).is_ok(),
-            // The host's actor marks a dropped guest; the reducer has no call for it yet.
             Op::Away(m) => {
-                let host = s.host;
-                if let Some(member) = s
-                    .members
-                    .get_mut(&MemberIdx(m))
-                    .filter(|_| MemberIdx(m) != host)
-                {
-                    member.away_until = Some(now + 5_000);
-                    s.epoch += 1;
-                }
+                away(s, MemberIdx(m), now + 5_000);
                 true
             }
         }
