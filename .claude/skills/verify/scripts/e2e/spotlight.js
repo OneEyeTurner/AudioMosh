@@ -45,6 +45,13 @@
     if (chevron.getAttribute("aria-expanded") !== "true") chevron.click();
     const gc = await wait("fold-grip-" + c.id);
     await report("QUEUED failed=" + failed.length + " room=" + (await roomOrder()) + " grips=" + document.querySelectorAll('[data-testid^="fold-grip-"]').length);
+    // Your own queue's button keeps its name, and a track that repeats shows its chip in the fold.
+    await report("OWN_PLAY label=" + q("stage-0-255")?.getAttribute("aria-label") + " title=" + q("stage-0-255")?.getAttribute("title"));
+    await invoke("room_intent", { intent: { kind: "setRepeat", id: a.id, repeat: { kind: "times", more: 2 } } });
+    const rep = await wait("fold-repeat-" + a.id);
+    await report("FOLD_REPEAT chip=" + rep.textContent.trim() + " sr=" + rep.closest("li").querySelector(".t .sr-only")?.textContent.trim());
+    await invoke("room_intent", { intent: { kind: "setRepeat", id: a.id, repeat: { kind: "off" } } });
+    for (let i = 0; i < 50 && q("fold-repeat-" + a.id); i++) await sleep(100);
     const key = (el, k) => el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
     gc.focus();
     key(gc, " ");
@@ -94,6 +101,8 @@
     await openIn("crew-button", "member-1", 60000);
     await report("GUEST_JOINED stage=" + (await stageOf()));
     const pick = await wait("stage-1-255", 30000);
+    // The app's tone share shows no song: its row says so.
+    await report("NO_SONG sub=" + q("source-0-0")?.querySelector(".cover .sub")?.textContent.trim());
     await report("PICK label=" + pick.getAttribute("aria-label") + " disabled=" + pick.disabled);
     await holdForShot();
     pick.click();
@@ -108,6 +117,21 @@
     await closeIn("queue-toggle");
     q("stage-card")?.closest(".body")?.scrollTo(0, 0);
     await sleep(2500); // verify.sh screenshots h-turn
+    // The list's chevron folds it to pucks, each with its one button. A click on a puck unfolds the list and marks its row.
+    const foldBtn = await wait("list-fold");
+    foldBtn.click();
+    const puck = await wait("puck-1-255");
+    await sleep(300);
+    const rowCount = () => [...document.querySelectorAll('[data-testid^="source-"]')].filter((e) => /^source-\d+-\d+$/.test(e.dataset.testid)).length;
+    const puckCount = () => document.querySelectorAll('[data-testid^="puck-"]').length;
+    await report("PUCKS expanded=" + foldBtn.getAttribute("aria-expanded") + " rows=" + rowCount() + " pucks=" + puckCount() +
+      " name=" + puck.getAttribute("aria-label") + " play=" + q("stage-1-255")?.getAttribute("aria-label") + " mark=" + puck.querySelector(".sr-only")?.textContent.trim());
+    await sleep(2500); // verify.sh screenshots h-pucks
+    // The guest's two songs may end during the shot, so the click goes to the app's own share, which stays.
+    (await wait("puck-0-0")).click();
+    await sleep(300);
+    const marked = q("source-0-0");
+    await report("PUCK_CLICK expanded=" + foldBtn.getAttribute("aria-expanded") + " pucks=" + puckCount() + " marked=" + !!marked?.classList.contains("picked") + " focus=" + (document.activeElement === marked));
     const SPOT = '[data-testid="toast"][data-kind="spotlight"]';
     let toast = null;
     for (let i = 0; i < 300 && !(toast = document.querySelector(SPOT)); i++) await sleep(100);
