@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 95f7d87b400015feb990adcdaaeb444e083b2148d437a53ea85c41dca3418f62 # shrinks to ops = [(0, Join(0, "a")), (0, Apply(0, Enqueue { title: "a", duration_ms: None })), (0, Apply(0, TrackEnded { id: 0, play: 1 }))]
+cc d665e5ba15d4b635cf840df2dd111d477ea4a4e48b09e68fa3072be5e4f197c0 # shrinks to ops = [(0, Join(3, "a")), (0, Join(0, "b")), (0, MoveHost(1)), (0, Join(1, "c")), (0, Promote(1)), (0, Away(0))]

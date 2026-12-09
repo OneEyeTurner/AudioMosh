@@ -2732,10 +2732,11 @@ mod tests {
                     Op::MoveHost(m) => move_host(&mut s, MemberIdx(m)).is_ok(),
                     Op::Promote(m) => promote(&mut s, MemberIdx(m), now, now + 5_000).is_ok(),
                     // The host's actor marks a dropped guest; the reducer has no call for it yet.
+                    // A guest already away until then, as `promote` leaves the others, is no change.
                     Op::Away(m) => {
-                        let host = s.host;
-                        if let Some(member) = s.members.get_mut(&MemberIdx(m)).filter(|_| MemberIdx(m) != host) {
-                            member.away_until = Some(now + 5_000);
+                        let (host, until) = (s.host, Some(now + 5_000));
+                        if let Some(member) = s.members.get_mut(&MemberIdx(m)).filter(|g| MemberIdx(m) != host && g.away_until != until) {
+                            member.away_until = until;
                             s.epoch += 1;
                         }
                         true
