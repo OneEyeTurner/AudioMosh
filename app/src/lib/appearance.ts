@@ -52,8 +52,10 @@ export type Tokens = Record<string, string>;
 
 /** The WCAG AA rules every theme and accent must meet, the same for the colors in `app.css` and
  * the ones `theme.ts` draws from album art. `at` names the combination for the messages. Returns
- * one line for each failed rule, so an empty list passes. `t` holds every token of the theme. */
-export function contrastFails(at: string, t: Tokens): string[] {
+ * one line for each failed rule, so an empty list passes. `t` holds every token of the theme.
+ * `extra` names more grounds, such as the darkest and lightest color a cover's ground can reach
+ * under its rows, that every text rule is checked on as well. */
+export function contrastFails(at: string, t: Tokens, extra: Record<string, RGB> = {}): string[] {
   const fails: string[] = [];
   const need = (what: string, fg: RGB, bg: RGB, min: number) => {
     const r = contrast(fg, bg);
@@ -63,10 +65,14 @@ export function contrastFails(at: string, t: Tokens): string[] {
   // Each stop of the soft gradient that marks the stage, a live share and you, over a card.
   const soft = [...t["--live-soft"].matchAll(/rgba\([^)]+\)/g)].map((m) => rgb(m[0], c("--surface")));
   if (soft.length !== 2) return [`${at} --live-soft has ${soft.length} stops, not 2`];
-  const grounds = { bg: c("--bg"), surface: c("--surface"), "surface-2": c("--surface-2"), "live-soft": soft[0], "live-soft end": soft[1] };
+  const grounds = { bg: c("--bg"), surface: c("--surface"), "surface-2": c("--surface-2"), "live-soft": soft[0], "live-soft end": soft[1], ...extra };
   for (const [name, bg] of Object.entries(grounds)) {
     for (const k of ["--text", "--muted", "--accent-text", "--red-text", "--green-text"]) need(`${k} on ${name}`, c(k), bg, 4.5);
     need(`--focus on ${name}`, c("--focus"), bg, 3);
+  }
+  for (const [name, bg] of Object.entries(extra)) {
+    need(`--amber-text on ${name}`, c("--amber-text"), bg, 4.5);
+    need(`--amber-text on --amber-bg over ${name}`, c("--amber-text"), rgb(t["--amber-bg"], bg), 4.5);
   }
   // Buttons and selected choices draw white text on these.
   for (const k of ["--accent-strong", "--accent-deep", "--red-strong"]) need(`white on ${k}`, [255, 255, 255], c(k), 4.5);

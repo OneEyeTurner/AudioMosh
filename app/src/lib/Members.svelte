@@ -12,7 +12,7 @@
   let confirming = $state<number | null>(null);
 </script>
 
-<section class="card list">
+<section class="pane list">
   <h2 class="card-title">In the room <span class="num">{v.members.length}</span></h2>
   <!-- What the mode means for the buttons on the sources below. The header's switch shows the mode. -->
   <p class="rule" data-testid="room-mode" data-mode={mode.kind}>
@@ -69,7 +69,7 @@
   .rule :global(svg) { vertical-align: -2px; color: var(--text); }
   .rule b { color: var(--text); font-weight: 600; }
   .members { display: flex; flex-direction: column; gap: 6px; }
-  .member { padding: 8px; border-radius: var(--radius-sm); background: var(--surface-2); }
+  .member { padding: 8px; border-radius: var(--radius-sm); background: var(--row); }
   .head { display: flex; align-items: center; gap: 8px; }
   .name { font-weight: 600; flex: 1; }
   .confirm { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0 2px; font-size: 13px; }
