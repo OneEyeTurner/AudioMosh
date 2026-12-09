@@ -308,6 +308,9 @@ pub(crate) struct Task<'a> {
     pub cmd_rx: mpsc::Receiver<GuestMsg>,
     pub events: &'a mpsc::Sender<RoomEvent>,
     pub presses: &'a mpsc::Sender<Press>,
+    /// Who loved my plays, so a host cannot show one love twice: the driver's, so that a love a
+    /// host says again after a reconnect or a host change shows nothing a second time.
+    pub heard: &'a mut Loves,
 }
 
 impl Task<'_> {
@@ -326,6 +329,7 @@ impl Task<'_> {
             mut cmd_rx,
             events,
             presses,
+            heard,
         } = self;
         let Connected {
             conn,
@@ -336,8 +340,6 @@ impl Task<'_> {
             version,
             ..
         } = c;
-        // Who loved my play on stage, so a host cannot show one love twice.
-        let mut heard = Loves::default();
         // The host forgets a menu nobody restates. The first restate comes a period after the
         // one the driver queued with the link.
         let every = Duration::from_millis(RESTATE_MS);

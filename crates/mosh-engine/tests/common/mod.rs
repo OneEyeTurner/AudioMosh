@@ -1,6 +1,7 @@
 //! Shared helpers for the integration tests.
 #![allow(dead_code)]
 
+pub mod freeze;
 pub mod stalls;
 pub mod wavcheck;
 
@@ -127,7 +128,13 @@ impl RawGuest {
     /// Joins as AudioMosh 0.4.0 does, offering only `audiomosh/20`. It still decodes every
     /// message this build knows, so a test sees any message 0.4.0 could not read.
     pub async fn join_old(ticket: &RoomTicket, name: &str) -> RawGuest {
-        RawGuest::join_speaking(ticket, name, ALPN_20).await
+        RawGuest::join_old_on(endpoint().await, ticket, name).await
+    }
+
+    /// Joins as AudioMosh 0.4.0 does, on `ep`, so a test can bring the same device back.
+    pub async fn join_old_on(ep: Endpoint, ticket: &RoomTicket, name: &str) -> RawGuest {
+        let (addr, avatar) = (PeerAddr::default(), Default::default());
+        RawGuest::join_offering(ep, ticket, name, addr, avatar, ALPN_20).await
     }
 
     /// Joins as a build that speaks only `alpn` does. Like [`RawGuest::join_old`], it decodes
