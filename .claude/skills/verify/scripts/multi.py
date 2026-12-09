@@ -14,8 +14,8 @@ The data is `Recording` (one per WAV: each tone's level in dBFS per 100 ms windo
 second its clock began, which is the file's birth time) and `Steps` (the epoch seconds the app's
 `STEPS` line reports). `verdict` is the one pure function from them to the checks: it reads no file
 and no clock. A tone's level in a stretch is the median of its windows there, leaving out the
-stretch's first MARGIN_AFTER_S, where the room's message reaches every mixer, and its last
-MARGIN_BEFORE_S, where the next step may already be on its way.
+stretch's first MARGIN_AFTER_S, where the drag that makes the step is still on its way and the
+room's message reaches every mixer, and its last MARGIN_BEFORE_S, where the next drag may begin.
 
 Prints each recording's levels, `level bo 660 before=-12.04 seat=-12.05 yours=-12.01`, then one line
 per check, `check ok <name>: <detail>` or `check FAIL <name>: <detail>`. Exit 0 when every check
@@ -39,7 +39,7 @@ BO, CY = 440, 660  # what each peer shares
 TONES = (BO, CY)
 WIN_S = 0.1  # seconds per level window
 FLOOR_DB = -120.0  # a window with no tone at all
-MARGIN_AFTER_S = 1.5  # after a step: the message reaches every mixer and the level settles
+MARGIN_AFTER_S = 2.0  # after a step begins: the drag lasts 0.5 s, then the message reaches every mixer and the level settles
 MARGIN_BEFORE_S = 0.3  # before the next step: it may already be on its way
 HEARD_DB = -40.0  # a tone at least this loud is heard
 ABSENT_DB = -70.0  # a tone at most this loud is not there
@@ -61,8 +61,8 @@ class Steps:
     """Epoch seconds the app reported."""
 
     seated_s: float  # both seats are on stage and have been playing for a while
-    level_s: float  # bo's seat level slider was released at 25%
-    yours_s: float  # Your level slider was released at 50%
+    level_s: float  # the drag of bo's seat level slider to 25% began
+    yours_s: float  # the drag of the Your level slider to 50% began
     end_s: float  # the last stretch is over
 
 
@@ -206,7 +206,7 @@ def parse_steps(text):
 
 def chart(path, recs, steps):
     """Three panels, one per recording: each tone's level over time, in dBFS, with the steps marked."""
-    w, ph, left, right, top = 900, 150, 70, 20, 78
+    w, ph, left, right, top = 900, 165, 70, 20, 78
     lo, hi = -60.0, 0.0
     colors = {BO: "#f47230", CY: "#257de0"}
     ink, ink2, rule = "#191919", "#666666", "#d0d0d8"
@@ -217,11 +217,11 @@ def chart(path, recs, steps):
     names = {"app": "ada, the app", "bo": "bo, shares 440 Hz", "cy": "cy, shares 660 Hz"}
     for k, who in enumerate(("app", "bo", "cy")):
         y0 = top + k * ph  # the panel's top
-        y = lambda v, y0=y0: y0 + 14 + (hi - min(max(v, lo), hi)) / (hi - lo) * (ph - 50)  # noqa: E731
-        text += [(ink, 14, 8, y0 + 8, names[who])]
+        y = lambda v, y0=y0: y0 + 30 + (hi - min(max(v, lo), hi)) / (hi - lo) * (ph - 66)  # noqa: E731
+        text += [(ink, 14, 8, y0 + 12, names[who])]
         for d in (0, -20, -40, -60):
             draw += ["-stroke", rule, "-strokewidth", "1", "-fill", "none", "-draw", f"line {left},{y(d):.0f} {w - right},{y(d):.0f}"]
-            text += [(ink2, 11, 36, y(d) + 4, f"{d}")]
+            text += [(ink2, 11, 40, y(d) + 4, f"{d}")]
         for hz in TONES:
             pts = [
                 f"{x(recs[who].start_s + (i + 0.5) * WIN_S):.1f},{y(v):.1f}"
@@ -231,7 +231,7 @@ def chart(path, recs, steps):
             if len(pts) > 1:
                 draw += ["-stroke", colors[hz], "-strokewidth", "1.6", "-fill", "none", "-draw", "polyline " + " ".join(pts)]
         for s in (steps.level_s, steps.yours_s):
-            draw += ["-stroke", ink2, "-strokewidth", "1", "-fill", "none", "-draw", f"stroke-dasharray 4 3 line {x(s):.0f},{y0 + 10} {x(s):.0f},{y0 + ph - 34}"]
+            draw += ["-stroke", ink2, "-strokewidth", "1", "-fill", "none", "-draw", f"stroke-dasharray 4 3 line {x(s):.0f},{y0 + 22} {x(s):.0f},{y(lo):.0f}"]
     text += [
         (ink, 17, 16, 26, "M: what each member hears of the two seats, in dBFS"),
         (ink2, 13, 16, 46, "Orange: 440 Hz, bo's seat. Blue: 660 Hz, cy's seat. A tone under -60 dB is off the chart."),
