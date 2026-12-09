@@ -497,11 +497,20 @@ impl Turns {
         turns
     }
 
+    /// The block `at` names: the one on stage, or the one to look at first when the stage is idle.
+    pub fn on_block(&self) -> Option<&Played> {
+        self.now.get(usize::from(self.at))
+    }
+
+    fn on_block_mut(&mut self) -> Option<&mut Played> {
+        self.now.get_mut(usize::from(self.at))
+    }
+
     /// The member on stage.
     pub fn on_stage(&self) -> Option<MemberIdx> {
         match self.phase {
             Phase::Idle => None,
-            _ => self.now.get(usize::from(self.at))?.member,
+            _ => self.on_block()?.member,
         }
     }
 
@@ -530,8 +539,7 @@ impl Turns {
         match self.phase {
             Phase::Idle => 0,
             _ => self
-                .now
-                .get(usize::from(self.at))
+                .on_block()
                 .map_or(0, |p| p.slots.saturating_sub(p.marks.len().min(255) as u8)),
         }
     }
@@ -541,10 +549,7 @@ impl Turns {
     pub fn marked(&self) -> u8 {
         match self.phase {
             Phase::Idle => 0,
-            _ => self
-                .now
-                .get(usize::from(self.at))
-                .map_or(0, |p| p.marks.len().min(255) as u8),
+            _ => self.on_block().map_or(0, |p| p.marks.len().min(255) as u8),
         }
     }
 
@@ -559,7 +564,7 @@ impl Turns {
     /// times the slot's time, and once the time is up and the cut is off, the long-song limit
     /// after that.
     pub fn deadline_ms(&self) -> Option<u64> {
-        let slots = u64::from(self.now.get(usize::from(self.at))?.slots);
+        let slots = u64::from(self.on_block()?.slots);
         let long = u64::from(self.rule.long_song_ms);
         match (self.phase, self.rule.slot) {
             (Phase::Songs { since_ms }, Slot::Song) => {
@@ -589,11 +594,9 @@ impl Turns {
     /// they took (at most [`MAX_RAN_MS`]): a clock below that saturates at 0 and gives the time
     /// back. The engine's clock starts above it.
     pub fn restart_clock(&mut self, now_ms: u64) {
-        let slots = self.now.get(usize::from(self.at)).map_or(0, |p| p.slots);
-        let done = self
-            .now
-            .get(usize::from(self.at))
-            .map_or(0, |p| p.marks.len() as u64);
+        let (slots, done) = self
+            .on_block()
+            .map_or((0, 0), |p| (p.slots, p.marks.len() as u64));
         let ms = match self.rule.slot {
             Slot::Time { ms, .. } => ms,
             Slot::Song => 0,
@@ -629,7 +632,7 @@ impl Turns {
             check_round(round, members)?;
         }
         if !matches!(self.phase, Phase::Idle) {
-            let on_stage = self.now.get(usize::from(self.at));
+            let on_stage = self.on_block();
             if on_stage.is_none_or(|p| p.member.is_none() || p.marks.len() >= usize::from(p.slots))
             {
                 return Err("turn on stage");
@@ -697,7 +700,7 @@ impl Turns {
     /// Lets the clock mark time slots as they pass and ends the turn at its deadline. True when
     /// the turn ended.
     fn settle(&mut self, roster: &Roster, now_ms: u64, out: &mut Step) -> bool {
-        let Some(block) = self.now.get(usize::from(self.at)) else {
+        let Some(block) = self.on_block() else {
             return false;
         };
         let (slots, marked) = (block.slots, block.marks.len());
@@ -710,7 +713,7 @@ impl Turns {
             for _ in marked..upto {
                 let mark = if skipped { Mark::Skipped } else { Mark::Ended };
                 skipped = false;
-                if let Some(p) = self.now.get_mut(usize::from(self.at)) {
+                if let Some(p) = self.on_block_mut() {
                     p.marks.push(mark);
                 }
             }
@@ -741,7 +744,7 @@ impl Turns {
                 } else {
                     Mark::Skipped
                 };
-                if let Some(p) = self.now.get_mut(usize::from(self.at)) {
+                if let Some(p) = self.on_block_mut() {
                     p.marks.push(mark);
                 }
                 self.end_turn_if_full(roster, now_ms, out);
@@ -767,8 +770,7 @@ impl Turns {
 
     fn end_turn_if_full(&mut self, roster: &Roster, now_ms: u64, out: &mut Step) {
         let full = self
-            .now
-            .get(usize::from(self.at))
+            .on_block()
             .is_none_or(|p| p.marks.len() >= usize::from(p.slots));
         if full {
             self.end_turn(Mark::Limit, roster, now_ms, out);
@@ -780,7 +782,7 @@ impl Turns {
         if !self.playing() {
             return;
         }
-        if let Some(p) = self.now.get_mut(usize::from(self.at)) {
+        if let Some(p) = self.on_block_mut() {
             p.fill(mark);
         }
         self.phase = Phase::Idle;
@@ -2306,7 +2308,7 @@ mod tests {
         apply(&mut r, rule_op);
         for op in ops {
             apply(&mut r, op);
-            let on = r.t.now.get(usize::from(r.t.at));
+            let on = r.t.on_block();
             if r.who().is_some() {
                 let p = on.unwrap();
                 prop_assert!(p.marks.len() < usize::from(p.slots));
