@@ -253,6 +253,8 @@
     await report("SHARE_STOPPED live=" + live() + " stage=" + (await stageOf()) + " note=" + noteOf());
     // verify.sh screenshots the window after each YT_ line, so each one waits for that.
     const shown = async (line) => { await report(line); await sleep(2500); };
+    // The offer shows while the link box is in use, as when the user is about to paste.
+    q("queue-link-input").focus();
     const optin = await wait("youtube-enable");
     optin.scrollIntoView({ block: "center" });
     const hint = q("queue-link-ytdlp");
@@ -277,6 +279,7 @@
     for (let i = 0; i < 100 && q("youtube-settings").dataset.installed !== "false"; i++) await sleep(100);
     await report("YT_REMOVED installed=" + q("youtube-settings").dataset.installed + " left=" + (await invoke("tools_status")).managed);
     await click("settings-close");
+    q("queue-link-input").focus();
     await wait("youtube-enable");
     await report("YT_OFFER_AGAIN");
     // The Keep button. Save every download is still off, so the pasted song is a temporary

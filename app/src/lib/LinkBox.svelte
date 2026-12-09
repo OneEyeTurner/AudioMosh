@@ -10,7 +10,11 @@
   let url = $state("");
   let input: HTMLInputElement;
   const busy = $derived(store.fetching !== null);
-  const shown = $derived(offer(youtube.view));
+  // The bar stays one line: the offer shows while the box is in use, holds a link, or answered one.
+  let using = $state(false);
+  let box: HTMLElement;
+  const wanted = $derived(using || !!url.trim() || !!store.linkError || youtube.installing);
+  const shown = $derived(wanted ? offer(youtube.view) : "none");
 
   $effect(() => {
     void youtube.refresh(true);
@@ -37,7 +41,13 @@
   });
 </script>
 
-<div class="link" data-testid="queue-link">
+<div
+  class="link"
+  data-testid="queue-link"
+  bind:this={box}
+  onfocusin={() => (using = true)}
+  onfocusout={(e) => { if (e.relatedTarget instanceof Node && !box.contains(e.relatedTarget)) using = false; }}
+>
   <!-- Enter in the field submits. The button is never a submit button: one that turned into
        one mid-click, as Cancel does when the fetch ends at once, would submit the form again. -->
   <form class="row" onsubmit={(e) => (e.preventDefault(), void add())}>
