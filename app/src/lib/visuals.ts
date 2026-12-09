@@ -33,6 +33,11 @@ export function isVisual(look: Look): look is Visual {
   return (VISUALS as readonly string[]).includes(look);
 }
 
+/** The look a seat's own bars take in Multi, which draws no visual: plain bars where `look` is one. */
+export function seatLook(look: Look): Look {
+  return isVisual(look) ? "bars" : look;
+}
+
 /** The look a member has picked. `stageVisual` says which family, and `stageBars` the style of
  * the bars; two fields, because an older build resets a `stageBars` it does not know. */
 export function lookOf(s: Pick<Settings, "stageVisual" | "stageBars">): Look {

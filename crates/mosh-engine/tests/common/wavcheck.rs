@@ -67,6 +67,30 @@ impl Wav {
         }
         best as f64 * 1000.0 / RATE
     }
+
+    /// The frames of each run of digital silence at least `min_ms` long.
+    pub fn zero_runs(&self, min_ms: f64) -> Vec<std::ops::Range<usize>> {
+        let min = (min_ms * RATE / 1000.0) as usize;
+        let frames = self.samples.as_chunks::<2>().0;
+        let mut runs = Vec::new();
+        let mut start = None;
+        for (i, f) in frames.iter().enumerate() {
+            match (f[0] == 0.0 && f[1] == 0.0, start) {
+                (true, None) => start = Some(i),
+                (false, Some(s)) => {
+                    if i - s >= min {
+                        runs.push(s..i);
+                    }
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(s) = start.filter(|&s| frames.len() - s >= min) {
+            runs.push(s..frames.len());
+        }
+        runs
+    }
 }
 
 impl Wav {

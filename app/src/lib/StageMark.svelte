@@ -3,7 +3,9 @@
   // front layer, each layer an SVG 2.2 times the alien's size centred on it, so a mark never moves
   // the layout. The mark is decoration and hidden from screen readers: the "On stage" chip and the
   // stage card's owner line say who is on stage. With no mark it is the alien alone. A mark on the
-  // head takes the place of the alien's own hat or glasses (`wearing`).
+  // head takes the place of the alien's own hat or glasses (`wearing`). Inside an SVG, as a
+  // saucer's rider, it is drawn in SVG alone (`svg`): WebKit lays out HTML in a foreignObject where
+  // it belongs but paints it without the saucer's transforms, apart from its banking, scaling hull.
   import Avatar from "./Avatar.svelte";
   import type { Mood } from "./avatar";
   import type { Look } from "./look";
@@ -26,8 +28,10 @@
     ground?: string;
     /** The alien without its backdrop disc, as a saucer's rider (see `Avatar.svelte`). */
     bare?: boolean;
+    /** Drawn inside an SVG, at its origin, `size` user units wide: SVG only, no HTML. */
+    svg?: boolean;
   }
-  let { look, size = 32, seed = 0, mood = "idle", sway = 1, mark, ground = "var(--surface)", bare = false }: Props = $props();
+  let { look, size = 32, seed = 0, mood = "idle", sway = 1, mark, ground = "var(--surface)", bare = false, svg = false }: Props = $props();
 
   const uid = $props.id();
   const art = $derived(mark ? drawMark(mark, { a: look, size, id: uid }) : null);
@@ -37,14 +41,30 @@
   });
   // The app's CSP drops style attributes, so a drawn element carries its own style in `data-css`,
   // set here through the CSSOM, which the CSP allows, after each new drawing is in the page.
-  let wrap = $state<HTMLElement>();
+  let wrap = $state<HTMLElement | SVGGElement>();
   $effect(() => {
     if (!art || !wrap) return;
     for (const el of wrap.querySelectorAll<SVGElement>("svg.layer [data-css]")) el.style.cssText = el.dataset.css ?? "";
   });
 </script>
 
-{#if art}
+{#if art && svg}
+  <!-- Each layer is 2.2 times the alien, centred on it, as in the HTML form below. -->
+  <g
+    bind:this={wrap}
+    class="mark"
+    class:still={beat.still}
+    class:drop={beat.dropping}
+    style:--ground={ground}
+    data-testid="stage-mark"
+    data-mark={mark}
+    data-still={beat.still ? "" : undefined}
+  >
+    {#if art.back}<svg class="layer" x={-0.6 * size} y={-0.6 * size} width={2.2 * size} height={2.2 * size} viewBox="-60 -60 220 220" overflow="visible" aria-hidden="true" focusable="false">{@html art.back}</svg>{/if}
+    <Avatar look={worn} {size} {seed} {mood} {sway} {bare} />
+    {#if art.front}<svg class="layer" x={-0.6 * size} y={-0.6 * size} width={2.2 * size} height={2.2 * size} viewBox="-60 -60 220 220" overflow="visible" aria-hidden="true" focusable="false">{@html art.front}</svg>{/if}
+  </g>
+{:else if art}
   <span
     bind:this={wrap}
     class="mark"
@@ -66,10 +86,11 @@
 
 <style>
   /* The marks' own colors: the transmission's waves, the stardust and the beam. */
-  .mark { --sig: #22d3ee; --dust: #fde68a; --beam: #fde047; position: relative; display: inline-block; flex: none; width: var(--mark-s); height: var(--mark-s); vertical-align: middle; }
+  .mark { --sig: #22d3ee; --dust: #fde68a; --beam: #fde047; }
+  span.mark { position: relative; display: inline-block; flex: none; width: var(--mark-s); height: var(--mark-s); vertical-align: middle; }
   :global(:root[data-theme="light"]) .mark { --sig: #0891b2; --dust: #d97706; --beam: #facc15; }
   .alien { position: relative; display: block; }
-  .layer { position: absolute; left: calc(var(--mark-s) * -0.6); top: calc(var(--mark-s) * -0.6); width: calc(var(--mark-s) * 2.2); height: calc(var(--mark-s) * 2.2); overflow: visible; pointer-events: none; }
+  span.mark > .layer { position: absolute; left: calc(var(--mark-s) * -0.6); top: calc(var(--mark-s) * -0.6); width: calc(var(--mark-s) * 2.2); height: calc(var(--mark-s) * 2.2); overflow: visible; pointer-events: none; }
 
   /* `markArt.ts` draws with these classes; `markArt.test.ts` checks each one is here. Whatever
      moves reads the beat values on the root, by transform and opacity only. */

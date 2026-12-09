@@ -18,6 +18,10 @@ test("a press that went through shows its tick, then clears", () => {
   assert.deepEqual(settled(a.press, 1015 + DONE_MS), { press: null, message: null });
 });
 
+test("the combined key goes by the name the design gives it", () => {
+  assert.equal(pressStatus(started(SHARE, "playPause", 0), SHARE), "Play or pause: waiting for the player.");
+});
+
 test("a refused press ends with the room's reason", () => {
   const p = started(SHARE, "playPause", 0);
   const why = "Only the host and the sharer can control this player.";

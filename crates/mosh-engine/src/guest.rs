@@ -15,6 +15,7 @@ use mosh_core::playing::{self, Playing, Shown};
 use mosh_core::progress::Progress;
 use mosh_core::room::{Profile, Reject, RoomState, accept_turns};
 use mosh_core::shot::{Shot, Target};
+use mosh_core::turns::TurnsAt;
 use mosh_core::wire::{
     DATAGRAM_HEADER_LEN, FrameDecoder, GuestMsg, HostMsg, Version, parse_datagram,
 };
@@ -38,6 +39,9 @@ const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const KNOCK_WAIT: Duration = Duration::from_millis(KNOCK_TIMEOUT_MS + 10_000);
 /// How long a guest whose control stream ended waits to learn the host's close code.
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
+/// How long a member handed the room waits for the turns its old host writes right behind the
+/// moved state.
+const TURNS_AFTER_MOVE: Duration = Duration::from_millis(500);
 const BYE_TIMEOUT: Duration = Duration::from_secs(1);
 /// A host closed the control stream without a close code that says why.
 const CLOSED: &str = "The host closed the connection.";
@@ -375,11 +379,22 @@ impl Task<'_> {
                     Ok(Some(HostMsg::State(mut s))) => {
                         // A host that took the room back after a failed transfer sends a
                         // higher term under the same host: an update, not a move.
-                        let moved = {
+                        let (moved, turns_follow) = {
                             let old = state_tx.borrow();
                             s.keep_turns_of(&old, turns_clock_ms());
-                            (s.host != old.host).then(|| (host_name(&old), host_key(&old)))
+                            let lost = old.members.keys().any(|i| !s.members.contains_key(i));
+                            (
+                                (s.host != old.host).then(|| (host_name(&old), host_key(&old))),
+                                s.host == me && lost && s.turns.is_some() && version >= Version::V27,
+                            )
                         };
+                        // The old host writes this state's turns right behind it, and they are
+                        // its own, which know each member's build.
+                        if turns_follow
+                            && let Some(turns) = turns_after_move(read_msg(&mut recv, &mut dec)).await
+                        {
+                            accept_turns(&mut s, turns, turns_clock_ms());
+                        }
                         let to = s.host;
                         state_tx.send_replace(s.clone());
                         // A share the state no longer lists shows nothing.
@@ -550,6 +565,17 @@ pub(crate) fn host_key(s: &RoomState) -> Option<PeerId> {
     s.members.get(&s.host).map(|m| m.peer)
 }
 
+/// The turns an old host writes right behind the state that hands this member the room, when they
+/// come next and within [`TURNS_AFTER_MOVE`]. Otherwise the turns `keep_turns_of` stepped stand.
+async fn turns_after_move(
+    next: impl Future<Output = Result<Option<HostMsg>>>,
+) -> Option<Option<TurnsAt>> {
+    match tokio::time::timeout(TURNS_AFTER_MOVE, next).await {
+        Ok(Ok(Some(HostMsg::Turns(turns)))) => Some(turns),
+        _ => None,
+    }
+}
+
 /// What a failed connection means. A host that handed off closes with `CLOSE_MOVED` and the new
 /// host's index, so a guest that missed the snapshot still follows. The host closes a removed
 /// guest after a grace period, and on a slow link that close can arrive before `Kicked` does, so
@@ -608,6 +634,29 @@ mod tests {
     use super::*;
     use mosh_core::ids::{PeerAddr, SourceId};
     use mosh_core::room::{Intent, SourceInfo, SourceKind, apply, join};
+
+    #[tokio::test]
+    async fn a_new_host_takes_the_turns_written_behind_the_moved_state_or_none() {
+        let next = |msg: HostMsg| async move { Ok(Some(msg)) };
+        assert!(matches!(
+            turns_after_move(next(HostMsg::Turns(None))).await,
+            Some(None)
+        ));
+        assert!(
+            turns_after_move(next(HostMsg::Ended)).await.is_none(),
+            "another message first"
+        );
+        assert!(
+            turns_after_move(async { Ok(None) }).await.is_none(),
+            "the stream ended"
+        );
+        let started = Instant::now();
+        assert!(
+            turns_after_move(std::future::pending()).await.is_none(),
+            "nothing in time"
+        );
+        assert!(started.elapsed() >= TURNS_AFTER_MOVE);
+    }
 
     #[test]
     fn a_song_for_a_share_the_state_does_not_list_is_dropped() {

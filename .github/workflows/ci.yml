@@ -49,11 +49,13 @@ jobs:
       - name: List what the PR changes
         id: diff
         run: |
-          # The rule is the PR's own copy. A PR that breaks it fails here, and then every job runs.
-          node --test .github/scripts/test/changes.test.cjs
+          # The rule is the base branch's copy, so a PR cannot change what decides whether its own
+          # jobs run. A PR that edits the rule runs every job; its edit decides from the next PR on.
+          # A base without the rule, or a rule that fails, fails this job, and then every job runs.
+          git show HEAD^1:.github/scripts/changes.cjs >"$RUNNER_TEMP/changes.cjs"
           # A rename lists its old path too, so moving a file into docs/design/ still runs every job.
           git -c core.quotePath=false diff -z --name-only --no-renames HEAD^1 HEAD >"$RUNNER_TEMP/changed.txt"
-          node .github/scripts/changes.cjs "$RUNNER_TEMP/changed.txt" >>"$GITHUB_OUTPUT"
+          node "$RUNNER_TEMP/changes.cjs" "$RUNNER_TEMP/changed.txt" >>"$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
   rust:
@@ -61,6 +63,12 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ matrix.os }}
+    # Without a limit a job may run for GitHub's default 360 minutes, and GitHub re-runs no job
+    # of a run that is still going. On 2026-12-09 a Windows job whose runner was lost held its
+    # run for 52 minutes. Of the jobs that passed from 08:25Z on 2026-12-08 to 19:22Z on
+    # 2026-12-09, the slowest took 14.8 minutes on macOS (of 348) and 16.4 on Windows (of 413).
+    # On Ubuntu (of 422) it took 53.8, 48.5 of them in a stalled apt install, and the next 32.9.
+    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 60 || 30 }}
     strategy:
       fail-fast: false
       matrix:
@@ -151,6 +159,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
+    # Slowest passing: 16.3 minutes. Its apt install can stall as the rust job's did.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Fetch the last stable tag
@@ -179,6 +189,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
+    # Slowest passing: 39.3 minutes, 35.4 of them in the apt install.
+    timeout-minutes: 60
     env:
       # Panics keep file and line, and the binaries the proof job downloads stay small.
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -229,9 +241,11 @@ jobs:
     # which is every push to main. So the condition names the result it needs.
     if: ${{ !cancelled() && needs.build-app.result == 'success' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
     runs-on: ubuntu-latest
-    # The OCR scan reads every distinct GIF frame and grows with each clip: on 2026-12-09 main's
-    # job took 24 of the 25 minutes it had then, 14 of them in the scan.
-    timeout-minutes: 40
+    # The journeys and the OCR scan, which reads every distinct GIF frame, grow with each clip.
+    # The slowest passing run took 23.6 minutes on 2026-12-08 and 39.2 on 2026-12-09 (of 252),
+    # and five were cut at the old limit of 40 minutes. An apt install that stalls for 36 minutes,
+    # as one did on 2026-12-09, still cuts it here.
+    timeout-minutes: 60
     permissions:
       contents: write # the orphan branch `proof`, which holds the images
       pull-requests: write # the sticky comment

@@ -60,6 +60,29 @@ function leavers(prev: JoinView, next: JoinView): number[] {
   return prev.seats.map((s) => s.key.member).filter((m) => !next.seats.some((s) => s.key.member === m));
 }
 
+/** Who took a seat and who gave one up between two Multi states, in seat order. It counts members,
+ * not streams, so a swap is neither. Nothing on a mode change. */
+export function seatMoves(prev: JoinView | null, next: JoinView): { joined: number[]; left: number[] } {
+  if (!prev || prev.mode.kind !== "multi" || next.mode.kind !== "multi") return { joined: [], left: [] };
+  return { joined: leavers(next, prev), left: leavers(prev, next) };
+}
+
+/** My seat the host took off the stage: mine in `prev` and gone in `next` while Multi stays, with
+ * its share still live or its queue still holding a track, and not the one I gave up (`gaveUp`).
+ * Null for anything else: a swap, a share that stopped, a queue that ran out, a mode change, or
+ * a host who left its own seat. */
+export function takenOff(prev: JoinView | null, next: JoinView, gaveUp: Key | null): Key | null {
+  if (!prev || prev.mode.kind !== "multi" || next.mode.kind !== "multi" || next.me === next.host) return null;
+  const was = prev.seats.find((s) => s.key.member === prev.me)?.key;
+  if (!was || next.seats.some((s) => s.key.member === next.me)) return null;
+  if (gaveUp && same(gaveUp, was.member, was.source)) return null;
+  const still =
+    was.source === QUEUE_SOURCE
+      ? next.queue.some((e) => e.owner === next.me)
+      : !!next.members.find((m) => m.idx === next.me)?.sources.some((s) => s.id === was.source);
+  return still ? was : null;
+}
+
 /** Whether `next` frees a seat for me to hear about: Multi before and after, a seat gone and one
  * free, and it was not mine that went. Members who could join get the toast. */
 export function seatFreed(prev: JoinView | null, next: JoinView): boolean {
@@ -69,9 +92,22 @@ export function seatFreed(prev: JoinView | null, next: JoinView): boolean {
   return joinOffer(next) !== null;
 }
 
-/** The line under a share on "Your audio" in Multi, which the row's Live state sits above. */
-export function ownNote(a: { seat: number | null; taken: number; held: "nothing" | "paused" | "muted"; label: string; everything: boolean }): string | null {
+/** The seat another of my sources holds while `source` has none, counting from 1, and what holds
+ * it: "Your queue", or a share's label. Null outside Multi or with no seat of mine. */
+export function otherSeat(v: JoinView, source: number): { seat: number; label: string } | null {
+  if (v.mode.kind !== "multi") return null;
+  const i = v.seats.findIndex((s) => s.key.member === v.me && s.key.source !== source);
+  if (i < 0) return null;
+  const held = v.seats[i].key.source;
+  const label = held === QUEUE_SOURCE ? "Your queue" : (v.members.find((m) => m.idx === v.me)?.sources.find((s) => s.id === held)?.label ?? "Your share");
+  return { seat: i + 1, label };
+}
+
+/** The line under a share on "Your audio" in Multi, which the row's Live state sits above. `other`
+ * is the seat another of my sources holds ([`otherSeat`]). */
+export function ownNote(a: { seat: number | null; other?: { seat: number; label: string } | null; taken: number; held: "nothing" | "paused" | "muted"; label: string; everything: boolean }): string | null {
   if (a.seat !== null) return `Seat ${a.seat} of ${MAX_STAGE} · not played back to you`;
+  if (a.other) return `${a.other.label} holds seat ${a.other.seat}`;
   const full = a.taken >= MAX_STAGE;
   if (a.held === "nothing") return full ? "Stage full" : null;
   const subject = a.everything ? "Your players" : a.label;

@@ -1,6 +1,6 @@
 # Invite links: click to join, with expiry, revocation and host approval
 
-Status: proposed. This PR adds the design. The core gate, the engine and wire change, the deep link and page, and the UI follow as separate PRs (see the end).
+Status: built. The core gate (P17, #47), the engine and wire change (P18, #55), the deep link and page (P19, #56) and the UI (P20, #57) landed as separate PRs, and Ask to Join through Discord (P25, #63) came after them. AudioMosh Dev, the second app this design names, became the one app's **Get dev builds** setting in P33 (#98).
 
 ## The problem
 
@@ -157,7 +157,7 @@ The page is a static file on GitHub Pages for this repository. The invite is in 
 audiomosh://join/mosh2<base32>
 ```
 
-AudioMosh Dev makes links with `?dev` before the fragment, and the page then opens `audiomosh-dev://join/...`, the scheme only AudioMosh Dev registers. The query reaches GitHub, but it only says which app to open.
+Every build makes links with no query (`page_link(false)` in `app/src-tauri/src/invites.rs`). Before P33 (#98), AudioMosh Dev added `?dev` before the fragment, and the page still opens `audiomosh-dev://join/...` for such a link, a scheme only an old AudioMosh Dev install registers. The query reaches GitHub, but it only says which app to open.
 
 A custom-scheme URL never reaches a server, so the deep link carries the ticket in its path. A path survives every OS hand-off. A fragment might not.
 
@@ -273,7 +273,7 @@ The page reads every token clicked while it is served, so whoever can change it 
 
 ## Deep links on each OS
 
-The scheme is declared in `tauri.conf.json` under `plugins.deep-link.desktop.schemes` (`audiomosh`, and `audiomosh-dev` in `tauri.dev.conf.json`). The Tauri bundler reads that entry itself and registers the scheme in the NSIS installer, the macOS `Info.plist`, and Linux package desktop files. The app does not use `tauri-plugin-deep-link` at run time: that plugin broadcasts every URL it receives as an event that any script in the webview can listen to, and it registers Linux handlers under a file name that AudioMosh and AudioMosh Dev would share. The app receives links itself, in Rust, from three places: its launch arguments; on Windows and Linux, the `tauri-plugin-single-instance` callback, registered first, so a link clicked while the app runs reaches the running app; and on macOS, Tauri's `RunEvent::Opened`. On macOS, Launch Services already keeps one copy of the app and hands it each link, and the plugin would listen on a socket in `/tmp` that another local user could create first to stop the app from starting, so the plugin is left out there. The updater restarts the app by starting a new process before the old one exits, so P19 checks that updates still relaunch with the plugin on Windows and Linux.
+The scheme is declared in `tauri.conf.json` under `plugins.deep-link.desktop.schemes` (`audiomosh`, and `discord-1579251998383939636` for Discord's Ask to Join). The Tauri bundler reads that entry itself and registers the scheme in the NSIS installer, the macOS `Info.plist`, and Linux package desktop files. The app does not use `tauri-plugin-deep-link` at run time: that plugin broadcasts every URL it receives as an event that any script in the webview can listen to. The app receives links itself, in Rust, from three places: its launch arguments; on Windows and Linux, the `tauri-plugin-single-instance` callback, registered first, so a link clicked while the app runs reaches the running app; and on macOS, Tauri's `RunEvent::Opened`. On macOS, Launch Services already keeps one copy of the app and hands it each link, and the plugin would listen on a socket in `/tmp` that another local user could create first to stop the app from starting, so the plugin is left out there. The updater restarts the app by starting a new process before the old one exits, so P19 checks that updates still relaunch with the plugin on Windows and Linux.
 
 | OS | How the scheme is registered | What to expect |
 |---|---|---|
@@ -281,7 +281,7 @@ The scheme is declared in `tauri.conf.json` under `plugins.deep-link.desktop.sch
 | macOS | The bundle's `Info.plist` lists the scheme, and Launch Services registers it when the app sits in Applications or has been opened once. | Works for the app in Applications. A copy run from the mounted dmg may not get links. Runtime registration does not exist on macOS. |
 | Linux, AppImage | Nothing installs an AppImage, so the app registers itself at each start, but only when it runs from inside its AppImage (the same check the updater uses). It writes a hidden desktop entry, `~/.local/share/applications/<identifier>-handler.desktop`, whose `Exec` is the AppImage's path with `%u`, makes it the default for `x-scheme-handler/<scheme>` with `xdg-mime`, and refreshes the cache with `update-desktop-database` where present. | Works after the first launch. Moving the AppImage breaks links until the next launch from the new place. The updater replaces the file in place, so updates keep links working. Needs `xdg-mime`, which desktop distributions ship. |
 
-The desktop entry's file name carries the app's identifier, so AudioMosh and AudioMosh Dev each keep their own. Its `Exec` path goes bare when it is only letters, digits and `/._-+,@`, because `xdg-open` on a desktop it does not recognize splits `Exec` at spaces and runs the first word with its quotes. Any other path is quoted and escaped by the Desktop Entry rules, which GNOME and KDE follow, and a path that holds a character those rules cannot carry is not registered. Debug builds never register a scheme, so a development build cannot capture links. When `MOSH_IDENTITY` is set, the single-instance plugin stays off, so two instances still run side by side for tests.
+The desktop entry's file name carries the app's identifier. Its `Exec` path goes bare when it is only letters, digits and `/._-+,@`, because `xdg-open` on a desktop it does not recognize splits `Exec` at spaces and runs the first word with its quotes. Any other path is quoted and escaped by the Desktop Entry rules, which GNOME and KDE follow, and a path that holds a character those rules cannot carry is not registered. Debug builds never register a scheme, so a development build cannot capture links. When `MOSH_IDENTITY` is set, the single-instance plugin stays off, so two instances still run side by side for tests.
 
 On Linux, every local user can read a process's command line. When a link launches the AppImage, the link is on the AppImage runtime's command line. The runtime forks a helper process that mounts the image, and that helper keeps the original command line, link included, until the app quits ([`runtime.c`](https://github.com/AppImage/type2-runtime/blob/main/src/runtime/runtime.c)). The app cannot change another process's memory, so clearing its own copy would not help, and it does not try. This matters only on a Linux computer shared with other people, and it is listed under "Residual risks". On Windows a process's command line is not readable by other non-admin users. On macOS links arrive as an Apple Event, not as an argument.
 
@@ -320,7 +320,7 @@ Guest:
 
 ## Discord Rich Presence
 
-The Rich Presence work must never put a ticket or a link in any presence field or button: a button URL is visible to anyone who can see the profile. If a Discord join button is wanted later, Discord delivers a join secret only to people it lets join, through its `ACTIVITY_JOIN` event. The host would set that secret to a fresh invite made for it (approval on, short expiry, replaced when it expires), and the friend's app would pass the secret through `parse_invite` and fill the join form, exactly as a deep link does.
+The Rich Presence work must never put a ticket or a link in any presence field or button: a button URL is visible to anyone who can see the profile. Ask to Join (P25, #63) keeps to this. Discord delivers a join secret only to people it lets join, through its `ACTIVITY_JOIN` event. The host sets that secret to a fresh invite made for it (approval on, short expiry, replaced before it expires), and the friend's app passes the secret through `parse_invite` and fills the join form, exactly as a deep link does. `docs/discord.md` (Let Discord friends ask to join) has the details.
 
 ## Residual risks
 
@@ -421,12 +421,11 @@ Host migration (`host-migration.md`, section Invites) also changes the wire, twi
 - **Never create a root Pages site**, a repository named `oneeyeturner.github.io`: it could take over the invite page (see "The page").
 - **Limit the `github-pages` environment to `main`**: Settings, Environments, `github-pages`, Deployment branches and tags: Selected branches and tags, with only `main`. GitHub usually sets this up when Pages deploys from Actions; confirm it.
 - **Consider branch protection** on `main` that requires the code owner's review, so the `CODEOWNERS` entry for `site/` binds. Optional, and a repo setting.
-- **Try a link on each OS** once AudioMosh Dev has P19: click a Dev link from Discord with the app closed and again with it open, on Linux (AppImage), macOS (app in Applications) and Windows (installed). Each should open the app with the join form filled and wait for a click.
+- **Try a link on each OS**: click a link from Discord with the app closed and again with it open, on Linux (AppImage), macOS (app in Applications) and Windows (installed). Each should open the app with the join form filled and wait for a click.
 
 ## Later
 
 - Persistent rooms with a link that survives a host restart. They need the invite table, or an HMAC key, saved on the host.
 - An OS notification with an Admit button, for hosts in a fullscreen game.
 - A custom domain for the page.
-- A Discord join button, as above.
 - Hand a link that launches the AppImage to the app on standard input, through a desktop entry that runs `sh` with a here-document and `exec`, so the runtime's helper never sees it. The link must reach `sh` as a positional argument (`sh -c '...' sh %u`, used as `"$1"`), never spliced into the script, or a crafted link would run as a command. It is still in `sh`'s command line for the moment before `exec`. It also needs its own hand-off to a running instance, because the single-instance plugin forwards only arguments.
