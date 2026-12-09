@@ -21,7 +21,7 @@
     // A guest's mode chip opens the room's rule.
     await click("mode-label");
     await wait("mode-rule");
-    await report("RULE expanded=" + q("mode-label").getAttribute("aria-expanded") + " rule=" + q("mode-rule").textContent.trim() + " who=" + q("mode-pop").querySelector(".who")?.textContent.trim());
+    await report("RULE expanded=" + q("mode-label").getAttribute("aria-expanded") + " rule=" + q("mode-rule").textContent.trim() + " who=" + document.getElementById("mode-pop")?.querySelector(".who")?.textContent.trim());
     await holdForShot("b-rule");
     await click("mode-label");
     await invoke("room_intent", { intent: { kind: "setMode", mode: "elected" } });
