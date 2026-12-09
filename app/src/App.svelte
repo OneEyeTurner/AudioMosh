@@ -90,7 +90,7 @@
   });
 </script>
 
-<Backdrop ground={room.ground} {motion} />
+<Backdrop ground={room.ground} {motion} reacts={store.settings.albumAccent && store.settings.backgroundReacts} />
 <div class="shell">
   <UpdateBanner />
   <div class="view" id="main-view">{#if store.phase === "room" && store.view}<Room />{:else}<Lobby />{/if}</div>

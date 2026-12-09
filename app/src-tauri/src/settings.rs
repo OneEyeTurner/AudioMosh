@@ -178,6 +178,9 @@ pub struct Settings {
     /// Album art: the accent follows the cover of the song on stage, and shows violet while the
     /// stage has none. A field of its own, not an `Accent`, so older builds still read `accent`.
     pub album_accent: bool,
+    /// "Background reacts to the music": with Album art on, a glow rises in the room's backdrop
+    /// with the bass of the stage. On by default.
+    pub background_reacts: bool,
     pub motion: Motion,
     pub text_size: TextSize,
     /// How the stage card draws its bars, when `stage_visual` is `Bars`.
@@ -264,6 +267,7 @@ impl Default for Settings {
             theme: Theme::default(),
             accent: Accent::default(),
             album_accent: true,
+            background_reacts: true,
             motion: Motion::default(),
             text_size: TextSize::default(),
             stage_bars: BarStyle::default(),
@@ -561,6 +565,8 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         // album; one with a color its owner chose keeps it.
         album_accent: field(&obj, "albumAccent", |_: &bool| true)
             .unwrap_or(accent == Accent::Violet),
+        background_reacts: field(&obj, "backgroundReacts", |_: &bool| true)
+            .unwrap_or(d.background_reacts),
         motion: field(&obj, "motion", |_: &Motion| true).unwrap_or(d.motion),
         text_size: field(&obj, "textSize", |_: &TextSize| true).unwrap_or(d.text_size),
         stage_bars,
@@ -866,6 +872,7 @@ mod tests {
             theme: Theme::Light,
             accent: Accent::Teal,
             album_accent: false,
+            background_reacts: false,
             motion: Motion::Reduce,
             text_size: TextSize::Large,
             stage_bars: BarStyle::Wave,
@@ -1248,6 +1255,22 @@ mod tests {
         let s = Settings::fresh([3; AVATAR_BYTES]);
         assert_eq!(s.look, Look::from_old(s.avatar));
         assert_eq!(Settings::default().look, Look::from_old(Avatar::default()));
+    }
+
+    #[test]
+    fn the_background_reacts_to_the_music_until_turned_off() {
+        assert!(Settings::default().background_reacts);
+        assert!(parse("{}").unwrap().background_reacts);
+        assert!(
+            parse(r#"{"backgroundReacts":"no"}"#)
+                .unwrap()
+                .background_reacts
+        );
+        assert!(
+            !parse(r#"{"backgroundReacts":false}"#)
+                .unwrap()
+                .background_reacts
+        );
     }
 
     #[test]

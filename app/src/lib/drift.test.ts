@@ -2,7 +2,7 @@
 // syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { UPDATES_PER_SECOND, bassOf, breathe, drift } from "./drift.ts";
+import { UPDATES_PER_SECOND, bassOf, breathe, drift, glowColor } from "./drift.ts";
 
 test("time 0 is one fixed frame, the still one reduced motion shows", () => {
   assert.deepEqual(drift(0), drift(0));
@@ -35,7 +35,7 @@ test("each field's own swing repeats on its period, and the four periods differ"
   assert.notDeepEqual(drift(5), drift(5 + 61));
 });
 
-test("the fields swell with the two lowest bands, and rest under a soft bass", () => {
+test("the glow follows the two lowest bands, and rests under a soft bass", () => {
   assert.equal(bassOf([0, 0, 0, 0, 0, 0, 0]), 0);
   assert.equal(bassOf([0.25, 0.25, 1, 1, 1, 1, 1]), 0);
   assert.equal(bassOf([1, 1, 0, 0, 0, 0, 0]), 1);
@@ -43,7 +43,7 @@ test("the fields swell with the two lowest bands, and rest under a soft bass", (
   assert.equal(bassOf([]), 0);
 });
 
-test("the swell eases toward the bass, rising faster than it falls", () => {
+test("the glow eases toward the bass, rising faster than it falls", () => {
   const step = 1 / UPDATES_PER_SECOND;
   assert.equal(breathe(0.4, 1, 0), 0.4);
   assert.ok(Math.abs(breathe(0, 1, 60) - 1) < 1e-9);
@@ -60,4 +60,11 @@ test("the swell eases toward the bass, rising faster than it falls", () => {
     assert.ok(next >= Math.min(s, target) - 1e-12 && next <= Math.max(s, target) + 1e-12);
     s = next;
   }
+});
+
+test("the glow takes the field that stands out most from the ground: the lightest when dark, the darkest when light", () => {
+  const field = (color) => ({ color, x: 0.5, y: 0.5, size: 1, alpha: 1 });
+  const fields = [field([20, 10, 30]), field([60, 50, 20]), field([5, 5, 5]), field([30, 40, 30])];
+  assert.deepEqual(glowColor({ theme: "dark", base: [10, 10, 10], fields }), [60, 50, 20]);
+  assert.deepEqual(glowColor({ theme: "light", base: [240, 240, 240], fields }), [5, 5, 5]);
 });

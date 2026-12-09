@@ -1,3 +1,6 @@
+import type { RGB } from "./appearance";
+import type { Ground } from "./theme";
+
 // How the backdrop's four fields move, as pure functions of time. Each field follows a slow
 // Lissajous path: its x and y swing with different periods, and its size breathes with a third, all
 // primes between 47 and 101 seconds, so the four never line up and the window never repeats
@@ -28,22 +31,29 @@ export function drift(t: number): { dx: number; dy: number; scale: number }[] {
   }));
 }
 
-/** How much the fields swell with the bass at most, as a share of their size: "a little". */
-export const SWELL = 0.12;
-/** How fast the swell follows the bass, in seconds: up over about a quarter second, down over 0.6 s. */
+/** The bass glow: its center as fractions of the window's width and height, its radius in vmax,
+ * and its opacity at full bass. */
+export const GLOW = { alpha: 0.85, x: 0.5, y: 0.34, radius: 55 };
 const RISE_S = 0.25;
 const FALL_S = 0.6;
+const BASS_FLOOR = 0.25;
+const BASS_SPAN = 0.6;
 
-/** How hard the fields swell with a frame's `bands` (0 to 1, bass first), from 0 to 1: the two
- * lowest bands above a floor, so the fields rest between kicks and a soft bass line moves nothing. */
+/** The glow's target brightness, 0 to 1, for a frame's `bands` (each 0 to 1, bass first). */
 export function bassOf(bands: readonly number[]): number {
   const bass = ((bands[0] ?? 0) + (bands[1] ?? 0)) / 2;
-  return Math.min(1, Math.max(0, (bass - 0.25) / 0.6));
+  return Math.min(1, Math.max(0, (bass - BASS_FLOOR) / BASS_SPAN));
 }
 
-/** The swell `dt` seconds on as it follows `target`, both from 0 to 1. It eases toward the bass
- * rather than jumping, so at the backdrop's few updates a second the fields breathe with the music. */
-export function breathe(swell: number, target: number, dt: number): number {
-  const tau = target > swell ? RISE_S : FALL_S;
-  return swell + (target - swell) * (1 - Math.exp(-Math.max(0, dt) / tau));
+/** The glow `dt` seconds on as it follows `target`, both from 0 to 1. */
+export function breathe(glow: number, target: number, dt: number): number {
+  const tau = target > glow ? RISE_S : FALL_S;
+  return glow + (target - glow) * (1 - Math.exp(-Math.max(0, dt) / tau));
+}
+
+/** The lightest of the ground's field colors in the dark theme, the darkest in the light one. */
+export function glowColor(g: Ground): RGB {
+  const lum = ([r, gr, b]: RGB) => 0.2126 * r + 0.7152 * gr + 0.0722 * b;
+  const sign = g.theme === "dark" ? 1 : -1;
+  return g.fields.reduce((best, f) => (sign * (lum(f.color) - lum(best)) > 0 ? f.color : best), g.fields[0]?.color ?? g.base);
 }
