@@ -99,8 +99,6 @@ class RoomStore {
   drops = $state<Drops>(ZERO_DROPS);
   streamPps = $state<Record<string, number>>({});
   discord = $state(false);
-  transferring = $state<number | null>(null);
-  roomMoved = $state(0);
   /** This build can show AudioMosh on a Discord profile. */
   presenceAvailable = $state(false);
 
@@ -237,8 +235,6 @@ class RoomStore {
         const text = hostChangedText(e);
         if (e.toMe && e.how === "stayed") this.toast(text, "info", { label: "Copy invite link", aria: () => "Copy invite link", run: () => void this.copyInvite() });
         else this.toast(e.toMe ? `${text} Copy an invite link to bring someone in.` : text, "info");
-        if (e.how === "stayed" && e.from === null) this.transferring = null;
-        this.roomMoved++;
         // Settings for new links start over with the new host.
         if (e.toMe) this.linkSettings = { ...DEFAULT_LINK_SETTINGS };
         // The last host's answer to a press in flight never comes.
@@ -750,7 +746,6 @@ class RoomStore {
     this.fetching = null;
     this.linkError = this.linkAdded = "";
     this.gate = EMPTY_GATE;
-    this.transferring = null;
     this.cards = [];
     clearTimeout(this.#cardTimer);
     this.invitePanel = false;
@@ -1054,13 +1049,14 @@ class RoomStore {
     else if (c.kind === "queue") void this.takeStage(v.me, QUEUE_SOURCE);
     else this.shareSheet = true;
   }
-  async transferHost(member: number) {
-    this.transferring = member;
+  /** Host only: gives the room to `member` and stays in it. Resolves false, after a toast, when the host refused or the call failed. */
+  async transferHost(member: number): Promise<boolean> {
     try {
       await api.transferHost(member);
+      return true;
     } catch (e) {
-      this.transferring = null;
       this.#fail(e);
+      return false;
     }
   }
   /** Host only: who takes over when the host leaves. Null goes back to join order. */

@@ -14,6 +14,8 @@
   let confirming = $state<number | null>(null);
   let menuFor = $state<number | null>(null);
   let transferFor = $state<number | null>(null);
+  /** The confirm's go button waits for the host's answer. The confirm closes when this member stops hosting. */
+  let handingOver = $state(false);
   const hosting = $derived(v.me === v.host);
 
   const find = (testid: string) => document.querySelector<HTMLElement>(`[data-testid="${testid}"]`);
@@ -51,6 +53,7 @@
     menuFor = null;
     confirming = null;
     transferFor = idx;
+    handingOver = false;
     void focusTo(`transfer-go-${idx}`);
   }
   function pickNext(idx: number) {
@@ -61,11 +64,17 @@
     transferFor = null;
     void focusTo(`host-menu-${idx}`);
   }
-  $effect(() => { if (!hosting) { transferFor = null; menuFor = null; } });
-  let moved = store.roomMoved;
+  async function handOver(idx: number) {
+    handingOver = true;
+    if (!(await store.transferHost(idx))) handingOver = false;
+  }
+  $effect(() => { if (!hosting) { transferFor = null; menuFor = null; handingOver = false; } });
+  // A hand-off can remove the control that had focus: move it to the list's heading.
+  let seenHost = store.view?.host;
   $effect(() => {
-    if (store.roomMoved === moved) return;
-    moved = store.roomMoved;
+    const host = store.view?.host;
+    if (host === seenHost) return;
+    seenHost = host;
     void tick().then(() => {
       const held = document.activeElement;
       if (!held || held === document.body || !held.isConnected) document.getElementById("members-title")?.focus({ preventScroll: true });
@@ -127,7 +136,6 @@
           </div>
         {/if}
         {#if transferFor === m.idx && hosting}
-          {@const busy = store.transferring === m.idx}
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
           <div class="confirm transfer" role="group" aria-label={`Confirm handing the room to ${m.name}`} data-testid={`transfer-confirm-${m.idx}`} tabindex="-1" onkeydown={(e) => { if (e.key === "Escape") { e.stopPropagation(); cancelTransfer(m.idx); } }}>
             <ul class="lines">
@@ -136,8 +144,8 @@
               {/each}
             </ul>
             <div class="buttons">
-              <button class="btn btn-sm btn-primary" data-testid={`transfer-go-${m.idx}`} disabled={busy} aria-busy={busy} onclick={() => void store.transferHost(m.idx)}>{#if busy}Handing over…{:else}<span>Make <bdi>{m.name}</bdi> host</span>{/if}</button>
-              <button class="btn btn-sm" disabled={busy} onclick={() => cancelTransfer(m.idx)}>Cancel</button>
+              <button class="btn btn-sm btn-primary" data-testid={`transfer-go-${m.idx}`} disabled={handingOver} aria-busy={handingOver} onclick={() => void handOver(m.idx)}>{#if handingOver}Handing over…{:else}<span>Make <bdi>{m.name}</bdi> host</span>{/if}</button>
+              <button class="btn btn-sm" disabled={handingOver} onclick={() => cancelTransfer(m.idx)}>Cancel</button>
             </div>
           </div>
         {/if}
