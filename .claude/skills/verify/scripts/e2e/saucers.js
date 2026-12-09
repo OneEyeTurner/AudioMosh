@@ -69,8 +69,6 @@
       }
       return seen ? ((100 * crowded) / seen).toFixed(1) : "none";
     };
-    // Each saucer's place, to see whether they move.
-    const places = () => saucers().map((el) => { const b = art(el); return `${Math.round(b.x)},${Math.round(b.y)}`; }).join(" ");
 
     // 1. Settings, Profile, the maker's Saucer tab. Each pick is a radio focused and checked, as an
     // arrow key does in a radio group (a script cannot send a trusted key). The app saves it at
@@ -264,9 +262,13 @@
       const b = art(el);
       return `m${el.dataset.member}@${Math.round(b.x)},${Math.round(b.y)},${Math.round(b.width)}x${Math.round(b.height)}/${el.dataset.move || "-"}/${el.dataset.react || "-"}`;
     });
-    const p1 = places(), b1 = boxes();
+    // A showpiece that starts under reduced motion shows its still pose, so a saucer that strikes one
+    // between the two samples changes its box without moving: only the others must hold.
+    const b1 = boxes();
     await sleep(1000);
-    const held = p1 === places(), b2 = boxes();
+    const b2 = boxes();
+    const posing = (b) => b.split("/")[1] !== "-";
+    const held = b1.length === b2.length && b1.every((b, i) => b === b2[i] || posing(b) || posing(b2[i]));
     const shifted = held ? "" : " moved=" + b1.map((b, i) => (b === b2[i] ? null : b + ">" + b2[i])).filter(Boolean).slice(0, 4).join(";");
     const running = document.getAnimations().filter((a) => a.playState === "running" && sky()?.contains(a.effect?.target)).length;
     await report("STILL motion=" + root.dataset.motion + " still=" + sky()?.dataset.still + " saucers=" + saucers().length +
