@@ -1306,17 +1306,17 @@ run_app_hands_over() {
   sleep 0.5
   check "M app exit 0" "$rc" "exit $rc"
   check "M mosh join exit 0" "$prc" "exit $prc"
-  grep -q '^E2E BEFORE host=ada me=0:ada share=live copyInvite=true modeChip=true why=none hostMenu=true stage="guest"$' "$log"
-  check "M before the hand-over the app hosts: Copy invite link, the mode chip and the guest's host menu, the guest's tone on stage" $? "$(grep '^E2E BEFORE' "$log")"
+  grep -q '^E2E BEFORE host=ada me=0:ada share=live copyInvite=true modeChip=true why=none hostMenu=true next=1:"Hosts the room when you leave" stage="guest"$' "$log"
+  check "M before the hand-over the app hosts: Copy invite link, the mode chip and the guest's host menu, the guest marked Next host, the guest's tone on stage" $? "$(grep '^E2E BEFORE' "$log")"
   grep -q '^E2E MENU expanded=true label="Make host now" sub="guest hosts\. You stay in the room\." disabled=false next=false$' "$log"
   check "M the guest's host menu offers Make host now, and no Make next host, since the only guest is the next host already" $? "$(grep '^E2E MENU' "$log")"
   grep -q '^E2E CONFIRM lines=\[.*"guest gets the host.s controls.*You stay in the room with your shares and songs\."\] go="Make guest host" focus=transfer-go-1$' "$log"
   check "M Make host now opens the confirm, and the focus moves to Make guest host" $? "$(grep '^E2E CONFIRM' "$log")"
   grep -q '^"ada" handed the room to "guest"\.$' "$peer_err"; check "M the guest prints that ada handed the room to it" $? "$(grep 'handed the room' "$peer_err")"
   [ -s "$SECRET/m-new.ticket" ]; check "M the new host makes an invite of its own" $?
-  local want='host=guest me=0:ada share=live copyInvite=false modeChip=false why="The host sets the mode" hostMenu=false'
+  local want='host=guest me=0:ada share=live copyInvite=false modeChip=false why="The host sets the mode" hostMenu=false next=0:"You host the room when guest leaves"'
   [ "$(sed -n 's/^E2E HANDED \(.*\) stage=.*/\1/p' "$log")" = "$want" ] && [ "$(sed -n 's/^E2E STILL \(.*\) stage=.*/\1/p' "$log")" = "$want" ]
-  check "M the app's view names the guest as host, itself at index 0, its 523 Hz share live, with no Copy invite link, no host menus, and a mode chip that only shows the mode" $? "$(grep -E '^E2E (HANDED|STILL)' "$log" | cut -c1-200)"
+  check "M the app's view names the guest as host, itself at index 0 and Next host, its 523 Hz share live, with no Copy invite link, no host menus, and a mode chip that only shows the mode" $? "$(grep -E '^E2E (HANDED|STILL)' "$log" | cut -c1-200)"
   grep -q '^E2E HANDED .* confirm=false toasts=\["guest is the host now\. You are still in the room\."\]$' "$log"
   check "M the toast reads: guest is the host now. You are still in the room." $? "$(grep '^E2E HANDED' "$log" | sed 's/.* toasts=/toasts=/')"
   grep -q '^E2E STILL .* rx=true tx=true$' "$log"; check "M the app still sent and received packets" $? "$(grep '^E2E STILL' "$log" | sed 's/.* rx=/rx=/')"
@@ -1872,12 +1872,12 @@ run_multi_stage() {
 # it: the songs end on their own, the app presses Skip on one and Pass on another. dee joins mid-round
 # and leaves before its block. Nothing is recorded: the proof is the bar, the rows and the host's log.
 run_turns() {
-  say "--- S: round robin follows the song: a custom sequence, a skip and a pass, a member who joins and leaves"
+  say "--- S: round robin follows the song: a custom sequence, a skip and a pass, a member who joins and leaves, a sequence that empties"
   local log=$OUT/s-app.log began=$SECONDS; : >"$log"
   python3 - "$OUT" <<'PY'
 import sys, wave, numpy as np
 # name, seconds, Hz: ada's first song holds the stage while the app builds the sequence.
-for name, secs, hz in [("s-long", 10, 440), ("s-short", 3, 523), ("s-bo", 3, 392), ("s-cy", 3, 330), ("s-cy-long", 10, 294), ("s-dee", 3, 262)]:
+for name, secs, hz in [("s-long", 10, 440), ("s-short", 3, 523), ("s-bo", 3, 392), ("s-cy", 3, 330), ("s-cy-long", 40, 294), ("s-dee", 3, 262)]:
     t = np.arange(48000 * secs) / 48000
     x = (0.4 * np.sin(2 * np.pi * hz * t) * np.minimum(1, (secs - t) * 20) * 32767).astype("<i2")
     with wave.open(f"{sys.argv[1]}/{name}.wav", "wb") as w:
@@ -1886,7 +1886,7 @@ PY
   local js; js=$(cat "$E2E/lib.js" "$E2E/turns.js"); js=${js//__LONG__/$OUT/s-long.wav}; js=${js//__SHORT__/$OUT/s-short.wav}
   printf '%s' "$js" >"$OUT/s-script.js"
   rec_start s
-  APP_TIMEOUT=100 launch_app none "$OUT/s-script.js" "$SECRET/s-app.key" "$OUT/s-app.fifo" "$OUT/s-app.err"
+  APP_TIMEOUT=130 launch_app none "$OUT/s-script.js" "$SECRET/s-app.key" "$OUT/s-app.fifo" "$OUT/s-app.err"
   local app=$LAUNCHED
   wait_for 60 has_file "$SECRET/s.ticket"; check "S app hosted (ticket issued)" $?
   [ -s "$SECRET/s.ticket" ] || { kill "$app" 2>/dev/null; return; }
@@ -1910,14 +1910,18 @@ PY
   wait_for 60 has_line "$log" JOINED && shot s-join
   kill -INT "$dee" 2>/dev/null
   wait_for 60 has_line "$log" LEFT && shot s-leave
+  wait_for 30 has_line "$log" ALONE && kill -INT "$cy" 2>/dev/null
+  wait_for 30 has_line "$log" RESET && shot s-reset
   wait "$app"; local rc=$?
   rec_stop
   wait "$dee"; local drc=$?
-  kill -INT "$bo" "$cy" 2>/dev/null; wait "$bo" "$cy" 2>/dev/null
+  wait "$cy"; local crc=$?
+  kill -INT "$bo" 2>/dev/null; wait "$bo" 2>/dev/null
   sleep 0.5
   check "S app exit 0" "$rc" "exit $rc"
   app_errors_to_job_log "$rc" "$OUT/s-app.err"
   check "S mosh join dee left cleanly" "$drc" "exit $drc"
+  check "S mosh join cy left cleanly" "$crc" "exit $crc"
   grep -q '^E2E MEMBERS 0:ada,1:bo,2:cy queues=5,3,2$' "$log"; check "S ada, bo and cy joined with their queues" $? "$(grep '^E2E MEMBERS' "$log")"
   grep -q '^E2E ROUND1 round=1 slots=ada:now bo:plan cy:plan chip=Round robin · ABAB · 1 song status=Round 1\. ada.s turn, song 1 of 1\. Next: bo\. turns=0=Turn 1 1=Turn 2 2=Turn 3 3=-$' "$log"
   check "S Round robin starts in turn: three slots, the chip reads ABAB, and each row shows its turn" $? "$(grep '^E2E ROUND1' "$log")"
@@ -1947,6 +1951,10 @@ PY
   check "S dee joins mid-round: a block at the end of the round, and its row reads Turn 5" $? "$(grep '^E2E JOINED' "$log")"
   grep -q '^E2E LEFT slots=ada:ended ada:skipped bo:ended bo:passed bo:passed cy:now gone:left turns=0=Turns 1, 2 1=Turn 3 2=Turn 4 3=- cy=cy:now stage=2:255 round=2$' "$log"
   check "S dee leaves before its block: its slot goes grey with the eject mark, its row is gone, and cy's turn goes on" $? "$(grep '^E2E LEFT' "$log")"
+  grep -q '^E2E ALONE letters=C chip=Round robin · C · 1 song resets=0 round=2 stage=2:255$' "$log"
+  check "S while cy's song plays the round's last turn, the host removes every block but cy's and saves C for the next round" $? "$(grep '^E2E ALONE' "$log")"
+  grep -q '^E2E RESET toast=info:Everyone in the sequence left, so it is In turn again\. chip=Round robin · ABAB · 1 song round=3$' "$log"
+  check "S cy leaves mid-song, so the saved sequence empties and the round rolls in one step: it goes back to In turn, and the host gets one toast that says so" $? "$(grep '^E2E RESET' "$log")"
   # The stage moved when each song ended, not on a timer: ada's 10 s song held it for about 10 s, then
   # bo, cy, ada, bo and cy took it in order. The guests' logs name the stage too.
   sed -n 's/^E2E STAGES //p' "$log" >"$OUT/s-stages.json"

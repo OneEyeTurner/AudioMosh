@@ -24,7 +24,7 @@
   />
   <span>
     <span class="setting-label">Let the room control my player</span>
-    <span class="help">While a player you share is on stage, everyone in the room can press Previous, Play/Pause and Next on it. The host and you always can. A change applies to your live shares at once.</span>
+    <span class="help">While a player you share is on stage, everyone in the room can press Previous, Play or pause, and Next on it. The host and you always can. A change applies to your live shares at once.</span>
   </span>
 </label>
 
