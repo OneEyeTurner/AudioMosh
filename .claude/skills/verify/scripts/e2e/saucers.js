@@ -29,6 +29,29 @@
     const members = async () => (await invoke("current_room")).room.members;
     const idxOf = async (name) => (await members()).find((m) => m.name === name)?.idx;
     const art = (el) => (el.querySelector("svg") ?? el).getBoundingClientRect();
+    // How far, in px, a saucer's alien is drawn from where its rider puts it: the centre of the
+    // alien's box against the rider's own transform applied to the alien's centre. An alien drawn
+    // outside the saucer's SVG would not follow the hull's bank and scale.
+    const offSeat = (el) => {
+      const a = el.querySelector("svg.alien"), g = el.querySelector(".rider")?.firstElementChild;
+      if (!a || !g) return null;
+      const b = a.getBoundingClientRect(), h = a.width.baseVal.value / 2, p = new DOMPoint(h, h).matrixTransform(g.getScreenCTM());
+      return Math.hypot(b.left + b.width / 2 - p.x, b.top + b.height / 2 - p.y);
+    };
+    const bankOf = (el) => Math.abs(Number(/rotate\((-?[\d.]+)deg\)/.exec(el.querySelector("svg.ship")?.style.transform ?? "")?.[1] ?? 0));
+    const marked = (el) => !!el?.querySelector('[data-testid="stage-mark"]');
+    // Samples `who`'s saucer every 100 ms for `ms`: the worst offset while it wears its mark and
+    // while it does not, the steepest bank, and, as the control, the worst offset of any other.
+    const seat = async (who, ms, phase) => {
+      let on = 0, off = 0, n = 0, bank = 0, control = 0;
+      for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
+        const el = saucerOf(who), d = el ? offSeat(el) : null;
+        if (d !== null && marked(el)) { on = Math.max(on, d); n++; } else if (d !== null) off = Math.max(off, d);
+        if (el) bank = Math.max(bank, bankOf(el));
+        for (const o of saucers()) if (o !== el) control = Math.max(control, offSeat(o) ?? 0);
+      }
+      await report(`SEAT phase=${phase} marked=${n} on=${on.toFixed(1)} off=${off.toFixed(1)} bank=${bank.toFixed(0)} control=${control.toFixed(1)}`);
+    };
     // The share of saucers whose art another saucer covers by more than a tenth of the smaller of
     // the two, sampled every 100 ms for `ms`; a pair that is crashing is left out.
     const crowding = async (ms) => {
@@ -87,7 +110,9 @@
       " pattern=" + sky()?.dataset.pattern + " hidden=" + (sky()?.getAttribute("aria-hidden") === "true") +
       " pointer=" + getComputedStyle(sky()).pointerEvents +
       " mine=" + !!mine + " errors=" + thrown());
-    await sleep(5000); // verify.sh records t-dance
+    // dj, on stage, wears the ring in its saucer while it dances: verify.sh records t-dance.
+    const dj = await idxOf("dj");
+    await seat(dj, 5000, "flight");
     // mo works in Settings: its alien hovers by the Settings button and its saucer flies on empty.
     const mo = saucers().find((el) => el.querySelector(".nm")?.textContent === "mo");
     const rider = mo?.querySelector(".rider");
@@ -139,11 +164,10 @@
     await sleep(500);
 
     // 5. dj, on stage, plays a showpiece: its stage mark's body hides while it plays.
-    const dj = await idxOf("dj");
     window.dispatchEvent(new CustomEvent("mosh-e2e:move", { detail: { member: dj, move: "cow" } }));
     const moved = await until(() => saucerOf(dj)?.dataset.move === "cow", 5000);
     await report("MOVE member=dj move=" + saucerOf(dj)?.dataset.move + " seen=" + moved + " errors=" + thrown());
-    await sleep(400); // verify.sh screenshots t-move
+    await seat(dj, 1500, "move"); // verify.sh screenshots t-move
 
     // 6. Motion: Reduced parks every saucer and runs no animation.
     await click("settings-button");
@@ -164,7 +188,7 @@
     const running = document.getAnimations().filter((a) => a.playState === "running" && sky()?.contains(a.effect?.target)).length;
     await report("STILL motion=" + root.dataset.motion + " still=" + sky()?.dataset.still + " saucers=" + saucers().length +
       " held=" + held + " running=" + running + " crowded=" + (await crowding(500)) + "% errors=" + thrown() + shifted);
-    await sleep(2500); // verify.sh screenshots t-still
+    await seat(dj, 2500, "rest"); // verify.sh screenshots t-still
     await click("settings-button");
     await click("settings-tab-appearance");
     await click("settings-motion-full");
