@@ -16,14 +16,14 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use mosh_audio::capture::{self, Capture, CaptureTarget};
 use mosh_audio::codec::FRAME_LEN;
-use mosh_audio::levels::{Analyzer, CarriedBeats, Levels, Meter, Reading};
+use mosh_audio::levels::{Analyzer, BANDS, CarriedBeats, Levels, Meter, Reading};
 use mosh_audio::playback::{Playback, PlaybackHandle};
-use mosh_audio::receive::{Mixer, StreamStats};
+use mosh_audio::receive::{Measured, Mixer, SeatLevels, StreamStats};
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::room::{Intent, Mode, Reject, RoomState, SourceInfo};
 use mosh_core::wire::{
-    CHANNELS, FRAME_SAMPLES, MAX_SEAT_LEVEL, MAX_SUBSCRIPTIONS, SAMPLE_RATE, valid_label,
+    CHANNELS, FRAME_SAMPLES, MAX_SEAT_LEVEL, MAX_STAGE, MAX_SUBSCRIPTIONS, SAMPLE_RATE, valid_label,
 };
 use tokio::sync::{mpsc as tmpsc, watch};
 use tokio::task::JoinHandle as TaskHandle;
@@ -191,7 +191,7 @@ enum Cmd {
     Packet(StreamKey, u32, Vec<u8>),
     Subscribe(Vec<StreamKey>),
     Gain(StreamKey, f32),
-    Analyze(Option<StreamKey>),
+    Analyze(Measured),
 }
 
 /// Local volume per stream. The mixer resets a stream to gain 1 when it subscribes, so the
@@ -232,7 +232,7 @@ enum Sink {
     Wav {
         tx: mpsc::Sender<Arrived>,
         stats: SharedStats,
-        levels: Arc<Levels>,
+        levels: Arc<SeatLevels>,
         _worker: Worker,
     },
 }
@@ -333,25 +333,27 @@ impl Sink {
         }
     }
 
-    /// Measures the band levels of `stream`, the stage when this member hears it.
-    fn analyze(&self, stream: Option<StreamKey>) {
+    /// Measures the band levels of `streams`, the seats on stage that this member hears, one per
+    /// seat.
+    fn analyze(&self, streams: Measured) {
         match self {
             Sink::None => {}
-            Sink::Device { handle, .. } => handle.analyze(stream),
+            Sink::Device { handle, .. } => handle.analyze(streams),
             Sink::Wav { tx, .. } => {
                 let _ = tx.send(Arrived {
                     at: Instant::now(),
-                    cmd: Cmd::Analyze(stream),
+                    cmd: Cmd::Analyze(streams),
                 });
             }
         }
     }
 
-    fn levels(&self) -> Reading {
+    /// Each seat's levels, in the order of the streams [`Sink::analyze`] was given.
+    fn levels(&self) -> [Reading; MAX_STAGE] {
         match self {
-            Sink::None => Reading::default(),
+            Sink::None => [Reading::default(); MAX_STAGE],
             Sink::Device { handle, .. } => handle.levels(),
-            Sink::Wav { levels, .. } => levels.load(),
+            Sink::Wav { levels, .. } => std::array::from_fn(|i| levels[i].load()),
         }
     }
 
@@ -403,7 +405,7 @@ fn wav_loop(
                 Cmd::Packet(k, seq, p) => mixer.push_packet(k, seq, p),
                 Cmd::Subscribe(keep) => mixer.subscribe(&keep),
                 Cmd::Gain(k, g) => mixer.set_gain(k, g),
-                Cmd::Analyze(k) => mixer.analyze(k),
+                Cmd::Analyze(streams) => mixer.analyze(streams),
             }
         }
         mixer.render(&mut block);
@@ -977,7 +979,7 @@ impl Session {
             Some(k) if !k.audible_to(self.room.me()) => (self.own_stage.load(), Meter::Tap),
             // `follow` points the sink at the stage while this member hears it, and at nothing
             // otherwise.
-            Some(_) => (self.sink.borrow().levels(), Meter::Mixer),
+            Some(_) => (self.sink.borrow().levels()[0], Meter::Mixer),
             None => (Reading::default(), Meter::None),
         };
         let mut bits = self.stage_beats.load(Ordering::Relaxed);
@@ -995,6 +997,30 @@ impl Session {
         };
         reading.beats = carried.shown();
         reading
+    }
+
+    /// Every seat on stage with its seven band levels, first seat first, as this member hears it
+    /// while [`Session::measure_stage`] is on, and empty when the stage is. The levels mean what
+    /// [`Session::stage_levels`]' do, seat by seat: my own live share on a seat reads from its tap,
+    /// and every other seat, my queued track included, from the sink's gauge at that seat's index,
+    /// so a seat this member does not hear, or one that goes quiet, falls to 0 within
+    /// `mosh_audio::levels::DECAY_MS`. A seat that moves up or down the stage takes its levels with
+    /// it. It gives no beat counts: [`Session::stage_levels`] counts the first seat's. Lock-free.
+    pub fn seat_levels(&self) -> Vec<(StreamKey, [f32; BANDS])> {
+        let me = self.room.me();
+        let heard = self.sink.borrow().levels();
+        let own = self.own_stage.load();
+        self.room
+            .state()
+            .borrow()
+            .stage
+            .iter()
+            .zip(heard)
+            .map(|(seat, heard)| {
+                let reading = if seat.key.audible_to(me) { heard } else { own };
+                (seat.key, reading.bands)
+            })
+            .collect()
     }
 
     /// Tells the room which keys each share's player offers, for
@@ -1091,8 +1117,8 @@ async fn follow(
     let mut applied = Vec::new();
     // A new sink knows no subscriptions yet.
     let mut new_sink = true;
-    // The stream the sink measures for the stage bars, `None` until the sink is told.
-    let mut analyzed: Option<Option<StreamKey>> = None;
+    // The streams the sink measures for the stage bars, one per seat, `None` until the sink is told.
+    let mut analyzed: Option<Measured> = None;
     loop {
         let mut pending = false;
         {
@@ -1128,9 +1154,13 @@ async fn follow(
             }
             // The stage bars show the stage only while this member hears it and someone asks.
             let measuring = *measure.borrow_and_update();
-            let stage = state
-                .first_seat()
-                .filter(|k| measuring && applied.contains(k));
+            let stage: Measured = std::array::from_fn(|i| {
+                state
+                    .stage
+                    .get(i)
+                    .map(|s| s.key)
+                    .filter(|k| measuring && applied.contains(k))
+            });
             if analyzed != Some(stage) {
                 sink.analyze(stage);
                 analyzed = Some(stage);
