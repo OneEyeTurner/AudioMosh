@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::mem::{Discriminant, discriminant};
 
 use super::Cue;
+use super::ear::{Ear, Heard};
 use crate::controls::{StageKind, stage_controls};
 use crate::ids::{MemberIdx, PeerId, SourceId, StreamKey};
 use crate::playing::Shown;
@@ -202,6 +203,10 @@ pub struct Scene {
     term: u64,
     mode: Discriminant<Mode>,
     done: Done,
+    /// What this alien heard of the song on air.
+    ear: Ear,
+    /// The sound cue the ear gave, waiting for the next look.
+    heard: Option<Cue>,
     /// This night's late quip came.
     night: bool,
     /// When the room last showed a bubble.
@@ -232,6 +237,8 @@ impl Scene {
                 loved: loves(state, me),
                 ..Done::default()
             },
+            ear: Ear::default(),
+            heard: None,
             night: false,
             bubble_ms: now_ms,
             lull: false,
@@ -245,6 +252,16 @@ impl Scene {
     pub fn heard(&mut self, now_ms: u64) {
         self.bubble_ms = now_ms;
         self.lull = false;
+    }
+
+    /// Hears the stage as `heard` at `now_ms`. The alien says what it heard at the next look, if
+    /// the song stays. Nothing is heard while the stage is empty or the share's song shows paused.
+    pub fn hear(&mut self, heard: Heard, now_ms: u64) {
+        if self.on_air == OnAir::Nothing || self.paused {
+            return;
+        }
+        let cue = self.ear.hear(heard, now_ms);
+        self.heard = self.heard.or(cue);
     }
 
     /// What member `me` sees of the room at `now_ms`, `hour` o'clock on its own clock, and the
@@ -325,6 +342,8 @@ impl Scene {
             Some(Cue::StageEmpty) => {
                 self.since_ms = now_ms;
                 self.done = Done::default();
+                self.ear = Ear::default();
+                self.heard = None;
                 Some(if state.claimable {
                     Cue::StageFree
                 } else {
@@ -337,6 +356,8 @@ impl Scene {
                 self.from_start = true;
                 self.any_song = true;
                 self.done = Done::default();
+                self.ear = Ear::default();
+                self.heard = None;
                 Some(cue)
             }
             None => self.same_song(state, me, &next, track, paused),
@@ -439,7 +460,7 @@ impl Scene {
             self.done.loved = true;
             Some(Cue::Loved)
         } else {
-            None
+            self.heard.take()
         }
     }
 
@@ -744,6 +765,14 @@ mod tests {
             fn look(&mut self) -> Option<Cue> {
                 self.scene
                     .look(&self.s, ME, &self.shown, self.now, self.hour)
+            }
+
+            /// Hears `secs` of the song at `level` with no beat, every 250 ms, and does not look.
+            fn hear(&mut self, secs: u64, level: f32) {
+                for _ in 0..secs * 4 {
+                    self.now += 250;
+                    self.scene.hear(Heard { level, beats: 0 }, self.now);
+                }
             }
 
             fn go(&mut self, who: u8, intent: Intent) -> Option<Cue> {
@@ -1059,6 +1088,50 @@ mod tests {
             assert_eq!(w.at(start + 2 * LULL_MS), None, "once a lull");
             w.scene.heard(start + 2 * LULL_MS);
             assert_eq!(w.at(start + 3 * LULL_MS), Some(Cue::Lull));
+        }
+
+        /// A share on air with its song shown, then a quiet half minute and a loud passage.
+        fn playing() -> Watch {
+            let mut w = Watch::new(2);
+            w.share(0, 0);
+            w.song(0, 0, "one", false);
+            w.hear(30, 0.4);
+            w
+        }
+
+        #[test]
+        fn a_sound_cue_reaches_the_look_while_the_song_stays() {
+            let mut w = playing();
+            assert_eq!(w.look(), None);
+            w.hear(10, 0.8);
+            assert_eq!(w.look(), Some(Cue::Loud));
+            assert_eq!(w.look(), None, "once");
+        }
+
+        #[test]
+        fn a_new_song_before_the_look_drops_the_sound_cue() {
+            let mut w = playing();
+            w.hear(10, 0.8);
+            assert_eq!(w.song(0, 0, "two", false), Some(Cue::SongChange));
+            assert_eq!(w.look(), None);
+        }
+
+        #[test]
+        fn nothing_is_heard_while_the_stage_is_empty_or_the_song_shows_paused() {
+            let mut w = Watch::new(2);
+            w.hear(30, 0.4);
+            w.hear(10, 0.8);
+            assert_eq!(w.look(), None, "empty stage");
+            w.share(0, 0);
+            w.song(0, 0, "one", false);
+            assert_eq!(w.song(0, 0, "one", true), Some(Cue::Paused));
+            w.hear(30, 0.4);
+            w.hear(10, 0.8);
+            assert_eq!(w.look(), None, "paused");
+            w.song(0, 0, "one", false);
+            w.hear(30, 0.4);
+            w.hear(10, 0.8);
+            assert_eq!(w.look(), Some(Cue::Loud), "heard once it plays");
         }
     }
 }
