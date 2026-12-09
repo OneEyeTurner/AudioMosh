@@ -19,7 +19,7 @@
   import { EMPTY_MULTI, freeSeatsText, levelOnOwnRow, seatLayout, stageChip } from "./seats";
   import { joinOffer } from "./join";
   import { AIM } from "./lasers";
-  import { IDLE_CARD, PAUSED_TURN, countNote, stageLine } from "./turns";
+  import { IDLE_CARD, countNote, pausedWord, stageLine } from "./turns";
   import { playMs } from "./effects";
   import { turnLeft } from "./turnclock.svelte";
 
@@ -150,7 +150,7 @@
       <!-- The heart sits under the state, so the title keeps its width. -->
       <div class="side">
         {#if paused}
-          <span class="chip chip-paused" data-testid="stage-state">{turns ? PAUSED_TURN : "Paused"}</span>
+          <span class="chip chip-paused" data-testid="stage-state">{pausedWord(turns)}</span>
         {:else}
           <span class="state num" class:live={playing} data-testid="stage-state">
             {#if playing}<i class="dot live"></i>Playing{:else}Idle{/if}

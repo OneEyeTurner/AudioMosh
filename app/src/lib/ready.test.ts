@@ -278,6 +278,34 @@ test("Round robin with turns: a member's first share plays after their queue, an
   assert.equal(at(rows, 1, Q).tag, null, "Next shows no tag");
 });
 
+test("Round robin with turns: After their queue marks only the first share, and only of a member with a queue", () => {
+  const t = turnsOf([played(1), played(2), played(3)], { onStage: 1, nextKey: key(3) });
+  const v = rrView(t, { stage: { member: 1, source: 0 }, queue: [{ id: 12, owner: 2 }, { id: 13, owner: 3 }] });
+  let rows = readyRows(v);
+  assert.equal(at(rows, 2, 0).tag, "afterQueue", "Cy has a queue: its first share waits for it");
+  assert.equal(at(rows, 2, 1).tag, null, "Cy's second share plays as it is");
+  rows = readyRows(rrView(turnsOf([played(2), played(1)], { onStage: 2, nextKey: key(2, 1) }), { stage: { member: 2, source: 0 }, queue: [] }));
+  assert.equal(at(rows, 1, 0).state, "live");
+  assert.equal(at(rows, 1, 0).tag, null, "Bo has one share and no queue: nothing to wait for");
+});
+
+test("Round robin with turns: an away member outside this round reads Away, not its round", () => {
+  const t = turnsOf([played(1), played(2)], { onStage: 1, nextKey: key(2, 0), next: rule([block(1), block(2), block(3)]) });
+  const rows = readyRows(withMembers({ 0: { away: true }, 3: { away: true } })(rrView(t, { stage: { member: 1, source: 0 } })));
+  assert.equal(at(rows, 0, Q).tag, "away", "out of both rounds, and away");
+  assert.equal(at(rows, 3, Q).tag, "away", "in the saved rule, and away");
+});
+
+test("Away shows on an away member's rows in every mode, not only round robin", () => {
+  const away = withMembers({ 2: { away: true }, 3: { away: true } });
+  for (const mode of [{ kind: "open" }, { kind: "elected" }, { kind: "queue" }, { kind: "multi" }]) {
+    const rows = readyRows(away(view({ mode, seats: [] })));
+    assert.equal(at(rows, 2, 1).tag, "away", `${mode.kind}: a share`);
+    assert.equal(at(rows, 3, Q).tag, "away", `${mode.kind}: a queue`);
+    assert.equal(at(rows, 1, 0).tag, null, `${mode.kind}: a member who is here`);
+  }
+});
+
 test("Round robin with turns: a queue row exists, and the stage row can be a queue", () => {
   const t = turnsOf([played(3), played(1)], { onStage: 3, nextKey: key(1) });
   const rows = readyRows(rrView(t, { stage: { member: 3, source: Q } }));
