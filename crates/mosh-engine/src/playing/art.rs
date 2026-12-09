@@ -3,8 +3,9 @@
 //!
 //! The sharer [`encode`]s whatever its player handed over. A receiver [`reencode`]s what a peer
 //! sent before any image decoder of the platform reads it. Both decode with the pure Rust `image`
-//! crate under explicit limits. A favorite keeps a [`cover`] of the art: a small square JPEG. [`fetch`] takes art from an `https` URL that the sharer's own
-//! player named, never one a peer sent.
+//! crate under explicit limits. A favorite keeps a [`cover`] of the art, a small square JPEG.
+//! [`fetch`] takes art from an `https` URL that the sharer's own player named, never one a peer
+//! sent.
 
 use std::io::Cursor;
 use std::time::Duration;

@@ -853,7 +853,11 @@ pub async fn queue_favorite(
 
 /// Opens the favorite's own saved link in the default browser.
 #[tauri::command]
-pub fn open_favorite_link(app: AppHandle, store: State<'_, Favorites>, key: String) -> Res<()> {
+pub async fn open_favorite_link(
+    app: AppHandle,
+    store: State<'_, Favorites>,
+    key: String,
+) -> Res<()> {
     let url = store
         .get(&key)
         .and_then(|f| f.url)
@@ -866,7 +870,7 @@ pub fn open_favorite_link(app: AppHandle, store: State<'_, Favorites>, key: Stri
 /// Copies "title by artist" for each favorite in `keys`, a line each in that order. Returns how
 /// many lines.
 #[tauri::command]
-pub fn copy_favorites(
+pub async fn copy_favorites(
     app: AppHandle,
     store: State<'_, Favorites>,
     keys: Vec<String>,
@@ -885,14 +889,15 @@ pub fn copy_favorites(
 
 /// Puts back the favorites the last removal took out.
 #[tauri::command]
-pub fn undo_remove_favorites(store: State<'_, Favorites>) -> Res<Vec<FavoriteView>> {
+pub async fn undo_remove_favorites(store: State<'_, Favorites>) -> Res<Vec<FavoriteView>> {
     store.undo_remove().map(views)
 }
 
 /// Drops what Undo would put back, when the manager closes.
 #[tauri::command]
-pub fn forget_removed_favorites(store: State<'_, Favorites>) {
+pub async fn forget_removed_favorites(store: State<'_, Favorites>) -> Res<()> {
     store.forget_removed();
+    Ok(())
 }
 
 #[cfg(test)]
