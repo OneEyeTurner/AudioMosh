@@ -236,9 +236,9 @@ impl Favorites {
             }
         };
         let parsed = (bytes.len() as u64 <= MAX_FILE)
-            .then(|| String::from_utf8(bytes).ok())
+            .then(|| std::str::from_utf8(&bytes).ok())
             .flatten()
-            .and_then(|t| parse(&t));
+            .and_then(parse);
         let (list, whole) = match parsed {
             Some(Parsed {
                 favorites,
@@ -248,16 +248,18 @@ impl Favorites {
             None => (Vec::new(), true),
         };
         // Saving would drop what did not read, so the file is kept aside first: moved when none
-        // of it read, copied when some did. A copied file is written again with what read, so the
-        // next launch does not copy it again.
+        // of it read, copied when some did. The copy is the bytes read, written and flushed like
+        // the file, before what read is written over the file, so the next launch does not copy
+        // it again.
         let backup = backup_path(&path, now_secs);
         let kept = if whole {
             std::fs::rename(&path, &backup)
         } else {
-            std::fs::copy(&path, &backup).map(|_| {
-                let _ = write(&path, &File { favorites: &list });
-            })
+            crate::files::write_atomic(&backup, &bytes)
         };
+        if kept.is_ok() && !whole {
+            let _ = write(&path, &File { favorites: &list });
+        }
         match kept {
             Ok(()) => {
                 let what = if whole {
