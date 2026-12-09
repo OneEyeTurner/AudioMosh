@@ -146,7 +146,7 @@ export interface RoomView {
   seats: SeatView[];
   /** The link id of my own queued download on stage, never the link. */
   stageLink: string | null;
-  /** The protocol my link to the host speaks, as its ALPN's number: 28 for `audiomosh/28`. */
+  /** The protocol my link to the host speaks, as its ALPN's number: 29 for `audiomosh/29`. */
   hostSpeaks: number;
   /** Null for any mode but round robin, and for a round robin a 0.4.0 host runs. */
   turns: TurnsView | null;
@@ -208,6 +208,8 @@ export type Intent =
   | { kind: "vote"; key: KeyView | null }
   | { kind: "skip"; id: number }
   | { kind: "removeQueued"; id: number }
+  /** The host, or the owner onto one of their own entries, on a host from `audiomosh/29`: entry `id` takes the place entry `to` holds. */
+  | { kind: "moveQueued"; id: number; to: number }
   | { kind: "setRepeat"; id: number; repeat: Repeat }
   | { kind: "setEffects"; id: number; effects: Effects }
   | { kind: "setHeir"; member: number | null }

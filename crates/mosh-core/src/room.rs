@@ -448,6 +448,12 @@ pub enum Intent {
     },
     /// The member on turn or the host ends the turn, in round robin. Only on `audiomosh/27`.
     PassTurn,
+    /// The host, or the owner onto one of their own entries, from `audiomosh/29`: entry `id`
+    /// takes the place entry `to` holds now.
+    MoveQueued {
+        id: u32,
+        to: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, Deserialize)]
@@ -511,6 +517,8 @@ pub enum Reject {
     NotSeated,
     #[error("those turns do not fit the room")]
     BadTurns,
+    #[error("the song that plays stays where it is")]
+    EntryPlaying(u32),
 }
 
 /// Runs `f` as one atomic step: roll back on `Err`, bump `epoch` iff the state changed.
@@ -961,10 +969,67 @@ pub fn apply(
                 }
                 step(s, Event::Pass);
             }
+            Intent::MoveQueued { id, to } => {
+                // The clock may have ended a turn since the last repair: judge the move by what
+                // plays now, as the repair below would leave it.
+                repair(s);
+                move_queued(s, from, id, to)?;
+            }
         }
         repair(s);
         Ok(())
     })
+}
+
+fn move_queued(s: &mut RoomState, from: MemberIdx, id: u32, to: u32) -> Result<(), Reject> {
+    let at = s.queue.iter().position(|e| e.id == id);
+    let at = at.ok_or(Reject::UnknownQueueEntry(id))?;
+    let dest = s.queue.iter().position(|e| e.id == to);
+    let dest = dest.ok_or(Reject::UnknownQueueEntry(to))?;
+    let owner = s.queue[at].owner;
+    let same_owner = owner == s.queue[dest].owner;
+    let may = if same_owner {
+        from == owner || from == s.host
+    } else {
+        from == s.host
+    };
+    if !may {
+        return Err(Reject::NotYours);
+    }
+    let mut playing: Vec<u32> = s.playing_tracks().map(|e| e.id).collect();
+    if let Some(&p) = playing.iter().find(|&&p| p == id || p == to) {
+        return Err(Reject::EntryPlaying(p));
+    }
+    let mut moved = s.queue.clone();
+    if same_owner {
+        move_among_owners_places(&mut moved, at, dest);
+    } else {
+        let entry = moved.remove(at);
+        moved.insert(dest, entry);
+    }
+    let old = std::mem::replace(&mut s.queue, moved);
+    let mut after: Vec<u32> = s.playing_tracks().map(|e| e.id).collect();
+    after.sort_unstable();
+    playing.sort_unstable();
+    if after != playing {
+        s.queue = old;
+        return Err(Reject::EntryPlaying(playing.first().copied().unwrap_or(id)));
+    }
+    Ok(())
+}
+
+fn move_among_owners_places(queue: &mut [QueueEntry], at: usize, dest: usize) {
+    let owner = queue[at].owner;
+    let places: Vec<usize> = (0..queue.len())
+        .filter(|&i| queue[i].owner == owner)
+        .collect();
+    let rank = |at: usize| places.iter().filter(|&&i| i < at).count();
+    let mut mine: Vec<QueueEntry> = places.iter().map(|&i| queue[i].clone()).collect();
+    let entry = mine.remove(rank(at));
+    mine.insert(rank(dest), entry);
+    for (&i, e) in places.iter().zip(mine) {
+        queue[i] = e;
+    }
 }
 
 fn seat_may_change(s: &RoomState, from: MemberIdx, key: StreamKey) -> Result<(), Reject> {
@@ -2762,6 +2827,129 @@ mod tests {
         assert!(s.queue.is_empty());
     }
 
+    fn move_queued(s: &mut RoomState, who: u8, id: u32, to: u32) -> Result<(), Reject> {
+        go(s, who, Intent::MoveQueued { id, to })
+    }
+
+    fn owners(s: &RoomState) -> Vec<u8> {
+        s.queue.iter().map(|e| e.owner.0).collect()
+    }
+
+    fn rounds() -> RoomState {
+        let mut s = room(3);
+        mode(&mut s, ModeKind::Queue);
+        for who in [1, 2, 1, 2, 1] {
+            enqueue(&mut s, who, "t");
+        }
+        assert_eq!(ids(&s), [0, 1, 2, 3, 4]);
+        assert_eq!(owners(&s), [1, 2, 1, 2, 1]);
+        s
+    }
+
+    #[test]
+    fn an_owner_moves_a_song_among_their_own_places() {
+        let mut s = rounds();
+        move_queued(&mut s, 1, 4, 2).unwrap();
+        assert_eq!(ids(&s), [0, 1, 4, 3, 2]);
+        assert_eq!(owners(&s), [1, 2, 1, 2, 1], "every place keeps its owner");
+        move_queued(&mut s, 1, 2, 4).unwrap();
+        assert_eq!(ids(&s), [0, 1, 2, 3, 4], "and back");
+        let epoch = s.epoch;
+        move_queued(&mut s, 2, 1, 3).unwrap();
+        assert_eq!((ids(&s), s.epoch), (vec![0, 3, 2, 1, 4], epoch + 1));
+        assert_eq!(owners(&s), [1, 2, 1, 2, 1]);
+    }
+
+    #[test]
+    fn the_host_moves_a_song_across_members() {
+        let mut s = rounds();
+        move_queued(&mut s, 0, 3, 2).unwrap();
+        assert_eq!(ids(&s), [0, 1, 3, 2, 4]);
+        assert_eq!(owners(&s), [1, 2, 2, 1, 1], "a free move may break a round");
+        move_queued(&mut s, 0, 0, 1).expect_err("the head plays");
+        move_queued(&mut s, 0, 2, 4).unwrap();
+        assert_eq!(ids(&s), [0, 1, 3, 4, 2]);
+        assert_eq!(owners(&s), [1, 2, 2, 1, 1]);
+    }
+
+    #[test]
+    fn the_hosts_move_within_a_friends_songs_keeps_the_rounds() {
+        let mut s = rounds();
+        move_queued(&mut s, 0, 4, 2).unwrap();
+        assert_eq!(ids(&s), [0, 1, 4, 3, 2]);
+        assert_eq!(owners(&s), [1, 2, 1, 2, 1]);
+    }
+
+    #[test]
+    fn a_guest_moves_only_their_own_songs_among_their_own_places() {
+        let mut s = rounds();
+        let before = s.clone();
+        assert_eq!(move_queued(&mut s, 2, 2, 4), Err(Reject::NotYours));
+        assert_eq!(move_queued(&mut s, 1, 4, 3), Err(Reject::NotYours));
+        assert_eq!(move_queued(&mut s, 1, 3, 4), Err(Reject::NotYours));
+        assert_eq!(move_queued(&mut s, 2, 4, 3), Err(Reject::NotYours));
+        assert_eq!(s, before);
+    }
+
+    #[test]
+    fn the_song_that_plays_stays_where_it_is() {
+        let mut s = rounds();
+        let before = s.clone();
+        for who in [0, 1] {
+            assert_eq!(move_queued(&mut s, who, 0, 2), Err(Reject::EntryPlaying(0)));
+            assert_eq!(move_queued(&mut s, who, 2, 0), Err(Reject::EntryPlaying(0)));
+        }
+        assert_eq!(move_queued(&mut s, 0, 3, 0), Err(Reject::EntryPlaying(0)));
+        assert_eq!(s, before);
+    }
+
+    #[test]
+    fn a_move_never_puts_an_entry_ahead_of_its_owners_playing_one() {
+        let mut s = room(3);
+        let c = enqueue(&mut s, 2, "c");
+        let a = enqueue(&mut s, 1, "a");
+        let b = enqueue(&mut s, 1, "b");
+        go(&mut s, 1, Intent::TakeStage(queue_of(1))).unwrap();
+        assert_eq!(ids(&s), [c, a, b]);
+        assert_eq!(s.playing_tracks().map(|e| e.id).collect::<Vec<_>>(), [a]);
+        let before = s.clone();
+        assert_eq!(move_queued(&mut s, 0, b, c), Err(Reject::EntryPlaying(a)));
+        assert_eq!(move_queued(&mut s, 1, b, a), Err(Reject::EntryPlaying(a)));
+        assert_eq!(s, before);
+        move_queued(&mut s, 0, c, b).unwrap();
+        assert_eq!(ids(&s), [a, b, c], "behind it is fine");
+    }
+
+    #[test]
+    fn a_move_that_crossed_a_skip_names_a_gone_entry() {
+        let mut s = rounds();
+        go(&mut s, 2, Intent::Skip(0)).unwrap();
+        let before = s.clone();
+        assert_eq!(
+            move_queued(&mut s, 1, 0, 4),
+            Err(Reject::UnknownQueueEntry(0))
+        );
+        assert_eq!(
+            move_queued(&mut s, 1, 4, 0),
+            Err(Reject::UnknownQueueEntry(0))
+        );
+        assert_eq!(
+            move_queued(&mut s, 0, 9, 4),
+            Err(Reject::UnknownQueueEntry(9))
+        );
+        assert_eq!(s, before);
+    }
+
+    #[test]
+    fn a_move_onto_its_own_place_changes_nothing() {
+        let mut s = rounds();
+        let before = s.clone();
+        move_queued(&mut s, 1, 2, 2).unwrap();
+        move_queued(&mut s, 0, 3, 3).unwrap();
+        assert_eq!(s, before);
+        assert_eq!(move_queued(&mut s, 2, 2, 2), Err(Reject::NotYours));
+    }
+
     #[test]
     fn skip_only_where_a_queue_plays() {
         let mut s = room(2);
@@ -4088,6 +4276,7 @@ mod tests {
             any::<[u8; 8]>().prop_map(|r| Intent::SetAvatar(Avatar::random(r))),
             (arb_rule(), any::<u64>()).prop_map(|(rule, seed)| Intent::SetTurns { rule, seed }),
             Just(Intent::PassTurn),
+            (0u32..6, 0u32..6).prop_map(|(id, to)| Intent::MoveQueued { id, to }),
         ]
     }
 
@@ -4134,6 +4323,7 @@ mod tests {
             2 => (0u8..4, 0u32..8).prop_map(|(m, id)| Op::Apply(m, Intent::RemoveQueued(id))),
             2 => (0u8..4, 0u32..8, arb_repeat()).prop_map(|(m, id, repeat)| Op::Apply(m, Intent::SetRepeat { id, repeat })),
             2 => (0u8..4).prop_map(|m| Op::Apply(m, Intent::PassTurn)),
+            2 => (0u8..4, 0u32..8, 0u32..8).prop_map(|(m, id, to)| Op::Apply(m, Intent::MoveQueued { id, to })),
             3 => prop_oneof![Just(Over::Ended), Just(Over::Skipped), Just(Over::Limit)].prop_map(Op::SongOver),
             1 => Just(Op::Stalled),
             3 => Just(Op::Tick),
@@ -4397,6 +4587,10 @@ mod tests {
                     | Op::OnSeat { member: m, .. } => Some(MemberIdx(*m)),
                     _ => None,
                 };
+                let moved = match &op {
+                    Op::Apply(m, i @ Intent::MoveQueued { .. }) => Some((MemberIdx(*m), i.clone())),
+                    _ => None,
+                };
                 let marked_away = matches!(&op, Op::Away(_));
                 let owner_away = match &op {
                     Op::TakeQueue(_, m) => before.members.get(&MemberIdx(*m)).is_some_and(Member::is_away),
@@ -4420,6 +4614,24 @@ mod tests {
                 prop_assert_eq!(s.epoch, before.epoch + u64::from(changed));
                 if !ok {
                     prop_assert!(!changed, "a rejection must not change state");
+                }
+                if let (true, Some((who, Intent::MoveQueued { id, to }))) = (ok, &moved) {
+                    let multiset = |s: &RoomState| {
+                        let mut v = ids(s);
+                        v.sort_unstable();
+                        v
+                    };
+                    let playing = |s: &RoomState| s.playing_tracks().map(|e| e.id).collect::<Vec<_>>();
+                    prop_assert_eq!(multiset(&s), multiset(&before), "a move adds and drops nothing");
+                    let mut clock_only = before.clone();
+                    let own = before.members[who].avatar;
+                    apply(&mut clock_only, *who, Intent::SetAvatar(own), now).unwrap();
+                    prop_assert_eq!(playing(&s), playing(&clock_only), "a move changes what plays");
+                    let owner = |s: &RoomState, id: &u32| s.queue.iter().find(|e| e.id == *id).map(|e| e.owner);
+                    if owner(&before, id) == owner(&before, to) {
+                        let owners = |s: &RoomState| s.queue.iter().map(|e| e.owner).collect::<Vec<_>>();
+                        prop_assert_eq!(owners(&s), owners(&before), "a move between one owner's entries keeps every place's owner");
+                    }
                 }
                 seat_rules(&before, &s, claimer, sets_level)?;
                 prop_assert!(!(ok && owner_away), "a queue whose owner is away took the stage");

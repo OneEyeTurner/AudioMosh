@@ -138,6 +138,8 @@ class RoomStore {
   press = $state.raw<Press | null>(null);
 
   toasts = $state<Toast[]>([]);
+  /** How many of my intents the host has refused, so a list that shows a move it sent can tell. */
+  refusals = $state(0);
   /** The Share sheet is open. The spotlight toast opens it too. */
   shareSheet = $state(false);
   /** This machine's favorite songs, the newest first, as Rust saved them. */
@@ -284,7 +286,10 @@ class RoomStore {
         else if (e.reason === "ended") this.#toLobby("The host ended the room.");
         else this.#toLobby("The host removed you from the room.");
       },
-      rejected: (m) => this.toast(m),
+      rejected: (m) => {
+        this.refusals++;
+        this.toast(m);
+      },
       hostChanged: (e) => {
         if (this.phase !== "room") return;
         this.reconnecting = false;
@@ -1053,6 +1058,7 @@ class RoomStore {
     try {
       await api.roomIntent(i);
     } catch (e) {
+      this.refusals++;
       this.#fail(e);
     }
   }

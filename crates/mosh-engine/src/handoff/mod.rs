@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use mosh_audio::control::{
     self, Can, ControlError, MediaAction, Muted, PauseResult, Paused, PlayResult, PressResult,
-    ResumeResult, Target,
+    ResumeResult, Target, Unmuted,
 };
 use mosh_core::handoff::{self as core, Action, Outcome, Stage, Step};
 use mosh_core::ids::{PeerId, SourceId, StreamKey};
@@ -104,7 +104,7 @@ pub trait Control: Send + Sync + 'static {
         record: &mut dyn FnMut(&Muted) -> bool,
     ) -> Result<Muted, ControlError>;
     fn check_muted(&self, muted: &mut Muted) -> Result<bool, ControlError>;
-    fn unmute(&self, muted: &Muted) -> Result<usize, ControlError>;
+    fn unmute(&self, muted: &Muted) -> Result<Unmuted, ControlError>;
     /// What the share's player can do now.
     fn can(&self, target: &Target) -> Result<Can, ControlError>;
     /// Presses a media key on the share's player, and on no other.
@@ -140,7 +140,7 @@ impl Control for System {
     fn check_muted(&self, muted: &mut Muted) -> Result<bool, ControlError> {
         control::check_muted(muted)
     }
-    fn unmute(&self, muted: &Muted) -> Result<usize, ControlError> {
+    fn unmute(&self, muted: &Muted) -> Result<Unmuted, ControlError> {
         control::unmute(muted)
     }
     fn can(&self, target: &Target) -> Result<Can, ControlError> {
@@ -753,13 +753,21 @@ async fn act(action: Action, r: &Run, holding: &mut Holding) -> Outcome {
             };
             let m = muted.clone();
             match blocking(move || c.unmute(&m)).await {
-                Some(Ok(seen)) => {
+                Some(Ok(Unmuted::Whole(seen))) => {
                     if seen > 0 {
                         r.journal.forget(id);
                     } else {
                         // No stream to unmute: the app's next one may come up muted.
                         r.journal.orphan(id);
                     }
+                    Outcome::Done
+                }
+                // The streams that were read play again, so the share holds nothing it can undo
+                // now. What a part that could not be read may hold is repair's: retrying it here
+                // would keep the share muted in the room's eyes while the app plays.
+                Some(Ok(Unmuted::Part(left))) => {
+                    r.journal.update(id, &left);
+                    r.journal.orphan(id);
                     Outcome::Done
                 }
                 _ => {

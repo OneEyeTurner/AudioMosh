@@ -32,6 +32,65 @@
       } while (!(await Promise.race([stopped, sleep(50).then(() => false)])));
     })();
     await report("TICKET " + (await invoke("e2e_invite_link", { approval: false })));
+    const failed = await invoke("enqueue_files", { paths: ["__ONE__", "__TWO__", "__ONE__"] });
+    const mineNow = async () => (await invoke("current_room")).room.queue.filter((e) => e.owner === 0);
+    let mine = await mineNow();
+    for (let i = 0; i < 100 && mine.length < 3; i++) { await sleep(100); mine = await mineNow(); }
+    const [a, b, c] = mine;
+    const letter = Object.fromEntries(mine.map((e, i) => [e.id, "abc"[i]]));
+    const roomOrder = async () => (await mineNow()).map((e) => letter[e.id]).join(",");
+    const foldOrder = () => [...document.querySelectorAll("#songs-0-255 [data-entry]")].map((e) => letter[e.dataset.entry]).join(",");
+    const waitOrder = async (want) => { for (let i = 0; i < 50 && (await roomOrder()) !== want; i++) await sleep(100); };
+    const chevron = await wait("fold-0-255");
+    if (chevron.getAttribute("aria-expanded") !== "true") chevron.click();
+    const gc = await wait("fold-grip-" + c.id);
+    await report("QUEUED failed=" + failed.length + " room=" + (await roomOrder()) + " grips=" + document.querySelectorAll('[data-testid^="fold-grip-"]').length);
+    const key = (el, k) => el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+    gc.focus();
+    key(gc, " ");
+    await sleep(150);
+    key(gc, "ArrowUp");
+    await sleep(150);
+    key(gc, "ArrowUp");
+    await sleep(300);
+    await report("LIFTED pressed=" + gc.getAttribute("aria-pressed") + " shown=" + foldOrder() + " room=" + (await roomOrder()) +
+      " focus=" + (document.activeElement === gc) + " label=" + gc.getAttribute("aria-label").replace(/h-\w+/, "<title>") +
+      " help=" + document.getElementById(gc.getAttribute("aria-describedby"))?.textContent + " said=" + q("fold-said-0-255")?.textContent.trim());
+    await holdForShot("h-move");
+    key(gc, " ");
+    await waitOrder("c,a,b");
+    await sleep(300);
+    await report("KEYS room=" + (await roomOrder()) + " shown=" + foldOrder() + " pressed=" + gc.getAttribute("aria-pressed") + " focus=" + (document.activeElement === gc) +
+      " said=" + q("fold-said-0-255")?.textContent.trim());
+    const gb = await wait("fold-grip-" + b.id);
+    const at = (el) => { const r = el.getBoundingClientRect(); return { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }; };
+    const pointer = (type, where) => new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, isPrimary: true, button: 0, ...where });
+    gb.dispatchEvent(pointer("pointerdown", at(gb)));
+    await sleep(150);
+    const during = gb.getAttribute("aria-pressed");
+    const aim = at(document.querySelector('#songs-0-255 [data-entry="' + a.id + '"]'));
+    window.dispatchEvent(pointer("pointermove", aim));
+    await sleep(250);
+    const over = foldOrder();
+    window.dispatchEvent(pointer("pointerup", aim));
+    await waitOrder("c,b,a");
+    await sleep(300);
+    await report("DRAG pressed=" + during + " over=" + over + " room=" + (await roomOrder()) + " shown=" + foldOrder() + " pressed_after=" + gb.getAttribute("aria-pressed"));
+    const where = () => {
+      const e = document.activeElement;
+      return String(e?.dataset?.testid ?? (e?.id || e?.tagName)).replace(/-(\d+)$/, (m, d) => (letter[d] ? "-" + letter[d] : m));
+    };
+    q("fold-remove-" + c.id).click();
+    for (let i = 0; i < 50 && (await mineNow()).length > 2; i++) await sleep(100);
+    await sleep(300);
+    const focus1 = where();
+    q("fold-remove-" + b.id).click();
+    for (let i = 0; i < 50 && q("fold-0-255"); i++) await sleep(100);
+    await sleep(300);
+    const focus2 = where();
+    await invoke("room_intent", { intent: { kind: "removeQueued", id: a.id } });
+    for (let i = 0; i < 50 && (await mineNow()).length > 0; i++) await sleep(100);
+    await report("MOVED left=" + (await mineNow()).length + " focus1=" + focus1 + " focus2=" + focus2);
     await openIn("crew-button", "member-1", 60000);
     await report("GUEST_JOINED stage=" + (await stageOf()));
     const pick = await wait("stage-1-255", 30000);

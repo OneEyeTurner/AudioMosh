@@ -20,6 +20,12 @@ export interface Press { state: "waiting" | "done"; key: string; action: MediaKe
 
 export const LABELS: Record<MediaKey, string> = { previous: "Previous", playPause: "Play or pause", next: "Next" };
 
+/** Where the focus goes when the key that held it, at `at` in the row, is gone and `left` keys
+ * stay: the key now at its place, else the last key, or null for none. */
+export function refocusAt(at: number, left: number): number | null {
+  return left === 0 ? null : Math.min(at, left - 1);
+}
+
 export function keyId(k: KeyView): string {
   return `${k.member}:${k.source}`;
 }

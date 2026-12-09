@@ -1134,6 +1134,10 @@ mod tests {
             "Not allowed in the current mode."
         );
         assert!(!reject_text(&Reject::UnknownQueueEntry(4)).contains('4'));
+        assert_eq!(
+            reject_text(&Reject::EntryPlaying(4)),
+            "The song that plays stays where it is."
+        );
     }
 
     #[test]

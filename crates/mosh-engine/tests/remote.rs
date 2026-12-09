@@ -11,7 +11,7 @@ use common::*;
 use mosh_audio::capture::AppMatch;
 use mosh_audio::control::{
     Can, ControlError, MediaAction, Muted, PauseResult, Paused, PlayResult, PressResult,
-    ResumeResult, Target,
+    ResumeResult, Target, Unmuted,
 };
 use mosh_core::ids::{SourceId, StreamKey};
 use mosh_core::remote::{MediaResult, Remote, SHARE_GAP_MS};
@@ -54,8 +54,8 @@ impl Control for Player {
     fn check_muted(&self, _: &mut Muted) -> Result<bool, ControlError> {
         Ok(false)
     }
-    fn unmute(&self, _: &Muted) -> Result<usize, ControlError> {
-        Ok(0)
+    fn unmute(&self, _: &Muted) -> Result<Unmuted, ControlError> {
+        Ok(Unmuted::Whole(0))
     }
     fn can(&self, _: &Target) -> Result<Can, ControlError> {
         Ok(Can {

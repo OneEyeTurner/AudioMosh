@@ -9,7 +9,7 @@
   import EffectsPanel from "./EffectsPanel.svelte";
   import KeepButton from "./KeepButton.svelte";
   import { library } from "./library.svelte";
-  import { LABELS, keyId, pressStatus, type MediaKey } from "./presses";
+  import { LABELS, keyId, pressStatus, refocusAt, type MediaKey } from "./presses";
   import Icon from "./Icon.svelte";
   import KindChip from "./KindChip.svelte";
   import VolumeSlider from "./VolumeSlider.svelte";
@@ -123,12 +123,31 @@
     if (k.action !== "playPause" || stopped === null) return { icon: k.icon, label: LABELS[k.action] };
     return stopped ? ({ icon: "play", label: "Play" } as const) : ({ icon: "pause", label: "Pause" } as const);
   }
+  // A poll can take away the key that has the focus, as mpv takes Previous away on its first
+  // track. Svelte detaches it before any teardown runs, so note which key had the focus before the
+  // keys change, and give the focus after to the key now at its place, else the last key, else
+  // the bar.
+  let bar: HTMLDivElement;
+  const keyButtons = () => [...bar.querySelectorAll<HTMLButtonElement>("[data-testid='stage-keys'] button")];
+  let keyHadFocus: number | null = null;
+  $effect.pre(() => {
+    void keys;
+    const at = bar ? keyButtons().indexOf(document.activeElement as HTMLButtonElement) : -1;
+    keyHadFocus = at < 0 ? null : at;
+  });
+  $effect(() => {
+    void keys;
+    if (keyHadFocus === null || (document.activeElement !== null && document.activeElement !== document.body)) return;
+    const left = keyButtons();
+    const to = refocusAt(keyHadFocus, left.length);
+    (to === null ? bar : left[to]).focus();
+  });
   const mine = $derived(store.press?.key === keyId(np.key) ? store.press : null);
   const waiting = $derived(store.press?.state === "waiting");
   const status = $derived(pressStatus(store.press, np.key));
 </script>
 
-<div class="bar" class:lined={!!prog} class:compact role="group" aria-label="Stage controls" data-testid="stage-bar" data-aim={AIM.stageBar}>
+<div class="bar" class:lined={!!prog} class:compact role="group" aria-label="Stage controls" tabindex="-1" bind:this={bar} data-testid="stage-bar" data-aim={AIM.stageBar}>
   {#if prog && length}
     <!-- The divider is the line. Pointer over it, or the keyboard on its slider, opens it into a
          scrubber inside the space around the divider, so nothing below moves. -->
@@ -236,7 +255,6 @@
             <Icon name={mine?.state === "done" && mine.action === k.action ? "check" : f.icon} size={15} />
           </button>
         {/each}
-        <span class="sr-only" aria-live="polite" data-testid="stage-key-status">{status}</span>
       </span>
     {/if}
     {#if np.can.effects}
@@ -275,6 +293,9 @@
     {/key}
   {/if}
 </div>
+<!-- Outside the bar and its keys, so "done" is still read when the press takes the last key away
+     or a compact bar hides. -->
+<span class="sr-only" aria-live="polite" data-testid="stage-key-status">{status}</span>
 
 <style>
   /* 12px padding plus a 28px small button and its border, so the bar keeps its height with no Skip. */

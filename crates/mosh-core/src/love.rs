@@ -176,6 +176,19 @@ impl Loves {
         out
     }
 
+    /// The host: the members whose love for `play` it keeps, oldest first, by their index now.
+    /// It leaves out a sender the room no longer lists.
+    pub fn senders(&self, state: &RoomState, play: Play) -> Vec<MemberIdx> {
+        self.order
+            .iter()
+            .filter(|(_, p)| *p == play)
+            .filter_map(|(peer, _)| {
+                let (idx, _) = state.members.iter().find(|(_, m)| m.peer == *peer)?;
+                Some(*idx)
+            })
+            .collect()
+    }
+
     /// The owner `me`: the host says `by` loved `play`. Returns [`told`]'s toast the first time
     /// `by` loves this play, and None after. A love that does not hold up is dropped without being
     /// kept, so it cannot use up a later one.
@@ -462,6 +475,29 @@ mod tests {
             [],
             "the play is the newcomer's now"
         );
+    }
+
+    /// What the host says again to an owner who rejoins: the senders of the loves it keeps for a
+    /// play, oldest first, each by the index it has now, and not the member who took a sender's
+    /// old index.
+    #[test]
+    fn the_senders_of_a_play_are_listed_oldest_first_by_their_index_now() {
+        let mut s = live();
+        let three = join(&mut s, PeerId([3; 32]), "m3".into(), PeerAddr::default()).unwrap();
+        let now = current_play(&s, Some(&song("One")));
+        let play = now.unwrap();
+        let mut loves = Loves::default();
+        for who in [three, m(2), m(0)] {
+            assert_eq!(loves.take(&s, &plays(now), who, play), Some(m(1)));
+        }
+        assert_eq!(loves.senders(&s, play), [three, m(2), m(0)]);
+        leave(&mut s, m(2));
+        assert_eq!(loves.senders(&s, play), [three, m(0)], "one who left");
+        let newcomer = join(&mut s, PeerId([8; 32]), "m8".into(), PeerAddr::default()).unwrap();
+        assert_eq!(newcomer, m(2), "the lowest free index");
+        let back = join(&mut s, PeerId([2; 32]), "m2".into(), PeerAddr::default()).unwrap();
+        assert_eq!(loves.senders(&s, play), [three, back, m(0)]);
+        assert_eq!(loves.senders(&s, Play::Queued { entry: 9 }), []);
     }
 
     #[test]
@@ -1001,7 +1037,7 @@ mod tests {
     }
 
     #[test]
-    fn devices_that_turn_their_flags_on_and_leave_keep_the_record_bounded() {
+    fn a_member_who_stays_keeps_its_count_while_devices_come_and_go() {
         let mut s = live();
         let one = song("One");
         let now = current_play(&s, Some(&one));
@@ -1024,11 +1060,45 @@ mod tests {
             );
             leave(&mut s, idx);
         }
-        assert!(fans.changes.len() <= MAX_CHANGE_COUNTS);
         assert!(
             !fans.set(&mut s, &plays(now), m(2), now),
             "a member who stays keeps its count"
         );
+    }
+
+    #[test]
+    fn a_member_who_left_gets_its_changes_back_only_after_64_other_devices_changed_theirs() {
+        // The number the docs give, so a change to `MAX_CHANGE_COUNTS` changes them too.
+        for others in [63, 64] {
+            let mut s = live();
+            let now = current_play(&s, Some(&song("One")));
+            let mut fans = Fans::default();
+            let x = PeerId([7; 32]);
+            let idx = join(&mut s, x, "x".into(), PeerAddr::default()).unwrap();
+            for i in 0..MAX_FLAG_CHANGES {
+                let word = (i % 2 == 0).then_some(now.unwrap());
+                assert!(fans.set(&mut s, &plays(now), idx, word), "change {i}");
+            }
+            assert!(
+                !fans.set(&mut s, &plays(now), idx, now),
+                "x used its changes"
+            );
+            leave(&mut s, idx);
+            for n in 0..others as u16 {
+                let mut peer = [9; 32];
+                peer[..2].copy_from_slice(&n.to_le_bytes());
+                let idx =
+                    join(&mut s, PeerId(peer), "visitor".into(), PeerAddr::default()).unwrap();
+                assert!(fans.set(&mut s, &plays(now), idx, now), "device {n}");
+                leave(&mut s, idx);
+            }
+            let idx = join(&mut s, x, "x".into(), PeerAddr::default()).unwrap();
+            assert_eq!(
+                fans.set(&mut s, &plays(now), idx, now),
+                others >= 64,
+                "x back after {others} other devices changed their flags"
+            );
+        }
     }
 
     #[test]

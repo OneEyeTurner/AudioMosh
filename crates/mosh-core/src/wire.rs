@@ -27,9 +27,12 @@ use crate::turns::{TurnRule, TurnsAt};
 pub mod v20;
 
 /// The newest protocol version, which this build offers first.
-pub const ALPN: &[u8] = b"audiomosh/29";
-/// The protocol of the builds with the new reactions, which this build still speaks: it differs
+pub const ALPN: &[u8] = b"audiomosh/30";
+/// The protocol of the builds that move a queued song, which this build still speaks: it differs
 /// only in the messages it lacks (see [`Message::since`]), the latency messages.
+pub const ALPN_29: &[u8] = b"audiomosh/29";
+/// The protocol of the builds with the reactions headbang, dizzy and hype, which this build still
+/// speaks: it differs only in the messages it lacks (see [`Message::since`]).
 pub const ALPN_28: &[u8] = b"audiomosh/28";
 /// The protocol of the builds with round robin, which this build still speaks: it differs only in
 /// the reactions it lacks (see [`crate::chatter::Say::since`]).
@@ -59,8 +62,8 @@ pub const ALPN_21: &[u8] = b"audiomosh/21";
 /// The protocol of AudioMosh 0.4.0, which this build still speaks.
 pub const ALPN_20: &[u8] = b"audiomosh/20";
 /// Every protocol this build speaks, newest first: the order an accepting endpoint prefers.
-pub const ALPNS: [&[u8]; 10] = [
-    ALPN, ALPN_28, ALPN_27, ALPN_26, ALPN_25, ALPN_24, ALPN_23, ALPN_22, ALPN_21, ALPN_20,
+pub const ALPNS: [&[u8]; 11] = [
+    ALPN, ALPN_29, ALPN_28, ALPN_27, ALPN_26, ALPN_25, ALPN_24, ALPN_23, ALPN_22, ALPN_21, ALPN_20,
 ];
 
 /// A protocol version this build speaks. A connection speaks the one its ALPN negotiated, and
@@ -86,17 +89,20 @@ pub enum Version {
     /// `audiomosh/28`: the reactions headbang, dizzy and hype (see
     /// [`crate::chatter::Reaction::since`]).
     V28,
-    /// `audiomosh/29`: latency to the host (see [`HostMsg::Delays`], [`GuestMsg::OwnDelay`]).
+    /// `audiomosh/29`: moving a queued song (see [`Intent::MoveQueued`]).
     V29,
+    /// `audiomosh/30`: latency to the host (see [`HostMsg::Delays`], [`GuestMsg::OwnDelay`]).
+    V30,
 }
 
 impl Version {
-    pub const NEWEST: Version = Version::V29;
+    pub const NEWEST: Version = Version::V30;
 
     /// The version a negotiated ALPN names, or `None` for one this build does not speak.
     pub fn from_alpn(alpn: &[u8]) -> Option<Version> {
         match alpn {
-            ALPN => Some(Version::V29),
+            ALPN => Some(Version::V30),
+            ALPN_29 => Some(Version::V29),
             ALPN_28 => Some(Version::V28),
             ALPN_27 => Some(Version::V27),
             ALPN_26 => Some(Version::V26),
@@ -110,7 +116,7 @@ impl Version {
         }
     }
 
-    /// The number its ALPN ends in: 28 for `audiomosh/28`.
+    /// The number its ALPN ends in: 29 for `audiomosh/29`.
     pub fn number(self) -> u16 {
         match self {
             Version::V20 => 20,
@@ -123,6 +129,7 @@ impl Version {
             Version::V27 => 27,
             Version::V28 => 28,
             Version::V29 => 29,
+            Version::V30 => 30,
         }
     }
 }
@@ -277,7 +284,7 @@ pub enum GuestMsg {
     /// not know reads as `Menu::Other`. See [`crate::busy`]. Since [`Version::V25`].
     Busy(Option<u8>),
     /// The sender's own buffer and output delay in ms: how long audio waits in it before its ears
-    /// hear it. Said every `latency::EVERY_MS`; the host keeps the latest. Since [`Version::V29`];
+    /// hear it. Said every `latency::EVERY_MS`; the host keeps the latest. Since [`Version::V30`];
     /// an older host is sent nothing.
     OwnDelay(u16),
 }
@@ -362,7 +369,7 @@ pub enum HostMsg {
     /// Every guest's network round trip to the host, with the own delay it said, at most
     /// [`MAX_MEMBERS`] rows in strictly ascending member order. The host is not in it. After
     /// `Welcome`, once when it has a row, then whenever it changes. See [`crate::latency`]. Since
-    /// [`Version::V29`]; an older member is sent nothing.
+    /// [`Version::V30`]; an older member is sent nothing.
     Delays(Vec<(MemberIdx, Delay)>),
 }
 
@@ -482,7 +489,8 @@ impl Message for GuestMsg {
                 | Intent::SetSeatLevel { .. },
             ) => Version::V26,
             GuestMsg::Intent(Intent::SetTurns { .. } | Intent::PassTurn) => Version::V27,
-            GuestMsg::OwnDelay(_) => Version::V29,
+            GuestMsg::Intent(Intent::MoveQueued { .. }) => Version::V29,
+            GuestMsg::OwnDelay(_) => Version::V30,
         }
     }
 
@@ -532,6 +540,7 @@ impl Message for HostMsg {
     fn since(&self) -> Version {
         // No wildcard: a new message does not build until it names its version.
         match self {
+            HostMsg::Rejected(Reject::EntryPlaying(_)) => Version::V29,
             HostMsg::Welcome { .. }
             | HostMsg::State(_)
             | HostMsg::Rejected(_)
@@ -548,7 +557,7 @@ impl Message for HostMsg {
             HostMsg::SaidFelt { .. } | HostMsg::Looks(_) => Version::V23,
             HostMsg::Shot { .. } | HostMsg::Busy(_) => Version::V25,
             HostMsg::Turns(_) => Version::V27,
-            HostMsg::Delays(_) => Version::V29,
+            HostMsg::Delays(_) => Version::V30,
         }
     }
 
@@ -2023,7 +2032,8 @@ mod tests {
     #[test]
     fn each_alpn_names_its_version_and_the_newest_comes_first() {
         let alpns = [
-            b"audiomosh/29".as_slice(),
+            b"audiomosh/30".as_slice(),
+            b"audiomosh/29",
             b"audiomosh/28",
             b"audiomosh/27",
             b"audiomosh/26",
@@ -2036,8 +2046,9 @@ mod tests {
         ];
         assert_eq!(ALPNS, alpns);
         assert_eq!(Version::from_alpn(ALPN), Some(Version::NEWEST));
-        assert_eq!(Version::NEWEST, Version::V29);
-        assert_eq!(Version::from_alpn(ALPN), Some(Version::V29));
+        assert_eq!(Version::NEWEST, Version::V30);
+        assert_eq!(Version::from_alpn(ALPN), Some(Version::V30));
+        assert_eq!(Version::from_alpn(ALPN_29), Some(Version::V29));
         assert_eq!(Version::from_alpn(ALPN_28), Some(Version::V28));
         assert_eq!(Version::from_alpn(ALPN_27), Some(Version::V27));
         assert_eq!(Version::from_alpn(ALPN_26), Some(Version::V26));
@@ -2055,6 +2066,7 @@ mod tests {
                 && Version::V26 < Version::V27
                 && Version::V27 < Version::V28
                 && Version::V28 < Version::V29
+                && Version::V29 < Version::V30
         );
         for alpn in ALPNS {
             let number = std::str::from_utf8(&alpn[b"audiomosh/".len()..]).unwrap();
@@ -2063,7 +2075,7 @@ mod tests {
                 number
             );
         }
-        for other in [&b"audiomosh/19"[..], b"audiomosh/30", b"audiomosh/2", b""] {
+        for other in [&b"audiomosh/19"[..], b"audiomosh/31", b"audiomosh/2", b""] {
             assert_eq!(Version::from_alpn(other), None);
         }
     }
@@ -2138,9 +2150,9 @@ mod tests {
     }
 
     /// The latency messages go last in their enums, so every older message keeps its bytes, and a
-    /// connection before `/29` neither sends nor reads them.
+    /// connection before `/30` neither sends nor reads them.
     #[test]
-    fn the_latency_messages_go_last_and_need_29() {
+    fn the_latency_messages_go_last_and_need_30() {
         let own = GuestMsg::OwnDelay(300);
         let table = HostMsg::Delays(vec![
             (MemberIdx(1), delay(40, Some(260))),
@@ -2153,16 +2165,16 @@ mod tests {
         );
         assert_eq!(postcard::to_stdvec(&GuestMsg::Busy(None)).unwrap(), [14, 0]);
         fn check<T: Message + std::fmt::Debug + PartialEq>(m: &T) {
-            assert_eq!(m.since(), Version::V29, "{m:?}");
+            assert_eq!(m.since(), Version::V30, "{m:?}");
             assert_eq!(m.older(), None, "{m:?}");
-            for old in spoken(..Version::V29) {
+            for old in spoken(..Version::V30) {
                 assert_eq!(encode_frame_for(m, old), None, "{m:?} on {old:?}");
                 let mut d = FrameDecoder::<T>::speaking(old);
                 d.push(&encode_frame(m));
                 assert_eq!(d.next_msg(), Err(WireError::TooNew), "{m:?} on {old:?}");
             }
-            assert_eq!(encode_frame_for(m, Version::V29), Some(encode_frame(m)));
-            let mut d = FrameDecoder::<T>::speaking(Version::V29);
+            assert_eq!(encode_frame_for(m, Version::V30), Some(encode_frame(m)));
+            let mut d = FrameDecoder::<T>::speaking(Version::V30);
             d.push(&encode_frame(m));
             assert_eq!(d.next_msg(), Ok(Some(m.clone())), "{m:?}");
         }
@@ -2836,6 +2848,57 @@ mod tests {
             assert_eq!(d.next_msg(), Ok(Some(host)));
         }
         assert_eq!(new, 3);
+    }
+
+    /// A move and the rejection of a move that would change what plays need `/29`: they go last
+    /// in their enums, are never encoded for `/20` to `/28`, and a peer there that sends the move
+    /// is refused.
+    #[test]
+    fn moving_a_queued_song_goes_last_and_needs_29() {
+        let mv = GuestMsg::Intent(Intent::MoveQueued { id: 3, to: 7 });
+        let refused = HostMsg::Rejected(Reject::EntryPlaying(2));
+        let pass = postcard::to_stdvec(&GuestMsg::Intent(Intent::PassTurn)).unwrap()[1];
+        let bad_turns = postcard::to_stdvec(&HostMsg::Rejected(Reject::BadTurns)).unwrap()[1];
+        assert_eq!(postcard::to_stdvec(&mv).unwrap()[1..], [pass + 1, 3, 7]);
+        assert_eq!(
+            postcard::to_stdvec(&refused).unwrap()[1..],
+            [bad_turns + 1, 2]
+        );
+        assert_eq!(mv.since(), Version::V29);
+        assert_eq!(refused.since(), Version::V29);
+        assert_eq!(
+            HostMsg::Rejected(Reject::NotYours).since(),
+            Version::V20,
+            "the other rejections keep their version"
+        );
+        assert_eq!(encode_frame_for(&mv, Version::V29), Some(encode_frame(&mv)));
+        assert_eq!(
+            encode_frame_for(&refused, Version::V29),
+            Some(encode_frame(&refused))
+        );
+        let mut d = FrameDecoder::<GuestMsg>::speaking(Version::V29);
+        d.push(&encode_frame(&mv));
+        assert_eq!(d.next_msg(), Ok(Some(mv.clone())));
+        let mut d = FrameDecoder::<HostMsg>::speaking(Version::V29);
+        d.push(&encode_frame(&refused));
+        assert_eq!(d.next_msg(), Ok(Some(refused.clone())));
+        for old in spoken(..Version::V29) {
+            assert_eq!(encode_frame_for(&mv, old), None, "{old:?}");
+            assert_eq!(encode_frame_for(&refused, old), None, "{old:?}");
+            let mut d = FrameDecoder::<GuestMsg>::speaking(old);
+            d.push(&encode_frame(&mv));
+            assert_eq!(d.next_msg(), Err(WireError::TooNew), "{old:?}");
+            let mut d = FrameDecoder::<HostMsg>::speaking(old);
+            d.push(&encode_frame(&refused));
+            assert_eq!(d.next_msg(), Err(WireError::TooNew), "{old:?}");
+        }
+        assert_eq!(
+            validate_intent(&Intent::MoveQueued {
+                id: u32::MAX,
+                to: 0
+            }),
+            Ok(())
+        );
     }
 
     /// Postcard bytes of `msg` with the avatar's wire bytes, found by their value, replaced.

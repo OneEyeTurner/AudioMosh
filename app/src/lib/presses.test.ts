@@ -2,7 +2,7 @@
 // syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DONE_MS, NO_ANSWER, PRESS_WAIT_MS, answered, hostLeft, pressStatus, settled, started } from "./presses.ts";
+import { DONE_MS, NO_ANSWER, PRESS_WAIT_MS, answered, hostLeft, pressStatus, refocusAt, settled, started } from "./presses.ts";
 
 const SHARE = { member: 2, source: 0 };
 const OTHER = { member: 3, source: 0 };
@@ -58,4 +58,12 @@ test("a host change ends a press still waiting, and leaves a tick alone", () => 
   const done = answered(p, { key: SHARE, action: "next", message: null }, 50).press;
   assert.deepEqual(hostLeft(done), { press: done, message: null });
   assert.deepEqual(hostLeft(null), { press: null, message: null });
+});
+
+test("a key that goes hands the focus to the key at its place, else the last, else none", () => {
+  // Previous goes from Previous, Play/Pause and Next: Play/Pause is at its place now.
+  assert.equal(refocusAt(0, 2), 0);
+  // Next goes from the end of the row: the last key left.
+  assert.equal(refocusAt(2, 2), 1);
+  assert.equal(refocusAt(1, 0), null);
 });

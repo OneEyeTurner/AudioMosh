@@ -165,7 +165,7 @@ test("the live region reads one line every 3 s at most, newest first, and counts
   assert.equal(speak(out.herald, 1e9), null, "nothing waiting");
 });
 
-const witness = (over = {}) => ({ names: new Map([[5, "pip"]]), titles: new Map([[99, "Slow Orbit"]]), newcomers: new Set(), newSeats: new Set(), skipped: null, toldRow: -1, spotlight: false, stageMs: 200000, ...over });
+const witness = (over = {}) => ({ names: new Map([[5, "pip"]]), titles: new Map([[99, "Slow Orbit"]]), newcomers: new Set(), newSeats: new Set(), newRows: new Set(), skipped: null, toldRow: -1, spotlight: false, stageMs: 200000, ...over });
 
 test("a screen reader hears who changed what, but not your own changes", () => {
   const v = room();
@@ -173,11 +173,13 @@ test("a screen reader hears who changed what, but not your own changes", () => {
   assert.equal(shotLine(1, { kind: "skip" }, v, witness()), "bo skipped a song", "a song this window never saw leave");
   assert.equal(shotLine(1, { kind: "skip" }, v, witness({ skipped: "Neon Gravy" })), "bo skipped Neon Gravy");
   assert.equal(shotLine(1, { kind: "mode" }, v, witness()), "bo set the room to Queue mode");
-  assert.equal(shotLine(2, { kind: "queue-row", id: 8 }, v, witness()), "cy queued Crater Funk");
+  assert.equal(shotLine(2, { kind: "queue-row", id: 8 }, v, witness({ newRows: new Set([8]) })), "cy queued Crater Funk");
   const batch = room({ queue: [7, 9, 10, 11, 12].map((id) => ({ id, owner: id === 7 ? 1 : 3, title: "song " + id, repeat: { kind: "off" } })), members: [...room().members, { idx: 3, name: "dee", sources: [], vote: null }] });
-  assert.equal(shotLine(3, { kind: "queue-row", id: 12 }, batch, witness()), "dee queued 4 songs", "rows dropped in together, one shot at the last");
-  assert.equal(shotLine(3, { kind: "queue-row", id: 12 }, batch, witness({ toldRow: 10 })), "dee queued 2 songs", "rows told of before do not count again");
-  assert.equal(shotLine(3, { kind: "queue-row", id: 12 }, batch, witness({ toldRow: 11 })), "dee queued song 12");
+  const dropped = new Set([9, 10, 11, 12]);
+  assert.equal(shotLine(3, { kind: "queue-row", id: 12 }, batch, witness({ newRows: dropped })), "dee queued 4 songs", "rows dropped in together, one shot at the last");
+  assert.equal(shotLine(3, { kind: "queue-row", id: 12 }, batch, witness({ newRows: dropped, toldRow: 10 })), "dee queued 2 songs", "rows told of before do not count again");
+  assert.equal(shotLine(3, { kind: "queue-row", id: 12 }, batch, witness({ newRows: dropped, toldRow: 11 })), "dee queued song 12");
+  assert.equal(shotLine(3, { kind: "queue-row", id: 10 }, batch, witness()), "dee moved song 10", "a row told of before moved, and counts no batch");
   assert.equal(shotLine(2, { kind: "queue-row", id: 99 }, v, witness()), "Slow Orbit left the queue");
   assert.equal(shotLine(2, { kind: "repeat", id: 8 }, v, witness()), "cy set Crater Funk to play 3 times");
   assert.equal(shotLine(2, { kind: "seek", permille: 500 }, v, witness()), "cy moved the song to 1:40");
@@ -186,6 +188,13 @@ test("a screen reader hears who changed what, but not your own changes", () => {
   assert.equal(shotLine(1, { kind: "source", member: 1, source: 3 }, v, witness()), "bo stopped sharing");
   assert.equal(shotLine(1, { kind: "key", action: "next" }, room({ nowPlaying: { key: { member: 2, source: 0 }, title: "x" } }), witness()), "bo pressed Next on cy's player");
   assert.equal(shotLine(1, { kind: "key", action: "playPause" }, v, witness()), "bo pressed Play or pause");
+});
+
+test("a screen reader hears a move as a move, from the song's owner or the host", () => {
+  const v = room({ me: 1 });
+  assert.equal(shotLine(2, { kind: "queue-row", id: 8 }, v, witness()), "cy moved Crater Funk", "the owner moved a row already in the queue");
+  assert.equal(shotLine(0, { kind: "queue-row", id: 8 }, v, witness()), "ada moved Crater Funk", "the host moved a friend's row");
+  assert.equal(shotLine(2, { kind: "queue-row", id: 8 }, v, witness({ newRows: new Set([8]) })), "cy queued Crater Funk", "a row that came in a moment ago");
 });
 
 test("a screen reader hears round robin by its sequence, and a pass", () => {

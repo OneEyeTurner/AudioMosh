@@ -22,7 +22,7 @@ use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use mosh_core::invite::{Gate, InviteId, InvitePolicy, InviteToken, KnockId};
 use mosh_core::latency::{self, Delay};
 use mosh_core::looks::Looks;
-use mosh_core::love::{self, Play};
+use mosh_core::love::{self, Loves, Play};
 use mosh_core::playing::{self, Playing, Shown};
 use mosh_core::progress::{self, Progress};
 use mosh_core::remote::{Desk, MediaAction, MediaResult, Remote};
@@ -711,6 +711,7 @@ impl Room {
             audio_tx,
             events: events_tx,
             presses: presses_tx,
+            heard: Loves::default(),
         };
         // The link is up before the handle is returned, so its first intent is not dropped.
         let first = driver.ready(first);
@@ -1116,14 +1117,14 @@ impl Room {
     /// host measured and the own delay the guest said, which [`Delay::heard`] turns into how long
     /// after the host sends audio that guest hears it. The host is not in it, and a guest has no
     /// row until the host reads its round trip. Empty for a moment after a host change, and always
-    /// empty in a room whose host speaks no `audiomosh/29`. See [`mosh_core::latency`].
+    /// empty in a room whose host speaks no `audiomosh/30`. See [`mosh_core::latency`].
     pub fn delays(&self) -> watch::Receiver<Delays> {
         self.delays.clone()
     }
 
     /// Says how long this member's own buffer and output hold audio before its ears hear it, in
     /// ms. The engine says it again every 2 s, as the host keeps the latest. Nothing goes while
-    /// this member hosts, and a host that speaks no `audiomosh/29` hears nothing.
+    /// this member hosts, and a host that speaks no `audiomosh/30` hears nothing.
     pub fn set_own_delay(&self, ms: u16) {
         let ms = ms.min(latency::MAX_MS);
         if let Link::Guest { cmd, .. } =
@@ -1473,10 +1474,12 @@ struct Driver {
     audio_tx: mpsc::Sender<AudioIn>,
     events: mpsc::Sender<RoomEvent>,
     presses: mpsc::Sender<Press>,
+    /// The loves this member showed for its plays as a guest, across its connections.
+    heard: Loves,
 }
 
 impl Driver {
-    async fn run(self, first: Ready, mut stop: oneshot::Receiver<()>) {
+    async fn run(mut self, first: Ready, mut stop: oneshot::Receiver<()>) {
         let mut ready = first;
         let mut closing = None;
         loop {
@@ -1690,7 +1693,7 @@ impl Driver {
     }
 
     async fn guest(
-        &self,
+        &mut self,
         c: Connected,
         cmd_rx: mpsc::Receiver<GuestMsg>,
         stop: &mut oneshot::Receiver<()>,
@@ -1710,6 +1713,7 @@ impl Driver {
             cmd_rx,
             events: &self.events,
             presses: &self.presses,
+            heard: &mut self.heard,
         };
         let end = task.run(stop).await;
         self.shared.set_link(Link::Down);

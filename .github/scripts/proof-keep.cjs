@@ -25,11 +25,12 @@
 // Bodies are untrusted: only links() reads them, and only paths that match its strict pattern and
 // exist in the tree are kept.
 //
-// shortcut: every publish fetches and checks out the whole branch. At 20:30Z on 2026-12-09 it held
-// 1.25 GB: 729 MB in pr-<N>/ folders, nearly all whole galleries of open PRs at about 100 MB each, of
-// which 57 MB is kept for good in the 44 folders with KEPT, and 521 MB of main's galleries. Kept files
-// grow it by up to MAX_BYTES with each merged PR that links images. Each PR closed in the last
-// GRACE_MS holds up to MAX_BYTES more: about 180 MB for the 106 PRs closed in the 48 hours before then.
+// shortcut: every publish fetches and checks out the whole branch. At 21:20Z on 2026-12-09 it held
+// 1.27 GB: 735 MB in pr-<N>/ folders, of which 678 MB is the whole galleries of 7 open PRs at about
+// 97 MB each and 57 MB is kept for good in the 44 folders with KEPT, and 539 MB of main's galleries.
+// Kept files grow it by up to MAX_BYTES with each merged PR that links images. Each PR closed in the
+// last GRACE_MS holds up to MAX_BYTES more: 46 of the 111 PRs closed in the 48 hours before then
+// declared shots, so at that rate the grace holds at most about 770 MB.
 // The publish step took a median of 1.4 to 2.1 minutes in that day's busy hours. The runner has 14 GB
 // of disk, and a publish writes the branch twice, once as a pack and once as files. Move whole
 // galleries and kept files to release assets or another store, so a publish fetches only what it
@@ -170,7 +171,8 @@ function prune({ tree, dest, repo, open = {}, closed = {}, failed = [], now = Da
       if (c.closedAt !== null && now - c.closedAt < GRACE_MS) {
         grace.add(n);
         const d = declared(tree, n, c.body);
-        paths = [...paths, ...d.paths];
+        // A file both linked and declared counts once against the caps.
+        paths = [...new Set([...paths, ...d.paths])];
         d.manifests.forEach((p) => keep.add(p));
       }
     } else if (isFile(keptFile)) paths = fs.readFileSync(keptFile, "utf8").split("\n").filter((p) => PROOF_PATH.test(p));
