@@ -4,7 +4,7 @@
   import { findMember } from "./util";
   import { album } from "./album.svelte";
   import Icon from "./Icon.svelte";
-  import Avatar from "./Avatar.svelte";
+  import StageMark from "./StageMark.svelte";
   import StageBar from "./StageBar.svelte";
   import StageBars from "./StageBars.svelte";
   import FavoriteButton from "./FavoriteButton.svelte";
@@ -56,7 +56,7 @@
       {#if np && owner}
         {@const title = song?.title ?? np.title}
         <p class="title" data-testid="stage-label" title={title}><bdi>{title}</bdi></p>
-        <p class="owner muted" data-testid="stage-owner"><Icon name={np.sourceKind} size={14} /><span class="trunc">{#if song?.artist}<bdi data-testid="stage-artist">{song.artist}</bdi>{" · "}{/if}<span class="owner-alien"><Avatar avatar={owner.avatar} size={16} seed={owner.idx} /></span><bdi>{owner.name}</bdi>{#if mineOnStage}{" (you)"}{/if}</span></p>
+        <p class="owner muted" data-testid="stage-owner"><Icon name={np.sourceKind} size={14} /><span class="trunc">{#if song?.artist}<bdi data-testid="stage-artist">{song.artist}</bdi>{" · "}{/if}<span class="owner-alien"><StageMark avatar={owner.avatar} size={16} seed={owner.idx} mark={store.stageMarkOf(owner)} /></span><bdi>{owner.name}</bdi>{#if mineOnStage}{" (you)"}{/if}</span></p>
       {:else}
         <p class="title idle-text">Nothing on stage</p>
         <p class="owner muted" data-testid={note ? "stage-queue-note" : null}>{note ?? "Share some audio, or take the stage from a member's source."}</p>
@@ -96,6 +96,9 @@
   .owner :global(svg) { flex: none; }
   .side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
   .owner-alien { display: inline-block; vertical-align: -3px; margin-right: 4px; }
+  /* The owner's on-stage mark reaches about 10 px past its 16 px alien. The line truncates its text,
+     which clips, so it gets that much room on the sides the mark can reach, and keeps its place. */
+  .owner .trunc { padding: 10px 0 10px 10px; margin: -10px 0 -10px -10px; }
   .state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
   .state.live { color: var(--green-text); }
   .hint { font-size: 13px; }

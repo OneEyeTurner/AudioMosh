@@ -4,6 +4,7 @@
 
 import type { Intent, ModeKind } from "./api";
 import type { Avatar } from "./avatar";
+import type { MarkId, OthersMarks } from "./marks";
 import type { BarStyle } from "./bars";
 import { DEFAULT_TEMPERAMENT, DEFAULT_TINT, type Temperament, type Tint } from "./feelings.ts";
 
@@ -44,6 +45,10 @@ export interface Settings {
   discordJoin: boolean;
   /** The alien the room shows beside your name. A first run draws one at random. */
   avatar: Avatar;
+  /** The mark your alien wears while you are on stage. The ring by default. */
+  stageMark: MarkId;
+  /** Appearance's "On-stage marks": each member's pick, or the ring for everyone but you. */
+  othersMarks: OthersMarks;
   /** "Get dev builds (from main)" in Settings, About, Updates. Stable by default. */
   updateChannel: UpdateChannel;
   /** "Save every download to my library": songs downloaded from links stay in the library after
@@ -88,6 +93,8 @@ export const DEFAULT_SETTINGS: Settings = {
   // The Rust side always sends a saved avatar; this stands in only until settings load. It is
   // `DEFAULT_AVATAR`, which `settings.test.ts` checks.
   avatar: { head: "round", eyes: "two", look: "googly", mouth: "smile", top: "antennae", extra: "plain", skin: "lime", backdrop: "night" },
+  stageMark: "ring",
+  othersMarks: "theirs",
   updateChannel: "stable",
   keepDownloads: false,
   libraryCapGb: null,

@@ -81,6 +81,8 @@ test("the defaults match the Rust defaults", () => {
     discordJoin: false,
     // `Settings::default()`. A first run and a reset draw a random alien instead.
     avatar: DEFAULT_AVATAR,
+    stageMark: "ring",
+    othersMarks: "theirs",
     updateChannel: "stable",
     keepDownloads: false,
     libraryCapGb: null,

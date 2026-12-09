@@ -1,8 +1,8 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { store } from "./store.svelte";
-  import * as api from "./api";
-  import { BARS, IDLE, barHeights, wantLevels } from "./levels";
+  import { beat } from "./beat.svelte";
+  import { BARS, IDLE, barHeights } from "./levels";
   import { STILL, STYLE_LABEL, capsFalling, holdPeaks, nextStyle, wavePath } from "./bars";
 
   // Whether the stage sounds: it plays and its share is not paused. A paused share may still send
@@ -10,39 +10,10 @@
   let { sounding }: { sounding: boolean } = $props();
 
   // The bars follow the stage's band levels, which the backend measures from what this member
-  // hears. It sends them only while the page asks: the stage plays, the window shows, motion is
-  // allowed and Settings does not cover the room.
-  const root = document.documentElement;
-  let levels = $state<number[] | null>(null);
-  let visible = $state(document.visibilityState === "visible");
-  let reduce = $state(root.dataset.motion === "reduce");
-  const want = $derived(wantLevels(sounding, reduce, visible, store.settingsOpen));
-  $effect(() => {
-    const onVisible = () => (visible = document.visibilityState === "visible");
-    document.addEventListener("visibilitychange", onVisible);
-    // `App` sets the motion on the root from Settings and the system.
-    const motion = new MutationObserver(() => (reduce = root.dataset.motion === "reduce"));
-    motion.observe(root, { attributes: true, attributeFilter: ["data-motion"] });
-    let off: (() => void) | undefined;
-    let gone = false;
-    // A frame already on its way when the page stopped asking must not stay up.
-    const show = (l: number[]) => {
-      if (want) levels = l;
-    };
-    void api.onStageLevels(show).then((f) => (gone ? f() : (off = f)));
-    return () => {
-      gone = true;
-      off?.();
-      document.removeEventListener("visibilitychange", onVisible);
-      motion.disconnect();
-      void api.setStageLevels(false).catch(() => {});
-    };
-  });
-  $effect(() => {
-    // A page that asks again starts the bars at rest, as the backend does.
-    if (!want) levels = null;
-    void api.setStageLevels(want).catch(() => {});
-  });
+  // hears. `beat` asks for them while the stage plays, the window shows, motion is allowed and
+  // Settings does not cover the room, and shares them with the on-stage marks.
+  const levels = $derived(beat.levels);
+  const reduce = $derived(beat.reduce);
 
   const style = $derived(store.settings.stageBars);
   const label = $derived(`Bar style: ${STYLE_LABEL[style]}`);

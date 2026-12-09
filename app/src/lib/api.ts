@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Settings } from "./settings";
 import type { Avatar } from "./avatar";
+import type { MarkId } from "./marks";
 import type { BubbleView, ReactionName } from "./bubbles";
 import type { FeelingName, Preview, Temperament, Tint } from "./feelings";
 import type { ToolsView, UpdateView } from "./youtube";
@@ -22,7 +23,9 @@ export interface MemberView { idx: number; name: string; peerShort: string; sour
   /** How this member's alien behaves, from the room's looks table, or null from a member that shares none, such as a 0.4.0 peer. */
   temperament: Temperament | null;
   /** The tint around this member's bubbles: none, in your alien's color, for a member with none. */
-  tint: Tint }
+  tint: Tint;
+  /** The mark the member wears on stage, from the room's looks table; the ring when it has none. */
+  stageMark: MarkId }
 export type ModeView =
   | { kind: "open" }
   | { kind: "elected" }

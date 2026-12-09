@@ -19,6 +19,7 @@ import { loveKey, matchingKeys, stageSong, type FavoriteView, type StageSong } f
 import { Cheers } from "./fans";
 import { wonOver, type FeelingName, type Temperament, type Tint } from "./feelings";
 import { DONE_MS, PRESS_WAIT_MS, answered, hostLeft, settled, started, type MediaKey, type Press } from "./presses";
+import { markOf, shownMark, type MarkId } from "./marks";
 
 /** A button on a toast; the toast closes after it runs. `aria` says what a press does, and is read
  * when the toast renders, so the name follows the room. */
@@ -188,6 +189,15 @@ class RoomStore {
     if (!v?.stage || v.nowPlaying?.kind !== "live") return false;
     return this.songs[keyOf(v.stage.member, v.stage.source)]?.paused === true;
   });
+
+  /** The mark the room shows on `m` while it is on stage, or null when it is not. Your own mark
+   * comes from your settings, so it shows the moment you pick it. */
+  stageMarkOf(m: MemberView): MarkId | null {
+    const v = this.view;
+    if (!v || v.stage?.member !== m.idx) return null;
+    const mine = m.idx === v.me;
+    return shownMark(mine ? markOf(this.settings.stageMark) : markOf(m.stageMark), this.settings.othersMarks, mine);
+  }
 
   get output() {
     return this.settings.output;

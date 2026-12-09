@@ -1,5 +1,5 @@
 // The stage bars as pure functions: how tall each bar stands, and when the page asks the backend for
-// levels. `StageBars.svelte` applies them.
+// levels. `StageBars.svelte` and `beat.svelte.ts` apply them.
 
 export const BARS = 7;
 /** The height of an idle bar, as a share of the full height. `StageBars.svelte` styles idle bars to match. */
@@ -20,8 +20,9 @@ export function barHeights(playing: boolean, reduce: boolean, levels: readonly n
   });
 }
 
-/** The page asks for levels only while the bars move and someone can see them: the stage plays,
- * motion is allowed, the window shows and Settings does not cover the room. */
-export function wantLevels(playing: boolean, reduce: boolean, visible: boolean, settingsOpen: boolean): boolean {
-  return playing && !reduce && visible && !settingsOpen;
+/** The page asks for levels only while the stage bars or a moving on-stage mark move and someone
+ * can see them: the stage plays, motion is allowed and the window shows, and either Settings does
+ * not cover the room or it shows the mark picker (`markPicker`), whose previews move with the stage. */
+export function wantLevels(playing: boolean, reduce: boolean, visible: boolean, settingsOpen: boolean, markPicker: boolean): boolean {
+  return playing && !reduce && visible && (!settingsOpen || markPicker);
 }
