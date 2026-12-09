@@ -20,12 +20,15 @@ use crate::remote::{MediaAction, MediaResult};
 use crate::room::{Effects, Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo};
 
 /// The newest protocol version, which this build offers first.
-pub const ALPN: &[u8] = b"audiomosh/21";
+pub const ALPN: &[u8] = b"audiomosh/22";
+/// The protocol of the builds from song progress to the aliens' new lines, which this build still
+/// speaks: it differs only in the messages it lacks (see [`Message::since`]).
+pub const ALPN_21: &[u8] = b"audiomosh/21";
 /// The protocol of AudioMosh 0.4.0, which this build still speaks: it differs only in the
 /// messages it lacks (see [`Message::since`]).
 pub const ALPN_20: &[u8] = b"audiomosh/20";
 /// Every protocol this build speaks, newest first: the order an accepting endpoint prefers.
-pub const ALPNS: [&[u8]; 2] = [ALPN, ALPN_20];
+pub const ALPNS: [&[u8]; 3] = [ALPN, ALPN_21, ALPN_20];
 
 /// A protocol version this build speaks. A connection speaks the one its ALPN negotiated, and
 /// never carries a message newer than that.
@@ -35,15 +38,18 @@ pub enum Version {
     V20,
     /// `audiomosh/21`: song progress.
     V21,
+    /// `audiomosh/22`: quips and answers past 0.4.0's (see [`crate::chatter::Say::since`]).
+    V22,
 }
 
 impl Version {
-    pub const NEWEST: Version = Version::V21;
+    pub const NEWEST: Version = Version::V22;
 
     /// The version a negotiated ALPN names, or `None` for one this build does not speak.
     pub fn from_alpn(alpn: &[u8]) -> Option<Version> {
         match alpn {
-            ALPN => Some(Version::V21),
+            ALPN => Some(Version::V22),
+            ALPN_21 => Some(Version::V21),
             ALPN_20 => Some(Version::V20),
             _ => None,
         }
@@ -243,8 +249,8 @@ impl Message for GuestMsg {
             | GuestMsg::Love(_)
             | GuestMsg::Press(..)
             | GuestMsg::Answer(..)
-            | GuestMsg::Say(_)
             | GuestMsg::LovesCurrent(_) => Version::V20,
+            GuestMsg::Say(say) => say.since(),
             GuestMsg::Intent(
                 Intent::Publish(..)
                 | Intent::Unpublish(_)
@@ -300,8 +306,8 @@ impl Message for HostMsg {
             | HostMsg::Playing(..)
             | HostMsg::Loved { .. }
             | HostMsg::Press { .. }
-            | HostMsg::Answer { .. }
-            | HostMsg::Said(_) => Version::V20,
+            | HostMsg::Answer { .. } => Version::V20,
+            HostMsg::Said(said) => said.say.since(),
             HostMsg::Progress(..) => Version::V21,
         }
     }
@@ -1281,11 +1287,13 @@ mod tests {
 
     #[test]
     fn each_alpn_names_its_version_and_the_newest_comes_first() {
-        assert_eq!(ALPNS, [b"audiomosh/21".as_slice(), b"audiomosh/20"]);
+        let alpns = [b"audiomosh/22".as_slice(), b"audiomosh/21", b"audiomosh/20"];
+        assert_eq!(ALPNS, alpns);
         assert_eq!(Version::from_alpn(ALPN), Some(Version::NEWEST));
+        assert_eq!(Version::from_alpn(ALPN_21), Some(Version::V21));
         assert_eq!(Version::from_alpn(ALPN_20), Some(Version::V20));
-        assert!(Version::V20 < Version::V21);
-        for other in [&b"audiomosh/19"[..], b"audiomosh/22", b"audiomosh/2", b""] {
+        assert!(Version::V20 < Version::V21 && Version::V21 < Version::V22);
+        for other in [&b"audiomosh/19"[..], b"audiomosh/23", b"audiomosh/2", b""] {
             assert_eq!(Version::from_alpn(other), None);
         }
     }
@@ -1339,6 +1347,53 @@ mod tests {
         let msg = HostMsg::Progress(key(0, 0), Some(progress()));
         d.push(&encode_frame(&msg));
         assert_eq!(d.next_msg(), Ok(Some(msg)));
+    }
+
+    /// Every quip and answer 0.4.0 knows keeps its bytes, though an answer's line is now a `u16`.
+    /// A peer on `audiomosh/20` or `/21` is never sent a line past 0.4.0's, and a peer that sends
+    /// one on either broke the protocol.
+    #[test]
+    fn a_line_past_0_4_0s_goes_only_to_a_peer_on_22() {
+        use crate::chatter::{Cue, Quip, REPLIES, Reply, Said};
+        let quips = Cue::ALL.into_iter().flat_map(|cue| {
+            (0..cue.lines().len()).map(move |l| Say::Quip(Quip::new(cue, l as u8).unwrap()))
+        });
+        let replies = (0..REPLIES.len()).map(|l| Say::Reply(Reply::new(5, l as u16).unwrap()));
+        let mut old = 0;
+        for say in quips.chain(replies) {
+            let known = say.since() == Version::V20;
+            if known {
+                old += 1;
+                // 0.4.0's `Say::Quip((cue, line))` and `Say::Reply((to, line))`, one byte each.
+                let want = match say {
+                    Say::Quip(q) => vec![1, q.cue() as u8, <(Cue, u8)>::from(q).1],
+                    Say::Reply(r) => vec![2, 5, <(u64, u16)>::from(r).1 as u8],
+                    _ => unreachable!(),
+                };
+                assert_eq!(postcard::to_stdvec(&say).unwrap(), want, "{say:?}");
+            }
+            let guest = GuestMsg::Say(say.clone());
+            let from = MemberIdx(1);
+            let host = HostMsg::Said(Said { id: 9, from, say });
+            for v in [Version::V20, Version::V21] {
+                assert_eq!(encode_frame_for(&guest, v).is_some(), known, "{guest:?}");
+                assert_eq!(encode_frame_for(&host, v).is_some(), known, "{host:?}");
+                let mut d = FrameDecoder::<HostMsg>::speaking(v);
+                d.push(&encode_frame(&host));
+                let read = d.next_msg();
+                let want = if known {
+                    Ok(Some(host.clone()))
+                } else {
+                    Err(WireError::TooNew)
+                };
+                assert_eq!(read, want, "{host:?}");
+            }
+            assert_eq!(
+                encode_frame_for(&host, Version::V22),
+                Some(encode_frame(&host))
+            );
+        }
+        assert_eq!(old, 26 + 14, "0.4.0's quips and answers");
     }
 
     /// Postcard bytes of `msg` with the avatar's wire bytes, found by their value, replaced.

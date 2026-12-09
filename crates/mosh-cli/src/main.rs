@@ -570,7 +570,7 @@ fn describe_bubble(s: &RoomState, said: &Said) -> String {
             format!("quip {} {line}", cue.name())
         }
         Say::Reply(r) => {
-            let (to, line): (u64, u8) = (*r).into();
+            let (to, line): (u64, u16) = (*r).into();
             format!("reply to {to} line {line}")
         }
         Say::React(r) => format!("react {}", r.name()),

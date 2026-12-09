@@ -1,14 +1,26 @@
 //! A member's own alien: it hands each bubble the room shows to the screen, quips when the
-//! stage changes, and answers another alien's bubble now and then. The rules are pure, in
-//! `mosh_core::chatter`; this loop gives them the clock, the draws and the room.
+//! room or its stage changes or time passes, and answers another alien's bubble now and then. The
+//! rules are pure, in `mosh_core::chatter`; this loop gives them the clock, the hour, the draws
+//! and the room.
 
 use std::time::Duration;
 
-use mosh_core::chatter::{Chatter, OnAir, Quipper, Reply, Said, Say};
+use chrono::Timelike;
+use mosh_core::chatter::scene::Scene;
+use mosh_core::chatter::{Chatter, Quipper, Reply, Said, Say};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
 
 use crate::Room;
+
+/// How often the alien looks at the room with nothing changed, for what time passing gives to say:
+/// a welcome that waited, a long song, a lull.
+const LOOK_EVERY: Duration = Duration::from_secs(5);
+
+/// The hour on this member's own clock, 0 to 23.
+fn local_hour() -> u8 {
+    chrono::Local::now().hour() as u8
+}
 
 /// Runs member `room`'s alien until the room closes. `level` is read at each choice, so a
 /// changed setting counts at once. `roll` draws a fresh random value for each choice. `show`
@@ -25,18 +37,20 @@ pub async fn run(
     let mut state = room.state();
     let mut playing = room.playing();
     let mut quipper = Quipper::new();
-    let mut on_air = OnAir::of(
+    let mut scene = Scene::new(
         &state.borrow_and_update(),
         room.me(),
         &playing.borrow_and_update(),
+        now(),
     );
+    let mut looks = tokio::time::interval_at(start + LOOK_EVERY, LOOK_EVERY);
     // The answer this alien waits to send, and when it goes.
     let mut waiting: Option<(u64, Reply)> = None;
     loop {
         let due = waiting.map_or(start + Duration::from_secs(86_400 * 365), |(at, _)| {
             start + Duration::from_millis(at)
         });
-        let stage_moved = tokio::select! {
+        let looked = tokio::select! {
             got = bubbles.recv() => {
                 let said = match got {
                     Ok(said) => said,
@@ -46,6 +60,7 @@ pub async fn run(
                 };
                 let (t, me) = (now(), room.me());
                 quipper.heard(me, &said, t);
+                scene.heard(t);
                 show(&said);
                 match &said.say {
                     // A new bubble ends the one a waiting answer was for, so the answer goes too.
@@ -78,19 +93,21 @@ pub async fn run(
                 }
                 false
             }
+            _ = looks.tick() => true,
         };
-        if stage_moved {
-            let next = OnAir::of(
+        if looked {
+            let cue = scene.look(
                 &state.borrow_and_update(),
                 room.me(),
                 &playing.borrow_and_update(),
+                now(),
+                local_hour(),
             );
-            if let Some(cue) = on_air.cue(&next)
+            if let Some(cue) = cue
                 && let Some(quip) = quipper.cue(level(), cue, now(), roll())
             {
                 room.say(Say::Quip(quip));
             }
-            on_air = on_air.then(next);
         }
     }
 }

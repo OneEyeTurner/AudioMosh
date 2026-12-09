@@ -1,6 +1,8 @@
 // Journey I: the app hosts, and two `mosh join` guests, bo and cy, bring their aliens. Every alien
-// draws 0 for each choice (MOSH_E2E_ROLL=0 here, --chatter-roll 0 there), so each one wants to speak
-// at every chance, and only the host's floor and each alien's own gaps keep the room quiet. The app
+// draws 400 for each choice (MOSH_E2E_ROLL=400 here, --chatter-roll 400 there), under Lively's odds
+// for a quip about a new song and for an answer and over them for any other cue, so each one wants
+// to quip at every new song and to answer every quip, and only the host's floor and each alien's
+// own gaps keep the room quiet. The app
 // queues a short tone __TRACKS__ times in Queue mode, so the song changes every few seconds.
 // A watcher logs each song change, and each bubble and reaction the member list shows, with its
 // time in ms since the script started; timeline.py draws them. It never logs what a bubble says.
