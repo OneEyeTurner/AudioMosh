@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""stages.py <timeline.json> <join.wav> <chart.png>: journey H's stage timeline, and its chart.
+"""stages.py [elected] <timeline.json> <join.wav> <chart.png>: journey H's stage timeline, or with
+`elected` journey P's, and its chart.
 stages.py fixture <dir>: H's two queued tracks, h-one.wav (440 Hz) and h-two.wav (660 Hz), TRACK_S
 seconds each at amplitude 0.5, 48 kHz stereo float.
 
 In H the app (ada) shares a 523 Hz tone and holds the stage. A `mosh join` peer (guest) queues the
-two tracks and puts its own queue on stage in Open mode. `timeline.json` is the app's view of who
-held the stage: `[[ms, "member:source" | "none" | "end"], ...]`, one entry per change, counted from
+two tracks, and ada puts the guest's queue on stage in Open mode. `timeline.json` is the app's view
+of who held the stage: `[[ms, "member:source" | "none" | "end"], ...]`, one entry per change, counted from
 ada's share, and "end" when sampling stopped. `join.wav` is what the guest heard on the stage.
 
 Prints `timeline=0:0,1:255,none,0:0 held=6.62 free=5.80 heard=523,440,660,523 track1=3.00
@@ -37,7 +38,20 @@ GAP = 4  # windows of another label a run may bridge, 0.2 s, such as a codec tra
 TRACK_TOL_S = 0.3  # a track heard in full: within this of TRACK_S
 GAP_MAX_S = 0.5  # the most silence between the guest's two tracks
 FREE_MIN_S = 1.0  # the least time the stage stayed free with ada's share live
-WANT = ["0:0", "1:255", "none", "0:0"]
+SILENCE_BEFORE_FALL_MAX_S = 1.5
+
+JOURNEYS = {
+    "open": {
+        "want": ["0:0", "1:255", "none", "0:0"],
+        "title": "H: a personal queue on stage in Open mode, then a free stage",
+        "story": "until ada took it from the spotlight toast.",
+    },
+    "elected": {
+        "want": ["0:0", "1:255", "0:0"],
+        "title": "P: a queue wins the vote in Elected mode, then falls to the next vote",
+        "story": "and ada's share, the next most voted, took the stage back when the queue ran out.",
+    },
+}
 
 
 def timeline(path):
@@ -96,12 +110,13 @@ def secs(windows):
     return round(max(windows, 0) * WIN, 2)
 
 
-def measure(segs, h):
+def measure(segs, h, journey="open"):
     """The printed numbers, None where a part is missing."""
+    want = JOURNEYS[journey]["want"]
     holders = [who for _, _, who in segs]
     dur = {}
-    for k, who in enumerate(WANT[1:3], 1):
-        if holders[: len(WANT)] == WANT:
+    for k, who in enumerate(want[1:-1], 1):
+        if holders[: len(want)] == want:
             dur[who] = round(segs[k][1] - segs[k][0], 2)
     order = [n for n in ("before", "one", "two", "after") if n in h]
     order.sort(key=lambda n: h[n][0])
@@ -115,19 +130,24 @@ def measure(segs, h):
         "gap": secs(h["two"][0] - h["one"][1] - 1) if "one" in h and "two" in h else None,
         "silent": secs(h["after"][0] - h["two"][1] - 1) if "two" in h and "after" in h else None,
     }
+    if journey == "elected":
+        del m["free"]
     ok = (
-        holders == WANT
-        and m["free"] >= FREE_MIN_S
+        holders == want
         and order[-3:] == ["one", "two", "after"]
         and order[:-3] in ([], ["before"])
         and all(abs(m[k] - TRACK_S) <= TRACK_TOL_S for k in ("track1", "track2"))
         and m["gap"] <= GAP_MAX_S
-        and m["silent"] >= FREE_MIN_S
+        and (
+            m["silent"] <= SILENCE_BEFORE_FALL_MAX_S
+            if journey == "elected"
+            else m["free"] >= FREE_MIN_S and m["silent"] >= FREE_MIN_S
+        )
     )
     return m, ok
 
 
-def chart(path, segs, h, m):
+def chart(path, segs, h, m, journey="open"):
     """Two lanes on the app's clock: who held the stage, and what the guest heard, aligned on the
     start of the guest's queue turn and of its first track. Both end where the timeline ends, and a
     segment too narrow for its label leaves it to the key below."""
@@ -172,10 +192,15 @@ def chart(path, segs, h, m):
         if "two" in h and "after" in h:
             bar(y, (h["two"][1] + 1) * WIN + shift, h["after"][0] * WIN + shift, None, f"silence {m['silent']:.1f} s")
     gap = "missing" if m["gap"] is None else f"{m['gap']:.2f} s"
-    free = "missing" if m["free"] is None else f"{m['free']:.1f} s"
-    text += [(ink, 17, 16, 28, "H: a personal queue on stage in Open mode, then a free stage"),
-             (ink2, 13, 16, 50, f"Gap between the guest's two tracks: {gap}. Stage free for {free} while ada's share stayed live,"),
-             (ink2, 13, 16, 68, "until ada took it from the spotlight toast."),
+    if journey == "elected":
+        fall = "missing" if m["silent"] is None else f"{m['silent']:.2f} s"
+        line = f"Gap between the guest's two tracks: {gap}. Silence before ada's share: {fall},"
+    else:
+        free = "missing" if m["free"] is None else f"{m['free']:.1f} s"
+        line = f"Gap between the guest's two tracks: {gap}. Stage free for {free} while ada's share stayed live,"
+    text += [(ink, 17, 16, 28, JOURNEYS[journey]["title"]),
+             (ink2, 13, 16, 50, line),
+             (ink2, 13, 16, 68, JOURNEYS[journey]["story"]),
              (ink2, 12, 16, 300, "Seconds from ada's share. The lower lane is aligned on the start of the guest's first track."),
              (ink2, 12, 16, 318, "Blue: ada's 523 Hz tone. Orange: the guest's queue. Dashed: nothing on stage.")]
     cmd = [shutil.which("convert") or "convert", "-size", f"{w}x{ht}", "xc:white"]
@@ -205,16 +230,18 @@ def main():
         write_tone(os.path.join(sys.argv[2], "h-one.wav"), ONE, TRACK_S)
         write_tone(os.path.join(sys.argv[2], "h-two.wav"), TWO, TRACK_S)
         return 0
-    tl, wav, png = sys.argv[1:4]
+    args = sys.argv[1:]
+    journey = args.pop(0) if args[:1] == ["elected"] else "open"
+    tl, wav, png = args[:3]
     try:
         segs, h = timeline(tl), heard(labels(wav))
     except (OSError, AssertionError, ValueError, TypeError, IndexError) as e:
         print(f"stages: {e}")
         return 1
-    m, ok = measure(segs, h)
+    m, ok = measure(segs, h, journey)
     print(" ".join(f"{k}={'missing' if v is None else f'{v:.2f}' if isinstance(v, float) else v}" for k, v in m.items()))
     print(f"ok={int(ok)}")
-    chart(png, segs, h, m)
+    chart(png, segs, h, m, journey)
     return 0 if ok else 1
 
 

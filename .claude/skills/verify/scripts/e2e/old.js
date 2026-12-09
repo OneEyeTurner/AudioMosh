@@ -33,7 +33,7 @@
     await click("host-button");
     await wait("copy-invite", 30000);
     await report("TICKET " + (await invoke("e2e_invite_link", { approval: false })));
-    await wait("member-1", 60000);
+    await openIn("crew-button", "member-1", 60000);
     const drawn = (idx) => q("member-" + idx).querySelector(".avatar svg");
     const colours = (svg) => svg.querySelector("path.head").getAttribute("fill") + "/" + svg.querySelector("g > circle").getAttribute("fill");
     const guest = (await invoke("current_room")).room.members.find((m) => m.idx === 1);
@@ -41,7 +41,7 @@
     await report("ROOM mine=" + (norm(drawn(0)) === myAlien) + " old=" + (norm(drawn(0)) === oldAlien) + " guest=" + colours(drawn(1)) + " guestLook=" + guest?.look.join(","));
     await report("READY");
     await sleep(2500);
-    for (let i = 0; i < 400 && q("member-1"); i++) await sleep(100);
+    for (let i = 0; i < 400 && crewCount() > 1; i++) await sleep(100);
     await report("EXIT 0");
   } catch (e) { await report("FAIL " + e.message); await report("EXIT 1"); }
 })();

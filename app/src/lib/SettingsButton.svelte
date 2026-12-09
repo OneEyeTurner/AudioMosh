@@ -8,6 +8,7 @@
   type="button"
   class="icon-btn"
   data-testid="settings-button"
+  data-opens="settings"
   aria-label="Settings"
   aria-haspopup="dialog"
   title="Settings"

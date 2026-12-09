@@ -7,6 +7,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use common::*;
+use mosh_audio::levels::Reading;
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
 use mosh_core::invite::InviteToken;
 use mosh_core::room::{Intent, RoomState, SourceInfo, SourceKind, apply, join};
@@ -237,14 +238,14 @@ fn amplitude_at_reads_a_tone_the_drift_correction_shifted() {
 }
 
 /// Waits until `levels()` passes `ok`, or fails with `what` and the last levels.
-async fn levels_reach(levels: impl Fn() -> [f32; 7], ok: impl Fn(&[f32; 7]) -> bool, what: &str) {
+async fn levels_reach(levels: impl Fn() -> Reading, ok: impl Fn(&[f32; 7]) -> bool, what: &str) {
     let r = tokio::time::timeout(WAIT, async {
-        while !ok(&levels()) {
+        while !ok(&levels().bands) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await;
-    assert!(r.is_ok(), "{what}: {:?}", levels());
+    assert!(r.is_ok(), "{what}: {:?}", levels().bands);
 }
 
 #[tokio::test]
@@ -265,12 +266,12 @@ async fn the_stage_levels_follow_the_stage_each_member_hears() {
     // Nothing is measured until someone shows the bars.
     tokio::time::sleep(SETTLE * 2).await;
     assert_eq!(
-        guest.stage_levels(),
+        guest.stage_levels().bands,
         [0.0; BANDS],
         "the guest measured unasked"
     );
     assert_eq!(
-        host.stage_levels(),
+        host.stage_levels().bands,
         [0.0; BANDS],
         "the host measured unasked"
     );

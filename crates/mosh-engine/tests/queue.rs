@@ -775,10 +775,10 @@ async fn the_room_hears_a_live_share_again_after_the_last_track() {
     };
     let end = (0..windows).rev().find(|&i| loud(i, 440.0));
     let end = end.expect("the track never played") + 1;
-    let heard = (end..windows).find(|&i| loud(i, 660.0) && !loud(i, 440.0));
+    let heard = (end..windows).find(|&i| loud(i, 660.0));
     let heard = heard.expect("the share never came back after the track");
     assert!(
-        heard - end <= 10,
+        heard - end <= 6,
         "the share came back {} ms after the track ended (the guest saw it back {back:?} after it started)",
         (heard - end) * 100
     );
@@ -805,6 +805,91 @@ async fn the_room_hears_a_live_share_again_after_the_last_track() {
         after.longest_zero_run_ms(0) < 100.0,
         "the share plays on without a gap"
     );
+}
+
+#[tokio::test]
+async fn in_open_mode_a_friend_puts_my_queue_on_stage_and_my_app_starts_it() {
+    let dir = Dir::new("picked");
+    let (room, ticket) = host().await;
+    let h = Session::start(room, Output::Wav(dir.0.join("host.wav")))
+        .await
+        .unwrap();
+    let g = Session::start(guest(&ticket, "guest").await, Output::None)
+        .await
+        .unwrap();
+    let me = g.room().me();
+    g.enqueue(dir.tone("one.wav", 440.0, 1.0)).await.unwrap();
+    wait_state(h.room(), |st| st.has_queued(me)).await;
+    assert_eq!(sent(&g).await, 0, "a queue off stage does not play");
+
+    let queue = key(me, 255);
+    h.room().intent(Intent::TakeStage(queue));
+    let st = wait_state(h.room(), |st| {
+        st.stage == Some(queue) && st.is_published(queue)
+    })
+    .await;
+    assert_eq!(st.current_track().map(|e| e.owner), Some(me));
+    let st = wait_state(h.room(), |st| st.claimable).await;
+    assert!(st.queue.is_empty(), "the track played to its end");
+    assert!(
+        h.stats().packets_received > 20,
+        "the host heard the friend's track"
+    );
+    g.close().await;
+    h.close().await;
+}
+
+#[tokio::test]
+async fn in_elected_mode_my_queue_wins_the_vote_plays_and_passes_the_stage_on() {
+    let dir = Dir::new("elected");
+    let (room, ticket) = host().await;
+    let h = Session::start(room, Output::None).await.unwrap();
+    let host = h.room().me();
+    let live = SourceInfo {
+        label: "my apps".into(),
+        kind: SourceKind::Apps,
+        remote: Default::default(),
+    };
+    h.publish(SourceId(0), live, SourceInput::Tone { hz: 660.0 })
+        .await
+        .unwrap();
+    h.room().intent(Intent::SetMode(ModeKind::Elected));
+    let g = Session::start(guest(&ticket, "guest").await, Output::None)
+        .await
+        .unwrap();
+    let friend = Session::start(guest(&ticket, "friend").await, Output::None)
+        .await
+        .unwrap();
+    let me = g.room().me();
+    g.enqueue(dir.tone("one.wav", 440.0, 1.0)).await.unwrap();
+    wait_state(h.room(), |st| st.has_queued(me)).await;
+
+    let queue = key(me, 255);
+    let share = key(host, 0);
+    friend.room().intent(Intent::Vote(Some(share)));
+    h.room().intent(Intent::Vote(Some(queue)));
+    g.room().intent(Intent::Vote(Some(queue)));
+    let st = wait_state(h.room(), |st| {
+        st.stage == Some(queue) && st.is_published(queue)
+    })
+    .await;
+    assert_eq!(st.current_track().map(|e| e.owner), Some(me));
+
+    let st = wait_state(h.room(), |st| st.queue.is_empty()).await;
+    assert_eq!(
+        st.stage,
+        Some(share),
+        "the next most voted plays once the queue runs out"
+    );
+    assert_eq!(
+        st.members[&host].vote,
+        Some(queue),
+        "the votes for the queue stay"
+    );
+    assert!(sent(&g).await > 20, "my app played my track");
+    friend.close().await;
+    g.close().await;
+    h.close().await;
 }
 
 /// In Open mode a member's own queue plays while it holds the stage: their tracks in order, then
@@ -841,7 +926,14 @@ async fn in_open_mode_my_queue_plays_its_tracks_then_frees_the_stage() {
     let started = Instant::now();
     g.room().intent(Intent::TakeStage(key(me, 255)));
     wait_state(h.room(), |st| st.stage == Some(key(me, 255))).await;
-    let st = wait_state(h.room(), |st| st.claimable).await;
+    // Both tracks open and play before the stage is freed, which a slow runner stretches past
+    // `WAIT`: `late` below bounds the free.
+    let mut state = h.room().state();
+    let st = tokio::time::timeout(Duration::from_secs(15), state.wait_for(|st| st.claimable))
+        .await
+        .expect("the stage was never freed")
+        .unwrap()
+        .clone();
     let freed = started.elapsed();
     assert_eq!(
         st.stage, None,
@@ -1022,7 +1114,11 @@ async fn a_change_of_speed_shows_the_track_on_the_rooms_clock() {
     let bo = guest(&ticket, "bo").await;
     let k = key(s.room().me(), 255);
     s.enqueue(dir.tone("long.wav", 440.0, 30.0)).await.unwrap();
-    let before = queue_progress(&bo, k, |p| p.is_some_and(|p| p.at_ms >= 1_000))
+    queue_progress(&bo, k, |p| p.is_some()).await;
+    // A seek makes the owner say where its track stands. Until then the room's estimate runs on
+    // from the start, and may stand up to `progress::DRIFT_MS` past the frames a slow runner played.
+    s.seek_queue(10_000).unwrap();
+    let before = queue_progress(&bo, k, |p| p.is_some_and(|p| p.at_ms >= 10_000))
         .await
         .unwrap();
     let changed = Instant::now();

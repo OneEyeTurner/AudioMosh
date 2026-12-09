@@ -5,6 +5,7 @@
 import type { Intent, ModeKind } from "./api";
 import type { Avatar } from "./avatar";
 import type { BarStyle } from "./bars";
+import type { Visual } from "./visuals.ts";
 import { DEFAULT_TEMPERAMENT, DEFAULT_TINT, type Temperament, type Tint } from "./feelings.ts";
 
 export type Theme = "system" | "light" | "dark";
@@ -20,6 +21,9 @@ export type Chatter = "off" | "rare" | "lively";
 export interface SavedLook { name: string; look: number[] }
 export const SAVED_LOOK_COUNT = 3;
 export type SavedLooks = [SavedLook | null, SavedLook | null, SavedLook | null];
+
+/** Which look the stage card shows: `bars`, drawn in the style `stageBars` names, or a canvas visual. */
+export type StageVisual = "bars" | Visual;
 
 /** As `get_settings` returns it. The Rust `Settings` struct, in camelCase. */
 export interface Settings {
@@ -40,8 +44,12 @@ export interface Settings {
   albumAccent: boolean;
   motion: Motion;
   textSize: TextSize;
-  /** How the stage card draws its bars on this device. */
+  /** How the stage card draws its bars on this device, when `stageVisual` is `bars`. */
   stageBars: BarStyle;
+  /** The look of the stage card on this device: the bars in `stageBars`, or a canvas visual. A
+   * field of its own, because older builds reset a `stageBars` they do not know. Halo + Ribbons
+   * by default. `visuals.ts` joins the two into one look. */
+  stageVisual: StageVisual;
   /** Show AudioMosh on my Discord profile. Off by default. */
   discordPresence: boolean;
   /** Let Discord friends ask to join, through an invite that always asks the host first. Only
@@ -77,6 +85,14 @@ export interface Settings {
    * AudioMosh's playback, since AudioMosh cannot tell there whether one is live. Closing the
    * reminder turns this off. On by default. */
   discordShareReminder: boolean;
+  /** "Show the room when I'm in a menu": while Settings, the Library, the Share sheet or Invite links
+   * cover my room, friends see my alien work at the control that opens it. Which menu, never what is
+   * in it. On by default. */
+  menuPresence: boolean;
+  /** My laser's type and impact mark, by their byte in `LASER_TYPES` and `LASER_IMPACTS`. A byte
+   * past the list reads as the first. Bolt and Soot by default. */
+  laserType: number;
+  laserImpact: number;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -93,6 +109,7 @@ export const DEFAULT_SETTINGS: Settings = {
   motion: "system",
   textSize: "normal",
   stageBars: "bars",
+  stageVisual: "haloRibbons",
   discordPresence: false,
   discordJoin: false,
   // The Rust side always sends a saved avatar; this stands in only until settings load. It is
@@ -110,6 +127,9 @@ export const DEFAULT_SETTINGS: Settings = {
   bubbles: true,
   roomControl: false,
   discordShareReminder: true,
+  menuPresence: true,
+  laserType: 0,
+  laserImpact: 0,
 };
 
 export const MAX_VOLUME = 200;

@@ -40,8 +40,8 @@
     // Nothing may pause mpv while the journey reads it.
     await click("handoff-off");
     await click("share-submit");
-    await wait("my-share-0", 10000);
-    await wait("member-1", 30000);
+    await openIn("audio-toggle", "my-share-0", 10000);
+    await openIn("crew-button", "member-1", 30000);
     await report("GUEST_JOINED");
     await click("stage-0-0");
     await waitText("stage-label", "Night Drive", 20000);

@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use args::{Cli, Cmd, Common, QueueItem, parse_key};
+use args::{Cli, Cmd, Common, QueueItem, VoteFor, parse_key};
 use mosh_audio::control::Target;
 use mosh_audio::{capture, playback};
 use mosh_core::avatar::Avatar;
@@ -22,12 +22,13 @@ use mosh_core::love::{self, Play};
 use mosh_core::progress::Progress;
 use mosh_core::remote::Remote;
 use mosh_core::room::{Intent, Profile, RoomState, SourceInfo, may_enqueue};
+use mosh_core::shot::Shot;
 use mosh_core::temper::{Temperament, Tint};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, fetch};
 use mosh_engine::handoff::{self, Handoff, Journal, Policy};
 use mosh_engine::playing::{self, Watcher};
 use mosh_engine::{
-    Room, RoomEvent, Session, SourceInput, bind, load_or_create_identity, parse_invite,
+    Handover, Room, RoomEvent, Session, SourceInput, bind, load_or_create_identity, parse_invite,
 };
 
 /// AppKit sees players start only on the main run loop, so on macOS the CLI runs beside it.
@@ -138,10 +139,14 @@ fn me(c: &Common) -> Profile {
     Profile::new(name(c), Avatar::default())
 }
 
-/// What this member tells the room: the temperament `--chatter` sets, no tint, and the alien
-/// `--look=` gives over the default avatar.
+/// What this member tells the room: the temperament `--chatter` sets, no tint, the laser `--laser`
+/// gives, and the alien `--look=` gives over the default avatar.
 fn looks_of(c: &Common) -> Looks {
-    let mine = Looks::new(Temperament::from_chatter(c.chatter), Tint::default());
+    let mine = Looks::new(
+        Temperament::from_chatter(c.chatter),
+        Tint::default(),
+        c.laser,
+    );
     match &c.look {
         Some(look) => mine.with_alien(look),
         None => mine,
@@ -338,7 +343,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
     // The room's presses on each share's player. The CLI leaves the player alone when the stage
     // moves on, so the hand-off runs only for the keys.
     let (keys, _) = Handoff::start(
-        session.room().me(),
+        session.handoff_me(),
         session.room().state(),
         Arc::new(handoff::System),
         Journal::in_memory(),
@@ -392,11 +397,24 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
             source: SourceId::QUEUE,
         }));
     }
+    if let Some(vote) = c.vote {
+        let key = match vote {
+            VoteFor::OwnQueue => StreamKey {
+                member: session.room().me(),
+                source: SourceId::QUEUE,
+            },
+            VoteFor::Stream(key) => key,
+        };
+        session.room().intent(Intent::Vote(Some(key)));
+    }
 
     let mut state = session.room().state();
     let mut songs = session.room().playing();
     let mut progress = session.room().progress();
     let mut table = session.room().looks();
+    let mut shots = session.room().shots();
+    let mut at_work = session.room().at_work();
+    session.room().set_busy(c.menu);
     // What the progress lines last said, per share.
     let mut told = mosh_engine::Progresses::new();
     // Format before printing: a borrow held across a blocked stderr write stalls the host's room.
@@ -465,11 +483,12 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                 () = &mut says => {}
                 ev = session.room().next_event() => match ev {
                     Some(RoomEvent::Rejected(r)) => eprintln!("host refused: {r}"),
-                    Some(RoomEvent::HostChanged { from, lost }) => {
+                    Some(RoomEvent::HostChanged { from, how }) => {
                         let host = host_name(&state.borrow());
-                        match (from, lost) {
-                            (Some(from), false) => eprintln!("{from:?} left. {host:?} is hosting now."),
-                            (Some(from), true) => eprintln!("Lost {from:?}. {host:?} is hosting now."),
+                        match (from, how) {
+                            (Some(from), Handover::Left) => eprintln!("{from:?} left. {host:?} is hosting now."),
+                            (Some(from), Handover::Lost) => eprintln!("Lost {from:?}. {host:?} is hosting now."),
+                            (Some(from), Handover::Stayed) => eprintln!("{from:?} handed the room to {host:?}."),
                             (None, _) => eprintln!("{host:?} is hosting now."),
                         }
                         // The old host's invites ended with it, so a new host makes one, as the app does.
@@ -545,6 +564,21 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                         eprintln!("{line}");
                     }
                     told = now;
+                }
+                shot = shots.recv() => match shot {
+                    Ok(shot) => {
+                        let line = describe_shot(&state.borrow(), &shot);
+                        eprintln!("{line}");
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        eprintln!("missed {n} shots");
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                },
+                r = at_work.changed() => {
+                    if r.is_err() { break }
+                    let line = describe_at_work(&state.borrow(), &at_work.borrow_and_update());
+                    eprintln!("{line}");
                 }
             }
         }
@@ -632,6 +666,27 @@ fn describe_bubble(s: &RoomState, bubble: &mosh_engine::Bubble) -> String {
         Say::React(r) => format!("react {}", r.name()),
     };
     format!("bubble {} from {name:?}: {what}", said.id)
+}
+
+/// One laser: who shot, and the `data-aim` name of what it hit.
+fn describe_shot(s: &RoomState, shot: &Shot) -> String {
+    let name = s.members.get(&shot.from).map_or("?", |m| m.name.as_str());
+    format!("shot from {name:?}: {}", shot.target)
+}
+
+/// Who works in which menu, on one line.
+fn describe_at_work(s: &RoomState, at_work: &mosh_engine::AtWork) -> String {
+    if at_work.is_empty() {
+        return "at work: nobody".into();
+    }
+    let each: Vec<String> = at_work
+        .iter()
+        .map(|(m, menu)| {
+            let name = s.members.get(m).map_or("?", |m| m.name.as_str());
+            format!("{name:?} in {}", menu.name())
+        })
+        .collect();
+    format!("at work: {}", each.join(", "))
 }
 
 /// What each share in the room plays, one line each. Titles are quoted and escaped like names.
@@ -738,6 +793,8 @@ mod tests {
             "-",
             "--chatter",
             "lively",
+            "--laser",
+            "4,3",
             "--look=12,1,5,3,7,2,3,5,4,2,3,28,150,60,90,120,170,10,199",
         ]);
         let sent = looks_of(&worn);
@@ -748,6 +805,7 @@ mod tests {
         assert_ne!(worn.look.unwrap(), mosh_core::look::Look::from_old(avatar));
         assert_eq!(sent.temperament(), Temperament::from_chatter(worn.chatter));
         assert_eq!(sent.tint(), Tint::default());
+        assert_eq!(sent.laser(), worn.laser);
         let plain = common(&["mosh", "join", "-"]);
         assert_eq!(
             mosh_core::looks::alien(Some(&looks_of(&plain)), avatar),
@@ -797,7 +855,12 @@ mod tests {
         let worn = mosh_core::look::Look::strict(&worn).unwrap();
         let table = [(
             MemberIdx(0),
-            Looks::new(Temperament::default(), Tint::default()).with_alien(&worn),
+            Looks::new(
+                Temperament::default(),
+                Tint::default(),
+                mosh_core::looks::Laser::default(),
+            )
+            .with_alien(&worn),
         )]
         .into();
         let looks = describe_looks(&s, &table);

@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use mosh_core::avatar::{AVATAR_BYTES, Avatar};
 use mosh_core::chatter::Chatter;
 use mosh_core::look::{Look, MAX_LOOK_BYTES};
-use mosh_core::looks::Looks;
+use mosh_core::looks::{Laser, Looks};
 use mosh_core::temper::{Finish, Step, Temperament, Tint, TintColor};
 use mosh_core::wire::{MAX_TURN_MS, MIN_TURN_MS, valid_name};
 use serde::de::DeserializeOwned;
@@ -91,6 +91,24 @@ pub struct SavedLook {
     pub look: Look,
 }
 
+/// Which look the stage card shows. `Bars` means the style in `Settings::stage_bars`; the others
+/// are the canvas visuals. A field of its own beside `stage_bars`, whose enum older builds read and
+/// reset when it holds a variant they do not know. This device's choice only, so it never goes on
+/// the wire.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StageVisual {
+    Bars,
+    Ribbons,
+    Halo,
+    Moons,
+    Sparks,
+    Aurora,
+    River,
+    #[default]
+    HaloRibbons,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -115,8 +133,11 @@ pub struct Settings {
     pub album_accent: bool,
     pub motion: Motion,
     pub text_size: TextSize,
-    /// How the stage card draws its bars.
+    /// How the stage card draws its bars, when `stage_visual` is `Bars`.
     pub stage_bars: BarStyle,
+    /// The look of the stage card: the bars in `stage_bars`, or one of the canvas visuals. A new
+    /// file shows Halo + Ribbons.
+    pub stage_visual: StageVisual,
     /// Whether Discord shows AudioMosh on the user's profile while they are in a room.
     pub discord_presence: bool,
     /// Whether a host lets Discord friends ask to join, through an ask-first invite. Only while
@@ -158,6 +179,13 @@ pub struct Settings {
     /// broadcast AudioMosh's playback. AudioMosh cannot tell on macOS whether one is live.
     /// Closing the reminder turns this off. On by default.
     pub discord_share_reminder: bool,
+    /// "Show the room when I'm in a menu": while a full-screen menu covers the room, the room
+    /// sees which one, never what is in it. On by default.
+    pub menu_presence: bool,
+    /// This member's laser, by its byte in the app's list of types. This device's choice only.
+    pub laser_type: u8,
+    /// The mark this member's laser leaves, by its byte in the app's list of impacts.
+    pub laser_impact: u8,
 }
 
 impl Default for Settings {
@@ -176,6 +204,7 @@ impl Default for Settings {
             motion: Motion::default(),
             text_size: TextSize::default(),
             stage_bars: BarStyle::default(),
+            stage_visual: StageVisual::default(),
             discord_presence: false,
             discord_join: false,
             avatar: Avatar::default(),
@@ -190,6 +219,9 @@ impl Default for Settings {
             bubbles: true,
             room_control: false,
             discord_share_reminder: true,
+            menu_presence: true,
+            laser_type: 0,
+            laser_impact: 0,
         }
     }
 }
@@ -217,9 +249,14 @@ fn cap_ok(cap: &Option<u32>) -> bool {
 }
 
 impl Settings {
-    /// What this member tells the room: the alien it wears, its temperament and its bubble tint.
+    /// What this member tells the room: the alien it wears, its temperament, its bubble tint and
+    /// its laser.
     pub fn looks(&self) -> Looks {
-        Looks::new(self.temperament, self.bubble_tint).with_alien(&self.look)
+        let laser = Laser {
+            kind: self.laser_type,
+            impact: self.laser_impact,
+        };
+        Looks::new(self.temperament, self.bubble_tint, laser).with_alien(&self.look)
     }
 
     /// The defaults with a random alien, as a first run or a reset gets them. The caller draws
@@ -400,6 +437,7 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
             *slot = saved_look(v);
         }
     }
+    let stage_bars = field(&obj, "stageBars", |_: &BarStyle| true).unwrap_or(d.stage_bars);
     let temperament = read_temperament(&obj, field(&obj, "chatter", |_: &Chatter| true));
     let settings = Settings {
         name: field(&obj, "name", |n: &String| name_ok(n.trim()))
@@ -419,7 +457,16 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
             .unwrap_or(accent == Accent::Violet),
         motion: field(&obj, "motion", |_: &Motion| true).unwrap_or(d.motion),
         text_size: field(&obj, "textSize", |_: &TextSize| true).unwrap_or(d.text_size),
-        stage_bars: field(&obj, "stageBars", |_: &BarStyle| true).unwrap_or(d.stage_bars),
+        stage_bars,
+        // Older builds never write this field. A file that chose a bar style other than the first
+        // keeps the bars it chose; every other file gets the new default.
+        stage_visual: field(&obj, "stageVisual", |_: &StageVisual| true).unwrap_or(
+            if stage_bars == BarStyle::Bars {
+                d.stage_visual
+            } else {
+                StageVisual::Bars
+            },
+        ),
         discord_presence,
         discord_join: discord_presence
             && field(&obj, "discordJoin", |_: &bool| true).unwrap_or(d.discord_join),
@@ -430,6 +477,11 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         room_control: field(&obj, "roomControl", |_: &bool| true).unwrap_or(d.room_control),
         discord_share_reminder: field(&obj, "discordShareReminder", |_: &bool| true)
             .unwrap_or(d.discord_share_reminder),
+        menu_presence: field(&obj, "menuPresence", |_: &bool| true).unwrap_or(d.menu_presence),
+        // Any byte stays as it is: a newer build may offer more lasers, and the app draws one it
+        // does not know as the first, so going back and forth never loses the choice.
+        laser_type: field(&obj, "laserType", |_: &u8| true).unwrap_or(d.laser_type),
+        laser_impact: field(&obj, "laserImpact", |_: &u8| true).unwrap_or(d.laser_impact),
         avatar: avatar_now,
         look,
         saved_looks,
@@ -623,7 +675,8 @@ pub fn get_settings(store: State<'_, SettingsStore>) -> SettingsView {
 }
 
 /// Saves `settings`, gives streams the user has not set the new default volume, shows the room
-/// a new avatar, and shows or hides the Discord presence.
+/// a new avatar, tells the room this window's menu or stops, and shows or hides the Discord
+/// presence.
 #[tauri::command]
 pub async fn set_settings(
     app: AppHandle,
@@ -635,6 +688,7 @@ pub async fn set_settings(
     crate::commands::apply_avatar(&app);
     crate::commands::apply_looks(&app);
     crate::commands::apply_room_control(&app);
+    crate::lasers::apply_menu_presence(&app);
     crate::presence::show(&app, saved.discord_presence, saved.discord_join);
     Ok(saved)
 }
@@ -647,6 +701,7 @@ pub async fn reset_settings(app: AppHandle, store: State<'_, SettingsStore>) -> 
     crate::commands::apply_avatar(&app);
     crate::commands::apply_looks(&app);
     crate::commands::apply_room_control(&app);
+    crate::lasers::apply_menu_presence(&app);
     crate::presence::show(&app, saved.discord_presence, saved.discord_join);
     Ok(saved)
 }
@@ -696,6 +751,7 @@ mod tests {
             motion: Motion::Reduce,
             text_size: TextSize::Large,
             stage_bars: BarStyle::Wave,
+            stage_visual: StageVisual::Moons,
             discord_presence: true,
             discord_join: true,
             avatar: Avatar::random([9, 9, 9, 9, 9, 9, 9, 9]),
@@ -732,11 +788,14 @@ mod tests {
             bubbles: false,
             room_control: true,
             discord_share_reminder: false,
+            menu_presence: false,
+            laser_type: 3,
+            laser_impact: 5,
         }
     }
 
     #[test]
-    fn the_room_hears_the_saved_alien_temperament_and_tint() {
+    fn the_room_hears_the_saved_alien_temperament_tint_and_laser() {
         let saved = full();
         assert_ne!(saved.look, Look::from_old(saved.avatar));
         let sent = saved.looks();
@@ -746,6 +805,13 @@ mod tests {
         );
         assert_eq!(sent.temperament(), saved.temperament);
         assert_eq!(sent.tint(), saved.bubble_tint);
+        assert_eq!(
+            sent.laser(),
+            Laser {
+                kind: saved.laser_type,
+                impact: saved.laser_impact
+            }
+        );
     }
 
     #[test]
@@ -958,6 +1024,27 @@ mod tests {
     }
 
     #[test]
+    fn menu_presence_is_on_until_turned_off() {
+        assert!(Settings::default().menu_presence);
+        assert!(parse("{}").unwrap().menu_presence);
+        assert!(parse(r#"{"menuPresence":"no"}"#).unwrap().menu_presence);
+        assert!(!parse(r#"{"menuPresence":false}"#).unwrap().menu_presence);
+    }
+
+    #[test]
+    fn a_laser_from_a_newer_build_is_kept_and_saved() {
+        let d = Settings::default();
+        assert_eq!((d.laser_type, d.laser_impact), (0, 0));
+        let newer = parse(r#"{"laserType":9,"laserImpact":200}"#).unwrap();
+        assert_eq!((newer.laser_type, newer.laser_impact), (9, 200));
+        assert!(newer.clone().checked().is_ok());
+        for bad in ["256", "-1", "\"3\"", "1.5"] {
+            let s = parse(&format!(r#"{{"laserType":{bad},"laserImpact":{bad}}}"#)).unwrap();
+            assert_eq!((s.laser_type, s.laser_impact), (0, 0), "{bad}");
+        }
+    }
+
+    #[test]
     fn a_saved_file_reads_back_the_same() {
         let text = serde_json::to_string(&full()).unwrap();
         assert_eq!(parse(&text), Some(full()));
@@ -1143,6 +1230,7 @@ mod tests {
             "motion": null,
             "textSize": "huge",
             "stageBars": "confetti",
+            "stageVisual": "confetti",
             "discordPresence": "on",
             "discordJoin": 1,
             "updateChannel": "nightly",
@@ -1208,6 +1296,78 @@ mod tests {
             parse(r#"{"stageBars":4}"#).unwrap().stage_bars,
             BarStyle::Bars
         );
+    }
+
+    #[test]
+    fn each_stage_visual_loads_by_name_and_a_bad_one_takes_the_default_alone() {
+        assert_eq!(
+            Settings::fresh(DRAWN).stage_visual,
+            StageVisual::HaloRibbons
+        );
+        for (name, visual) in [
+            ("bars", StageVisual::Bars),
+            ("ribbons", StageVisual::Ribbons),
+            ("halo", StageVisual::Halo),
+            ("moons", StageVisual::Moons),
+            ("sparks", StageVisual::Sparks),
+            ("aurora", StageVisual::Aurora),
+            ("river", StageVisual::River),
+            ("haloRibbons", StageVisual::HaloRibbons),
+        ] {
+            let text = format!(r#"{{"stageVisual":"{name}","stageBars":"peaks","accent":"rose"}}"#);
+            let s = parse(&text).unwrap();
+            assert_eq!(
+                (s.stage_visual, s.stage_bars, s.accent),
+                (visual, BarStyle::Peaks, Accent::Rose),
+                "{name}"
+            );
+            let saved = serde_json::to_value(&s).unwrap();
+            assert_eq!(
+                saved["stageVisual"], name,
+                "{name} is saved under its own name"
+            );
+        }
+        // A name that is not one of the eight falls back alone, by the rule for a missing field.
+        let s = parse(r#"{"stageVisual":"Halo","accent":"rose","volume":50}"#).unwrap();
+        assert_eq!(
+            (s.stage_visual, s.accent, s.volume),
+            (StageVisual::HaloRibbons, Accent::Rose, 50)
+        );
+        assert_eq!(
+            parse(r#"{"stageVisual":4,"stageBars":"wave"}"#)
+                .unwrap()
+                .stage_visual,
+            StageVisual::Bars
+        );
+    }
+
+    #[test]
+    fn a_file_from_an_older_build_keeps_the_bar_style_its_owner_chose() {
+        // Older builds never write `stageVisual`. Mirror, Peaks and Wave were choices, so they stay.
+        for style in ["mirror", "peaks", "wave"] {
+            let s = parse(&format!(r#"{{"stageBars":"{style}"}}"#)).unwrap();
+            assert_eq!(s.stage_visual, StageVisual::Bars, "{style}");
+        }
+        // Bars is also what a member who never chose has, so the new default takes it.
+        for text in [
+            "{}",
+            r#"{"stageBars":"bars"}"#,
+            r#"{"stageBars":"confetti"}"#,
+        ] {
+            assert_eq!(
+                parse(text).unwrap().stage_visual,
+                StageVisual::HaloRibbons,
+                "{text}"
+            );
+        }
+        // A saved choice wins over the rule, whichever bar style sits beside it.
+        let s = parse(r#"{"stageVisual":"halo","stageBars":"wave"}"#).unwrap();
+        assert_eq!(
+            (s.stage_visual, s.stage_bars),
+            (StageVisual::Halo, BarStyle::Wave)
+        );
+        let s = parse(r#"{"stageVisual":"bars","stageBars":"bars"}"#).unwrap();
+        assert_eq!(s.stage_visual, StageVisual::Bars);
     }
 
     #[test]

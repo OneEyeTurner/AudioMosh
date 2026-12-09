@@ -8,6 +8,7 @@ use anyhow::{Result, bail};
 use iroh::Endpoint;
 use iroh::endpoint::{Accepting, Connection, RecvStream, SendStream};
 use mosh_core::avatar::{Avatar, Pace};
+use mosh_core::busy::{self, Menu};
 use mosh_core::chatter::{Feeling, Floor, Said, Say, feeling_of};
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
 use mosh_core::invite::{
@@ -21,22 +22,26 @@ use mosh_core::playing::{self, Board, Playing, Shown};
 use mosh_core::progress::{self, Progress};
 use mosh_core::remote::{Answered, Desk, Forward, MediaAction, MediaResult};
 use mosh_core::room::{
-    Intent, Profile, Reject, RoomState, apply, away, expired, forget_former, join, leave,
-    move_host, move_target, tick,
+    Intent, Profile, Reject, RoomState, Start, StartWait, apply, away, check_start, expired,
+    forget_former, join, leave, move_host, move_target, tick, transfer,
 };
+use mosh_core::shot::{self, Feel, Shot, Target, Volley};
 use mosh_core::wire::{
     FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, Version,
     WireError, parse_datagram,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
 
 use crate::ctl::{finish_flush, read_msg, write_msg};
 use crate::guest::{self, Connected};
 use crate::looks::Table;
 use crate::net::SILENT_MS;
-use crate::room::{ON_KEY, Press, Shared};
+use crate::room::{ON_KEY, Press, Shared, TransferError};
 use crate::router::{Bucket, Out, Router, Sink};
-use crate::{Bubble, LooksTable, Progresses, RoomEvent, RoomTicket, Timed, addr, now_ms_since};
+use crate::{
+    AtWork, Bubble, LooksTable, Progresses, RoomEvent, RoomTicket, Timed, addr, now_ms_since,
+};
 
 /// A new connection must deliver its `Hello` or `Probe` within this time.
 pub(crate) const HELLO_DEADLINE: Duration = Duration::from_secs(4);
@@ -235,6 +240,12 @@ pub(crate) enum HostCmd {
         session: u64,
         play: Option<Play>,
     },
+    /// The menu a member works in, or none. See [`mosh_core::busy`].
+    Busy {
+        who: MemberIdx,
+        session: u64,
+        menu: Option<Menu>,
+    },
     Leave {
         who: MemberIdx,
         session: u64,
@@ -247,6 +258,10 @@ pub(crate) enum HostCmd {
         session: u64,
     },
     Kick(MemberIdx),
+    Transfer {
+        to: MemberIdx,
+        reply: TransferReply,
+    },
     Invite {
         policy: InvitePolicy,
         label: Option<String>,
@@ -377,6 +392,35 @@ pub(crate) struct Actor {
     pub loved_mine: Loves,
     /// The play the members' `loves_current` flags are for.
     pub fans: Fans,
+    pub start_wait: Option<StartWait>,
+    /// The lasers on their way out. See [`mosh_core::shot`].
+    pub volley: Volley,
+    /// Who works in which menu. See [`mosh_core::busy`].
+    pub at_work: busy::Board,
+    /// The play of the queued track that plays (its entry id and play count) that the last
+    /// progress from its owner was for, so a seek is told from the next track or the next play.
+    pub seen_track: Option<(u32, u32)>,
+}
+
+type TransferReply = oneshot::Sender<Result<(), TransferError>>;
+
+/// Why `run`'s loop ended.
+enum Ending {
+    /// The handle dropped, or the room's stop signal fired.
+    Stopped,
+    /// A claimant let this host in as a guest of its room.
+    SteppedDown(Box<Connected>),
+    /// This member took the room from the host, who stays in it. The task closes the other
+    /// guests' connections once they have read the state that names it.
+    Transferred(MemberIdx, JoinHandle<()>),
+}
+
+pub(crate) enum Exit {
+    SteppedDown(Box<Connected>),
+    /// The endpoint must stay open until the task ends, or a guest may lose the state that
+    /// names the new host and fail over instead.
+    Transferred(RoomState, JoinHandle<()>),
+    Done,
 }
 
 /// When the host last heard a guest's connection: the datagrams it had received by then.
@@ -387,11 +431,7 @@ pub(crate) struct Heard {
 }
 
 impl Actor {
-    /// Runs until `stop` fires or its sender goes. Then the host hands the room to the next member
-    /// in line, or ends it for everyone when the handle asked for that or nobody can take over.
-    /// Returns the room this host joined instead when it lost every guest and found a host that
-    /// outranks it.
-    pub async fn run(mut self, stop: &mut oneshot::Receiver<()>) -> Option<Box<Connected>> {
+    pub async fn run(mut self, stop: &mut oneshot::Receiver<()>) -> Exit {
         self.publish_gate();
         let ctx = Arc::new(Ctx {
             door: self.door.subscribe(),
@@ -411,10 +451,17 @@ impl Actor {
         prober.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let (probed_tx, mut probed_rx) = mpsc::channel(MAX_MEMBERS * 2);
         let mut joining = false;
-        let joined = loop {
+        self.watch_start(None, None, now_ms_since(self.started));
+        let ending = loop {
+            let before = self.state.stage;
+            let mut handing = None;
+            // A drag that settles or a board that may go: shots and menus leave on time.
+            let wake = self.lasers_due();
+            let wake_at = self.started + Duration::from_millis(wake.unwrap_or(0));
             // Each arm reads the clock once it wakes: a wait can last a whole tick.
             tokio::select! {
-                _ = &mut *stop => break None,
+                _ = &mut *stop => break Ending::Stopped,
+                _ = tokio::time::sleep_until(wake_at.into()), if wake.is_some() => {}
                 _ = ticker.tick() => {
                     let now_ms = now_ms_since(self.started);
                     self.tick(now_ms);
@@ -429,7 +476,7 @@ impl Actor {
                             tokio::spawn(self.join_claimant(peer, addr, term, probed_tx.clone()));
                         }
                     }
-                    Probed::Joined(c) if self.alone() => break Some(c),
+                    Probed::Joined(c) if self.alone() => break Ending::SteppedDown(c),
                     Probed::Joined(c) => {
                         joining = false;
                         // The claimant let us in already: leave, so it keeps no ghost.
@@ -438,19 +485,27 @@ impl Actor {
                     Probed::Failed => joining = false,
                 },
                 incoming = self.endpoint.accept() => {
-                    let Some(incoming) = incoming else { break None };
+                    let Some(incoming) = incoming else { break Ending::Stopped };
                     let Ok(accepting) = incoming.accept() else { continue };
                     tokio::spawn(handshake(accepting, ctx.clone(), slots.take()));
                 }
                 cmd = self.cmd_rx.recv() => {
-                    let Some(cmd) = cmd else { break None };
-                    self.handle(cmd, now_ms_since(self.started));
+                    let Some(cmd) = cmd else { break Ending::Stopped };
+                    handing = self.command(cmd, now_ms_since(self.started));
                 }
                 cmd = self.local_rx.recv() => {
-                    let Some(cmd) = cmd else { break None };
-                    self.handle(cmd, now_ms_since(self.started));
+                    let Some(cmd) = cmd else { break Ending::Stopped };
+                    handing = self.command(cmd, now_ms_since(self.started));
                 }
             }
+            if let Some((to, reply)) = handing {
+                let taken = self.hand_over(to).await;
+                let _ = reply.send(taken.as_ref().map(|_| ()).ok_or(TransferError::NotTaken));
+                if let Some(closing) = taken {
+                    break Ending::Transferred(to, closing);
+                }
+            }
+            self.watch_start(None, before, now_ms_since(self.started));
             self.board.retain(&self.state);
             self.progress.retain(&self.state);
             self.looks.retain(&self.state);
@@ -461,6 +516,8 @@ impl Actor {
             self.publish_playing();
             self.publish_progress();
             self.publish_looks();
+            // After the state, so a writer that sends a shot can send the state it hit first.
+            self.publish_lasers(now_ms_since(self.started));
             self.publish_gate();
         };
         probed_rx.close();
@@ -469,17 +526,19 @@ impl Actor {
                 c.conn.close(CLOSE_LEFT.into(), b"left");
             }
         }
-        let moved = match (&joined, self.shared.ends_on_leave()) {
-            (Some(_), _) | (None, true) => None,
-            (None, false) => self.hand_off().await,
+        let moved = match &ending {
+            Ending::Transferred(to, _) => Some(*to),
+            Ending::SteppedDown(_) => None,
+            Ending::Stopped if self.shared.ends_on_leave() => None,
+            Ending::Stopped => self.hand_off().await,
         };
-        if moved.is_none() && joined.is_none() {
+        if moved.is_none() && matches!(ending, Ending::Stopped) {
             self.end().await;
         }
         // A guest that is knocking or still waiting for its Welcome has no state to follow, so
         // it stops. The close code tells it why: the new host, a host that stepped down, or the
         // end of the room.
-        let stepped_down = joined.is_some();
+        let stepped_down = matches!(ending, Ending::SteppedDown(_));
         let close = |c: &Connection| match moved {
             Some(to) => c.close(CLOSE_MOVED.into(), &[to.0]),
             None if stepped_down => c.close(CLOSE_MOVED.into(), b""),
@@ -503,7 +562,11 @@ impl Actor {
         }
         // This member no longer hosts, so it has no invites or knocks to show.
         self.gate_view.send_replace(GateView::default());
-        joined
+        match ending {
+            Ending::Transferred(_, closing) => Exit::Transferred(self.state.clone(), closing),
+            Ending::SteppedDown(c) => Exit::SteppedDown(c),
+            Ending::Stopped => Exit::Done,
+        }
     }
 
     /// Whether no guest is connected: this host lost the room, or has not been found yet.
@@ -536,11 +599,88 @@ impl Actor {
             self.lost.pop_front();
         }
         tick(&mut self.state, now_ms);
+        self.check_start(now_ms);
         for late in self.desk.expire(&self.state, now_ms) {
             self.tell_presser(late);
         }
         self.release_avatars(now_ms);
         self.looks.release(&self.state, now_ms);
+        // This member's own menu needs no restate: the board reads it from the handle.
+        self.at_work.set(self.me, self.shared.busy(), now_ms);
+    }
+
+    /// When a drag settles or the board may go next, as `now_ms` since `started`.
+    fn lasers_due(&self) -> Option<u64> {
+        let (shots, menus) = (self.volley.next_due(), self.at_work.next_due());
+        shots.into_iter().chain(menus).min()
+    }
+
+    /// Sends each shot the volley releases now, and the board when it may go.
+    fn publish_lasers(&mut self, now_ms: u64) {
+        for shot in self.volley.due(now_ms) {
+            // Nobody may be listening, which is fine: a shot is of the moment.
+            let _ = self.router.shots.send(shot);
+        }
+        if let Some(at_work) = self.at_work.take(now_ms) {
+            self.router.at_work.send_replace(at_work);
+        }
+    }
+
+    /// Fires a laser from `from`: the member the host stamped from the connection, or itself.
+    fn shoot(&mut self, from: MemberIdx, target: Target, feel: Feel, now_ms: u64) {
+        if let Some(peer) = self.state.members.get(&from).map(|m| m.peer) {
+            self.volley.fire(from, peer, target, feel, now_ms);
+        }
+    }
+
+    /// Fires a seek when the owner of the queued track that plays says where it stands, and that
+    /// is more than the drift from where its last word on the same play says it should be.
+    fn watch_seek(&mut self, key: StreamKey, progress: Option<Progress>, now_ms: u64) {
+        let Some(track) = self
+            .state
+            .current_track()
+            .filter(|e| key.source == SourceId::QUEUE && e.owner == key.member)
+            .map(|e| (e.id, e.played))
+        else {
+            return;
+        };
+        let same_play = self.seen_track.replace(track) == Some(track);
+        let before = self.progress.shown().get(&key).map(|s| s.aged(now_ms));
+        if let (true, Some(before), Some(after)) = (same_play, before, progress)
+            && shot::is_seek(&before, &after)
+        {
+            self.shoot(key.member, Target::seek_to(&after), Feel::Drag, now_ms);
+        }
+    }
+
+    fn watch_start(&mut self, by: Option<MemberIdx>, before: Option<StreamKey>, now_ms: u64) {
+        let stage = self.state.stage;
+        if stage != before && self.start_wait.is_none_or(|w| Some(w.key) != stage) {
+            self.start_wait = StartWait::after_move(&self.state, by, before, now_ms);
+        }
+    }
+
+    fn version_of(&self, who: MemberIdx) -> Version {
+        match self.router.sinks.read().unwrap().get(&who).map(|s| &s.out) {
+            Some(Out::Conn(c)) => crate::net::version(c),
+            _ => Version::NEWEST,
+        }
+    }
+
+    fn check_start(&mut self, now_ms: u64) {
+        let Some(wait) = self.start_wait else {
+            return;
+        };
+        match check_start(&mut self.state, wait, now_ms) {
+            Start::Waits => {}
+            Start::Over => self.start_wait = None,
+            Start::Late => {
+                self.start_wait = None;
+                if let Some(by) = wait.by {
+                    self.reject(by, Reject::UnknownStream(wait.key));
+                }
+            }
+        }
     }
 
     /// Passes a press the desk let through to its sharer only: this member's own sharer task, or
@@ -736,15 +876,66 @@ impl Actor {
     }
 
     /// Hands the room to the first connected member of the line. Every guest gets the snapshot
-    /// that names the new host and closes once it has read it, since a close from this side could
-    /// discard a snapshot the guest has not read yet. A guest that has not closed after
-    /// `MOVE_WAIT` is closed with `CLOSE_MOVED` and the new host's index. Returns the new host, or
-    /// `None` when nobody can take over.
+    /// that names the new host, and `close_moved` gives each `MOVE_WAIT` to read it. Returns the
+    /// new host, or `None` when nobody can take over.
     async fn hand_off(&mut self) -> Option<MemberIdx> {
         let to = move_target(&self.state)?;
         move_host(&mut self.state, to).ok()?;
-        let conns: Vec<Connection> = self
-            .router
+        let conns = self.guest_conns();
+        self.publish();
+        close_moved(conns, to, tokio::time::Instant::now() + MOVE_WAIT).await;
+        Some(to)
+    }
+
+    /// Gives the room to `to`, whom `self.state` already names as host. `to` gets that state
+    /// first and alone: a guest closes with `moved` once it reads a state naming another host,
+    /// and only that close shows `to` holds the room. Then the others get the state, and the
+    /// task returned gives them `MOVE_WAIT` (`close_moved`). When `to` closes any other way, or
+    /// not within `MOVE_WAIT`, nobody else has seen the state: this member takes the room back at
+    /// a higher term, so even a `to` that read it late yields, and returns `None`.
+    async fn hand_over(&mut self, to: MemberIdx) -> Option<JoinHandle<()>> {
+        let target =
+            self.router
+                .sinks
+                .read()
+                .unwrap()
+                .get(&to)
+                .and_then(|s| match (&s.out, &s.ctrl) {
+                    (Out::Conn(c), Some(ctrl)) => Some((c.clone(), ctrl.clone())),
+                    _ => None,
+                });
+        let deadline = tokio::time::Instant::now() + MOVE_WAIT;
+        if let Some((conn, ctrl)) = &target {
+            let state = HostMsg::State(self.state.clone());
+            if let Ok(Ok(())) = tokio::time::timeout_at(deadline, ctrl.send(state)).await {
+                let _ = tokio::time::timeout_at(deadline, conn.closed()).await;
+            }
+            if read_the_move(conn) {
+                let conns = self.guest_conns();
+                // `run` drains the sinks and the router may go once it returns. Each writer
+                // needs its sender and the state's watch until its guest has read the state.
+                let writers: Vec<_> = (self.router.sinks.read().unwrap().values())
+                    .filter_map(|s| s.ctrl.clone())
+                    .collect();
+                let router = self.router.clone();
+                self.publish();
+                let others = tokio::time::Instant::now() + MOVE_WAIT;
+                return Some(tokio::spawn(async move {
+                    close_moved(conns, to, others).await;
+                    drop((writers, router));
+                }));
+            }
+        }
+        transfer(&mut self.state, self.me).expect("this member hosted a moment ago");
+        // A connection that ended has a reader that reports it: a leave or a loss.
+        if target.is_some_and(|(c, _)| c.close_reason().is_none()) {
+            self.lose(to, now_ms_since(self.started));
+        }
+        None
+    }
+
+    fn guest_conns(&self) -> Vec<Connection> {
+        self.router
             .sinks
             .read()
             .unwrap()
@@ -753,18 +944,7 @@ impl Actor {
                 Out::Conn(c) => Some(c.clone()),
                 Out::Local(_) => None,
             })
-            .collect();
-        self.publish();
-        let deadline = tokio::time::Instant::now() + MOVE_WAIT;
-        for c in &conns {
-            let _ = tokio::time::timeout_at(deadline, c.closed()).await;
-        }
-        for c in &conns {
-            if c.close_reason().is_none() {
-                c.close(CLOSE_MOVED.into(), &[to.0]);
-            }
-        }
-        Some(to)
+            .collect()
     }
 
     /// States are ordered by (term, epoch): a new host's epoch can be lower than its last host's.
@@ -871,6 +1051,21 @@ impl Actor {
         }
     }
 
+    /// Runs `cmd`. A transfer the rules accept comes back for `hand_over`, which answers it.
+    fn command(&mut self, cmd: HostCmd, now_ms: u64) -> Option<(MemberIdx, TransferReply)> {
+        let HostCmd::Transfer { to, reply } = cmd else {
+            self.handle(cmd, now_ms);
+            return None;
+        };
+        match transfer(&mut self.state, to) {
+            Ok(()) => Some((to, reply)),
+            Err(r) => {
+                let _ = reply.send(Err(TransferError::Refused(r)));
+                None
+            }
+        }
+    }
+
     fn handle(&mut self, cmd: HostCmd, now_ms: u64) {
         match cmd {
             HostCmd::Arrive(a) => self.arrive(a),
@@ -942,7 +1137,7 @@ impl Actor {
                 self.gate.set_approval(id, approval, &members);
                 self.gate_dirty = true;
             }
-            HostCmd::Admit(id) => self.admit(id),
+            HostCmd::Admit(id) => self.admit(id, now_ms),
             HostCmd::Deny(id) => {
                 if let Some(k) = self.gate.deny(id, (self.clock)()) {
                     self.answer_knock(k.id, Answer::Rejected(Reject::NotAdmitted));
@@ -1009,8 +1204,27 @@ impl Actor {
                     },
                     intent => intent,
                 };
-                if let Err(reject) = apply(&mut self.state, who, intent, now_ms) {
-                    self.reject(who, reject);
+                // An app before `audiomosh/24` plays no queue in Elected, so its queue takes no
+                // vote.
+                if let Intent::Vote(Some(k)) = intent
+                    && k.source == SourceId::QUEUE
+                    && self.version_of(k.member) < Version::V24
+                {
+                    return self.reject(who, Reject::UnknownStream(k));
+                }
+                let before = self.state.clone();
+                match apply(&mut self.state, who, intent.clone(), now_ms) {
+                    Err(reject) => self.reject(who, reject),
+                    Ok(()) => {
+                        // Only a change shoots: a no-op, such as a stale Skip, fires nothing.
+                        if self.state.epoch != before.epoch
+                            && let Some((target, feel)) =
+                                shot::of_intent(&before, &self.state, who, &intent)
+                        {
+                            self.shoot(who, target, feel, now_ms);
+                        }
+                        self.watch_start(Some(who), before.stage, now_ms);
+                    }
                 }
             }
             HostCmd::Subscribe { who, session, keys } => {
@@ -1050,6 +1264,7 @@ impl Actor {
                 };
                 // Only the share's owner, for a share the room lists, the queue source included.
                 if self.is_current(who, session) && self.state.is_published(key) {
+                    self.watch_seek(key, progress, now_ms);
                     let wait = self.board.holds(key);
                     self.progress.offer(key, progress, now_ms, wait);
                 }
@@ -1103,6 +1318,10 @@ impl Actor {
                 if self.is_current(who, session)
                     && let Some(a) = self.desk.answer(&self.state, who, id, result)
                 {
+                    // The sharer's player did it: the key the member pressed shoots.
+                    if a.result == MediaResult::Done {
+                        self.shoot(a.to, Target::Key(a.action), Feel::Tap, now_ms);
+                    }
                     self.tell_presser(a);
                 }
             }
@@ -1117,6 +1336,16 @@ impl Actor {
                 let now = self.stage_play();
                 self.fans.set(&mut self.state, now, who, play);
             }
+            HostCmd::Busy { who, session, menu } => {
+                if !self.is_current(who, session) {
+                    return;
+                }
+                if who != self.me && !self.take_intent_token(who) {
+                    self.router.count_intent_limited();
+                    return;
+                }
+                self.at_work.set(who, menu, now_ms);
+            }
             HostCmd::Leave { who, session, why } => {
                 if self.is_current(who, session) {
                     match why {
@@ -1128,19 +1357,10 @@ impl Actor {
             }
             HostCmd::Lost { who, session } => {
                 if self.is_current(who, session) {
-                    let until = now_ms.saturating_add(AWAY_GRACE.as_millis() as u64);
-                    away(&mut self.state, who, until);
-                    let sink = self.router.sinks.write().unwrap().remove(&who);
-                    self.router.forget_member(who);
-                    if let Some(Sink {
-                        out: Out::Conn(conn),
-                        ..
-                    }) = sink
-                    {
-                        conn.close(0u32.into(), b"lost");
-                    }
+                    self.lose(who, now_ms);
                 }
             }
+            HostCmd::Transfer { .. } => unreachable!("`command` takes a transfer"),
             HostCmd::Kick(who) => {
                 if who == self.me {
                     return;
@@ -1164,6 +1384,8 @@ impl Actor {
                 if let Some(ctrl) = ctrl {
                     let _ = ctrl.try_send(HostMsg::Kicked);
                 }
+                // At the card the member had: the app keeps its box for a moment.
+                self.shoot(self.me, Target::Member(who), Feel::Tap, now_ms);
                 self.remove(who, CLOSE_KICKED, b"kicked");
             }
         }
@@ -1215,6 +1437,23 @@ impl Actor {
         }
     }
 
+    /// `who`'s connection is gone: it is away for `AWAY_GRACE`, and may come back to its index.
+    fn lose(&mut self, who: MemberIdx, now_ms: u64) {
+        let until = now_ms.saturating_add(AWAY_GRACE.as_millis() as u64);
+        away(&mut self.state, who, until);
+        self.volley.leave(who);
+        self.at_work.leave(who);
+        let sink = self.router.sinks.write().unwrap().remove(&who);
+        self.router.forget_member(who);
+        if let Some(Sink {
+            out: Out::Conn(conn),
+            ..
+        }) = sink
+        {
+            conn.close(0u32.into(), b"lost");
+        }
+    }
+
     fn is_current(&self, who: MemberIdx, session: u64) -> bool {
         self.router
             .sinks
@@ -1228,6 +1467,8 @@ impl Actor {
     /// writer is stuck behind flow control, and the close ends every task that serves it.
     fn remove(&mut self, who: MemberIdx, code: u32, reason: &'static [u8]) {
         leave(&mut self.state, who);
+        self.volley.leave(who);
+        self.at_work.leave(who);
         let sink = self.router.sinks.write().unwrap().remove(&who);
         self.router.forget_member(who);
         if let Some(Sink {
@@ -1366,7 +1607,7 @@ impl Actor {
         }
     }
 
-    fn admit(&mut self, id: KnockId) {
+    fn admit(&mut self, id: KnockId, now_ms: u64) {
         // A knock whose guest has gone is dropped, not admitted.
         if self.waiting.get(&id).is_none_or(|w| w.reply.is_closed()) {
             self.gate.cancel(id);
@@ -1386,11 +1627,15 @@ impl Actor {
             w.ctrl,
             Some(knock.invite),
         );
-        if let Answer::Rejected(reason) = &answer {
-            let _ = self.events.try_send(RoomEvent::AdmitFailed {
-                name: knock.name,
-                reason: reason.clone(),
-            });
+        match &answer {
+            Answer::Rejected(reason) => {
+                let _ = self.events.try_send(RoomEvent::AdmitFailed {
+                    name: knock.name,
+                    reason: reason.clone(),
+                });
+            }
+            Answer::Joined(idx, _) => self.shoot(self.me, Target::Member(*idx), Feel::Tap, now_ms),
+            _ => {}
         }
         // The guest may have left in this moment: then its handshake task sends a `Leave` if
         // it saw the answer, and the member is removed here if it did not.
@@ -1454,7 +1699,7 @@ impl Actor {
             idx,
             Sink {
                 out: Out::Conn(conn),
-                ctrl: Some(ctrl),
+                ctrl: Some(ctrl.clone()),
                 subs: Default::default(),
                 session,
             },
@@ -1467,9 +1712,24 @@ impl Actor {
         }
         // The Welcome is built from the watch, so it must already list the new member.
         self.publish();
-        // Loves held while it was away. Its writer sends them after the Welcome and the songs.
-        for (who, play) in self.loves.back(&self.state, idx) {
-            self.love(who, play);
+        // Loves held while it was away, each taken now as a new love. A task sends them as its
+        // writer drains its channel, after the Welcome and the songs, so none needs a free slot
+        // before the writer starts.
+        let now = self.stage_play();
+        let mut loved = Vec::new();
+        for (by, play) in self.loves.back(&self.state, idx) {
+            if self.loves.take(&self.state, now, by, play).is_some() {
+                loved.push(HostMsg::Loved { by, play });
+            }
+        }
+        if !loved.is_empty() {
+            tokio::spawn(async move {
+                for msg in loved {
+                    if ctrl.send(msg).await.is_err() {
+                        return;
+                    }
+                }
+            });
         }
         Answer::Joined(idx, session)
     }
@@ -1650,6 +1910,8 @@ async fn enter(greeted: Greeted, ctx: Arc<Ctx>) {
         progress: ctx.router.progress.subscribe(),
         bubbles: ctx.router.bubbles.subscribe(),
         looks: ctx.router.looks.subscribe(),
+        shots: ctx.router.shots.subscribe(),
+        at_work: ctx.router.at_work.subscribe(),
     };
     control_writer(conn, &mut send, version, idx, watches, ctrl_rx).await;
 }
@@ -1840,6 +2102,11 @@ async fn control_reader(
                 result,
             },
             Ok(Some(GuestMsg::LovesCurrent(play))) => HostCmd::LovesCurrent { who, session, play },
+            Ok(Some(GuestMsg::Busy(menu))) => HostCmd::Busy {
+                who,
+                session,
+                menu: menu.map(Menu::from_byte),
+            },
             Ok(Some(GuestMsg::Bye)) => break leave(Why::Left),
             // A broken protocol ends the session too: a repeated Hello, a Probe, a bad frame.
             Ok(Some(_)) => break leave(Why::Broke),
@@ -1946,6 +2213,30 @@ impl Songs {
     }
 }
 
+/// Gives each guest until `deadline` to read the state that names `to` and close, then closes
+/// the rest with `CLOSE_MOVED` and `to`'s index. A close from this side could discard a state
+/// the guest has not read.
+async fn close_moved(conns: Vec<Connection>, to: MemberIdx, deadline: tokio::time::Instant) {
+    for c in &conns {
+        let _ = tokio::time::timeout_at(deadline, c.closed()).await;
+    }
+    for c in &conns {
+        if c.close_reason().is_none() {
+            c.close(CLOSE_MOVED.into(), &[to.0]);
+        }
+    }
+}
+
+/// Whether the guest closed because it read a state that names another host, as every version
+/// since 0.4.0 does.
+fn read_the_move(conn: &Connection) -> bool {
+    matches!(
+        conn.close_reason(),
+        Some(iroh::endpoint::ConnectionError::ApplicationClosed(c))
+            if c.error_code == 0u32.into() && &c.reason[..] == b"moved"
+    )
+}
+
 /// Whether the guest closed the connection because it left the room.
 fn left(conn: &Connection) -> bool {
     matches!(
@@ -1972,6 +2263,18 @@ struct Watches {
     progress: watch::Receiver<Progresses>,
     bubbles: broadcast::Receiver<Bubble>,
     looks: watch::Receiver<LooksTable>,
+    shots: broadcast::Receiver<Shot>,
+    at_work: watch::Receiver<AtWork>,
+}
+
+/// The board as a guest reads it: each menu as its byte.
+fn at_work_msg(at_work: &AtWork) -> HostMsg {
+    HostMsg::Busy(
+        at_work
+            .iter()
+            .map(|(m, menu)| (*m, menu.to_byte()))
+            .collect(),
+    )
 }
 
 /// The songs a guest was sent, by allocation. A `Weak` keeps the allocation's address, so no new
@@ -2122,12 +2425,17 @@ enum Next {
     Msg(HostMsg),
     Songs(Vec<StreamKey>),
     Progress(Vec<StreamKey>),
+    /// A shot or the board, which name members and queue rows, so the state that lists them
+    /// goes first.
+    AfterState(HostMsg),
 }
 
 /// Writes the welcome, then the latest snapshot after each change, and what each share plays
-/// and, to a guest that speaks [`Version::V21`], how far it has played, whenever that changes. A
-/// slow guest skips snapshots, songs and progress instead of queueing them. A guest never hears
-/// of a song or a progress before the state that lists its share.
+/// and, to a guest that speaks [`Version::V21`], how far it has played, whenever that changes. To
+/// a guest that speaks [`Version::V25`] it also writes each shot and who works in which menu. A
+/// slow guest skips snapshots, songs, progress and shots instead of queueing them. A guest never
+/// hears of a song or a progress before the state that lists its share, nor of a shot or a menu
+/// before the state that shows what it hit or who works in it.
 async fn control_writer(
     conn: Connection,
     send: &mut SendStream,
@@ -2142,6 +2450,8 @@ async fn control_writer(
         progress: mut progress_rx,
         bubbles: mut bubbles_rx,
         looks: mut looks_rx,
+        shots: mut shots_rx,
+        at_work: mut at_work_rx,
     } = w;
     let welcome = HostMsg::Welcome {
         you,
@@ -2170,6 +2480,15 @@ async fn control_writer(
     // A table with nothing in it has nothing to say to a guest that starts with none.
     let table = looks_rx.borrow_and_update().clone();
     if !table.is_empty() && write_msg(send, &looks_msg(table), version).await.is_err() {
+        return;
+    }
+    // Then who works in which menu, when anyone does. `write_msg` drops it below `/25`.
+    let at_work = at_work_rx.borrow_and_update().clone();
+    if !at_work.is_empty()
+        && write_msg(send, &at_work_msg(&at_work), version)
+            .await
+            .is_err()
+    {
         return;
     }
     loop {
@@ -2203,6 +2522,19 @@ async fn control_writer(
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => break,
             },
+            // Likewise for shots: a late laser would point at something that changed again.
+            shot = shots_rx.recv() => match shot {
+                Ok(shot) => Next::AfterState(HostMsg::Shot {
+                    from: shot.from,
+                    aim: shot.target.aim(),
+                }),
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
+            changed = at_work_rx.changed() => {
+                if changed.is_err() { break }
+                Next::AfterState(at_work_msg(&at_work_rx.borrow_and_update()))
+            }
             _ = conn.closed() => return,
         };
         let msg = match next {
@@ -2220,6 +2552,17 @@ async fn control_writer(
                     return;
                 }
                 continue;
+            }
+            Next::AfterState(_) if version < Version::V25 => continue,
+            Next::AfterState(msg) => {
+                // Such as the new queue row a shot hit, or the member who just joined.
+                if state_rx.has_changed().unwrap_or(false) {
+                    let state = HostMsg::State(state_rx.borrow_and_update().clone());
+                    if write_msg(send, &state, version).await.is_err() {
+                        return;
+                    }
+                }
+                msg
             }
         };
         let last = match msg {
@@ -2257,6 +2600,8 @@ mod tests {
             watch::channel(Progresses::new()).0,
             broadcast::channel(4).0,
             watch::channel(LooksTable::new()).0,
+            broadcast::channel(4).0,
+            watch::channel(AtWork::new()).0,
         ))
     }
 
@@ -2754,6 +3099,8 @@ mod tests {
                 watch::channel(Progresses::new()).0,
                 broadcast::channel(4).0,
                 watch::channel(LooksTable::new()).0,
+                broadcast::channel(4).0,
+                watch::channel(AtWork::new()).0,
             )),
             host,
             me,
@@ -2787,6 +3134,10 @@ mod tests {
             loves: Loves::default(),
             loved_mine: Loves::default(),
             fans: Fans::default(),
+            start_wait: None,
+            volley: Volley::default(),
+            at_work: busy::Board::default(),
+            seen_track: None,
         }
     }
 

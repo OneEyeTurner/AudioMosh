@@ -5,6 +5,7 @@
   import SettingsButton from "./SettingsButton.svelte";
   import Avatar from "./Avatar.svelte";
   import LibraryButton from "./LibraryButton.svelte";
+  import FavoritesButton from "./FavoritesButton.svelte";
   import { clock } from "./invite";
   import { decode } from "./look";
   import { company } from "./recent";
@@ -27,7 +28,7 @@
       <Wordmark />
       {#if devBuild(updater.version)}<span class="chip dev" data-testid="dev-badge" title={`A dev build of main. ${DEV_HELP}`}>Dev</span>{/if}
     </div>
-    <span class="gear"><LibraryButton icon /><SettingsButton /></span>
+    <span class="gear"><LibraryButton icon /><FavoritesButton /><SettingsButton /></span>
   </header>
   <div class="mid">
     <form class="pane panel" onsubmit={(e) => { e.preventDefault(); if (!busy) void store.join(ticket); }}>

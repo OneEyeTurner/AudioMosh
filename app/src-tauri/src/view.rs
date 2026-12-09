@@ -4,15 +4,16 @@
 
 use mosh_core::avatar::Avatar;
 use mosh_core::controls::{Role, StageKind, stage_controls};
-use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
+use mosh_core::ids::{MemberIdx, PeerId, SourceId, StreamKey};
 use mosh_core::look::Look;
-use mosh_core::looks::Looks;
+use mosh_core::looks::{Laser, Looks};
 use mosh_core::remote::{MediaAction, MediaResult};
 use mosh_core::room::{
     Effects, Mode, ModeKind, Reject, Repeat, RoomState, SourceKind, move_target,
 };
 use mosh_core::temper::{Temperament, Tint};
 use mosh_engine::LooksTable;
+use mosh_engine::TransferError;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,7 +35,7 @@ impl From<KeyView> for StreamKey {
     fn from(k: KeyView) -> Self {
         Self {
             member: MemberIdx(k.member),
-            source: mosh_core::ids::SourceId(k.source),
+            source: SourceId(k.source),
         }
     }
 }
@@ -78,6 +79,9 @@ pub struct MemberView {
     pub temperament: Option<Temperament>,
     /// How the member's bubbles are tinted, the default for one that set none.
     pub tint: Tint,
+    /// How the member's laser looks, the default for one that set none. A byte past the app's
+    /// options draws as the first.
+    pub laser: Laser,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -401,6 +405,7 @@ pub fn room_view(s: &RoomState, me: MemberIdx, looks: &LooksTable) -> RoomView {
                 loves_current: m.loves_current,
                 temperament: looks.get(idx).map(Looks::temperament),
                 tint: looks.get(idx).map(Looks::tint).unwrap_or_default(),
+                laser: looks.get(idx).map(Looks::laser).unwrap_or_default(),
             })
             .collect(),
         queue: s
@@ -451,6 +456,9 @@ impl ModeName {
 /// The host's refusal in words for the UI. Most of `Reject`'s own messages read well already.
 pub fn reject_text(r: &Reject) -> String {
     match r {
+        Reject::UnknownStream(k) if k.source == SourceId::QUEUE => {
+            "That queue could not start.".into()
+        }
         Reject::UnknownStream(_) => "That stream is no longer shared.".into(),
         Reject::UnknownQueueEntry(_) => "That queue entry is gone.".into(),
         r => {
@@ -462,10 +470,50 @@ pub fn reject_text(r: &Reject) -> String {
     }
 }
 
+/// Why the room did not go to a member, in words for the UI. `name` is the member's name before
+/// the call. `away` says, after the call, whether the member is away, or is `None` once it left.
+pub fn transfer_text(e: &TransferError, name: Option<&str>, away: Option<bool>) -> String {
+    let who = name.map_or_else(
+        || "That member".to_owned(),
+        |n| format!("\u{2068}{n}\u{2069}"),
+    );
+    match (e, away) {
+        (TransferError::Refused(Reject::BadHeir), None) => "That member has left the room.".into(),
+        (TransferError::Refused(Reject::BadHeir), Some(true)) => {
+            format!("{who} is not connected right now. Try again when they are back.")
+        }
+        (TransferError::Refused(r), _) => reject_text(r),
+        (TransferError::NotTaken, _) => {
+            format!("{who} did not take the room. You are still the host.")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mosh_core::ids::{PeerAddr, SourceId};
+
+    #[test]
+    fn a_transfer_says_why_the_member_did_not_get_the_room() {
+        let bad = TransferError::Refused(Reject::BadHeir);
+        assert_eq!(
+            transfer_text(&bad, None, None),
+            "That member has left the room."
+        );
+        assert_eq!(
+            transfer_text(&bad, Some("Bo"), Some(true)),
+            "\u{2068}Bo\u{2069} is not connected right now. Try again when they are back."
+        );
+        assert_eq!(
+            transfer_text(&TransferError::NotTaken, Some("Bo"), None),
+            "\u{2068}Bo\u{2069} did not take the room. You are still the host."
+        );
+        assert_eq!(
+            transfer_text(&TransferError::NotTaken, None, Some(true)),
+            "That member did not take the room. You are still the host."
+        );
+    }
+    use mosh_core::ids::PeerAddr;
     use mosh_core::room::{Effects, Intent, Repeat, SourceInfo, apply, join};
 
     #[test]
@@ -854,10 +902,16 @@ mod tests {
     fn a_refusal_reads_as_a_sentence() {
         let key = StreamKey {
             member: MemberIdx(1),
-            source: mosh_core::ids::SourceId(0),
+            source: SourceId(0),
         };
         let gone = reject_text(&Reject::UnknownStream(key));
         assert_eq!(gone, "That stream is no longer shared.");
+        let queue = StreamKey {
+            source: SourceId::QUEUE,
+            ..key
+        };
+        let late = reject_text(&Reject::UnknownStream(queue));
+        assert_eq!(late, "That queue could not start.");
         assert_eq!(
             reject_text(&Reject::WrongMode),
             "Not allowed in the current mode."
@@ -892,7 +946,7 @@ mod tests {
         bytes[0] = 9;
         bytes[11] = 109;
         let worn = Look::strict(&bytes).unwrap();
-        let plain = Looks::new(Temperament::default(), Tint::default());
+        let plain = Looks::new(Temperament::default(), Tint::default(), Laser::default());
         let table = LooksTable::from([(wears, plain.clone().with_alien(&worn)), (no_alien, plain)]);
         let v = room_view(&s, wears, &table);
         let look = |i: MemberIdx| v.members.iter().find(|m| m.idx == i.0).unwrap().look;

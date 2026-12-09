@@ -11,10 +11,11 @@ use iroh::endpoint::Connection;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::playing::Shown;
 use mosh_core::room::RoomState;
+use mosh_core::shot::Shot;
 use mosh_core::wire::{AudioHeader, DATAGRAM_HEADER_LEN, HostMsg, encode_datagram};
 use tokio::sync::{broadcast, mpsc, watch};
 
-use crate::{AudioIn, Bubble, LooksTable, Progresses};
+use crate::{AtWork, AudioIn, Bubble, LooksTable, Progresses};
 
 pub(crate) const RATE_PER_SEC: f64 = 100.0;
 pub(crate) const BURST: f64 = 20.0;
@@ -99,20 +100,26 @@ pub(crate) struct Router {
     pub bubbles: broadcast::Sender<Bubble>,
     /// The members' looks, as the host's table holds them. Each guest's writer sends them on.
     pub looks: watch::Sender<LooksTable>,
+    /// The room's lasers, as the host's volley releases them. Each guest's writer sends them on.
+    pub shots: broadcast::Sender<Shot>,
+    /// Who works in which menu, as the host's board shows it.
+    pub at_work: watch::Sender<AtWork>,
     pub sinks: RwLock<HashMap<MemberIdx, Sink>>,
     buckets: Mutex<HashMap<StreamKey, Bucket>>,
     drops: Counters,
 }
 
 impl Router {
-    /// `state`, `playing`, `progress`, `bubbles` and `looks` are the room handle's own, so every host the
-    /// handle runs publishes to the same receivers.
+    /// Every channel is the room handle's own, so every host the handle runs publishes to the
+    /// same receivers.
     pub fn new(
         state: watch::Sender<RoomState>,
         playing: watch::Sender<Shown>,
         progress: watch::Sender<Progresses>,
         bubbles: broadcast::Sender<Bubble>,
         looks: watch::Sender<LooksTable>,
+        shots: broadcast::Sender<Shot>,
+        at_work: watch::Sender<AtWork>,
     ) -> Self {
         Self {
             state,
@@ -120,6 +127,8 @@ impl Router {
             progress,
             bubbles,
             looks,
+            shots,
+            at_work,
             sinks: RwLock::default(),
             buckets: Mutex::default(),
             drops: Counters::default(),

@@ -78,6 +78,7 @@ test("the defaults match the Rust defaults", () => {
     motion: "system",
     textSize: "normal",
     stageBars: "bars",
+    stageVisual: "haloRibbons",
     discordPresence: false,
     discordJoin: false,
     // `Settings::default()`. A first run and a reset draw a random alien instead.
@@ -93,5 +94,8 @@ test("the defaults match the Rust defaults", () => {
     bubbles: true,
     roomControl: false,
     discordShareReminder: true,
+    menuPresence: true,
+    laserType: 0,
+    laserImpact: 0,
   });
 });

@@ -144,9 +144,11 @@ impl Loves {
     }
 
     /// The host: `who` is back. Takes out the loves held for it while it was away, oldest first,
-    /// each as its sender's index now and the play, and drops those whose sender the room no
-    /// longer lists. None while `who` is away. It keeps none: the host passes each to
-    /// [`Loves::take`] as a new love.
+    /// each as its sender's index now and the play. It drops those whose sender the room no
+    /// longer lists, and those for a play that is not `who`'s now: an owner who left for good
+    /// and came back has a new index, and the member who took its old one may play the same
+    /// song. None while `who` is away. It keeps none: the host passes each to [`Loves::take`] as
+    /// a new love.
     pub fn back(&mut self, state: &RoomState, who: MemberIdx) -> Vec<(MemberIdx, Play)> {
         let Some(to) = state.members.get(&who).filter(|m| !m.is_away()) else {
             return Vec::new();
@@ -157,7 +159,9 @@ impl Loves {
                 return true;
             }
             let sender = state.members.iter().find(|(_, m)| m.peer == from);
-            out.extend(sender.map(|(i, _)| (*i, play)));
+            if owner(state, play) == Some(who) {
+                out.extend(sender.map(|(i, _)| (*i, play)));
+            }
             false
         });
         out
@@ -394,6 +398,32 @@ mod tests {
         assert_ne!(song_digest(&moved), song_digest(&q));
     }
 
+    /// A love held for an owner who then left is not for the member who takes its index, even
+    /// when that member plays the same song from the same share.
+    #[test]
+    fn a_love_held_for_an_owner_who_left_never_reaches_the_newcomer_at_its_index() {
+        let mut s = live();
+        let one = song("One");
+        let now = current_play(&s, Some(&one));
+        let play = now.unwrap();
+        let mut loves = Loves::default();
+        let gone = s.members[&m(1)].peer;
+        away(&mut s, m(1), 20_000);
+        assert_eq!(loves.take(&s, now, m(2), play), None, "held");
+        leave(&mut s, m(1));
+        let newcomer = join(&mut s, PeerId([7; 32]), "m7".into(), PeerAddr::default()).unwrap();
+        assert_eq!(newcomer, m(1), "the lowest free index");
+        publish(&mut s, 1, 1, SourceKind::System);
+        go(&mut s, 1, Intent::TakeStage(key(1, 1)));
+        assert_eq!(current_play(&s, Some(&one)), now, "the same play");
+        let rejoined = join(&mut s, gone, "m1".into(), PeerAddr::default()).unwrap();
+        assert_eq!(
+            loves.back(&s, rejoined),
+            [],
+            "the play is the newcomer's now"
+        );
+    }
+
     #[test]
     fn the_play_on_stage_is_a_live_song_or_the_queued_track() {
         let s = live();
@@ -436,11 +466,14 @@ mod tests {
             Some(Play::Queued { entry: dusk })
         );
 
-        // In Elected mode the queue source names no entry.
         let mut elected = queued();
         go(&mut elected, 0, Intent::SetMode(ModeKind::Elected));
         assert_eq!(elected.stage, Some(key(1, SourceId::QUEUE.0)));
-        assert_eq!(current_play(&elected, None), None);
+        let first = elected.queue.iter().find(|e| e.owner == m(1)).unwrap().id;
+        assert_eq!(
+            current_play(&elected, None),
+            Some(Play::Queued { entry: first })
+        );
         assert_eq!(current_play(&RoomState::default(), Some(&one)), None);
     }
 

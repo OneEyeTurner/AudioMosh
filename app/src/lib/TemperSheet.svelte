@@ -22,6 +22,7 @@
   import FeelBubble from "./FeelBubble.svelte";
   import Icon from "./Icon.svelte";
   import Toasts from "./Toasts.svelte";
+  import MyMenuAlien from "./MyMenuAlien.svelte";
 
   /** The tabs, in order. Another tab is one more entry here and one more branch in the panel below. */
   const TABS = [
@@ -336,6 +337,7 @@
   {/each}
   <p class="saved" role="status" data-testid="temper-saved">{said || "Changes save at once, and the room sees your alien act this way."}</p>
   <Toasts />
+  <MyMenuAlien />
 </dialog>
 
 <style>

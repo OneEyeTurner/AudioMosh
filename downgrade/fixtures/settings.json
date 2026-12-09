@@ -15,6 +15,7 @@
   "motion": "reduce",
   "textSize": "large",
   "stageBars": "wave",
+  "stageVisual": "moons",
   "discordPresence": true,
   "discordJoin": true,
   "avatar": {
@@ -116,5 +117,8 @@
   },
   "bubbles": false,
   "roomControl": true,
-  "discordShareReminder": false
+  "discordShareReminder": false,
+  "menuPresence": false,
+  "laserType": 3,
+  "laserImpact": 5
 }

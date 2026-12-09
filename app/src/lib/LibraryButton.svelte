@@ -8,7 +8,7 @@
 
 <!-- The lobby and the queue panel each show one. The library returns focus to it when it closes. -->
 {#if icon}
-  <button type="button" class="icon-btn" data-testid="library-button" aria-label="Library" aria-haspopup="dialog" title="Library" onclick={() => library.show()}><Icon name="library" size={18} /></button>
+  <button type="button" class="icon-btn" data-testid="library-button" data-opens="library" aria-label="Library" aria-haspopup="dialog" title="Library" onclick={() => library.show()}><Icon name="library" size={18} /></button>
 {:else}
-  <button type="button" class="btn btn-sm" data-testid="library-button" aria-haspopup="dialog" onclick={() => library.show()}><Icon name="library" size={14} />Library</button>
+  <button type="button" class="btn btn-sm" data-testid="library-button" data-opens="library" aria-haspopup="dialog" onclick={() => library.show()}><Icon name="library" size={14} />Library</button>
 {/if}

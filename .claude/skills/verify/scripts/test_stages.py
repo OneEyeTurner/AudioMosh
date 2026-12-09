@@ -23,6 +23,7 @@ STAGES = os.path.join(HERE, "stages.py")
 RATE = 48000
 # ada's share from 0 s, the guest's queue from 4 s, free from 10.3 s, ada again from 14 s, to 18 s.
 GOOD = [[0, "none"], [40, "0:0"], [4000, "1:255"], [10300, "none"], [14000, "0:0"], [18000, "end"]]
+ELECTED = [[0, "none"], [40, "0:0"], [4000, "1:255"], [10300, "0:0"], [14000, "end"]]
 
 
 def tone(hz, secs, amp=0.5):
@@ -45,13 +46,14 @@ class Stages(unittest.TestCase):
     def tearDown(self):
         self.dir.cleanup()
 
-    def run_stages(self, timeline, wav):
+    def run_stages(self, timeline, wav, *journey):
         d = self.dir.name
         with open(os.path.join(d, "timeline.json"), "w") as f:
             json.dump(timeline, f)
         write_wav(os.path.join(d, "join.wav"), wav, RATE)
+        files = (os.path.join(d, f) for f in ("timeline.json", "join.wav", "chart.png"))
         r = subprocess.run(
-            [sys.executable, "-I", STAGES, *(os.path.join(d, f) for f in ("timeline.json", "join.wav", "chart.png"))],
+            [sys.executable, "-I", STAGES, *journey, *files],
             capture_output=True,
             text=True,
         )
@@ -107,6 +109,24 @@ class Stages(unittest.TestCase):
         rc, out = self.run_stages(GOOD, wav)
         self.assertEqual(rc, 1, out)
         self.assertIn("heard=523,440,523 track1=3.00 track2=missing gap=missing", out)
+
+    def test_in_elected_a_queue_that_wins_then_falls_to_the_next_vote_passes(self):
+        rc, out = self.run_stages(ELECTED, heard(free=0.4), "elected")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("timeline=0:0,1:255,0:0 held=6.30 heard=523,440,660,523", out)
+        self.assertIn("track1=3.00 track2=3.00 gap=0.05 silent=0.40", out)
+        self.assertIn("ok=1", out)
+        self.assertTrue(self.chart_made())
+
+    def test_in_elected_a_free_stage_after_the_queue_fails(self):
+        rc, out = self.run_stages(GOOD, heard(), "elected")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("timeline=0:0,1:255,none,0:0", out)
+
+    def test_in_elected_a_long_silence_before_the_next_vote_fails(self):
+        rc, out = self.run_stages(ELECTED, heard(free=3.5), "elected")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("silent=3.50", out)
 
     def test_a_timeline_without_an_end_is_refused(self):
         rc, out = self.run_stages(GOOD[:-1], heard())

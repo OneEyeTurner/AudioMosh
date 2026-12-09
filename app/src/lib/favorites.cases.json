@@ -16,5 +16,76 @@
     ["\ud83c\udfb5 Song \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67", "\ud83c\udfb5 song \ud83d\udc68\ud83d\udc69\ud83d\udc67"],
     ["\u200b\u200c", ""],
     ["   ", ""]
-  ]
+  ],
+  "foldingAbout": "How the search folds text: [text, key]. Case, accents and runs of spaces go; ß, æ, œ, ø, ł, đ, ð, þ and ı fold by hand.",
+  "folding": [
+    ["Señor", "senor"],
+    ["SEÑOR", "senor"],
+    ["Cœur Halogène", "coeur halogene"],
+    ["Straße", "strasse"],
+    ["Æon  Ørsted", "aeon orsted"],
+    ["Łódź đ ð þ ı", "lodz d d th i"],
+    ["Zoë\u00a0Hums", "zoe hums"],
+    ["e\u0301", "e"],
+    ["Ni\u200bght", "night"],
+    ["ﬁsh", "fish"],
+    ["  ", ""]
+  ],
+  "searchAbout": "Favorites [title, artist], then queries with the titles they find: [query, [titles]].",
+  "library": [
+    ["Señor Satélite", "Lúa Brava"],
+    ["Cœur de Verre", "Hélio Bloom"],
+    ["Straße der Nacht", ""],
+    ["Night Drive", "Mosh Test"],
+    ["Night Pool", "Kilowatt Sisters"],
+    ["Cafe Crème", "Paper Satellites"]
+  ],
+  "searches": [
+    ["senor", ["Señor Satélite"]],
+    ["SEÑOR", ["Señor Satélite"]],
+    ["satelite", ["Señor Satélite"]],
+    ["coeur", ["Cœur de Verre"]],
+    ["strasse", ["Straße der Nacht"]],
+    ["night mosh", ["Night Drive"]],
+    ["mosh night", ["Night Drive"]],
+    ["night", ["Night Drive", "Night Pool"]],
+    ["nacht", ["Straße der Nacht"]],
+    ["night kilowatt", ["Night Pool"]],
+    ["drive pool", []],
+    ["cafe creme", ["Cafe Crème"]],
+    ["paper", ["Cafe Crème"]],
+    ["   ", ["Señor Satélite", "Cœur de Verre", "Straße der Nacht", "Night Drive", "Night Pool", "Cafe Crème"]],
+    ["zzz", []]
+  ],
+  "marksAbout": "[text, query, runs]: each run is the text as written, and an asterisk before it means marked.",
+  "marks": [
+    ["Señor Satélite", "senor", ["*Señor", " Satélite"]],
+    ["Señor Satélite", "sat", ["Señor ", "*Sat", "élite"]],
+    ["Cœur de Verre", "coeur", ["*Cœur", " de Verre"]],
+    ["Cœur de Verre", "oe", ["C", "*œ", "ur de Verre"]],
+    ["Straße", "strasse", ["*Straße"]],
+    ["Straße", "ss", ["Stra", "*ß", "e"]],
+    ["Night Drive", "night drive", ["*Night", " ", "*Drive"]],
+    ["Night Night", "night", ["*Night", " ", "*Night"]],
+    ["Night", "ni gh", ["*Nigh", "t"]],
+    ["Night", "nig igh", ["*Nigh", "t"]],
+    ["Night", "", ["Night"]],
+    ["Night", "zzz", ["Night"]],
+    ["Zoe\u0301 Hums", "zoe", ["*Zoe\u0301", " Hums"]]
+  ],
+  "sortAbout": "Favorites [title, artist, atMs], then each sort with the titles it gives, in order.",
+  "sortList": [
+    ["Track 10", "Ana", 5],
+    ["track 2", "ana", 9],
+    ["Éclair", "", 7],
+    ["Zebra", "Zed", 1],
+    ["eclair", "Bob", 3],
+    ["Apple", "", 9],
+    ["Track 1", "Émile", 9]
+  ],
+  "sorts": {
+    "newest": ["Apple", "Track 1", "track 2", "Éclair", "Track 10", "eclair", "Zebra"],
+    "title": ["Apple", "Éclair", "eclair", "Track 1", "track 2", "Track 10", "Zebra"],
+    "artist": ["track 2", "Track 10", "eclair", "Track 1", "Zebra", "Apple", "Éclair"]
+  }
 }

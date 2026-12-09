@@ -8,9 +8,11 @@ use anyhow::{Context, Result, bail};
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use mosh_audio::capture::{AppMatch, CaptureTarget, default_exclusions};
+use mosh_core::busy::Menu;
 use mosh_core::chatter::{Chatter, Feeling, Reaction, Words};
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::look::Look;
+use mosh_core::looks::Laser;
 use mosh_core::remote::MediaAction;
 use mosh_core::room::{ModeKind, SourceKind};
 use mosh_core::wire::{MAX_SOURCES_PER_MEMBER, MAX_TURN_MS, MIN_TURN_MS};
@@ -108,6 +110,11 @@ pub struct Common {
     /// they play now, in order. The stage is left free for anyone when they run out.
     #[arg(long, requires = "queue")]
     pub play_queue: bool,
+    /// In Elected mode, vote once joined: `queue` for your own queue, once the host lists your
+    /// `--queue` tracks, or `<member>:<source>` for that stream. The host refuses a vote for a
+    /// stream that cannot win, such as one nobody shares.
+    #[arg(long, value_parser = parse_vote)]
+    pub vote: Option<VoteFor>,
     /// stage, solo:<member>:<source> or mix.
     #[arg(long, value_parser = parse_listen, default_value = "stage")]
     pub listen: Listen,
@@ -157,6 +164,14 @@ pub struct Common {
     /// galaxy, invader, telescope, potion, tractorBeam or flyby. Repeatable.
     #[arg(long, value_name = "NAME", value_parser = parse_reaction)]
     pub react: Vec<Reaction>,
+    /// Tell the room this member works in a menu once joined, as the app does while one is
+    /// open: other, settings, library, share, invite, sequencer or temperament.
+    #[arg(long, value_name = "NAME", value_parser = parse_menu)]
+    pub menu: Option<Menu>,
+    /// How this member's laser looks to the room, as the bytes of its type and impact in the
+    /// app's order: `4,3` is a comet that sparkles. 0,0 (a bolt that leaves soot) by default.
+    #[arg(long, value_name = "TYPE,IMPACT", value_parser = parse_laser, default_value = "0,0")]
+    pub laser: Laser,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -286,6 +301,21 @@ pub fn parse_reaction(s: &str) -> Result<Reaction> {
     })
 }
 
+pub fn parse_menu(s: &str) -> Result<Menu> {
+    Menu::from_name(s).with_context(|| {
+        let names: Vec<&str> = Menu::ALL.iter().map(|m| m.name()).collect();
+        format!("expected one of {}", names.join(", "))
+    })
+}
+
+pub fn parse_laser(s: &str) -> Result<Laser> {
+    let (kind, impact) = s
+        .split_once(',')
+        .and_then(|(k, i)| Some((k.parse().ok()?, i.parse().ok()?)))
+        .context("expected two bytes, such as 4,3")?;
+    Ok(Laser { kind, impact })
+}
+
 pub fn parse_mode(s: &str) -> Result<ModeKind> {
     Ok(match s.split_once(':') {
         None if s == "open" => ModeKind::Open,
@@ -360,6 +390,23 @@ pub fn parse_listen(s: &str) -> Result<Listen> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoteFor {
+    OwnQueue,
+    Stream(StreamKey),
+}
+
+pub fn parse_vote(s: &str) -> Result<VoteFor> {
+    Ok(match s.split(':').collect::<Vec<_>>()[..] {
+        ["queue"] => VoteFor::OwnQueue,
+        [member, source] => VoteFor::Stream(StreamKey {
+            member: MemberIdx(member.parse().context("vote member is a number 0 to 255")?),
+            source: SourceId(source.parse().context("vote source is a number 0 to 255")?),
+        }),
+        _ => bail!("vote is queue or <member>:<source>"),
+    })
+}
+
 /// A key from `--keys-from-stdin`: next, previous or play-pause.
 pub fn parse_key(s: &str) -> Result<MediaAction> {
     Ok(match s.trim() {
@@ -406,6 +453,28 @@ mod tests {
         assert_eq!(parse_key("play-pause").unwrap(), MediaAction::PlayPause);
         for bad in ["", "Next", "stop", "next next"] {
             assert!(parse_key(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_menu_by_its_name() {
+        assert_eq!(parse_menu("library").unwrap(), Menu::Library);
+        let e = parse_menu("Library").unwrap_err().to_string();
+        assert!(e.contains("settings, library"), "{e}");
+        let cli = Cli::try_parse_from(["mosh", "join", "-", "--menu", "settings"]).unwrap();
+        let Cmd::Join { common, .. } = cli.cmd else {
+            panic!("not a join")
+        };
+        assert_eq!(common.menu, Some(Menu::Settings));
+        assert_eq!(common.laser, Laser::default());
+    }
+
+    #[test]
+    fn a_laser_by_its_bytes() {
+        let laser = Laser { kind: 4, impact: 3 };
+        assert_eq!(parse_laser("4,3").unwrap(), laser);
+        for bad in ["4", "4,", "4,3,1", "256,0", "a,b", ""] {
+            assert!(parse_laser(bad).is_err(), "{bad}");
         }
     }
 
@@ -573,6 +642,19 @@ mod tests {
             "mix:1",
         ] {
             assert!(parse_listen(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn votes() {
+        let k = StreamKey {
+            member: MemberIdx(0),
+            source: SourceId(0),
+        };
+        assert_eq!(parse_vote("queue").unwrap(), VoteFor::OwnQueue);
+        assert_eq!(parse_vote("0:0").unwrap(), VoteFor::Stream(k));
+        for bad in ["", "queue:1", "0", "0:", "x:0", "256:0", "0:0:0"] {
+            assert!(parse_vote(bad).is_err(), "{bad}");
         }
     }
 

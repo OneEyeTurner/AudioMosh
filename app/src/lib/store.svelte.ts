@@ -1,5 +1,5 @@
 import * as api from "./api";
-import type { AppEntry, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Held, Intent, KeyView, ListenMode, MemberView, ModeKind, ProgressView, RoomView, ShareSpec, SongView, SourceKind } from "./api";
+import type { AppEntry, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Intent, KeyView, ListenMode, MemberView, ModeKind, ProgressView, RoomView, ShareSpec, SongView, SourceKind } from "./api";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./util";
@@ -10,6 +10,7 @@ import { DEFAULT_LINK_SETTINGS, EMPTY_GATE, copiedText, nextSettle, settleCards,
 import { hostChangedText, iso, lovedText } from "./notice";
 import { claimFor, claimLabel, NO_ENDS, spotlightFreed, type MyEnds } from "./spotlight";
 import { heard, type Heard } from "./progress";
+import { settleShare, syncShares, type MyShare, type ShareHandoff } from "./shares";
 import {
   EMPTY_BOARD, FRESH_LIMITS, MAX_WORDS, announces, expire, nextExpiry, reactWait, reacted, receive, relive, spoken, typed,
   typedWait, wordsOk, type Board, type Limits, type ReactionName,
@@ -19,17 +20,13 @@ import { loveKey, matchingKeys, stageSong, type FavoriteView, type StageSong } f
 import { Cheers } from "./fans";
 import { wonOver, type FeelingName, type Temperament, type Tint } from "./feelings";
 import { DONE_MS, PRESS_WAIT_MS, answered, hostLeft, settled, started, type MediaKey, type Press } from "./presses";
+import { parseBusy, type Busy } from "./lasers";
 
 /** A button on a toast; the toast closes after it runs. `aria` says what a press does, and is read
  * when the toast renders, so the name follows the room. */
 export interface ToastAction { label: string; aria: () => string; run: () => void }
 /** "spotlight": the stage is free in Open mode, with a button to take it. */
 export interface Toast { id: number; text: string; kind: "error" | "info" | "love" | "spotlight"; action?: ToastAction }
-// stopped: still listed in the room. ended: no longer listed. A listed id whose record is not live is a reuse.
-export type ShareState = "live" | "stopped" | "ended";
-export interface MyShare { id: number; label: string; kind: SourceKind; state: ShareState; reason: string }
-/** A live share's "When someone else takes the stage" and what it holds. */
-export interface ShareHandoff { policy: HandoffPolicy; held: Held }
 
 /** Where the lobby kept the name and the output before settings had a file. Read once, to move
  * them into settings. */
@@ -140,6 +137,12 @@ class RoomStore {
   bubbleSaid = $state("");
   /** Why the say box or the reaction picker cannot send yet, or "". */
   sayError = $state("");
+  /** Members at work in a menu that covers their room, as the host last said. Which menu, never
+   * what is in it. */
+  busy = $state<Busy[]>([]);
+  /** Members whose alien flew from its card to the control of their menu on this screen.
+   * `MenuPresence` keeps it, so each card's alien fades while it is away. */
+  away = $state<Record<number, true>>({});
 
   /** The temperament sheet is open. `App` shows it, over Settings when that is open. */
   temperOpen = $state(false);
@@ -238,7 +241,9 @@ class RoomStore {
       hostChanged: (e) => {
         if (this.phase !== "room") return;
         this.reconnecting = false;
-        this.toast(e.toMe ? `${hostChangedText(e)} Copy an invite link to bring someone in.` : hostChangedText(e), "info");
+        const text = hostChangedText(e);
+        if (e.toMe && e.how === "stayed") this.toast(text, "info", { label: "Copy invite link", aria: () => "Copy invite link", run: () => void this.copyInvite() });
+        else this.toast(e.toMe ? `${text} Copy an invite link to bring someone in.` : text, "info");
         // Settings for new links start over with the new host.
         if (e.toMe) this.linkSettings = { ...DEFAULT_LINK_SETTINGS };
         // The last host's answer to a press in flight never comes.
@@ -248,6 +253,8 @@ class RoomStore {
         // So do bubbles: the new host's floor counts ids from 0 and keeps fresh limits.
         this.board = EMPTY_BOARD;
         this.#limits = FRESH_LIMITS;
+        // The new host's board starts empty; each member tells it their menu again.
+        this.busy = [];
       },
       reconnecting: (on) => {
         if (this.phase === "room") this.reconnecting = on;
@@ -311,6 +318,8 @@ class RoomStore {
         else if (this.lobbyError === INVALID_LINK) this.lobbyError = "";
       },
     });
+    // Like the songs, a room may send its board before the join returns. Leaving clears it.
+    const offBusy = await api.onBusy((raw) => (this.busy = parseBusy(raw)));
     // A link that launched the app arrived before this page listened.
     void this.#loadInbox();
     // A drag only counts in a room or the library, and only when it carries files: text dragged
@@ -357,6 +366,7 @@ class RoomStore {
     }, this.#fail);
     return () => {
       off();
+      offBusy();
       offDrop();
     };
   }
@@ -453,17 +463,6 @@ class RoomStore {
     }
   }
 
-  /** Settings' remove button. Resolves false when it failed, after a toast. */
-  async removeFavorite(key: string): Promise<boolean> {
-    try {
-      this.favorites = await api.removeFavorites([key]);
-      return true;
-    } catch (e) {
-      this.#fail(e);
-      return false;
-    }
-  }
-
   /** Shows `s` as the settings. The room header's turn length follows, unless a round robin
    * room or the user typing sets it. */
   #show(s: Settings) {
@@ -533,8 +532,8 @@ class RoomStore {
   }
 
   /** A toast with an action stays until it is dismissed or its offer ends, so its button has no
-   * time limit. */
-  toast(text: string, kind: Toast["kind"] = "error", action?: ToastAction) {
+   * time limit. Returns its id, for `dismissToast`. */
+  toast(text: string, kind: Toast["kind"] = "error", action?: ToastAction): number {
     const id = ++this.#toastId;
     // At most four others at once, and the spotlight offer never makes way for them.
     const others = this.toasts.filter((t) => t.kind !== "spotlight");
@@ -542,6 +541,7 @@ class RoomStore {
     const drop = new Set(others.slice(0, Math.max(0, others.length - room)).map((t) => t.id));
     this.toasts = [...this.toasts.filter((t) => !drop.has(t.id)), { id, text, kind, action }];
     if (!action) setTimeout(() => this.dismissToast(id), 7000);
+    return id;
   }
   dismissToast(id: number) {
     this.toasts = this.toasts.filter((t) => t.id !== id);
@@ -798,6 +798,8 @@ class RoomStore {
     clearTimeout(this.#boardTimer);
     this.board = EMPTY_BOARD;
     this.bubbleSaid = this.sayError = "";
+    this.busy = [];
+    this.away = {};
     this.#heardAt = null;
     this.#limits = FRESH_LIMITS;
   }
@@ -884,20 +886,7 @@ class RoomStore {
   }
 
   #syncShares(v: RoomView) {
-    const mine = (findMember(v, v.me)?.sources ?? []).filter((s) => s.id !== QUEUE_SOURCE);
-    for (const s of mine) {
-      const r = this.shares.find((x) => x.id === s.id);
-      if (!r) this.shares.push({ id: s.id, label: s.label, kind: s.kind, state: "live", reason: "" });
-      else if (r.state === "ended") Object.assign(r, { label: s.label, kind: s.kind, state: "live", reason: "" });
-      else Object.assign(r, { label: s.label, kind: s.kind });
-    }
-    for (const r of this.shares) {
-      if (mine.some((s) => s.id === r.id)) continue;
-      if (r.state === "live") r.reason ||= "Ended";
-      r.state = "ended";
-      delete this.handoff[r.id];
-      delete this.showPlaying[r.id];
-    }
+    syncShares(this, (findMember(v, v.me)?.sources ?? []).filter((s) => s.id !== QUEUE_SOURCE));
   }
   #record(id: number): MyShare {
     let r = this.shares.find((x) => x.id === id);
@@ -906,10 +895,7 @@ class RoomStore {
   }
   /** A share the user or the engine stopped. The room view tells whether it is still listed. */
   #settle(r: MyShare, reason: string) {
-    if (r.state === "live") r.state = findMember(this.view, this.view?.me ?? -1)?.sources.some((s) => s.id === r.id) ? "stopped" : "ended";
-    r.reason = reason;
-    delete this.handoff[r.id];
-    delete this.showPlaying[r.id];
+    settleShare(this, r, reason, !!findMember(this.view, this.view?.me ?? -1)?.sources.some((s) => s.id === r.id));
   }
 
   async #pollStats() {
@@ -1073,6 +1059,16 @@ class RoomStore {
     if (c.kind === "share") void this.takeStage(v.me, c.source);
     else if (c.kind === "queue") void this.takeStage(v.me, QUEUE_SOURCE);
     else this.shareSheet = true;
+  }
+  /** Host only: gives the room to `member` and stays in it. Resolves false, after a toast, when the host refused or the call failed. */
+  async transferHost(member: number): Promise<boolean> {
+    try {
+      await api.transferHost(member);
+      return true;
+    } catch (e) {
+      this.#fail(e);
+      return false;
+    }
   }
   /** Host only: who takes over when the host leaves. Null goes back to join order. */
   setHeir = (member: number | null) => this.intent({ kind: "setHeir", member });
@@ -1247,13 +1243,21 @@ class RoomStore {
     localStorage.setItem(HANDOFF_EXPLAINED_KEY, "1");
   }
   /** Resolves true once the link is queued. */
-  async enqueueUrl(url: string): Promise<boolean> {
+  enqueueUrl(url: string): Promise<boolean> {
+    return this.#fetch(() => api.enqueueUrl(url));
+  }
+  /** Queues a favorite's own link. It shares the paste box's progress, Cancel and answer, so one
+   * link downloads at a time. Resolves true once it is queued. */
+  queueFavorite(key: string): Promise<boolean> {
+    return this.#fetch(() => api.queueFavorite(key));
+  }
+  async #fetch(run: () => Promise<string>): Promise<boolean> {
     if (this.fetching) return false;
     const seq = ++this.#fetchSeq;
     this.fetching = { title: null, bytes: 0 };
     this.linkError = this.linkAdded = "";
     try {
-      const title = await api.enqueueUrl(url);
+      const title = await run();
       if (seq !== this.#fetchSeq) return false;
       this.linkAdded = title;
       return true;

@@ -10,6 +10,7 @@ mod files;
 mod handoff;
 mod invite_link;
 mod invites;
+mod lasers;
 mod levels;
 mod library;
 mod links;
@@ -71,6 +72,7 @@ macro_rules! handler {
             commands::room_intent,
             commands::press,
             commands::kick,
+            commands::transfer_host,
             commands::stats,
             commands::enqueue_files,
             update::update_info,
@@ -79,6 +81,7 @@ macro_rules! handler {
             playing::set_show_playing,
             progress::seek_queue,
             levels::set_stage_levels,
+            lasers::set_menu,
             commands::enqueue_url,
             commands::cancel_url,
             library::library_list,
@@ -99,6 +102,12 @@ macro_rules! handler {
             favorites::add_favorite,
             favorites::remove_favorites,
             favorites::set_loves_current,
+            favorites::favorite_covers,
+            favorites::queue_favorite,
+            favorites::open_favorite_link,
+            favorites::copy_favorites,
+            favorites::undo_remove_favorites,
+            favorites::forget_removed_favorites,
             links::open_page,
             chatter::say,
             chatter::react,
@@ -135,6 +144,7 @@ fn main() {
         .manage(commands::Joining::default())
         .manage(invites::ForgetKnown::default())
         .manage(levels::Wanted::default())
+        .manage(lasers::OpenMenu::default())
         // Rust writes invite links to the clipboard. The webview has no clipboard permission.
         .plugin(tauri_plugin_clipboard_manager::init())
         // Off until setup reads the user's setting, and without a task in a build that has no
@@ -153,6 +163,7 @@ fn main() {
             app.manage(store);
             app.manage(favorites::Favorites::load(
                 favorites::path(app.handle()),
+                favorites::covers_path(app.handle()),
                 now,
             ));
             // Friends' rooms the user chose in Discord fill the join form, as links do.
