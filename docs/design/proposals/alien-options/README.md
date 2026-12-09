@@ -89,12 +89,13 @@ The slots live in settings on this computer only. Nothing about them goes on the
 
 ## Wire
 
-#144 makes `audiomosh/21` the protocol, and a new build still speaks `audiomosh/20` to a 0.4.0 friend. #153 adds two `/21`-only messages for its saucer. This proposal widens them instead of adding more.
+#144 makes `audiomosh/21` the protocol, and a new build still speaks `audiomosh/20` to a 0.4.0 friend. The owner chose one shared `/21`-only message for everything a member wears, and #157 adds it first: `GuestMsg::Looks` and `HostMsg::Looks`, a byte string that the host relays unread. Byte 0 is #157's stage mark, and bytes 1 to 5 are #153's saucer. This proposal adds no message of its own.
 
 - `Hello`, `SetAvatar` and `RoomState` keep the 8-byte `Avatar` unchanged. A new build sends the nearest old alien there. A 0.4.0 friend sees that alien. It is valid 0.4.0, because every new option names the old option that stands in for it, and a new color maps to the nearest classic by OKLab distance.
-- `GuestMsg::Look(Look)` replaces #153's `GuestMsg::Saucer(Saucer)`, and `HostMsg::Looks` replaces `HostMsg::Saucers`. A `Look` is 32 bytes: the alien's 11 shapes and 8 colors, then the saucer's 7 shapes and 6 colors. The host paces it like `SetAvatar`.
-- `Look` is parsed at the boundary, unlike `Avatar`. It is at most 64 bytes, and a longer one fails the frame. A byte past a part's options draws that part's default. So does a byte that is missing. Bytes past the known slots are ignored. A later build can then add parts and options without a protocol bump.
-- A member with no `Look` in the table, a 0.4.0 friend or the `mosh` CLI, draws `Look::from_old(avatar)`. It is exact: the same alien, nothing new worn, and #153's saucer for that alien.
+- Bytes 6 to 37 of `Looks` are this proposal's `Look`, 32 bytes: the alien's 11 shapes and 8 colors, then the saucer's 7 shapes and 6 colors. Bytes 1 to 5 keep the nearest #153 saucer, the same way `Avatar` keeps the nearest old alien, so a build with #153's saucer and without this look still flies a valid saucer. For a 0.4.0 alien they are #153's exact saucer.
+- So `Looks` is 38 bytes, and #157 plans a cap of 32. The cap has to be 64 before `Looks` first ships in a release: a build that enforces 32 would refuse every later look, and raising a limit a released build enforces is not allowed. A reader also has to ignore bytes past the ones it knows, not refuse them.
+- `Look` is parsed at the boundary, unlike `Avatar`. A byte past a part's options draws that part's default. So does a byte that is missing. Bytes past the known slots are ignored. A later build can then add parts and options without a protocol bump.
+- A member whose `Looks` stops before byte 6 draws `Look::from_old(avatar)`, and flies the saucer in bytes 1 to 5 when they came. That covers a 0.4.0 friend, a build without this look, and the `mosh` CLI. For a 0.4.0 friend it is exact: the same alien, nothing new worn, and #153's saucer for that alien.
 
 ## Settings
 
@@ -107,12 +108,11 @@ The slots live in settings on this computer only. Nothing about them goes on the
 ## What the build touches
 
 - `crates/mosh-core/src/avatar.rs`: `Look`, its lenient parse, `from_old` and `nearest_old`, with tests.
-- `crates/mosh-core/src/wire.rs`: `Look` and `Looks` in place of #153's saucer messages.
-- `crates/mosh-engine`: the host's look table, from #153's saucer table.
+- `crates/mosh-core/src/looks.rs` (#157's): bytes 6 to 37 as `Look`, and bytes 1 to 5 written from `Look`.
 - `app/src-tauri/src/settings.rs` and its fixture: `look` and `savedLooks`.
 - `app/src/lib/avatar.ts` with the parts, the ladders and the color byte, `colors.test.ts` with the readability checks, `Avatar.svelte`, `AvatarMaker.svelte`, #153's `saucer.ts`, `Saucer.svelte` and `SaucerMaker.svelte`.
 - `ARCHITECTURE.md` (Avatars, Settings, Persisted files) and the verify skill's journeys and shots.
-- It builds on #144 for `audiomosh/21`, and on #153 for the saucer, so the build stacks on #153.
+- It builds on #144 for `audiomosh/21`, #157 for `Looks` and #153 for the saucer. The build stacks on whichever of #153 and #157 is still open when it starts.
 
 ## Pictures
 

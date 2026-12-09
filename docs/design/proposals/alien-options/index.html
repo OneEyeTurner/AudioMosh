@@ -530,7 +530,25 @@ function nearestOld(look) {
   }
   return av;
 }
+/** #153's saucer, five bytes: hull (4), paint (10), lights (6), dome tint (5), trim (5). */
+const OLD_SAUCER = { hull: ["classic", "flat", "ringed", "pod"], trim: ["plain", "stripe", "checks", "flames", "stars"] };
+const HULL_153 = { bell: "classic", stacked: "ringed", wedge: "flat", cup: "pod", jelly: "pod", orb: "pod" };
+/** The nearest #153 saucer, the five bytes a build with saucers but without this look reads. */
+function nearest153(look) {
+  const s = look.saucer;
+  const near = (role, b) => {
+    const c = color(role, b);
+    if (c.kind === "classic") return b - CLASSIC;
+    let best = 0, bd = 9;
+    ROLES[role].classics.forEach(([, , hex], i) => { if (hex.startsWith("#")) { const d = oklabDist(c.hex, hex); if (d < bd) { bd = d; best = i; } } });
+    return best;
+  };
+  const trim = s.decal === "flames" || s.decal === "stars" ? s.decal : OLD_SAUCER.trim.includes(s.trim) ? s.trim : "plain";
+  return [OLD_SAUCER.hull.indexOf(HULL_153[s.hull] ?? s.hull), near("paint", s.paint), near("lightColor", s.lightColor), near("domeTint", s.domeTint), OLD_SAUCER.trim.indexOf(trim)];
+}
 function encode(look) { return SLOTS.map(([side, k, kind]) => (kind === "shape" ? LIST(side, k).findIndex((x) => x.id === look[side][k]) : look[side][k])); }
+/** #157's shared `Looks` message: the stage mark, #153's saucer, then this look. At most 64 bytes. */
+const looksMessage = (look, mark = 0) => [mark, ...nearest153(look), ...encode(look)];
 /**
  * Bytes from a peer, parsed at the boundary: any length up to 64. A byte past a part's options and
  * a missing byte each take the part's default; bytes past the known slots are ignored. So a later
@@ -1432,15 +1450,15 @@ function renderCounts() {
   </table>`;
 }
 function renderTravel() {
-  const bytes = encode(state.look), av = nearestOld(state.look), na = ALIEN_SHAPES.length + ALIEN_COLORS.length;
+  const bytes = encode(state.look), msg = looksMessage(state.look), av = nearestOld(state.look), na = ALIEN_SHAPES.length + ALIEN_COLORS.length;
   const junk = [...bytes.slice(0, 5), 250, 99, ...bytes.slice(7), 7, 7, 7];
   const back = decode(junk);
   $("#travel").innerHTML = `<h2 class="kicker">What travels</h2>
-    <p class="help" style="margin-bottom:6px">To a friend on this build (<code>audiomosh/21</code>), your look: ${bytes.length} bytes, alien then saucer.</p>
-    <div class="bytes" data-testid="bytes"><b>alien</b> ${hex2(bytes.slice(0, na))}<br><b>saucer</b> ${hex2(bytes.slice(na))}</div>
+    <p class="help" style="margin-bottom:6px">To a friend on this build (<code>audiomosh/21</code>), #157's shared <code>Looks</code> message, ${msg.length} bytes: the stage mark, #153's saucer as the nearest of its five choices, then your look, alien and saucer.</p>
+    <div class="bytes" data-testid="bytes"><b>mark</b> ${hex2(msg.slice(0, 1))}<br><b>#153 saucer</b> ${hex2(msg.slice(1, 6))}<br><b>alien</b> ${hex2(bytes.slice(0, na))}<br><b>saucer</b> ${hex2(bytes.slice(na))}</div>
     <p class="help" style="margin:10px 0 6px">To a friend on 0.4.0 (<code>audiomosh/20</code>), and in every <code>Hello</code>: the 8-byte avatar of the nearest old alien.</p>
     <div class="bytes">${Object.values(av).join(" · ")}</div>
-    <p class="help" style="margin:10px 0 6px">Parsed at the boundary, any byte this build does not know draws the part's default. Your look with bytes 6 and 7 set to 250 and 99, and three extra bytes, draws as:</p>
+    <p class="help" style="margin:10px 0 6px">Parsed at the boundary, any byte this build does not know draws the part's default. Your look with its 6th and 7th bytes set to 250 and 99, and three extra bytes, draws as:</p>
     <div class="bytes">${describeAlien(back.alien)}</div>`;
 }
 let checksDone = "";
