@@ -27,3 +27,23 @@ export function drift(t: number): { dx: number; dy: number; scale: number }[] {
     scale: 1 + p.sc * Math.sin((TAU * t) / p.ps + p.phase),
   }));
 }
+
+/** How much the fields swell with the bass at most, as a share of their size: "a little". */
+export const SWELL = 0.12;
+/** How fast the swell follows the bass, in seconds: up over about a quarter second, down over 0.6 s. */
+const RISE_S = 0.25;
+const FALL_S = 0.6;
+
+/** How hard the fields swell with a frame's `bands` (0 to 1, bass first), from 0 to 1: the two
+ * lowest bands above a floor, so the fields rest between kicks and a soft bass line moves nothing. */
+export function bassOf(bands: readonly number[]): number {
+  const bass = ((bands[0] ?? 0) + (bands[1] ?? 0)) / 2;
+  return Math.min(1, Math.max(0, (bass - 0.25) / 0.6));
+}
+
+/** The swell `dt` seconds on as it follows `target`, both from 0 to 1. It eases toward the bass
+ * rather than jumping, so at the backdrop's few updates a second the fields breathe with the music. */
+export function breathe(swell: number, target: number, dt: number): number {
+  const tau = target > swell ? RISE_S : FALL_S;
+  return swell + (target - swell) * (1 - Math.exp(-Math.max(0, dt) / tau));
+}

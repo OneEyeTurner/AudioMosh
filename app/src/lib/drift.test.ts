@@ -2,7 +2,7 @@
 // syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { UPDATES_PER_SECOND, drift } from "./drift.ts";
+import { UPDATES_PER_SECOND, bassOf, breathe, drift } from "./drift.ts";
 
 test("time 0 is one fixed frame, the still one reduced motion shows", () => {
   assert.deepEqual(drift(0), drift(0));
@@ -33,4 +33,31 @@ test("each field's own swing repeats on its period, and the four periods differ"
   for (const t of [0, 10, 33.3]) assert.ok(Math.abs(drift(t)[0].dx - drift(t + 61)[0].dx) < 1e-9);
   assert.notEqual(drift(10)[0].dx, drift(10 + 47)[0].dx);
   assert.notDeepEqual(drift(5), drift(5 + 61));
+});
+
+test("the fields swell with the two lowest bands, and rest under a soft bass", () => {
+  assert.equal(bassOf([0, 0, 0, 0, 0, 0, 0]), 0);
+  assert.equal(bassOf([0.25, 0.25, 1, 1, 1, 1, 1]), 0);
+  assert.equal(bassOf([1, 1, 0, 0, 0, 0, 0]), 1);
+  assert.ok(Math.abs(bassOf([0.55, 0.55, 0, 0, 0, 0, 0]) - 0.5) < 1e-9);
+  assert.equal(bassOf([]), 0);
+});
+
+test("the swell eases toward the bass, rising faster than it falls", () => {
+  const step = 1 / UPDATES_PER_SECOND;
+  assert.equal(breathe(0.4, 1, 0), 0.4);
+  assert.ok(Math.abs(breathe(0, 1, 60) - 1) < 1e-9);
+  const up = breathe(0, 1, step);
+  const down = 1 - breathe(1, 0, step);
+  assert.ok(up > 0 && up < 1 && down > 0 && down < up, `up ${up}, down ${down}`);
+  // One update never covers the whole way, so a kick shows as a swell and not a jump.
+  assert.ok(up < 0.6, `one update rises ${up}`);
+  // It never passes its target, whichever way it goes.
+  let s = 0;
+  for (let i = 0; i < 40; i++) {
+    const target = i % 8 < 3 ? 1 : 0;
+    const next = breathe(s, target, step);
+    assert.ok(next >= Math.min(s, target) - 1e-12 && next <= Math.max(s, target) + 1e-12);
+    s = next;
+  }
 });
