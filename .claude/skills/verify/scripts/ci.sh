@@ -234,6 +234,7 @@ SHOTS=(
   "T t-move dj, on stage in its party hat, plays Cow Lift: its saucer beams up a cow, and the hat, a head mark, stays on"
   "T t-still Motion set to Reduced: all 16 saucers parked apart, still, each alien in its dome"
   "T t-seat-flight dj's alien pinned while its saucer banks: a magenta dot at the alien's centre, a green square around its seat"
+  "T t-seat-out dj's rider put out as at work in a menu: the dome is empty, and neither its alien nor the party hat shows"
   "T t-seat-move dj's alien pinned during Cow Lift: a magenta dot at the alien's centre, a green square around its seat"
   "T t-seat-rest dj's alien pinned with its saucer parked: a magenta dot at the alien's centre, a green square around its seat"
 )

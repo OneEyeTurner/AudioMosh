@@ -41,7 +41,9 @@
     // out HTML in a foreignObject where it belongs and may paint it elsewhere, so only the pixels
     // tell. While it holds, dj's saucer flies over the others at full opacity, and the bubbles'
     // layer hides, so nothing covers or fades the two. Waits up to 10 s for the pose `ready` asks for.
-    const pin = async (who, phase, ready) => {
+    // With `out`, the rider is put out as at work in a menu (Saucer's `out`, which T's MENU step sees
+    // on mo), and verify.sh looks for the dot in the whole window: the empty dome shows no alien.
+    const pin = async (who, phase, ready, out = false) => {
       await until(() => !!saucerOf(who) && ready(saucerOf(who)), 10000);
       const el = saucerOf(who), a = el?.querySelector("svg.alien"), g = el?.querySelector(".rider")?.firstElementChild;
       if (!a || !g) return report(`SEATSHOT phase=${phase} found=false`);
@@ -54,16 +56,18 @@
       const h = a.width.baseVal.value / 2;
       const dot = rect(a, { x: 40, y: 40, width: 20, height: 20, fill: "#f0f" });
       const square = rect(g, { x: h - 17, y: h - 17, width: 34, height: 34, fill: "none", stroke: "#0f0", "stroke-width": 6 });
-      const talk = document.querySelector(".talk");
+      const talk = document.querySelector(".talk"), rider = el.querySelector(".rider");
+      if (out) rider.classList.add("out");
       Object.assign(el.style, { opacity: "1", zIndex: "1" });
       if (talk) talk.style.visibility = "hidden";
       await sleep(300);
-      const b = art(el), pad = 80;
-      await report(`SEATSHOT phase=${phase} marked=${marked(el)} move=${el.dataset.move || "-"} bank=${bank.toFixed(0)}` +
+      const b = out ? { left: 0, top: 0, width: innerWidth, height: innerHeight } : art(el), pad = out ? 0 : 80;
+      await report(`SEATSHOT phase=${phase} marked=${marked(el)} move=${el.dataset.move || "-"} bank=${bank.toFixed(0)} rider=${getComputedStyle(rider).opacity}` +
         ` view=${innerWidth}x${innerHeight}@${devicePixelRatio} near=${[b.left - pad, b.top - pad, b.width + 2 * pad, b.height + 2 * pad].map(Math.round).join(",")}`);
       await sleep(2500);
       dot.remove();
       square.remove();
+      if (out) rider.classList.remove("out");
       Object.assign(el.style, { opacity: "", zIndex: "" });
       if (talk) talk.style.visibility = "";
     };
@@ -176,6 +180,7 @@
     window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: null }));
     const dj = await idxOf("dj");
     await pin(dj, "flight", (el) => bankOf(el) >= 6 && !el.dataset.move);
+    await pin(dj, "out", (el) => !el.dataset.move, true);
 
     // 5. dj, on stage, plays a showpiece. Its party hat, a head mark, stays on while it plays.
     window.dispatchEvent(new CustomEvent("mosh-e2e:move", { detail: { member: dj, move: "cow" } }));
