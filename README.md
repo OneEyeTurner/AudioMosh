@@ -2,12 +2,12 @@
 
 Share live audio from your computer with friends while you hang out in Discord. No bot and no server: one friend hosts a room, the others paste a ticket, and audio flows peer to peer over encrypted QUIC.
 
-Planned features:
+What it does:
 
-- Share chosen apps (Spotify, a browser, a game), your whole computer minus Discord, an input device, or local files.
-- Center stage: everyone hears one stream, picked openly, by vote, by round robin, or by a shared queue.
-- Solo or mix any streams locally, with per-stream volume.
-- Send-side effects such as pitch and EQ.
+- Share chosen apps (Spotify, a browser, a game), your whole computer, an input device, or local files. Sharing your whole computer leaves out AudioMosh and Discord on Linux and macOS. On Windows it leaves out only AudioMosh, so it shares Discord too, and the share sheet warns you.
+- Center stage: everyone hears the stage, picked openly, by vote, by round robin turns that follow the song, or by a shared queue, or up to four streams at once in Multi.
+- A volume for each stream you hear, and in Multi a level for each seat and your own level for the whole stage. The `mosh` command-line tool can still solo or mix any streams, for testing.
+- Effects on queued tracks: speed, pitch, bass boost and reverb.
 
 ## Download and first launch
 
