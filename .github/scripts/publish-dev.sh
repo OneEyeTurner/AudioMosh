@@ -97,7 +97,7 @@ main() {
   # Move the dev tag to this commit.
   gh api -X PATCH "repos/$repo/git/refs/tags/dev" -f sha="$GITHUB_SHA" -F force=true > /dev/null
 
-  local notes="AudioMosh $version, a dev build of $GITHUB_SHA on main. To get dev builds, turn on Get dev builds (from main) in AudioMosh's Settings, Updates. Dev builds may not join rooms of friends on stable. Each push to main replaces these files. The AudioMosh_Dev_ files are the last build of AudioMosh Dev, which tells its testers to move."
+  local notes="AudioMosh $version, a dev build of $GITHUB_SHA on main. To get dev builds, turn on Get dev builds (from main) in AudioMosh's Settings, About, Updates. Dev builds may not join rooms of friends on stable. Each push to main replaces these files. The AudioMosh_Dev_ files are the last build of AudioMosh Dev, which tells its testers to move."
   id=$(gh api "repos/$repo/releases/tags/dev" --jq .id)
   gh api -X PATCH "repos/$repo/releases/$id" -F draft=false -F prerelease=true -f make_latest=false \
     -f name="AudioMosh dev builds" -f body="$notes" > /dev/null

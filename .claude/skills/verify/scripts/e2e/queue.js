@@ -262,6 +262,7 @@
     q("queue-link-input").scrollIntoView({ block: "center" });
     await shown("YT_ON offer=" + !!q("youtube-optin") + " ytdlp=" + tools.ytdlp + " versions=" + tools.managed?.ytdlp + "," + tools.managed?.deno + " focus=" + document.activeElement?.id);
     await click("settings-button");
+    await click("settings-tab-library");
     const section = await wait("youtube-settings");
     await wait("youtube-ytdlp-version");
     section.scrollIntoView({ block: "center" });
@@ -277,7 +278,12 @@
     await wait("youtube-enable");
     await report("YT_OFFER_AGAIN");
     // The library. Saving downloads is off until the user turns it on in Settings.
-    await click("settings-button");
+    // Library's footer link opens Settings on Library, with the focus on Save every download.
+    await click("library-button");
+    await click("library-settings-link");
+    await wait("settings");
+    await sleep(500);
+    await report("LIB_KEEP_OPEN tab=" + document.querySelector("[role=tab][aria-selected=true]")?.dataset.testid + " focus=" + document.activeElement?.dataset.testid);
     const keep = await wait("library-keep");
     keep.scrollIntoView({ block: "center" });
     const keepBefore = keep.checked;

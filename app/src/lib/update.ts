@@ -1,4 +1,4 @@
-// The update banner and the Updates section of Settings as pure state transitions.
+// The update banner and the Updates group of Settings, About, as pure state transitions.
 // `updater.svelte.ts` does the I/O and keeps this free of Svelte and Tauri imports, so
 // `node --test` runs the tests in `update.test.ts`. Time is an argument.
 
@@ -15,7 +15,7 @@ export const CHECK_TIMEOUT_MS = 30_000;
 /** How long a download may take. An AppImage is about 100 MB, so this allows about 60 KB/s. */
 export const DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1000;
 
-/** The checkbox in Settings, Updates, and what it says under it. */
+/** The checkbox in Settings, About, Updates, and what it says under it. */
 export const DEV_LABEL = "Get dev builds (from main)";
 export const DEV_HELP = "Dev builds may not join rooms of friends on stable.";
 export const DEV_OFF_HELP = "Turn this off to go back to the latest stable release.";
@@ -298,7 +298,7 @@ export function announcement(p: UpdatePhase, inRoom: boolean): string {
   }
 }
 
-/** The Updates section's status line, and how it reads: an error, good news, an update to act
+/** The Updates group's status line, and how it reads: an error, good news, an update to act
  * on, or neutral. The first that applies wins: a blocker, an install or a download under way, a
  * running check, a waiting update, then how the last check ended. `channel` is the saved
  * setting: a dev build on the stable channel with nothing to go back to says so. */
@@ -350,7 +350,7 @@ export function ago(at: number, now: number): string {
   return d === 1 ? "1 day ago" : `${d} days ago`;
 }
 
-/** How often the channel checks on its own, for the Updates section. */
+/** How often the channel checks on its own, for the Updates group. */
 export function everyText(c: Channel): string {
   const min = CHECK_EVERY_MS[c] / 60_000;
   return min % 60 === 0 ? `every ${min / 60} hours` : `every ${min} minutes`;

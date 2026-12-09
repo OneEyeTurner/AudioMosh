@@ -1,5 +1,5 @@
 // YouTube links: the "Enable YouTube links" opt-in in the queue panel and the YouTube links
-// section of Settings, as pure functions. `youtube.svelte.ts` does the I/O and keeps this free of
+// group of Settings, Library, as pure functions. `youtube.svelte.ts` does the I/O and keeps this free of
 // Svelte and Tauri imports, so `node --test` runs the tests in `youtube.test.ts`.
 
 /** The yt-dlp and Deno that AudioMosh installed, as `tools_status` reports them. */
@@ -75,7 +75,7 @@ export function progressPercent(p: ToolsProgress | null): number | null {
   return Math.min(100, Math.max(0, Math.floor((p.bytes / p.total) * 100)));
 }
 
-/** The first line of the Settings section. */
+/** The first line of the Settings group. */
 export function statusText(v: ToolsView | null): string {
   if (!v) return "";
   if (v.system) {
@@ -95,5 +95,5 @@ export function removeQuestion(v: ToolsView | null): string {
     : "Remove the yt-dlp and Deno that AudioMosh installed? Links to YouTube and other sites stop working until you turn them on again.";
 }
 
-/** How often AudioMosh looks for new versions, in the words of the Settings section. */
+/** How often AudioMosh looks for new versions, in the words of the Settings group. */
 export const UPDATE_RULE = "While you use YouTube links, AudioMosh looks for a new yt-dlp once a day and a new Deno once a week.";

@@ -321,7 +321,7 @@ PY
   local peer=$LAUNCHED
   wait_for 60 has_line "$log" READY && shot a-room
   local step
-  for step in SOLO:a-solo SOLO_2COL:a-solo-2col SOLO_2COL_AUDIO:a-solo-2col-audio SOLO_1COL:a-solo-1col SOLO_1COL_AUDIO:a-solo-1col-audio SOLO_1COL_ROOM:a-solo-1col-room MIX:a-mix ELECTED_OTHER:a-elected-other ELECTED_ME:a-elected-me QUEUE_OTHER:a-queue-other; do
+  for step in SOLO:a-solo SOLO_2COL:a-solo-2col SOLO_2COL_AUDIO:a-solo-2col-audio SOLO_1COL:a-solo-1col SOLO_1COL_AUDIO:a-solo-1col-audio SOLO_1COL_ROOM:a-solo-1col-room SETTINGS_NARROW:a-settings-narrow MIX:a-mix ELECTED_OTHER:a-elected-other ELECTED_ME:a-elected-me QUEUE_OTHER:a-queue-other; do
     wait_for 30 has_line "$log" "${step%%:*} " || break
     shot "${step#*:}"
   done
@@ -331,6 +331,9 @@ PY
   sleep 0.5
   check "A app exit 0" "$rc" "exit $rc"
   check "A mosh join exit 0" "$prc" "exit $prc"
+  grep -q '^E2E SETTINGS_OPEN tab=settings-tab-profile focus=settings-tab-profile$' "$log"; check "A Settings opens on Profile, with the focus on its tab" $? "$(grep '^E2E SETTINGS_OPEN' "$log")"
+  grep -q '^E2E SETTINGS_KEYS tab=settings-tab-about focus=settings-tab-about$' "$log"; check "A End on the focused tab reaches About" $? "$(grep '^E2E SETTINGS_KEYS' "$log")"
+  grep -q '^E2E SETTINGS_NARROW orient=horizontal tab=settings-tab-profile$' "$log"; check "A at the 1-column width Settings lists its categories as a row of tabs" $? "$(grep '^E2E SETTINGS_NARROW' "$log")"
   grep -q '^E2E UPDATES_OFF dev=false disabled=false saved=stable' "$log"; check "A Get dev builds starts off, on the stable channel" $? "$(grep '^E2E UPDATES_OFF' "$log")"
   grep -q '^E2E UPDATES_ON dev=true saved=dev help=".*go back to the latest stable release' "$log"; check "A ticking Get dev builds saves the dev channel and says how to go back" $? "$(grep '^E2E UPDATES_ON' "$log")"
   grep -q '^E2E UPDATES_RESET dev=false saved=stable' "$log"; check "A unticking it saves the stable channel again" $? "$(grep '^E2E UPDATES_RESET' "$log")"
@@ -565,6 +568,7 @@ PY
   grep -q '^E2E YT_REMOVED installed=false left=null$' "$log"; check "C Remove deletes AudioMosh's copies" $? "$(grep '^E2E YT_REMOVED' "$log")"
   grep -q '^E2E YT_OFFER_AGAIN' "$log"; check "C the queue panel offers the button again after Remove" $?
   [ ! -e "$SECRET/c-app.key.tools/yt-dlp" ] && [ ! -e "$SECRET/c-app.key.tools/deno" ]; check "C no yt-dlp or Deno left in the app's folder" $?
+  grep -q '^E2E LIB_KEEP_OPEN tab=settings-tab-library focus=library-keep$' "$log"; check "C Library's Change in Settings link opens Settings on Library, at Save every download" $? "$(grep '^E2E LIB_KEEP_OPEN' "$log")"
   grep -q '^E2E LIB_KEEP before=false after=true$' "$log"; check "C saving downloads is off until Settings turns it on" $? "$(grep '^E2E LIB_KEEP' "$log")"
   grep -q '^E2E LIB_LINK queued=1$' "$log"; check "C a pasted link queues" $? "$(grep '^E2E LIB_LINK' "$log")"
   grep -q '^E2E LIB_ADD failed=2 entries=2 download=true local=c-track.wav$' "$log"

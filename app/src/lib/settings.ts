@@ -43,7 +43,7 @@ export interface Settings {
   discordJoin: boolean;
   /** The alien the room shows beside your name. A first run draws one at random. */
   avatar: Avatar;
-  /** "Get dev builds (from main)" in Settings, Updates. Stable by default. */
+  /** "Get dev builds (from main)" in Settings, About, Updates. Stable by default. */
   updateChannel: UpdateChannel;
   /** "Save every download to my library": songs downloaded from links stay in the library after
    * they play. Off by default. */

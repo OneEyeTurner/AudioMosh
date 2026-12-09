@@ -1,45 +1,97 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, type ComponentProps } from "svelte";
   import { store } from "./store.svelte";
+  import { updater } from "./updater.svelte";
   import Icon from "./Icon.svelte";
   import Toasts from "./Toasts.svelte";
   import { trapTab } from "./dialog";
+  import { ENTRY, LABEL, moveTo, opening, shown, type Category } from "./categories";
   import AboutSettings from "./AboutSettings.svelte";
   import AppearanceSettings from "./AppearanceSettings.svelte";
   import AudioSettings from "./AudioSettings.svelte";
-  import FavoritesSettings from "./FavoritesSettings.svelte";
   import AvatarMaker from "./AvatarMaker.svelte";
-  import LibrarySettings from "./LibrarySettings.svelte";
   import ChatterSettings from "./ChatterSettings.svelte";
   import DiscordReminderSetting from "./DiscordReminderSetting.svelte";
+  import FavoritesSettings from "./FavoritesSettings.svelte";
+  import HostSettings from "./HostSettings.svelte";
+  import LibrarySettings from "./LibrarySettings.svelte";
   import PresenceSetting from "./PresenceSetting.svelte";
   import ProfileSettings from "./ProfileSettings.svelte";
+  import SharingSettings from "./SharingSettings.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
   import YouTubeSettings from "./YouTubeSettings.svelte";
 
   let dlg: HTMLDialogElement;
+  let panels: HTMLElement;
 
-  onMount(() => dlg.showModal());
+  const ICON: Record<Category, ComponentProps<typeof Icon>["name"]> = {
+    profile: "user",
+    audio: "speaker",
+    rooms: "users",
+    library: "library",
+    appearance: "palette",
+    discord: "chat",
+    about: "info",
+  };
 
-  // Opened from the lobby's alien, Settings starts at the maker once the saved settings show it,
-  // unless the user has moved on inside Settings while they loaded.
+  // Presence is hidden while the app id is the placeholder, since it cannot run then. The
+  // reminder is macOS only. With neither, Discord has nothing to show.
+  const discord = $derived(store.presenceAvailable || store.os === "macos");
+  const list = $derived(shown(discord));
+  const tab = $derived(store.settingsTab);
+
+  // At most 651px wide: the dialog is under 620px, and the list becomes a row of tabs.
+  const query = window.matchMedia("(max-width: 651px)");
+  let narrow = $state(query.matches);
+  const onNarrow = () => (narrow = query.matches);
+  query.addEventListener("change", onNarrow);
+
+  const tabEl = (c: Category) => dlg.querySelector<HTMLElement>(`#settings-tab-${c}`);
+
+  function select(c: Category) {
+    store.settingsTab = c;
+    if (panels) panels.scrollTop = 0;
+    tabEl(c)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  function onTabKeys(e: KeyboardEvent) {
+    const to = moveTo(list, tab, e.key);
+    if (!to) return;
+    e.preventDefault();
+    select(to);
+    tabEl(to)?.focus();
+  }
+
+  onMount(() => {
+    store.settingsTab = opening(store.settingsAt, store.settingsTab, list);
+    dlg.showModal();
+    // showModal focuses the close button, which comes first. The list is where a user starts.
+    tabEl(store.settingsTab)?.focus();
+    return () => query.removeEventListener("change", onNarrow);
+  });
+
+  // Opened at a spot (the lobby's alien, Library's link), Settings scrolls to its control once the
+  // saved settings show it, unless the user has moved on while they loaded.
   $effect(() => {
-    if (store.settingsAt !== "alien" || !store.settingsReady) return;
+    const at = store.settingsAt;
+    if (!at || !store.settingsReady) return;
     void tick().then(() => {
-      const at = document.activeElement;
+      const entry = ENTRY[at];
+      if (store.settingsTab !== entry.category) return;
+      const on = document.activeElement;
       const close = dlg.querySelector('[data-testid="settings-close"]');
-      if (at && at !== document.body && at !== dlg && at !== close && dlg.contains(at)) return;
-      const maker = dlg.querySelector<HTMLElement>("#settings-alien");
-      maker?.scrollIntoView({ block: "start" });
-      dlg.querySelector<HTMLElement>('[data-testid="avatar-randomize"]')?.focus();
+      if (on && on !== document.body && on !== dlg && on !== close && on !== tabEl(store.settingsTab) && dlg.contains(on)) return;
+      const el = dlg.querySelector<HTMLElement>(`[data-testid="${entry.focus}"]`);
+      el?.scrollIntoView({ block: "center" });
+      el?.focus({ preventScroll: true });
     });
   });
 
   // Esc and the close button both end here. Focus goes back to what opened Settings: the lobby's
-  // alien, or the gear. Either may have gone with the lobby or the room, so focus whichever the
-  // page shows now.
+  // alien, Library's button, or the gear. It may have gone with the lobby or the room, so focus
+  // the gear the page shows now. The category stays, so the gear reopens where the user left off.
   async function onclose() {
-    const from = store.settingsAt === "alien" ? "lobby-alien" : "settings-button";
+    const from = store.settingsAt ? ENTRY[store.settingsAt].opener : "settings-button";
     store.settingsOpen = false;
     store.settingsAt = null;
     await tick();
@@ -50,86 +102,161 @@
   const trap = (e: KeyboardEvent) => trapTab(dlg, e);
 </script>
 
+<!-- The saved settings load with the app, so the parts that show them wait for that. -->
+{#snippet loading()}
+  <p class="muted" role="status">Loading settings…</p>
+{/snippet}
+
 <dialog bind:this={dlg} class="settings card" data-testid="settings" aria-labelledby="settings-title" {onclose} onkeydown={trap}>
-  <header>
+  <!-- First in the DOM, so Tab goes from the list into the category and Shift+Tab from the list
+       reaches it. -->
+  <button type="button" class="icon-btn x" data-testid="settings-close" aria-label="Close settings" onclick={() => dlg.close()}><Icon name="close" /></button>
+
+  <div class="rail">
     <h2 id="settings-title">Settings</h2>
-    <button type="button" class="icon-btn" data-testid="settings-close" aria-label="Close settings" onclick={() => dlg.close()}><Icon name="close" /></button>
-  </header>
+    <div role="tablist" aria-label="Settings sections" aria-orientation={narrow ? "horizontal" : "vertical"} class="tabs">
+      {#each list as c (c)}
+        <button
+          type="button"
+          role="tab"
+          class="tab"
+          id="settings-tab-{c}"
+          data-testid="settings-tab-{c}"
+          aria-controls="settings-panel-{c}"
+          aria-selected={c === tab}
+          tabindex={c === tab ? 0 : -1}
+          onclick={() => select(c)}
+          onkeydown={onTabKeys}
+        ><Icon name={ICON[c]} /><span>{LABEL[c]}</span></button>
+      {/each}
+    </div>
+    {#if updater.version}<p class="ver">AudioMosh {updater.version}</p>{/if}
+  </div>
 
-  <!-- One section per area: a <section> labelled by its <h3>, with its controls in a component
-       of their own when they need more than a few lines. The saved settings load with the app,
-       so the sections that show them wait for that. -->
-  {#if store.settingsReady}
-    <section aria-labelledby="settings-profile">
-      <h3 id="settings-profile" class="card-title">Profile</h3>
-      <ProfileSettings />
-    </section>
+  <div class="main">
+    <div class="head"><h3 id="settings-heading">{LABEL[tab]}</h3></div>
+    <!-- Every category stays mounted, hidden when it is not the one shown, so each part keeps its
+         state and runs its setup when Settings opens. -->
+    <div class="panels" bind:this={panels}>
+      <div class="panel" role="tabpanel" id="settings-panel-profile" aria-labelledby="settings-tab-profile" data-testid="settings-panel-profile" hidden={tab !== "profile"}>
+        {#if store.settingsReady}
+          <ProfileSettings />
+          <div class="group" role="group" aria-labelledby="settings-group-alien">
+            <h4 id="settings-group-alien" class="card-title">Your alien</h4>
+            <AvatarMaker />
+            <ChatterSettings />
+          </div>
+        {:else}{@render loading()}{/if}
+      </div>
 
-    <section aria-labelledby="settings-alien">
-      <h3 id="settings-alien" class="card-title">Your alien</h3>
-      <AvatarMaker />
-      <ChatterSettings />
-    </section>
+      <div class="panel" role="tabpanel" id="settings-panel-audio" aria-labelledby="settings-tab-audio" data-testid="settings-panel-audio" hidden={tab !== "audio"}>
+        {#if store.settingsReady}<AudioSettings />{:else}{@render loading()}{/if}
+      </div>
 
-    <section aria-labelledby="settings-audio">
-      <h3 id="settings-audio" class="card-title">Audio</h3>
-      <AudioSettings />
-    </section>
+      <div class="panel" role="tabpanel" id="settings-panel-rooms" aria-labelledby="settings-tab-rooms" data-testid="settings-panel-rooms" hidden={tab !== "rooms"}>
+        {#if store.settingsReady}
+          <div class="group" role="group" aria-labelledby="settings-group-hosting">
+            <h4 id="settings-group-hosting" class="card-title">Hosting</h4>
+            <HostSettings />
+          </div>
+          <div class="group" role="group" aria-labelledby="settings-group-sharing">
+            <h4 id="settings-group-sharing" class="card-title">Sharing</h4>
+            <SharingSettings />
+          </div>
+        {:else}{@render loading()}{/if}
+      </div>
 
-    <section aria-labelledby="settings-library">
-      <h3 id="settings-library" class="card-title">Library</h3>
-      <LibrarySettings />
-    </section>
+      <div class="panel" role="tabpanel" id="settings-panel-library" aria-labelledby="settings-tab-library" data-testid="settings-panel-library" hidden={tab !== "library"}>
+        <div class="group" role="group" aria-labelledby="settings-group-downloads">
+          <h4 id="settings-group-downloads" class="card-title">Downloads</h4>
+          {#if store.settingsReady}<LibrarySettings />{:else}{@render loading()}{/if}
+        </div>
+        <div class="group" role="group" aria-labelledby="settings-group-youtube">
+          <h4 id="settings-group-youtube" class="card-title">YouTube links</h4>
+          <YouTubeSettings />
+        </div>
+        <div class="group" role="group" aria-labelledby="settings-group-favorites">
+          <h4 id="settings-group-favorites" class="card-title">Favorites</h4>
+          <FavoritesSettings />
+        </div>
+      </div>
 
-    <section aria-labelledby="settings-appearance">
-      <h3 id="settings-appearance" class="card-title">Appearance</h3>
-      <AppearanceSettings />
-    </section>
+      <div class="panel" role="tabpanel" id="settings-panel-appearance" aria-labelledby="settings-tab-appearance" data-testid="settings-panel-appearance" hidden={tab !== "appearance"}>
+        {#if store.settingsReady}<AppearanceSettings />{:else}{@render loading()}{/if}
+      </div>
 
-    <!-- Presence is hidden while the app id is the placeholder, since it cannot run then. -->
-    {#if store.presenceAvailable || store.os === "macos"}
-      <section aria-labelledby="settings-discord">
-        <h3 id="settings-discord" class="card-title">Discord</h3>
-        {#if store.presenceAvailable}<PresenceSetting />{/if}
-        {#if store.os === "macos"}<DiscordReminderSetting />{/if}
-      </section>
-    {/if}
-  {:else}
-    <p class="muted" role="status">Loading settings…</p>
-  {/if}
+      {#if discord}
+        <div class="panel" role="tabpanel" id="settings-panel-discord" aria-labelledby="settings-tab-discord" data-testid="settings-panel-discord" hidden={tab !== "discord"}>
+          {#if store.settingsReady}
+            {#if store.presenceAvailable}<PresenceSetting />{/if}
+            {#if store.os === "macos"}<DiscordReminderSetting />{/if}
+          {:else}{@render loading()}{/if}
+        </div>
+      {/if}
 
-  <section aria-labelledby="settings-favorites">
-    <h3 id="settings-favorites" class="card-title">Favorites</h3>
-    <FavoritesSettings />
-  </section>
-
-  <section aria-labelledby="settings-youtube">
-    <h3 id="settings-youtube" class="card-title">YouTube links</h3>
-    <YouTubeSettings />
-  </section>
-
-  <section aria-labelledby="settings-updates">
-    <h3 id="settings-updates" class="card-title">Updates</h3>
-    <UpdateSettings />
-  </section>
-
-  <section aria-labelledby="settings-about">
-    <h3 id="settings-about" class="card-title">About</h3>
-    <AboutSettings />
-  </section>
+      <div class="panel" role="tabpanel" id="settings-panel-about" aria-labelledby="settings-tab-about" data-testid="settings-panel-about" hidden={tab !== "about"}>
+        <div class="group" role="group" aria-labelledby="settings-group-updates">
+          <h4 id="settings-group-updates" class="card-title">Updates</h4>
+          <UpdateSettings />
+        </div>
+        <div class="group" role="group" aria-labelledby="settings-group-about">
+          <h4 id="settings-group-about" class="card-title">About</h4>
+          <AboutSettings />
+        </div>
+      </div>
+    </div>
+  </div>
 
   <Toasts />
 </dialog>
 
 <style>
   .settings {
-    width: min(500px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 18px; margin: auto;
-    display: flex; flex-direction: column; gap: 18px;
-    color: var(--text); box-shadow: var(--shadow); overflow: auto;
+    width: min(820px, calc(100vw - 32px)); height: min(640px, calc(100vh - 32px)); padding: 0; margin: auto;
+    display: grid; grid-template-columns: 196px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
+    color: var(--text); box-shadow: var(--shadow); overflow: hidden;
   }
   .settings:not([open]) { display: none; }
   .settings::backdrop { background: rgba(5, 6, 10, 0.6); backdrop-filter: blur(3px); }
-  header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-  h2 { margin: 0; font-size: 17px; }
-  section { display: flex; flex-direction: column; gap: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
+  .x { position: absolute; top: 14px; right: 14px; z-index: 1; }
+
+  .rail {
+    display: flex; flex-direction: column; gap: 14px; padding: 18px 10px 14px; min-height: 0; overflow: auto;
+    background: var(--bg); border-right: 1px solid var(--border); border-radius: var(--radius) 0 0 var(--radius);
+  }
+  h2 { margin: 0; padding: 0 8px; font-size: 17px; }
+  .tabs { display: flex; flex-direction: column; gap: 2px; }
+  .tab {
+    display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 0 10px;
+    background: transparent; border: 0; border-radius: 8px; color: var(--muted); font-weight: 500; text-align: left; white-space: nowrap;
+  }
+  .tab:hover { color: var(--text); background: var(--surface-2); }
+  .tab[aria-selected="true"] { color: var(--text); background: var(--live-soft); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
+  .tab[aria-selected="true"] :global(svg) { color: var(--accent-text); }
+  .ver { margin: auto 0 0; padding: 0 10px; font-size: 12px; color: var(--muted); }
+
+  .main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+  .head { display: flex; align-items: center; min-height: 58px; padding: 14px 56px 12px 24px; border-bottom: 1px solid var(--border); }
+  h3 { margin: 0; font-size: 17px; font-weight: 650; }
+  .panels { flex: 1; min-height: 0; overflow: auto; }
+  .panel { padding: 18px 24px 24px; max-width: 600px; display: flex; flex-direction: column; gap: 14px; }
+  .panel[hidden] { display: none; }
+  .group { display: flex; flex-direction: column; gap: 14px; }
+  .group + .group { margin-top: 12px; }
+
+  /* A window under 652px makes the dialog under 620px: the list becomes a row of tabs. */
+  @media (max-width: 651px) {
+    .settings { display: flex; flex-direction: column; }
+    .rail { flex: none; padding: 0; background: none; border: 0; border-radius: 0; overflow: visible; gap: 0; }
+    h2 { padding: 18px 56px 8px 18px; }
+    /* A row that does not fit wraps, so no tab is ever cut off with nothing to say so. */
+    .tabs { flex-direction: row; flex-wrap: wrap; gap: 0 2px; padding: 0 12px; border-bottom: 1px solid var(--border); }
+    .tab { width: auto; flex: none; min-height: 38px; padding: 0 9px; border-radius: 0; background: none; }
+    .tab :global(svg) { display: none; }
+    .tab[aria-selected="true"] { background: none; box-shadow: inset 0 -2px 0 var(--accent); }
+    .tab:focus-visible { outline-offset: -2px; border-radius: 6px; }
+    .ver, .head { display: none; }
+    .main { flex: 1; }
+    .panel { padding: 16px 18px 22px; }
+  }
 </style>

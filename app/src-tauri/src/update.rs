@@ -1,6 +1,6 @@
 //! In-place updates from GitHub Releases. `tauri-plugin-updater` downloads, verifies and
 //! installs. This module decides whether this install may update itself at all, where it looks
-//! (the channel the user picked in Settings, Updates), and which versions it may take.
+//! (the channel the user picked in Settings, About, Updates), and which versions it may take.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -33,7 +33,7 @@ pub const RELAUNCH_MS: u64 = 5 * 60 * 1000;
 /// How long a check may take, at most and at least, whatever the UI asks.
 const TIMEOUT_MS: std::ops::RangeInclusive<u64> = 1_000..=120_000;
 
-/// Which builds this install follows: "Get dev builds (from main)" in Settings, Updates.
+/// Which builds this install follows: "Get dev builds (from main)" in Settings, About, Updates.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Channel {
