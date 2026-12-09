@@ -375,8 +375,9 @@ impl Sink {
 /// Renders 10 ms blocks on a monotonic clock from `start`, so the file has real time in it,
 /// silence included. Each block gets the commands that arrived by its time, so a thread that fell
 /// behind renders the blocks it missed as an on-time thread would have, up to `WAV_MAX_LAG`. A
-/// thread that is behind when it stops still renders every block already due, so the file ends
-/// when the session stopped: a sleep can wake tens of ms late (macOS CI, 2026-12-09).
+/// thread that is behind when it stops still renders the blocks already due, up to `WAV_MAX_LAG`
+/// past the block it was at, so the file ends when the session stopped: a sleep can wake tens of
+/// ms late (macOS CI, 2026-12-09).
 fn wav_loop(
     mut mixer: Mixer,
     rx: Receiver<Arrived>,
@@ -397,7 +398,7 @@ fn wav_loop(
     loop {
         let due = start + MIX_BLOCK * n;
         if stopped.is_none() && stop.load(Ordering::Relaxed) {
-            stopped = Some(Instant::now());
+            stopped = Some(Instant::now().min(due + WAV_MAX_LAG));
         }
         match stopped {
             None => thread::sleep(due.saturating_duration_since(Instant::now())),
@@ -1508,11 +1509,15 @@ mod tests {
 
     const BURST_AT_MS: u32 = 1_000;
 
-    fn late_wav_onset(lag: Duration) -> Option<f64> {
+    /// When a burst sent `BURST_AT_MS` into the writer's clock plays, for a writer whose clock
+    /// started `lag` ago and that is stopped once the file holds `written` of audio. With
+    /// `written` zero it sees the stop before its first block, so every block is catch-up.
+    fn late_wav_onset(lag: Duration, written: Duration) -> Option<f64> {
         let path = std::env::temp_dir().join(format!(
-            "mosh-lag-{}-{}.wav",
+            "mosh-lag-{}-{}-{}.wav",
             std::process::id(),
-            lag.as_millis()
+            lag.as_millis(),
+            written.as_millis()
         ));
         let start = Instant::now() - lag;
         let stream = key(1, 0);
@@ -1538,18 +1543,26 @@ mod tests {
             WavWriter::create(&path).unwrap(),
             Mixer::new(SAMPLE_RATE).unwrap(),
         );
-        let worker = Worker::spawn("test-wav", move |stop| {
-            wav_loop(mixer, rx, wav, &SharedStats::default(), stop, start)
-        })
-        .unwrap();
-        // 1.5 s of audio, which the thread writes while it catches up.
-        let want = 44 + 3 * u64::from(SAMPLE_RATE) * 2 * CHANNELS as u64 / 2;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while std::fs::metadata(&path).unwrap().len() < want {
-            assert!(Instant::now() < deadline, "the WAV never reached 1.5 s");
-            thread::sleep(MIX_BLOCK);
+        if written.is_zero() {
+            let stop = AtomicBool::new(true);
+            wav_loop(mixer, rx, wav, &SharedStats::default(), &stop, start);
+        } else {
+            let worker = Worker::spawn("test-wav", move |stop| {
+                wav_loop(mixer, rx, wav, &SharedStats::default(), stop, start)
+            })
+            .unwrap();
+            let frames = written.as_millis() as u64 * u64::from(SAMPLE_RATE) / 1_000;
+            let want = 44 + frames * 2 * CHANNELS as u64;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while std::fs::metadata(&path).unwrap().len() < want {
+                assert!(
+                    Instant::now() < deadline,
+                    "the WAV never reached {written:?}"
+                );
+                thread::sleep(MIX_BLOCK);
+            }
+            drop(worker);
         }
-        drop(worker);
         let bytes = std::fs::read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         bytes[44..]
@@ -1560,49 +1573,89 @@ mod tests {
             .map(|i| i as f64 * 1000.0 / f64::from(SAMPLE_RATE))
     }
 
-    #[test]
-    fn a_wav_thread_that_runs_late_renders_what_an_on_time_one_would() {
-        // The clock started 2 s ago, so the thread renders its first 200 blocks at once.
-        let onset = late_wav_onset(Duration::from_secs(2));
+    fn plays_on_time(onset: Option<f64>) -> bool {
         let on_time =
             f64::from(BURST_AT_MS) + TARGET_FRAMES as f64 * 1_000.0 / f64::from(SAMPLE_RATE);
+        onset.is_some_and(|ms| (ms - on_time).abs() <= 50.0)
+    }
+
+    #[test]
+    fn a_wav_thread_that_runs_late_renders_what_an_on_time_one_would() {
+        // The clock started 2 s ago, so the thread renders its first 200 blocks at once, and it
+        // runs on while it writes 1.5 s of them.
+        let onset = late_wav_onset(Duration::from_secs(2), Duration::from_millis(1_500));
         assert!(
-            onset.is_some_and(|ms| (ms - on_time).abs() <= 50.0),
+            plays_on_time(onset),
             "burst sent at {BURST_AT_MS} ms played at {onset:?} ms"
         );
     }
 
     #[test]
+    fn a_wav_thread_stopped_behind_its_clock_applies_each_packet_at_its_block() {
+        // The clock started 2 s ago and the thread is stopped at once: every block is catch-up.
+        let onset = late_wav_onset(Duration::from_secs(2), Duration::ZERO);
+        assert!(
+            plays_on_time(onset),
+            "burst sent at {BURST_AT_MS} ms played at {onset:?} ms in the catch-up after a stop"
+        );
+    }
+
+    #[test]
     fn a_wav_thread_far_behind_its_clock_stops_holding_packets_back() {
-        let onset = late_wav_onset(WAV_MAX_LAG + Duration::from_secs(2));
+        let lag = WAV_MAX_LAG + Duration::from_secs(2);
+        let onset = late_wav_onset(lag, Duration::from_millis(1_500));
         assert_eq!(
             onset, None,
             "the writer held back a burst older than WAV_MAX_LAG until {onset:?} ms"
         );
     }
 
-    #[test]
-    fn a_wav_thread_that_stops_behind_its_clock_renders_the_blocks_already_due() {
-        let path = std::env::temp_dir().join(format!("mosh-tail-{}.wav", std::process::id()));
-        // A thread that woke late: its clock started 1 s ago, and it is stopped at once.
-        let start = Instant::now() - Duration::from_secs(1);
+    /// How many seconds a writer whose clock started `lag` ago writes when it sees the stop before
+    /// its first block.
+    fn stopped_wav_secs(lag: Duration) -> f64 {
+        let path = std::env::temp_dir().join(format!(
+            "mosh-tail-{}-{}.wav",
+            std::process::id(),
+            lag.as_millis()
+        ));
+        let start = Instant::now() - lag;
         let (_tx, rx) = mpsc::channel();
         let (wav, mixer) = (
             WavWriter::create(&path).unwrap(),
             Mixer::new(SAMPLE_RATE).unwrap(),
         );
-        let worker = Worker::spawn("test-wav", move |stop| {
-            wav_loop(mixer, rx, wav, &SharedStats::default(), stop, start)
-        })
-        .unwrap();
-        drop(worker);
+        wav_loop(
+            mixer,
+            rx,
+            wav,
+            &SharedStats::default(),
+            &AtomicBool::new(true),
+            start,
+        );
         let secs = (std::fs::metadata(&path).unwrap().len() - 44) as f64
             / f64::from(SAMPLE_RATE)
             / (2 * CHANNELS) as f64;
         std::fs::remove_file(&path).unwrap();
+        secs
+    }
+
+    #[test]
+    fn a_wav_thread_that_stops_behind_its_clock_renders_the_blocks_already_due() {
+        // A thread that woke late: its clock started 1 s ago.
+        let secs = stopped_wav_secs(Duration::from_secs(1));
         assert!(
             secs >= 1.0,
             "the WAV ends at {secs:.3} s of the 1 s already due"
+        );
+    }
+
+    #[test]
+    fn a_wav_thread_far_behind_when_it_stops_renders_at_most_wav_max_lag() {
+        let secs = stopped_wav_secs(WAV_MAX_LAG + Duration::from_secs(10));
+        let most = (WAV_MAX_LAG + MIX_BLOCK).as_secs_f64();
+        assert!(
+            secs <= most,
+            "the stopped writer rendered {secs:.3} s, more than {most} s"
         );
     }
 
