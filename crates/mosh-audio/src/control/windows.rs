@@ -263,23 +263,15 @@ fn audio_sessions() -> Result<(Vec<Entry>, Option<ControlError>), ControlError> 
         let count = devices
             .GetCount()
             .map_err(backend("counting the output devices"))?;
-        let mut out = Vec::new();
-        let mut unread = None;
-        for d in 0..count {
-            let read = || -> windows::core::Result<Vec<Entry>> {
-                let manager: IAudioSessionManager2 = devices.Item(d)?.Activate(CLSCTX_ALL, None)?;
-                let list = manager.GetSessionEnumerator()?;
-                Ok((0..list.GetCount()?)
-                    .filter_map(|i| entry(&list, i))
-                    .collect())
-            };
-            match read() {
-                Ok(entries) => out.extend(entries),
-                Err(e) => {
-                    unread.get_or_insert(backend("reading an output device's sessions")(e));
-                }
-            }
-        }
+        let read = |d| -> windows::core::Result<Vec<Entry>> {
+            let manager: IAudioSessionManager2 = devices.Item(d)?.Activate(CLSCTX_ALL, None)?;
+            let list = manager.GetSessionEnumerator()?;
+            Ok((0..list.GetCount()?)
+                .filter_map(|i| entry(&list, i))
+                .collect())
+        };
+        let (out, unread) = mixer::gather((0..count).map(read));
+        let unread = unread.map(backend("reading an output device's sessions"));
         Ok((out, unread))
     }
 }
@@ -350,7 +342,7 @@ impl Mixer for Audio {
                 // SAFETY: `volume` is a live interface from this thread's COM, and `CONTEXT`
                 // outlives the call.
                 if let Err(err) = unsafe { e.volume.SetMute(mute, &CONTEXT) } {
-                    failed.get_or_insert(backend("setting an app's mute")(err));
+                    failed.get_or_insert_with(|| backend("setting an app's mute")(err));
                 }
             }
         }
