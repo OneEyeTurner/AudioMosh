@@ -19,7 +19,7 @@
 <style>
   .status {
     display: flex; flex-wrap: wrap; gap: 4px 20px; padding: 7px 16px; font-size: 12px;
-    color: var(--muted); background: var(--surface); border-top: 1px solid var(--border);
+    color: var(--muted); background: var(--bar); border-top: 1px solid transparent;
   }
   .item { display: inline-flex; align-items: center; gap: 6px; }
   b { color: var(--text); font-weight: 600; min-width: 2ch; text-align: right; }

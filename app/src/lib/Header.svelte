@@ -111,7 +111,7 @@
 <style>
   .header {
     display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 16px;
-    background: var(--surface); border-bottom: 1px solid var(--border);
+    background: var(--bar); border-bottom: 1px solid transparent;
   }
   .group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
   .right { margin-left: auto; }

@@ -725,6 +725,14 @@ run_app_shows_playing() {
   m1=$(sed -nE 's/.* mood1=(#[0-9a-f]+) .*/\1/p' <<<"$t1"); m2=$(sed -nE 's/.* mood1=(#[0-9a-f]+) .*/\1/p' <<<"$t2")
   [ -n "$a1" ] && [ -n "$a2" ] && [ "$a1" != "$a2" ] && [ -n "$m1" ] && [ -n "$m2" ] && [ "$m1" != "$m2" ]
   check "D the two covers give different accents and moods" $? "accent $a1 then $a2, mood $m1 then $m2"
+  # Each cover sets its own ground behind the room, the backdrop drifts, and the text keeps 7:1 on the ground.
+  local g1 g2 x1 x2
+  g1=$(sed -nE 's/.* ground=(#[0-9a-f]+) .*/\1/p' <<<"$t1"); g2=$(sed -nE 's/.* ground=(#[0-9a-f]+) .*/\1/p' <<<"$t2")
+  x1=$(sed -nE 's/.* text=([0-9.]+) .*/\1/p' <<<"$t1"); x2=$(sed -nE 's/.* text=([0-9.]+) .*/\1/p' <<<"$t2")
+  [ -n "$g1" ] && [ -n "$g2" ] && [ "$g1" != "$g2" ] && grep -q ' drift=running ' <<<"$t1" && grep -q ' drift=running ' <<<"$t2"
+  check "D each cover sets its own ground, and the backdrop drifts" $? "ground $g1 then $g2"
+  [ -n "$x1" ] && [ -n "$x2" ] && awk -v a="$x1" -v b="$x2" 'BEGIN { exit !(a >= 7 && b >= 7) }'
+  check "D the text keeps 7:1 on each cover's ground" $? "$x1 and $x2"
   c1=$(sed -nE 's/.* contrast=([0-9.]+)$/\1/p' <<<"$t1"); c2=$(sed -nE 's/.* contrast=([0-9.]+)$/\1/p' <<<"$t2")
   [ -n "$c1" ] && [ -n "$c2" ] && awk -v a="$c1" -v b="$c2" 'BEGIN { exit !(a >= 4.5 && b >= 4.5) }'
   check "D white on --accent-strong is at least 4.5:1 for both covers" $? "$c1 and $c2"
