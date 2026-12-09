@@ -534,7 +534,7 @@ const STEP_NOTE = {
   1: `<p>Ada hosts six friends. Her Cider share holds the stage and two of her songs are queued. Cy is her pick for next host. Dee still runs 0.4.0.</p>`,
   2: `<p>Ada opens <b>Everyone here</b> and picks Bo. ${S.action === "a" ? `<b>A:</b> the crown opens the host role: <b>Make host now</b> and <b>Make next host</b>. Kick stays beside it.` : S.action === "b" ? `<b>B:</b> its own button, the crown with an arrow, before the crown and Kick. No menu.` : `<b>C:</b> one More button holds all three. Kick moves into the menu.`}</p>`,
   3: `<p>The confirm says what changes before anything does: the host's controls pass to Bo, Ada's invite links stop working, a waiting knock needs a new link, and Ask to Join leaves Ada's Discord. Ada keeps her shares and songs.</p>`,
-  4: `<p>One click. The button says <b>Handing over…</b> until Ada is back in as Bo's guest. The stage goes quiet for <span id="gapnote">the measured gap</span>, as in a graceful leave.</p>`,
+  4: `<p>One click. The button says <b>Handing over…</b> until Ada is back in as Bo's guest. The stage goes quiet as long as in a graceful leave: on loopback, one 20 ms frame interval, and everyone is back in about 6 ms.</p>`,
   5: `<p>Bo hosts. Everyone gets a toast. Ada keeps her share on stage and her two songs, and loses the host's buttons: Copy invite link goes, and the mode becomes a label. Bo's toast offers <b>Copy invite link</b>, since Ada's links died. Dee on 0.4.0 follows with no update, and reads today's hand-off line.</p>`,
 };
 function notes() {
@@ -565,7 +565,6 @@ function render() {
   frame.innerHTML = `<div class="room">${header()}<div class="page">${stage()}</div><footer class="statusbar"><span class="ph">Status bar</span><span style="margin-left:auto">${esc(name(me()))}'s window${me() === DEE ? ", on AudioMosh 0.4.0, drawn in the new layout to compare" : ""}</span></footer></div>${dialog()}${toasts()}`;
   document.getElementById("side").innerHTML = side();
   document.getElementById("notes").innerHTML = notes();
-  if (window.GAP) document.getElementById("gapnote") && (document.getElementById("gapnote").textContent = window.GAP);
   rig();
 }
 

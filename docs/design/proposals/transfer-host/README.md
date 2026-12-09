@@ -18,7 +18,7 @@ The owner asked: "Add a transferhost button". Today the room moves only when its
 The shape holds. Two pieces of evidence:
 
 - `crates/mosh-core/tests/transfer_shape.rs` builds the transfer snapshot by hand and runs it only through code that v0.4.0 runs unchanged: the wire's state check, `promote`, `join` and `migrate::accepts`. A picked member on 0.4.0 takes the room and lets the old host back in at its index with its share and songs. A property test checks, over random rooms, that taking the old host out of a transferred room gives the room a graceful leave makes, apart from the epoch and the former-host keys a leave records. Breaking `transfer` (no term rise, or dropping votes) fails it.
-- An engine spike on loopback endpoints (not in this PR; its numbers are under The gap) ran the flow with real iroh endpoints.
+- An engine spike (not in this PR; its numbers are under The gap) ran the flow with real iroh endpoints on loopback: audio went both ways after the transfer, the old host came back at its index, not away, with its share and its queue entry, its old invite stopped working, and the new host could invite.
 
 On main today, the room reducer, the wire, the gate and the engine's host, guest, search and driver code (`mosh-core`'s `room.rs`, `wire.rs`, `invite.rs`, `migrate.rs`; `mosh-engine`'s `host.rs`, `guest.rs`, `search.rs`, `room.rs`) are byte-identical to v0.4.0: `git diff v0.4.0 -- <file>` is empty for each. So the picked member's side of the flow and every other guest's side is the 0.4.0 code.
 
@@ -44,7 +44,21 @@ Run `move_host` toward the chosen member, and let the old host rejoin on its `fo
 
 ## The gap
 
-To be filled from the engine spike: the stage's silence during a transfer, against a graceful leave, measured on loopback.
+A transfer is as quiet as a graceful leave. Measured with an engine spike on loopback, release build: a host, Ann (who takes the room), Bo, and Cy. A sender plays one 20 ms frame every 20 ms and Bo counts what arrives. Median of 10 runs per case, range in brackets:
+
+| Case | Longest silence | Frames lost | Everyone back |
+|---|---|---|---|
+| No host change (3 runs) | 20.9 ms (20.8–21.6) | 0 | |
+| Graceful leave, Cy's share on stage | 20.8 ms (20.6–40.7) | 0 (1 in one run) | 4.9 ms |
+| Transfer, Cy's share on stage | 20.7 ms (20.6–39.9) | 0 (1 in one run) | 5.9 ms |
+| Transfer, the old host's share on stage | 20.7 ms (20.6–40.5) | 0 (1 in one run) | 5.7 ms |
+
+The longest silence is one frame interval in all four cases, the baseline included, and one run in ten loses one frame. On loopback every member is back in about 5 ms, inside one frame, so the frame clock is what the number shows. Across the internet each member's silence grows by its own dial to the new host, for a leave and a transfer alike. The cases ran one after another, not interleaved; their medians sit within 0.2 ms of each other.
+
+Two things for the build:
+
+- In the spike, the old host dials the new host only after every guest has closed, up to `MOVE_WAIT`. On loopback that costs nothing. On a real network the old host's share would come back one slow guest later than the rest, so the build dials as soon as the new host's connection closes.
+- If the old host's first dial reaches the new host before it has promoted, the next try comes 250 ms later. The spike never hit this: the promotion took 0.4 ms.
 
 ## Invites and Discord
 
@@ -72,7 +86,7 @@ No wire change, no new message, no ALPN number. A friend on 0.4.0 can be picked:
 3. Should the new host get a link made for them? **Pick no.** Their toast offers Copy invite link.
 4. Should the old host become the next host, so a crash of the new host gives the room back? **Pick no change.** The heir stays as it was. With no heir, a host that opened the room is already first in line by join order.
 5. Can a friend on 0.4.0 be picked? **Pick yes**, with no hint: the host cannot see a member's version, and the transfer works. That friend cannot hand the room back with a button until they update. They can still leave, which hands it on.
-6. Does the placement in #147's popover suit that session? **Pick the crown menu in Everyone here.** I asked #147. Until #147 lands, the same menu goes on today's member rows in `Members.svelte`.
+6. Does the placement in #147's popover suit that session? **Pick the crown menu in Everyone here.** I asked #147. If #147 is building its popover when this build starts, this build stacks on it. If not, the same menu goes on today's member rows in `Members.svelte`, and #147 carries it into the popover.
 
 ## The build, after sign-off
 
