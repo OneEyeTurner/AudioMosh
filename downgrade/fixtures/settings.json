@@ -15,6 +15,7 @@
   "motion": "reduce",
   "textSize": "large",
   "stageBars": "wave",
+  "stageVisual": "moons",
   "discordPresence": true,
   "discordJoin": true,
   "avatar": {
@@ -31,6 +32,17 @@
   "keepDownloads": true,
   "libraryCapGb": 5,
   "chatter": "lively",
+  "temperament": {
+    "chatty": 4,
+    "excitable": 3,
+    "easy": 0,
+    "party": 1,
+    "sass": 4
+  },
+  "bubbleTint": {
+    "finish": "glow",
+    "color": "pink"
+  },
   "bubbles": false,
   "roomControl": true,
   "discordShareReminder": false

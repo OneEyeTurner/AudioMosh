@@ -194,16 +194,18 @@ pub const AVATAR_EVERY_MS: u64 = 2_000;
 /// place, so the room always ends on the member's newest avatar and a member clicking through
 /// the maker costs the room at most one snapshot every 2 s. Time is the caller's monotonic
 /// `now_ms`.
+///
+/// It holds any value that is paced the same way: an avatar, or a member's looks.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Pace {
+pub struct Pace<T> {
     credit: u32,
     /// When the credit last grew, or reached full.
     since_ms: u64,
-    waiting: Option<Avatar>,
+    waiting: Option<T>,
 }
 
-impl Pace {
-    pub fn new(now_ms: u64) -> Pace {
+impl<T> Pace<T> {
+    pub fn new(now_ms: u64) -> Pace<T> {
         Pace {
             credit: AVATAR_BURST,
             since_ms: now_ms,
@@ -224,20 +226,20 @@ impl Pace {
         }
     }
 
-    /// The avatar to show now, or `None` when it waits for [`Pace::release`].
-    pub fn offer(&mut self, avatar: Avatar, now_ms: u64) -> Option<Avatar> {
+    /// The value to show now, or `None` when it waits for [`Pace::release`].
+    pub fn offer(&mut self, value: T, now_ms: u64) -> Option<T> {
         self.earn(now_ms);
         if self.waiting.is_none() && self.credit > 0 {
             self.credit -= 1;
-            return Some(avatar);
+            return Some(value);
         }
-        self.waiting = Some(avatar);
+        self.waiting = Some(value);
         None
     }
 
-    /// The waiting avatar, once the pace allows it.
-    pub fn release(&mut self, now_ms: u64) -> Option<Avatar> {
-        self.waiting?;
+    /// The waiting value, once the pace allows it.
+    pub fn release(&mut self, now_ms: u64) -> Option<T> {
+        self.waiting.as_ref()?;
         self.earn(now_ms);
         if self.credit == 0 {
             return None;
@@ -246,7 +248,7 @@ impl Pace {
         self.waiting.take()
     }
 
-    /// Drops the waiting avatar: the member came back with a newer one in its `Hello`.
+    /// Drops the waiting value: the member came back with a newer one in its `Hello`.
     pub fn cancel(&mut self) {
         self.waiting = None;
     }

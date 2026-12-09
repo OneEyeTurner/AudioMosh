@@ -6,7 +6,7 @@ use common::*;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::invite::InviteToken;
 use mosh_core::room::{Intent, ModeKind, Reject};
-use mosh_core::wire::{ALPN, ALPN_20, ALPN_21, GuestMsg};
+use mosh_core::wire::{ALPN, ALPN_20, ALPN_21, ALPN_22, ALPN_23, GuestMsg};
 use mosh_engine::{CLOSE_LEFT, Room, RoomEvent, RoomTicket};
 
 async fn no_audio_within(room: &mut mosh_engine::Room, ms: u64) -> bool {
@@ -218,6 +218,8 @@ async fn a_vote_for_the_queue_of_an_app_before_24_is_refused() {
     for (name, alpn, takes) in [
         ("bo", ALPN_20, false),
         ("cy", ALPN_21, false),
+        ("ed", ALPN_22, false),
+        ("fy", ALPN_23, false),
         ("di", ALPN, true),
     ] {
         let mut owner = RawGuest::join_speaking(&ticket, name, alpn).await;

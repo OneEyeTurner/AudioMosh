@@ -128,7 +128,8 @@ impl RawGuest {
         RawGuest::join_speaking(ticket, name, ALPN_20).await
     }
 
-    /// Joins offering only `alpn`.
+    /// Joins as a build that speaks only `alpn` does. Like [`RawGuest::join_old`], it decodes
+    /// every message this build knows.
     pub async fn join_speaking(ticket: &RoomTicket, name: &str, alpn: &[u8]) -> RawGuest {
         let (addr, avatar) = (PeerAddr::default(), Default::default());
         RawGuest::join_offering(endpoint().await, ticket, name, addr, avatar, alpn).await

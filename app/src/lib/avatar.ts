@@ -29,9 +29,10 @@ export const DEFAULT_AVATAR: Avatar = {
   backdrop: "night",
 };
 
-/** What the alien is doing: `idle` blinks now and then, `cheer` hops, `dance` sways. */
-export type Mood = "idle" | "cheer" | "dance";
-export const MOODS: readonly Mood[] = ["idle", "cheer", "dance"];
+/** What the alien is doing: `idle` blinks now and then, `cheer` hops, `dance` sways, `bob` nods
+ * gently along, as an alien does when the room has won it over. */
+export type Mood = "idle" | "cheer" | "dance" | "bob";
+export const MOODS: readonly Mood[] = ["idle", "cheer", "dance", "bob"];
 
 /** The outline and the face. Every skin keeps it readable: see `contrast` and the palette test. */
 export const INK = "#1e1433";

@@ -1,40 +1,34 @@
 <script lang="ts">
-  // How much your alien says on its own, and whether bubbles show here. Under the maker in the
-  // "Your alien" group of Settings, Profile.
+  // Your alien's temperament, as a row in Settings, Profile: its title, what it is made of and the
+  // tint of its bubbles, with a button that opens the same sheet the status bar does. It replaces
+  // "Your alien talks on its own": Silent is Off, Rare is Rare, Lively is Lively. Whether bubbles
+  // show here stays a checkbox of its own.
   import { store } from "./store.svelte";
-  import type { Chatter } from "./settings";
+  import { DEFAULT_TEMPERAMENT, DEFAULT_TINT, summary, tintSummary, titleOf } from "./feelings";
 
-  const LEVELS: { value: Chatter; label: string }[] = [
-    { value: "off", label: "Off" },
-    { value: "rare", label: "Rare" },
-    { value: "lively", label: "Lively" },
-  ];
+  const temperament = $derived(store.settings.temperament ?? DEFAULT_TEMPERAMENT);
+  const tint = $derived(store.settings.bubbleTint ?? DEFAULT_TINT);
 </script>
 
 <div class="chatter">
-  <fieldset class="setting" aria-describedby="settings-chatter-help">
-    <legend class="setting-label">Your alien talks on its own</legend>
-    <div class="choices">
-      {#each LEVELS as c (c.value)}
-        <label>
-          <input
-            type="radio"
-            name="settings-chatter"
-            value={c.value}
-            data-testid={`settings-chatter-${c.value}`}
-            checked={store.settings.chatter === c.value}
-            onchange={() => void store.saveSettings({ chatter: c.value })}
-          />
-          <span>{c.label}</span>
-        </label>
-      {/each}
+  <div class="temper" data-testid="settings-temperament" role="group" aria-labelledby="settings-temper-label">
+    <div class="what">
+      <span class="setting-label" id="settings-temper-label">Temperament</span>
+      <p class="title" data-testid="settings-temper-title">{titleOf(temperament)}</p>
+      <p class="help" data-testid="settings-temper-summary">{summary(temperament)}. {tintSummary(tint)}</p>
     </div>
-    <p class="help" id="settings-chatter-help">
-      It quips when a new song starts or the stage empties, and now and then answers another alien. Rare is about once in
-      five minutes at most, Lively once in two. Off keeps it quiet and hides the other aliens' quips here; typed words
-      still show.
+    <button
+      type="button"
+      class="btn btn-sm"
+      data-testid="settings-temper-open"
+      aria-haspopup="dialog"
+      onclick={(e) => store.openTemper(e.currentTarget)}
+    >Tweak temperament…</button>
+    <p class="help note">
+      How much your alien says on its own, which feelings it has, when the room wins it over and how hard it dances. Silent
+      keeps it quiet and hides the other aliens' quips here; typed words still show.
     </p>
-  </fieldset>
+  </div>
   <label class="check">
     <input
       type="checkbox"
@@ -51,21 +45,12 @@
 
 <style>
   .chatter { display: flex; flex-direction: column; gap: 14px; margin-top: 16px; }
-  fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
-  legend { padding: 0; margin-bottom: 6px; }
-  .choices {
-    display: inline-flex; flex-wrap: wrap; align-self: flex-start; padding: 3px; gap: 2px;
-    background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  .temper {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px; align-items: center;
+    padding: 12px 14px; border: 1px solid var(--hairline); border-radius: var(--radius-sm); background: var(--row);
   }
-  .choices label { position: relative; display: flex; }
-  .choices input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
-  .choices span {
-    display: inline-flex; align-items: center; min-height: 28px; padding: 0 12px;
-    border-radius: 7px; color: var(--muted); font-weight: 500; white-space: nowrap;
-  }
-  .choices label:hover input:not(:checked) + span { color: var(--text); }
-  .choices input:checked + span { background: var(--accent-strong); color: #fff; }
-  .choices input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .title { margin: 2px 0 0; font-size: 15px; font-weight: 650; }
+  .note { grid-column: 1 / -1; }
   .check { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; cursor: pointer; }
   .check input { accent-color: var(--accent-strong); width: 16px; height: 16px; margin: 2px 0 0; flex: none; }
   .check > span { display: flex; flex-direction: column; gap: 2px; }
