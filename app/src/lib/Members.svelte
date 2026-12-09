@@ -107,17 +107,14 @@
                 <!-- svelte-ignore a11y_interactive_supports_focus -->
                 <div class="menu card" role="menu" aria-label={`Host options for ${m.name}`} tabindex="-1" onkeydown={(e) => menuKey(e, m.idx)}>
                   {#each menu as item (item.kind)}
-                    {#if item.kind === "now"}
-                      <button role="menuitem" tabindex="-1" class="item" data-testid={`make-host-${m.idx}`} aria-disabled={item.disabled ? "true" : undefined} onclick={() => { if (!item.disabled) pickNow(m.idx); }}>
-                        <span class="label">Make host now</span>
-                        <span class="sub">{#if item.disabled}Reconnecting. Wait until <bdi>{m.name}</bdi> is back.{:else}<bdi>{m.name}</bdi> hosts. You stay in the room.{/if}</span>
-                      </button>
-                    {:else}
-                      <button role="menuitem" tabindex="-1" class="item" data-testid={`make-next-host-${m.idx}`} onclick={() => pickNext(m.idx)}>
-                        <span class="label">Make next host</span>
-                        <span class="sub">Hosts the room when you leave.</span>
-                      </button>
-                    {/if}
+                    <button role="menuitem" tabindex="-1" class="item" data-testid={item.kind === "now" ? `make-host-${m.idx}` : `make-next-host-${m.idx}`} aria-disabled={item.disabled ? "true" : undefined} onclick={() => { if (!item.disabled) (item.kind === "now" ? pickNow : pickNext)(m.idx); }}>
+                      <span class="label">{item.kind === "now" ? "Make host now" : "Make next host"}</span>
+                      <span class="sub">
+                        {#if item.disabled}{item.why}
+                        {:else if item.kind === "now"}<bdi>{m.name}</bdi> hosts. You stay in the room.
+                        {:else}Hosts the room when you leave.{/if}
+                      </span>
+                    </button>
                   {/each}
                 </div>
               {/if}
@@ -143,7 +140,7 @@
               {/each}
             </ul>
             <div class="buttons">
-              <button class="btn btn-sm btn-primary" data-testid={`transfer-go-${m.idx}`} disabled={busy} aria-busy={busy} onclick={() => void store.transferHost(m.idx)}>{#if busy}Handing over…{:else}Make <bdi>{m.name}</bdi> host{/if}</button>
+              <button class="btn btn-sm btn-primary" data-testid={`transfer-go-${m.idx}`} disabled={busy} aria-busy={busy} onclick={() => void store.transferHost(m.idx)}>{#if busy}Handing over…{:else}<span>Make <bdi>{m.name}</bdi> host</span>{/if}</button>
               <button class="btn btn-sm" disabled={busy} onclick={() => cancelTransfer(m.idx)}>Cancel</button>
             </div>
           </div>
@@ -175,7 +172,7 @@
   .confirm { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0 2px; font-size: 13px; }
   .confirm span { flex: 1; min-width: 100px; }
   .crown { position: relative; display: inline-flex; }
-  .menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 230px; padding: 4px; display: flex; flex-direction: column; background: var(--surface); box-shadow: var(--shadow); }
+  .menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; width: 188px; padding: 4px; display: flex; flex-direction: column; background: var(--surface); box-shadow: var(--shadow); }
   .item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 7px 10px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text); text-align: left; cursor: pointer; font: inherit; }
   .item:hover, .item:focus-visible { background: var(--surface-2); }
   .item[aria-disabled="true"] { color: var(--muted); cursor: not-allowed; }

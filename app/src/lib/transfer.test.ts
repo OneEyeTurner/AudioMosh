@@ -8,17 +8,25 @@ import { iso } from "./notice.ts";
 const bo = { idx: 2, name: "Bo", away: false };
 
 test("a member offers Make host now and Make next host", () => {
-  assert.deepEqual(hostMenuItems(bo, null), [{ kind: "now", disabled: false }, { kind: "next" }]);
+  assert.deepEqual(hostMenuItems(bo, null), [{ kind: "now", disabled: false }, { kind: "next", disabled: false }]);
 });
 
 test("the heir is not offered Make next host", () => {
   assert.deepEqual(hostMenuItems(bo, 2), [{ kind: "now", disabled: false }]);
 });
 
-test("an away member's Make host now stays, disabled, and says why", () => {
-  const [now, next] = hostMenuItems({ ...bo, away: true }, null);
-  assert.deepEqual(now, { kind: "now", disabled: true, why: `Reconnecting. Wait until ${iso("Bo")} is back.` });
-  assert.deepEqual(next, { kind: "next" });
+test("an away member's items stay, disabled, and say why", () => {
+  const why = `Reconnecting. Wait until ${iso("Bo")} is back.`;
+  assert.deepEqual(hostMenuItems({ ...bo, away: true }, null), [
+    { kind: "now", disabled: true, why },
+    { kind: "next", disabled: true, why },
+  ]);
+});
+
+test("an away heir offers only a disabled Make host now", () => {
+  const items = hostMenuItems({ ...bo, away: true }, 2);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].disabled, true);
 });
 
 test("the confirm names what moves and what stays", () => {

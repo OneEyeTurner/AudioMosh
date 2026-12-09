@@ -3,18 +3,17 @@
 import { iso } from "./notice.ts";
 
 export type HostMenuItem =
-  | { kind: "now"; disabled: false }
-  /** An away member cannot take the room: the item stays focusable and says why. */
-  | { kind: "now"; disabled: true; why: string }
-  | { kind: "next" };
+  | { kind: "now" | "next"; disabled: false }
+  /** An away member can neither take the room nor be heir: the item stays focusable and says why. */
+  | { kind: "now" | "next"; disabled: true; why: string };
 
 /** The items of the crown menu on another member's row while I host. The current heir has no
  * "Make next host": it already is. */
 export function hostMenuItems(m: { idx: number; name: string; away: boolean }, heir: number | null): HostMenuItem[] {
-  const now: HostMenuItem = m.away
-    ? { kind: "now", disabled: true, why: `Reconnecting. Wait until ${iso(m.name)} is back.` }
-    : { kind: "now", disabled: false };
-  return m.idx === heir ? [now] : [now, { kind: "next" }];
+  const state = m.away
+    ? ({ disabled: true, why: `Reconnecting. Wait until ${iso(m.name)} is back.` } as const)
+    : ({ disabled: false } as const);
+  return m.idx === heir ? [{ kind: "now", ...state }] : [{ kind: "now", ...state }, { kind: "next", ...state }];
 }
 
 /** The confirm's lines, in order. A line for a knock or Discord appears only when it holds. */
