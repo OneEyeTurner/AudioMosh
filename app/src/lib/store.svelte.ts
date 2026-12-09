@@ -1214,8 +1214,9 @@ class RoomStore {
     }
     if (!v.seats.some((s) => s.key.member === v.me)) this.#gaveUp = null;
     const moves = seatMoves(prev, v);
-    const said = (idx: number, view: RoomView, did: string) => `${idx === v.me ? "You" : iso(findMember(view, idx)?.name ?? "Someone")} ${did} the stage.`;
-    const lines = [...moves.joined.map((m) => said(m, v, "joined")), ...moves.left.map((m) => said(m, prev!, "left"))];
+    // A member who left the room is named as the last view knew it.
+    const said = (idx: number, did: string) => `${idx === v.me ? "You" : iso(findMember(did === "left" && prev ? prev : v, idx)?.name ?? "Someone")} ${did} the stage.`;
+    const lines = [...moves.joined.map((m) => said(m, "joined")), ...moves.left.map((m) => said(m, "left"))];
     if (lines.length) this.stageSaid = relive(this.stageSaid, lines.join(" "));
     const notice = multiNotice(prev, v);
     if (notice) {
