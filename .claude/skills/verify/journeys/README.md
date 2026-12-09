@@ -46,7 +46,8 @@ run() {
 Start every process that can make a sound through its helper:
 
 - Start the app through `launch_app` and `mosh` through `launch_mosh`, with the output `none` or `wav:<path>`.
-- Start mpv through `launch_player` and `pw-play` through `launch_tone`. Each plays into a null sink only, and refuses while a Discord share with audio is live.
+- Start mpv through `launch_player` and `pw-play` through `launch_tone`. Each plays into a null sink only, and refuses while a Discord share with audio is live. Call `media_sink "$JOURNEY" || return` first. It sets `MEDIA_SINK` to that null sink and `MPV_DIR` to the folder for mpv's IPC socket.
+- mpv starts at volume 0. Turn it up through `loud_player` only, and back down through `quiet_player`. The mpv rule in `SKILL.md` says what the two check.
 
 A journey never starts a player, `"$APP"` or `"$MOSH"` itself. Each helper adds the process to `PIDS`, so the process stops when `verify.sh` exits. The safety rules in `SKILL.md` hold for every journey.
 
@@ -87,6 +88,7 @@ The journey's `README.md` says what the journey proves: each step, the checks th
 - **A folder that is not a journey.** A folder with another kind of name, or without `run.sh`, `gallery` or `README.md`, fails a check.
 - **A link.** The folder and every file in it are the journey's own. `verify.sh` sources nothing through a symlink. A linked folder, `run.sh`, `gallery` or `README.md` fails a check. `test_journeys.sh` fails for a symlink anywhere under `journeys/`, so CI runs no linked `test_*.py`.
 - **A player started directly.** `test_journeys.sh` fails for a line of a `journeys/*/*.sh` that starts `mpv`, `pw-play`, `pw-cat`, `paplay`, `aplay`, `ffplay`, `"$APP"` or `"$MOSH"` itself, and names the file and the line.
+- **mpv turned up directly.** `test_journeys.sh` fails for a line of a `journeys/*/*.sh` that sets or adds to mpv's `volume` or `ao-volume` itself, and names the file and the line.
 - **An EXIT trap.** A journey that sets its own EXIT trap fails the check `<name> leaves the EXIT trap to verify.sh`, and `verify.sh` sets its own trap again.
 
 `verify.sh` writes how many checks each folder journey failed to `target/verify/journeys.tsv`, and `ci.sh` takes the journey's `pass` in `proof.json` from that file. So a check counts for its journey whatever the check is called. Still start each check's name with the journey's name, so a reader of the report can tell the journeys apart.
