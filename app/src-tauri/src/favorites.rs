@@ -803,6 +803,29 @@ mod tests {
         assert!(!d.0.join("favorites.bad-10.json").exists());
     }
 
+    /// A file written before the app kept it private, or copied in by hand, can be readable by
+    /// others. The copy kept aside holds the same links, so only its user reads it either way.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_kept_aside_is_private_even_when_the_file_was_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("copy-mode");
+        let path = d.0.join("favorites.json");
+        let text = r#"{"favorites":[{"title":"Good","atMs":1,"url":"https://a.test/t.mp3?token=x"},{"title":""}]}"#;
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        Favorites::load(Some(path.clone()), 9);
+        let backup = d.0.join("favorites.bad-9.json");
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), text);
+        let mode = std::fs::metadata(&backup).unwrap().permissions().mode();
+        assert_eq!(
+            mode & 0o777,
+            0o600,
+            "the copy kept aside is {:o}",
+            mode & 0o777
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn only_its_user_reads_the_file() {
