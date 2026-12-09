@@ -191,22 +191,78 @@ select.small { min-height: 28px; width: auto; font-size: 12.5px; }
 .tlabel { align-self: center; font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); padding: 0 8px 0 10px; }
 .tlabel:first-child { padding-left: 0; }
 
-/* ---------- The scheme and Pass in Ready to play ---------- */
+/* ---------- Sequence and Pass in Ready to play ---------- */
+.rrctl { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+.passbtn, .seqopen { min-height: 32px; }
 .rrnote { font-size: 11.5px; color: var(--accent-text); }
 :root[data-theme="light"] .lt { color: color-mix(in srgb, var(--c) 42%, var(--text)); }
-.rrline { flex: 1 0 100%; display: flex; align-items: flex-end; gap: 6px 14px; flex-wrap: wrap; padding: 6px 0 14px; }
-.rrline .strip { flex: 1 1 auto; padding: 0; }
-.scheme { display: inline-flex; align-items: center; gap: 10px; min-height: 34px; padding: 4px 6px 4px 11px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; align-self: flex-end; margin-bottom: 4px; }
-.scheme .schl { font-size: 15px; font-weight: 800; letter-spacing: .06em; white-space: nowrap; }
-.scheme .schl small { font-size: 10.5px; font-weight: 700; letter-spacing: 0; opacity: .8; }
-.scheme .schedit { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 7px; font-size: 11.5px; font-weight: 600; color: var(--accent-text); background: color-mix(in srgb, var(--accent) 14%, transparent); }
-button.scheme { cursor: pointer; }
-button.scheme:hover { border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); }
-button.scheme:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.scheme.ro { border-color: transparent; background: none; padding-left: 0; }
-.rrctl { display: inline-flex; align-items: center; gap: 8px; align-self: flex-end; margin-bottom: 4px; }
-.rrctl .scheme { margin-bottom: 0; }
-.passbtn { min-height: 34px; }
+
+/* ---------- The round bar: one segment per slot, the width fixed, the segments resize ---------- */
+.rbar { flex: 1 0 100%; display: flex; flex-direction: column; gap: 6px; padding: 8px 0 12px; }
+.brow { display: grid; grid-template-columns: repeat(var(--per), minmax(0, 1fr)); height: 26px; list-style: none; margin: 0; padding: 0; }
+.r-2 .brow { height: 22px; } .r-4 .brow { height: 18px; } .r-4 { gap: 5px; }
+.bs-seg { position: relative; display: grid; place-items: center; min-width: 0; background: color-mix(in srgb, var(--c) 20%, var(--surface-2)); color: var(--text); }
+.bs-seg.done { background: color-mix(in srgb, var(--c) 62%, var(--surface-2)); }
+.bs-seg.now { background: var(--c); z-index: 2; box-shadow: 0 0 0 2px var(--text), 0 0 12px color-mix(in srgb, var(--c) 80%, transparent); animation: barnow 1.6s ease-in-out infinite; }
+@keyframes barnow { 50% { box-shadow: 0 0 0 2px var(--text), 0 0 2px transparent; } }
+:root[data-motion="reduce"] .bs-seg.now { animation: none; }
+.bs-seg.gone { --c: #8b93a7; }
+.bs-seg .g { display: grid; place-items: center; width: min(14px, 86%); aspect-ratio: 1; border-radius: 50%; background: color-mix(in srgb, var(--surface) 82%, transparent); color: var(--mc, var(--text)); overflow: hidden; }
+.bs-seg .g svg { width: 72%; height: 72%; }
+.g-ended { --mc: var(--green-text); } .g-skipped, .g-paused, .g-dropped { --mc: var(--amber-text); } .g-absent { --mc: var(--muted); }
+.g-cut, .g-limit, .g-stopped, .g-left { --mc: var(--red-text); } .g-passed { --mc: var(--accent-text); } .g-now { --mc: #fff; background: none; }
+.brow > :first-child { border-top-left-radius: 6px; border-bottom-left-radius: 6px; }
+.brow > :last-child { border-top-right-radius: 6px; border-bottom-right-radius: 6px; }
+
+/* Lines: a hairline between every slot */
+.t-lines .bs-seg + .bs-seg { box-shadow: inset 1px 0 0 var(--surface); }
+.t-lines .bs-seg.now { box-shadow: 0 0 0 2px var(--text); }
+/* Gaps: every slot its own tile */
+.t-gaps .brow { gap: 2px; } .t-gaps .bs-seg { border-radius: 3px; }
+/* Blocks: a heavy tick between members' blocks, a light one inside a block. A block that wraps keeps square ends at the row's edge. */
+.t-blocks .bs-seg + .bs-seg { box-shadow: inset 1px 0 0 color-mix(in srgb, var(--surface) 55%, transparent); }
+.t-blocks .bs-seg.bs { box-shadow: none; border-top-left-radius: 6px; border-bottom-left-radius: 6px; }
+.t-blocks .bs-seg.bs:not(:first-child) { margin-left: 3px; }
+.t-blocks .bs-seg.be { border-top-right-radius: 6px; border-bottom-right-radius: 6px; }
+.t-blocks .bs-seg.wrapin { border-radius: 0; box-shadow: inset 2px 0 0 color-mix(in srgb, var(--c) 40%, var(--text)); }
+.t-blocks .bs-seg.wrapout { border-radius: 0; box-shadow: inset -2px 0 0 color-mix(in srgb, var(--c) 40%, var(--text)); }
+.t-blocks .bs-seg.now { box-shadow: 0 0 0 2px var(--text); }
+/* Dots: each block one solid run, a dot under every slot and a larger one where a block starts */
+.t-dots .brow { margin-bottom: 9px; }
+.t-dots .bs-seg::after { content: ""; position: absolute; bottom: -7px; left: 50%; width: 3px; height: 3px; margin-left: -1.5px; border-radius: 50%; background: color-mix(in srgb, var(--c) 70%, var(--muted)); }
+.t-dots .bs-seg.bs::after { width: 6px; height: 6px; margin-left: -3px; bottom: -8px; background: var(--c); }
+.t-dots .bs-seg.bs { border-top-left-radius: 6px; border-bottom-left-radius: 6px; } .t-dots .bs-seg.be { border-top-right-radius: 6px; border-bottom-right-radius: 6px; }
+/* Beats of 4: like a step sequencer, a light line inside each beat and a gap between beats */
+.t-beats .bs-seg + .bs-seg { box-shadow: inset 1px 0 0 color-mix(in srgb, var(--surface) 55%, transparent); }
+.t-beats .bs-seg.beat { box-shadow: none; border-top-left-radius: 4px; border-bottom-left-radius: 4px; }
+.t-beats .bs-seg.beat:not(:first-child) { margin-left: 4px; }
+.t-beats .bs-seg:has(+ .beat) { border-top-right-radius: 4px; border-bottom-right-radius: 4px; }
+.t-beats .bs-seg.now { box-shadow: 0 0 0 2px var(--text); }
+
+/* ---------- The status line ---------- */
+.rowhead .rule { display: flex; align-items: center; min-width: 0; }
+.rstat { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 0; font-size: 13px; color: var(--muted); }
+.rstat b { color: var(--text); font-weight: 650; }
+.rbadge { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11.5px; font-weight: 700; color: var(--accent-text); background: color-mix(in srgb, var(--accent) 16%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }
+.rstat .alien { border-radius: 50%; flex: none; }
+.who { display: inline-flex; align-items: center; gap: 5px; }
+.who b { color: color-mix(in srgb, var(--c) 70%, var(--text)); }
+.pips { display: inline-flex; gap: 3px; } .pips i { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid currentColor; opacity: .7; }
+.pips i.on { background: currentColor; opacity: 1; } .pips i.cur { border-color: var(--text); opacity: 1; }
+.tbar { display: inline-block; width: 56px; height: 5px; border-radius: 3px; background: var(--surface-2); overflow: hidden; } .tbar i { display: block; height: 100%; background: currentColor; }
+.sep { opacity: .5; }
+.s-a .turn { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px 2px 3px; border-radius: 999px; background: color-mix(in srgb, var(--c) 14%, transparent); border: 1px solid color-mix(in srgb, var(--c) 40%, transparent); color: color-mix(in srgb, var(--c) 60%, var(--text)); }
+.nx { display: inline-flex; align-items: center; gap: 5px; }
+.s-b .pill { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 4px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--c) 45%, var(--border)); background: color-mix(in srgb, var(--c) 10%, var(--surface)); color: color-mix(in srgb, var(--c) 60%, var(--text)); }
+.s-b .pill small { font-size: 9.5px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; padding: 2px 5px; border-radius: 5px; background: color-mix(in srgb, var(--c) 30%, transparent); color: var(--text); }
+.s-b .pill.next { opacity: .85; }
+.s-c { gap: 4px 6px; } .s-c .rbadge { margin-right: 4px; } .s-c .pips { margin-left: 4px; color: var(--accent-text); }
+.s-d .ring { --p: 0; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: conic-gradient(var(--c) calc(var(--p) * 1%), color-mix(in srgb, var(--c) 18%, var(--surface-2)) 0); }
+.s-d .ring .alien { outline: 2px solid var(--surface); }
+.s-d .stack { display: inline-flex; flex-direction: column; line-height: 1.2; } .s-d .stack small { font-size: 11.5px; }
+.s-d .nxs small { font-size: 9.5px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
+.s-d .arrow { font-size: 15px; opacity: .6; }
+.rstat b, .rstat [data-txt="left"], .rstat .stack, .rstat .nx, .s-c .who > span { white-space: nowrap; }
 
 /* ---------- The stage card ---------- */
 .stagecard { padding: 14px 18px 16px; display: flex; flex-direction: column; gap: 10px; }
@@ -427,7 +483,7 @@ button.scheme:focus-visible { outline: 2px solid var(--accent); outline-offset: 
     <div id="tlbody"></div>
     <ol class="log" id="log" aria-label="Earlier events"></ol>
     <details class="about"><summary>About this prototype</summary>
-      <p>A throwaway page for the owner to review. It plays the rules in README.md with a virtual clock (the Clock group in the bar above: Off, x1, x30). Every member, song and artist is made up. The room starts on In turn with 1 song a turn, the README's default. The host opens the sequencer with Edit on the letters in Ready to play. Dee shares "Everything", which shows no song, so it counts a song every 4 minutes. Fen's share is a 41-minute mix, so it meets the long-song limit.</p>
+      <p>A throwaway page for the owner to review. It plays the rules in README.md with a virtual clock (the Clock group in the bar above: Off, x1, x30). Every member, song and artist is made up. The room starts on In turn with 1 song a turn, the README's default. The host opens the sequencer with Sequence in Ready to play. The switches for the bar's ticks, its rows and the status line try the options in README questions 14 to 16. Dee shares "Everything", which shows no song, so it counts a song every 4 minutes. Fen's share is a 41-minute mix, so it meets the long-song limit.</p>
     </details>
   </section>
 </div>
@@ -579,7 +635,7 @@ function setup() {
   if (q.has("blocks")) { seq.follows = null; seq.shuffle = q.get("shuffle") === "1"; seq.blocks = [...q.get("blocks").matchAll(/([A-J])(\d)/g)].map((x) => ({ m: LETTERS.indexOf(x[1]), n: +x[2] })); }
   Object.assign(S, {
     n: S.n ?? num("n", 4), viewer: S.viewer ?? (q.get("viewer") || "host"), theme: S.theme ?? (q.get("theme") || "dark"), motion: S.motion ?? (q.get("motion") || "full"),
-    clock: S.clock ?? num("clock", 1), rig: S.rig ?? q.get("rig") !== "0", w: S.w ?? num("w", 1100), target: "stage", pop: null, settings: S.settings ?? false, tab: S.tab ?? "rooms",
+    clock: S.clock ?? num("clock", 1), tick: S.tick ?? (q.get("tick") || "blocks"), rows: S.rows ?? (q.get("rows") || "1"), status: S.status ?? (q.get("status") || "a"), rig: S.rig ?? q.get("rig") !== "0", w: S.w ?? num("w", 1100), target: "stage", pop: null, settings: S.settings ?? false, tab: S.tab ?? "rooms",
     def, rule: { seq, slot: def.slot, timeSec: def.timeSec, cut: def.cut, longMin: def.longMin }, act: { slot: def.slot, timeSec: def.timeSec, cut: def.cut, longMin: def.longMin },
     seed: 7, round: 0, now: [], hist: [], at: -1, turn: null, idle: false, endedBy: null, pending: false, ed: null,
     all: {}, present: [], nextSeq: 0, say: "", log: [], dirty: true,
@@ -863,6 +919,9 @@ function rigHTML() {
     ${seg("theme", [["dark", "Dark"], ["light", "Light"]], S.theme, "Theme")}
     ${seg("motion", [["full", "Full"], ["reduce", "Reduced"]], S.motion, "Motion")}
     ${seg("clock", [[0, "Off"], [1, "×1"], [30, "×30"]], S.clock, "Clock")}
+    ${seg("tick", [["lines", "Lines"], ["gaps", "Gaps"], ["blocks", "Blocks"], ["dots", "Dots"], ["beats", "Beats of 4"]], S.tick, "Bar ticks")}
+    ${seg("rows", [["1", "1"], ["2", "2"], ["4", "4"]], S.rows, "Bar rows")}
+    ${seg("status", [["a", "A"], ["b", "B"], ["c", "C"], ["d", "D"]], S.status, "Status line")}
     <button class="rbtn" data-act="reset">Reset</button><span class="sp"></span>
     <span class="grp ev"><span>Events</span>${b("songEnds", "Song ends", none)}${b("skip", "Skip song", none)}${b("pause", "Pause 30 s", none)}${b("stopShare", "Stop share", none)}${b("queueOut", "Queue runs out", none)}${b("join", "Join", !!S.all[6] && !!S.all[7])}${b("leave", "Leave", t == null)}${b("drop", away ? "Come back" : "Drop connection", t == null)}${b("pass", "Pass", none)}${b("plus1", "+1 min", false)}${b("plus10", "+10 min", false)}</span>
     <label class="grp"><span>on</span><select data-set="rig:target" aria-label="Who Leave and Drop act on">${tg.map(([v, n]) => `<option value="${v}" ${String(S.target) === String(v) ? "selected" : ""}>${n}</option>`).join("")}</select></label>
@@ -960,32 +1019,54 @@ function rowHTML(c, nx) {
     <span class="c-song">${art}<span class="text"><span class="title trunc">${title}</span><span class="sub trunc">${sub}</span></span></span><span class="c-more">${more}</span>
     <span class="c-flair">${flair}</span><span class="c-state">${stateHTML(c, nx, on, first, turns)}</span></li>`;
 }
-/** The scheme: the sequence's letters. For the host it is the button that opens the sequencer. */
-function schemeHTML() {
-  const bs = seqSeq(), l = lettersOf(bs) || "empty", long = total(bs) > 16;
-  const face = long ? bs.filter((b) => b.m != null).map((b) => `<span class="lt" style="--c:${mixcol(b.m)}">${letter(b.m)}${b.n > 1 ? `<small>×${b.n}</small>` : ""}</span>`).join(" ") : letterSpans(bs);
-  const inner = `<span class="schl" aria-hidden="true">${face || "—"}</span>`;
-  return S.viewer === "host"
-    ? `<button class="scheme" id="seqbtn" data-act="seq:open" aria-haspopup="dialog" aria-label="Sequence ${esc(l)}. Edit the sequence" title="Edit the sequence">${inner}<span class="schedit">${icon("seq", 13)}Edit</span></button>`
-    : `<span class="scheme ro" role="img" aria-label="Sequence: ${esc(l)}">${inner}</span>`;
+/** Sequence opens the sequencer. Only the host gets it. */
+function seqBtnHTML() {
+  return S.viewer === "host" ? `<button class="btn btn-sm seqopen" id="seqbtn" data-act="seq:open" aria-haspopup="dialog">${icon("seq", 14)}Sequence</button>` : "";
 }
 /** Pass ends the turn on stage: for the member on turn and the host. */
 function passHTML() {
   const T = S.turn; if (!T || !(S.viewer === "host" || T.m === me())) return "";
   return `<button class="btn btn-sm passbtn" data-act="ev:pass" aria-label="Pass: ${T.m === me() ? "your" : `${esc(nm(T.m))}'s`} turn ends now">${icon("pass", 14)}Pass</button>`;
 }
-/** The turn strip: the last round, small and faded, then this round's slots. */
-function stripHTML() {
-  const prev = S.hist[S.hist.length - 1];
-  return `<ol class="lane strip" aria-label="Turn order">${prev ? `<li class="tlabel">Last round</li>${cells(prev.blocks, "xs", { prefix: "Last round, " }).join("")}` : ""}<li class="tlabel">Round ${S.round}</li>${cells(S.now, "sm", { live: 1 }).join("")}</ol>`;
+/** The round bar: this round's slots in play order, one segment per slot in its member's colour, on 1, 2 or 4 rows. */
+function barHTML() {
+  const slots = [];
+  S.now.forEach((B, bi) => { for (let j = 0; j < B.n; j++) slots.push({ B, j, g: slots.length, mk: B.marks[j], now: bi === S.at && !!S.turn && j === B.marks.length }); });
+  const N = slots.length; if (!N) return "";
+  const R = Math.min(+S.rows, N), per = Math.ceil(N / R), T = S.turn, nx = nextM(), at = slots.find((x) => x.now);
+  const summary = `Round ${S.round}, ${N} slots${at ? `, slot ${at.g + 1} of ${N}, ${nm(T.m)} now` : ""}${nx != null ? `, ${nm(nx)} next` : ""}.`;
+  const seg = (x, k) => {
+    const { B, j, g, mk } = x, M = B.m == null ? null : mem(B.m), word = mk ? MARKS[mk][2] : x.now ? "on stage now" : "still to come";
+    const cls = [mk ? "done" : x.now ? "now" : "plan", j === 0 ? "bs" : "", j === B.n - 1 ? "be" : "", g % 4 === 0 ? "beat" : "", k === 0 && j > 0 ? "wrapin" : "", k === per - 1 && j < B.n - 1 ? "wrapout" : "", M ? "" : "gone"].filter(Boolean).join(" ");
+    const label = `Slot ${g + 1} of ${N}, ${M ? M.name : "a member who left"}, ${word}.`;
+    const glyph = mk ? icon(MARKS[mk][0], 10) : x.now ? icon("stage", 9) : "";
+    return `<li class="bs-seg ${cls}" style="--c:${mixcol(B.m)}" aria-label="${esc(label)}" title="${esc(label)}">${glyph ? `<span class="g g-${mk || "now"}" aria-hidden="true">${glyph}</span>` : ""}</li>`;
+  };
+  const rows = []; for (let r = 0; r < R; r++) rows.push(slots.slice(r * per, (r + 1) * per));
+  return `<div class="rbar t-${S.tick} r-${R}" style="--per:${per}" role="group" aria-label="${esc(summary)}">${rows.map((row, r) => `<ol class="brow" aria-label="${R > 1 ? `Row ${r + 1} of ${R}` : "Slots"}">${row.map(seg).join("")}</ol>`).join("")}</div>`;
+}
+/** The status line in four dressings. Each keeps every word: Round 4 · Ada's turn, song 1 of 3 · Next: Bo. */
+function statusHTML() {
+  const T = S.turn, nx = nextM(), v = S.status;
+  const badge = `<span class="rbadge num">Round ${S.round}</span>`;
+  if (!T) return `<p class="rstat s-${v}">${badge}<span class="muted">The stage is empty. The first member in the sequence to share or queue starts a turn.</span></p>`;
+  const M = mem(T.m), B = blk(), A = S.act, song = A.slot === "song", done = Math.min(T.done, B.n);
+  const who = (m, sz) => `<span class="who" style="--c:${mem(m).col}">${alien(mem(m).av, sz)}<b>${esc(nm(m))}</b></span>`;
+  const pips = song ? `<span class="pips" aria-hidden="true">${Array.from({ length: B.n }, (_, i) => `<i class="${i < done ? "on" : i === done ? "cur" : ""}"></i>`).join("")}</span>` : `<span class="tbar" aria-hidden="true"><i data-turn style="width:${prog().turnPct}%"></i></span>`;
+  const left = `<span data-txt="left">${turnLabel(T)}</span>`;
+  const next = nx != null ? `<span class="nx">Next: ${who(nx, 16)}</span>` : "";
+  const pending = S.pending ? `<span class="rrnote">The saved sequence plays from the next round.</span>` : "";
+  if (v === "a") return `<p class="rstat s-a">${badge}<span class="turn" style="--c:${M.col}">${alien(M.av, 20)}<b>${esc(M.name)}'s turn</b><span class="sep">·</span>${left}${pips}</span>${next}${pending}</p>`;
+  if (v === "b") return `<p class="rstat s-b">${badge}<span class="pill now" style="--c:${M.col}"><small>Now</small>${alien(M.av, 20)}<b>${esc(M.name)}'s turn</b>${left}${pips}</span>${nx != null ? `<span class="pill next" style="--c:${mem(nx).col}"><small>Next<span class="sr-only">:</span></small>${alien(mem(nx).av, 18)}<b>${esc(nm(nx))}</b></span>` : ""}${pending}</p>`;
+  if (v === "c") return `<p class="rstat s-c">${badge}<span class="who" style="--c:${M.col}">${alien(M.av, 18)}<span><b>${esc(M.name)}</b>'s turn, ${left}</span></span>${pips}${nx != null ? `<span class="sep">·</span>${next}` : ""}${pending}</p>`;
+  const ring = song ? (done / B.n) * 100 : prog().turnPct;
+  return `<p class="rstat s-d">${badge}<span class="ring" style="--c:${M.col};--p:${ring}">${alien(M.av, 26)}</span><span class="stack"><b>${esc(M.name)}'s turn</b><small>${left}</small></span>${nx != null ? `<span class="arrow" aria-hidden="true">→</span><span class="stack nxs"><small>Next<span class="sr-only">:</span></small>${who(nx, 16)}</span>` : ""}${pending}</p>`;
 }
 function readyHTML() {
   const old = S.viewer === "old", rows = cardList(), T = S.turn, nx = nextM();
-  const line = old ? `Every <b class="num">${secLabel(Math.round(oldTurnMs() / 1000))}</b> the stage moves to the next member down this list.`
-    : T ? `<b>Round ${S.round}</b> · ${esc(nm(T.m))}'s turn, <span data-txt="left">${turnLabel(T)}</span>${nx != null ? ` · Next: ${esc(nm(nx))}` : ""}${S.pending ? ` · <span class="rrnote">The saved sequence plays from the next round.</span>` : ""}`
-    : `<b>Round ${S.round}</b> · The stage is empty. The first member in the sequence to share or queue starts a turn.`;
+  const line = `Every <b class="num">${secLabel(Math.round(oldTurnMs() / 1000))}</b> the stage moves to the next member down this list.`;
   return `<section class="card ready" aria-labelledby="ready-title">
-    <div class="rowhead"><h2 class="card-title" id="ready-title">Ready to play</h2><span class="chip num">${rows.length}</span><p class="rule"><span class="sr-only">Round robin mode. </span>${line}</p>${old ? "" : `<div class="rrline"><span class="rrctl">${schemeHTML()}${passHTML()}</span>${stripHTML()}</div>`}</div>
+    <div class="rowhead"><h2 class="card-title" id="ready-title">Ready to play</h2><span class="chip num">${rows.length}</span>${old ? `<p class="rule">${line}</p>` : `<div class="rule"><span class="sr-only">Round robin mode. </span>${statusHTML()}</div>`}${old ? "" : `<span class="rrctl">${seqBtnHTML()}${passHTML()}</span>${barHTML()}`}</div>
     ${rows.length ? `<ul class="rows" aria-label="Sources">${rows.map((c) => rowHTML(c, nx)).join("")}</ul>` : `<p class="empty-sources">Nobody shares or queues yet.</p>`}</section>`;
 }
 
@@ -1013,7 +1094,7 @@ function settingsHTML() {
       <p class="help">These are the defaults. A room's mode chip changes that room only.</p></div>
     ${d.mode === "roundRobin" ? `<div class="rrbox" role="group" aria-labelledby="g-rr"><h5 id="g-rr" class="clabel" style="margin:0">Round robin</h5>${rrControls()}
       <div class="ctl"><span class="clabel">With 4 members</span>${preview(d, sample)}</div><p class="help">${atMost(d)}</p>
-      <p class="help">A Custom sequence belongs to one room, because it names that room's members. Settings keeps only the preset. Build a Custom one with Edit beside the letters in the room's Ready to play.</p></div>` : `<p class="help">Round robin's preset and slots show here when it is the mode.</p>`}
+      <p class="help">A Custom sequence belongs to one room, because it names that room's members. Settings keeps only the preset. Build a Custom one with Sequence in the room's Ready to play.</p></div>` : `<p class="help">Round robin's preset and slots show here when it is the mode.</p>`}
   </div>`;
   const body = S.tab === "rooms" ? rooms : `<p class="help">Not part of this prototype.</p>`;
   return `<button type="button" class="icon-btn x" id="stclose" data-act="stclose" aria-label="Close settings">${icon("close", 16)}</button>
@@ -1096,9 +1177,9 @@ function edLanes() {
   const lane = (title, sub, bs, live, pre) => {
     const cs = cells(bs, "md", { live, prefix: pre }), bars = []; for (let i = 0; i < cs.length; i += 16) bars.push(cs.slice(i, i + 16));
     return `<section role="group" aria-label="${title}"><div class="sechead"><h3 class="card-title">${title}</h3><small>${sub}</small></div>${bs.length ? `<div class="lbars">${bars.map((b) => `<ol class="lbar">${b.join("")}</ol>`).join("")}</div>` : `<p class="muted" style="font-size:13px">Nothing has played yet.</p>`}</section>`;
-  }, prev = S.hist[S.hist.length - 1];
+  }, past = S.hist.slice(-3).reverse();
   $("sq-lanes").innerHTML = lane("This round", `Round ${S.round} · ${esc(S.kind)}${/huffle/.test(S.kind) ? ", the order it drew" : ""}${S.turn ? ` · now: ${esc(nm(S.turn.m))}` : ""}${S.pending ? " · the saved sequence plays from the next round" : ""}`, S.now, true, "This round, ") +
-    lane("Last round", prev ? `Round ${prev.n} · ${esc(prev.kind)}` : "", prev ? prev.blocks : [], false, "Last round, ");
+    (past.length ? past.map((h) => lane(`Round ${h.n}`, esc(h.kind), h.blocks, false, `Round ${h.n}, `)).join("") : lane("Earlier rounds", "", [], false, ""));
 }
 function edRender(focus) {
   const key = focus ?? edFk ?? document.activeElement?.dataset?.fk;
