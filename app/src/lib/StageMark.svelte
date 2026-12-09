@@ -2,15 +2,18 @@
   // A member's alien wearing its on-stage mark: the mark's back layer, the alien, then the mark's
   // front layer, each layer an SVG 2.2 times the alien's size centred on it, so a mark never moves
   // the layout. The mark is decoration and hidden from screen readers: the "On stage" chip and the
-  // stage card's owner line say who is on stage. With no mark it is the alien alone.
+  // stage card's owner line say who is on stage. With no mark it is the alien alone. A mark on the
+  // head takes the place of the alien's own hat or glasses (`wearing`).
   import Avatar from "./Avatar.svelte";
-  import { safe, type Avatar as Alien, type Mood } from "./avatar";
+  import type { Mood } from "./avatar";
+  import type { Look } from "./look";
   import { drawMark } from "./markArt";
-  import { moves, type MarkId } from "./marks";
+  import { moves, wearing, type MarkId } from "./marks";
   import { beat } from "./beat.svelte";
 
   interface Props {
-    avatar: Alien;
+    /** The alien, as `decode` gives it. */
+    look: Look;
     /** The alien's width and height in CSS pixels. */
     size?: number;
     seed?: number;
@@ -22,10 +25,11 @@
     /** The color under the alien. A mark that crosses the alien is cut out of it in this color. */
     ground?: string;
   }
-  let { avatar, size = 32, seed = 0, mood = "idle", sway = 1, mark, ground = "var(--surface)" }: Props = $props();
+  let { look, size = 32, seed = 0, mood = "idle", sway = 1, mark, ground = "var(--surface)" }: Props = $props();
 
   const uid = $props.id();
-  const art = $derived(mark ? drawMark(mark, { a: safe(avatar), size, id: uid }) : null);
+  const art = $derived(mark ? drawMark(mark, { a: look, size, id: uid }) : null);
+  const worn = $derived(wearing(look, mark));
   $effect(() => {
     if (mark && moves(mark)) return beat.show();
   });
@@ -51,11 +55,11 @@
     data-still={beat.still ? "" : undefined}
   >
     {#if art.back}<svg class="layer" viewBox="-60 -60 220 220" aria-hidden="true" focusable="false">{@html art.back}</svg>{/if}
-    <span class="alien"><Avatar {avatar} {size} {seed} {mood} {sway} /></span>
+    <span class="alien"><Avatar look={worn} {size} {seed} {mood} {sway} /></span>
     {#if art.front}<svg class="layer" viewBox="-60 -60 220 220" aria-hidden="true" focusable="false">{@html art.front}</svg>{/if}
   </span>
 {:else}
-  <Avatar {avatar} {size} {seed} {mood} {sway} />
+  <Avatar {look} {size} {seed} {mood} {sway} />
 {/if}
 
 <style>

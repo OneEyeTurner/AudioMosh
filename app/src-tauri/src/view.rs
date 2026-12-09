@@ -5,6 +5,7 @@
 use mosh_core::avatar::Avatar;
 use mosh_core::controls::{Role, StageKind, stage_controls};
 use mosh_core::ids::{MemberIdx, PeerId, SourceId, StreamKey};
+use mosh_core::look::Look;
 use mosh_core::looks::{Laser, Looks};
 use mosh_core::mark::StageMark;
 use mosh_core::remote::{MediaAction, MediaResult};
@@ -69,6 +70,9 @@ pub struct MemberView {
     pub away: bool,
     /// The member's alien, as named options. The UI draws it from these alone.
     pub avatar: Avatar,
+    /// The member's look as its 19 bytes: its looks' alien over `avatar`, or `avatar`'s own look
+    /// from a member that sends none.
+    pub look: Look,
     /// The song on stage is one of this member's favorites.
     pub loves_current: bool,
     /// The member's five traits as it shares them, or `None` from a member that shares none (a
@@ -365,8 +369,8 @@ fn now_playing(s: &RoomState, me: MemberIdx) -> Option<NowPlayingView> {
     })
 }
 
-/// The room as the UI shows it. `looks` is the host's table of each member's temperament, tint
-/// and stage mark.
+/// The room as the UI shows it. `looks` is the host's table of each member's look, temperament,
+/// tint, laser and stage mark.
 pub fn room_view(s: &RoomState, me: MemberIdx, looks: &LooksTable) -> RoomView {
     RoomView {
         me: me.0,
@@ -401,6 +405,7 @@ pub fn room_view(s: &RoomState, me: MemberIdx, looks: &LooksTable) -> RoomView {
                 vote: m.vote.map(Into::into),
                 away: m.is_away(),
                 avatar: m.avatar,
+                look: mosh_core::looks::alien(looks.get(idx), m.avatar),
                 loves_current: m.loves_current,
                 temperament: looks.get(idx).map(Looks::temperament),
                 tint: looks.get(idx).map(Looks::tint).unwrap_or_default(),
@@ -964,6 +969,37 @@ mod tests {
         let v = room_view(&s, b, &LooksTable::new());
         assert_eq!((v.host, v.next_host, v.term), (a.0, Some(b.0), 1));
         assert!(v.members.iter().all(|m| m.idx != 0), "the old host is gone");
+    }
+
+    #[test]
+    fn each_member_wears_the_alien_its_looks_carry_or_else_its_avatar() {
+        use mosh_core::avatar::{Avatar, Skin};
+        use mosh_core::temper::{Temperament, Tint};
+        let mut s = RoomState::default();
+        let wears = join(&mut s, PeerId([1; 32]), "a".into(), PeerAddr::default()).unwrap();
+        let no_alien = join(&mut s, PeerId([2; 32]), "b".into(), PeerAddr::default()).unwrap();
+        let no_looks = join(&mut s, PeerId([3; 32]), "c".into(), PeerAddr::default()).unwrap();
+        for m in [no_alien, no_looks] {
+            s.members.get_mut(&m).unwrap().avatar.skin = Skin::Orchid;
+        }
+        let mut bytes = Look::from_old(Avatar::default()).bytes();
+        bytes[0] = 9;
+        bytes[11] = 109;
+        let worn = Look::strict(&bytes).unwrap();
+        let plain = Looks::new(
+            StageMark::default(),
+            Temperament::default(),
+            Tint::default(),
+            Laser::default(),
+        );
+        let table = LooksTable::from([(wears, plain.clone().with_alien(&worn)), (no_alien, plain)]);
+        let v = room_view(&s, wears, &table);
+        let look = |i: MemberIdx| v.members.iter().find(|m| m.idx == i.0).unwrap().look;
+        assert_eq!(look(wears), worn);
+        for m in [no_alien, no_looks] {
+            assert_eq!(look(m), Look::from_old(s.members[&m].avatar));
+        }
+        assert_ne!(look(no_alien), Look::from_old(Avatar::default()));
     }
 
     #[test]

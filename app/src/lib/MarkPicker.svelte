@@ -4,13 +4,13 @@
   // the arrow keys move and pick, as in any radio group. A pick saves at once through the settings,
   // which also tells the room, and is said once.
   import { store } from "./store.svelte";
-  import { safe } from "./avatar";
+  import { decode } from "./look";
   import { DEFAULT_MARK, GROUPS, KIND_LABEL, MARK, MARKS, markOf, type MarkId } from "./marks";
   import StageMark from "./StageMark.svelte";
 
   let { labelledby }: { labelledby: string } = $props();
 
-  const alien = $derived(safe(store.settings.avatar));
+  const alien = $derived(decode(store.settings.look, store.settings.avatar));
   const mine = $derived(markOf(store.settings.stageMark));
   let said = $state("");
 
@@ -35,7 +35,7 @@
             data-testid="mark-{m.id}"
             onchange={() => void pick(m.id)}
           />
-          <span class="preview"><StageMark avatar={alien} size={64} mark={m.id} ground="var(--surface-2)" /></span>
+          <span class="preview"><StageMark look={alien} size={64} mark={m.id} ground="var(--surface-2)" /></span>
           <span class="name" id="mark-name-{m.id}">{m.name}{#if m.id === DEFAULT_MARK}<span class="default"> default</span>{/if}</span>
           <span class="line" id="mark-line-{m.id}">{m.line}</span>
           <span class="kind" aria-hidden="true">{KIND_LABEL[m.kind]}</span>

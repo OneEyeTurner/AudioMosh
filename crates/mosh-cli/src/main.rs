@@ -140,6 +140,21 @@ fn me(c: &Common) -> Profile {
     Profile::new(name(c), Avatar::default())
 }
 
+/// What this member tells the room: the stage mark `--mark` names, the temperament `--chatter`
+/// sets, no tint, the laser `--laser` gives, and the alien `--look=` gives over the default avatar.
+fn looks_of(c: &Common) -> Looks {
+    let mine = Looks::new(
+        c.mark.unwrap_or_default(),
+        Temperament::from_chatter(c.chatter),
+        Tint::default(),
+        c.laser,
+    );
+    match &c.look {
+        Some(look) => mine.with_alien(look),
+        None => mine,
+    }
+}
+
 fn name(c: &Common) -> String {
     c.name.clone().unwrap_or_else(|| {
         std::env::var("USER")
@@ -239,6 +254,20 @@ fn describe_aliens(s: &RoomState) -> String {
         })
         .collect();
     format!("aliens: {}", aliens.join(" "))
+}
+
+/// Each member's alien as the app draws it, as its look's 19 bytes: `looks: "ada"=9,1,…`.
+fn describe_looks(s: &RoomState, table: &mosh_engine::LooksTable) -> String {
+    let looks: Vec<String> = s
+        .members
+        .iter()
+        .map(|(idx, m)| {
+            let look = mosh_core::looks::alien(table.get(idx), m.avatar);
+            let bytes: Vec<String> = look.bytes().iter().map(u8::to_string).collect();
+            format!("\"{}\"={}", m.name.escape_debug(), bytes.join(","))
+        })
+        .collect();
+    format!("looks: {}", looks.join(" "))
 }
 
 /// The members who love the song on stage: `fans: "ada" "guest"`, or `fans: none`.
@@ -398,26 +427,28 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
     let mut state = session.room().state();
     let mut songs = session.room().playing();
     let mut progress = session.room().progress();
-    let mut looks = session.room().looks();
+    let mut table = session.room().looks();
     let mut shots = session.room().shots();
     let mut at_work = session.room().at_work();
     session.room().set_busy(c.menu);
     // What the progress lines last said, per share.
     let mut told = mosh_engine::Progresses::new();
     // Format before printing: a borrow held across a blocked stderr write stalls the host's room.
-    let (line, mut aliens, mut fans, mut marks) = {
+    let (line, mut aliens, mut fans, mut looks, mut marks) = {
         let s = state.borrow_and_update();
-        let l = looks.borrow_and_update();
+        let t = table.borrow_and_update();
         (
             describe(&s),
             describe_aliens(&s),
             describe_fans(&s),
-            describe_marks(&s, &l),
+            describe_looks(&s, &t),
+            describe_marks(&s, &t),
         )
     };
     eprintln!("joined as member {}: {line}", session.room().me().0);
     eprintln!("{aliens}");
     eprintln!("{fans}");
+    eprintln!("{looks}");
     eprintln!("{marks}");
     let mut loved = None;
     if c.love {
@@ -426,14 +457,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
     // The alien and the words borrow the room, so they end before the session closes.
     let outcome = {
         let room = session.room();
-        // The room's Everyone tab shows the temperament `--chatter` sets, with no tint, and the
-        // stage shows the mark `--mark` names.
-        room.set_looks(Looks::new(
-            c.mark.unwrap_or_default(),
-            Temperament::from_chatter(c.chatter),
-            Tint::default(),
-            c.laser,
-        ));
+        room.set_looks(looks_of(&c));
         let roll = c.chatter_roll.map_or_else(
             || Box::new(rand::random) as Box<dyn FnMut() -> u32 + Send>,
             |r| Box::new(move || r),
@@ -509,16 +533,20 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                 },
                 r = state.changed() => {
                     if r.is_err() { break }
-                    let (line, now, now_fans, now_marks) = {
+                    let (line, now, now_fans, now_looks, now_marks) = {
                         let s = state.borrow_and_update();
-                        let l = looks.borrow();
-                        (describe(&s), describe_aliens(&s), describe_fans(&s), describe_marks(&s, &l))
+                        let t = table.borrow();
+                        (describe(&s), describe_aliens(&s), describe_fans(&s), describe_looks(&s, &t), describe_marks(&s, &t))
                     };
                     eprintln!("{line}");
                     // Only when an alien changed, joined or left, so the log stays readable.
                     if now != aliens {
                         eprintln!("{now}");
                         aliens = now;
+                    }
+                    if now_looks != looks {
+                        eprintln!("{now_looks}");
+                        looks = now_looks;
                     }
                     // Likewise only when someone starts or stops loving the song on stage.
                     if now_fans != fans {
@@ -533,19 +561,26 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                     if c.love { love_new_play(session.room(), &mut loved) }
                 }
                 Some(line) = lines.recv() => press(session.room(), &line),
+                r = table.changed() => {
+                    if r.is_err() { break }
+                    let (now_looks, now_marks) = {
+                        let (s, t) = (state.borrow(), table.borrow_and_update());
+                        (describe_looks(&s, &t), describe_marks(&s, &t))
+                    };
+                    if now_looks != looks {
+                        eprintln!("{now_looks}");
+                        looks = now_looks;
+                    }
+                    if now_marks != marks {
+                        eprintln!("{now_marks}");
+                        marks = now_marks;
+                    }
+                }
                 r = songs.changed() => {
                     if r.is_err() { break }
                     let lines = describe_songs(&songs.borrow_and_update());
                     eprintln!("{lines}");
                     if c.love { love_new_play(session.room(), &mut loved) }
-                }
-                r = looks.changed() => {
-                    if r.is_err() { break }
-                    let now = describe_marks(&state.borrow(), &looks.borrow_and_update());
-                    if now != marks {
-                        eprintln!("{now}");
-                        marks = now;
-                    }
                 }
                 r = progress.changed() => {
                     if r.is_err() { break }
@@ -772,8 +807,42 @@ async fn stop_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
     use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
     use mosh_core::room::Member;
+
+    #[test]
+    fn join_tells_the_room_its_look_and_chatter() {
+        let common = |argv: &[&str]| match Cli::try_parse_from(argv).unwrap().cmd {
+            Cmd::Join { common, .. } => common,
+            _ => panic!("not a join"),
+        };
+        let avatar = Avatar::default();
+        let worn = common(&[
+            "mosh",
+            "join",
+            "-",
+            "--chatter",
+            "lively",
+            "--laser",
+            "4,3",
+            "--look=12,1,5,3,7,2,3,5,4,2,3,28,150,60,90,120,170,10,199",
+        ]);
+        let sent = looks_of(&worn);
+        assert_eq!(
+            mosh_core::looks::alien(Some(&sent), avatar),
+            worn.look.unwrap()
+        );
+        assert_ne!(worn.look.unwrap(), mosh_core::look::Look::from_old(avatar));
+        assert_eq!(sent.temperament(), Temperament::from_chatter(worn.chatter));
+        assert_eq!(sent.tint(), Tint::default());
+        assert_eq!(sent.laser(), worn.laser);
+        let plain = common(&["mosh", "join", "-"]);
+        assert_eq!(
+            mosh_core::looks::alien(Some(&looks_of(&plain)), avatar),
+            mosh_core::look::Look::from_old(avatar)
+        );
+    }
 
     #[test]
     fn peer_names_cannot_drive_the_terminal() {
@@ -806,6 +875,31 @@ mod tests {
         assert!(line.contains("pwned"), "{line:?}");
         let aliens = describe_aliens(&s);
         assert!(!aliens.contains(['\x1b', '\x07']), "{aliens:?}");
+        let looks = describe_looks(&s, &Default::default());
+        assert!(!looks.contains(['\x1b', '\x07']), "{looks:?}");
+        assert!(
+            looks.ends_with("=0,1,1,0,1,0,0,0,0,0,0,200,200,200,200,200,200,200,200"),
+            "{looks:?}"
+        );
+        let mut worn = mosh_core::look::Look::from_old(Avatar::default()).bytes();
+        worn[0] = 9;
+        let worn = mosh_core::look::Look::strict(&worn).unwrap();
+        let table = [(
+            MemberIdx(0),
+            Looks::new(
+                mosh_core::mark::StageMark::default(),
+                Temperament::default(),
+                Tint::default(),
+                mosh_core::looks::Laser::default(),
+            )
+            .with_alien(&worn),
+        )]
+        .into();
+        let looks = describe_looks(&s, &table);
+        assert!(
+            looks.ends_with("=9,1,1,0,1,0,0,0,0,0,0,200,200,200,200,200,200,200,200"),
+            "{looks:?}"
+        );
         assert!(
             aliens.ends_with("=round/two/googly/smile/antennae/plain/lime/night"),
             "{aliens:?}"

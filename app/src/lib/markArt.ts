@@ -2,17 +2,18 @@
 // the 100 x 100 box of its disc and returns SVG markup for a layer behind the alien and one in
 // front of it. `StageMark.svelte` puts each layer in an SVG 2.2 times the alien's size, from -60 to
 // 160 in the box's units. The markup is built only from this file's numbers and the alien's own
-// options, which `safe()` has checked, never from text a peer sent. Whatever moves reads the beat
+// look, which `decode` has checked, never from text a peer sent. Whatever moves reads the beat
 // values `beat.svelte.ts` writes on the root (`--mk-k` and the rest, `marks.ts`) and moves by
 // transform and opacity only. This module has no Svelte or Tauri imports, so `node --test` runs
 // `markArt.test.ts`.
 
-import { INK, SKIN_RGB, type Avatar } from "./avatar.ts";
+import { INK, palette, type Look } from "./look.ts";
+import { EYE_SPOTS, HEADS } from "./lookArt.ts";
 import type { MarkId } from "./marks.ts";
 
 export interface Canvas {
-  /** The alien wearing the mark, already made safe. */
-  a: Avatar;
+  /** The alien wearing the mark, as `decode` gives it, so every part is one this build draws. */
+  a: Look;
   /** The alien's width on screen, in px. */
   size: number;
   /** Unique in the page: names the mark's gradients and clips. */
@@ -32,8 +33,12 @@ const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 const px = (c: Canvas, n: number) => (n * 100) / c.size;
 /** Under 30 px a mark draws fewer, bigger parts. */
 const small = (c: Canvas) => c.size < 30;
-/** Where each head's top sits in the box, for the marks that sit on the head. */
-const HEAD_TOP: Record<Avatar["head"], number> = { round: 18, egg: 22, bean: 31, bulb: 18, blob: 23, square: 26 };
+/** Where each head's top sits in the box, for the marks that sit on the head: the first six heads
+ * as the prototype placed them, the later ones where their hat sits (`HEADS`). */
+const HEAD_TOP: Record<string, number> = { round: 18, egg: 22, bean: 31, bulb: 18, blob: 23, square: 26 };
+const headTop = (c: Canvas) => HEAD_TOP[c.a.head] ?? HEADS[c.a.head]?.crown ?? 24;
+/** Eyes that sit high (three and more) take the shades a step higher. */
+const eyesHigh = (c: Canvas) => Math.min(...(EYE_SPOTS[c.a.eyes] ?? EYE_SPOTS.two).map((e) => e.y)) < 48;
 
 /** A circle around the alien's disc, `r` from its centre. */
 const around = (r: number, attrs: string) => `<circle cx="50" cy="50" r="${f1(r)}" ${attrs}/>`;
@@ -155,7 +160,7 @@ export const ART = {
 
   /* ---- Auras ---- */
   nebula(c) {
-    const skin = SKIN_RGB[c.a.skin];
+    const skin = palette(c.a).skin;
     const blob = (dx: number, dy: number, r: number, fill: string) => `<circle cx="${50 + dx}" cy="${50 + dy}" r="${r}" fill="${fill}"/>`;
     return {
       back: `<defs><radialGradient id="n${c.id}"><stop offset="0.45" stop-color="${skin}" stop-opacity="0.85"/><stop offset="1" stop-color="${skin}" stop-opacity="0"/></radialGradient>
@@ -199,7 +204,7 @@ export const ART = {
 
   /* ---- Silly ---- */
   partyHat(c) {
-    const base = HEAD_TOP[c.a.head] + 5;
+    const base = headTop(c) + 5;
     const tip = base - 36;
     const sw = f1(Math.max(px(c, 1.3), 2.4));
     const cone = `40,${base} 72,${base} 56,${tip}`;
@@ -221,7 +226,7 @@ export const ART = {
     };
   },
   shades(c) {
-    const y = c.a.eyes === "three" ? 41 : 42;
+    const y = eyesHigh(c) ? 41 : 42;
     const lens = (x: number) => `<rect x="${x}" y="${y + 5}" width="25" height="9"/><rect x="${x + 4}" y="${y + 14}" width="17" height="4"/>`;
     return {
       front: `<g class="shades" shape-rendering="crispEdges">

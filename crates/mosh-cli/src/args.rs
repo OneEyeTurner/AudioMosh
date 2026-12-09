@@ -11,6 +11,7 @@ use mosh_audio::capture::{AppMatch, CaptureTarget, default_exclusions};
 use mosh_core::busy::Menu;
 use mosh_core::chatter::{Chatter, Feeling, Reaction, Words};
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
+use mosh_core::look::Look;
 use mosh_core::looks::Laser;
 use mosh_core::mark::StageMark;
 use mosh_core::remote::MediaAction;
@@ -149,6 +150,11 @@ pub struct Common {
         allow_hyphen_values = true
     )]
     pub say: Vec<String>,
+    /// The alien this member wears in the room, as its look's 19 bytes: `--look=9,1,1,0,…` (see
+    /// `mosh_core::look`). Peers on 0.4.0 still see the default alien. Without it, the room draws
+    /// the default alien.
+    #[arg(long, value_name = "BYTES", require_equals = true, value_parser = parse_look)]
+    pub look: Option<Look>,
     /// The feeling every `--say` goes out in: plain, excited, chill, smug, confused, wholesome or
     /// weird. As `--feel=confused`, with the `=`, so a missing name never swallows the next
     /// argument, which clap would echo. Checked by `parse_feel`, which names this flag and never
@@ -259,6 +265,15 @@ pub fn parse_chatter(s: &str) -> Result<Chatter> {
         "lively" => Chatter::Lively,
         _ => bail!("expected off, rare or lively"),
     })
+}
+
+pub fn parse_look(s: &str) -> Result<Look> {
+    let bytes: Vec<u8> = s
+        .split(',')
+        .map(|n| n.trim().parse())
+        .collect::<Result<_, _>>()
+        .context("expected 19 numbers from 0 to 255, split by commas")?;
+    Look::strict(&bytes).context("expected 19 numbers, each an option of its part")
 }
 
 pub fn parse_words(s: &str) -> Result<Words> {
@@ -517,6 +532,28 @@ mod tests {
         let e = format!("{:#}", parse_says(&says).unwrap_err());
         assert!(e.contains("--say number 2") && !e.contains("secret"), "{e}");
         assert_eq!(parse_says(&says[..1]).unwrap()[0].as_str(), "hi");
+        let worn = "12,1,5,3,7,2,3,5,4,2,3,28,150,60,90,120,170,10,199";
+        assert_eq!(
+            parse_look(worn)
+                .unwrap()
+                .bytes()
+                .map(|b| b.to_string())
+                .join(","),
+            worn
+        );
+        for bad in [
+            "",
+            "1,2,3",
+            "14,1,5,3,7,2,3,5,4,2,3,28,150,60,90,120,170,10,199",
+            "a",
+        ] {
+            assert!(parse_look(bad).is_err(), "{bad:?}");
+        }
+        let cli = Cli::try_parse_from(["mosh", "join", "-", &format!("--look={worn}")]);
+        let Cmd::Join { common, .. } = cli.unwrap().cmd else {
+            panic!("not a join")
+        };
+        assert_eq!(common.look, Some(parse_look(worn).unwrap()));
         // A feeling is named by one of the seven, and a refusal names the flag, never the text.
         assert_eq!(parse_feel(None).unwrap(), Feeling::Plain);
         for f in Feeling::ALL {

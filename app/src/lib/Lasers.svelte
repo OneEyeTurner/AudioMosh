@@ -6,7 +6,7 @@
   // layout moves, and the pointer goes through it. With reduced motion the target gets a dashed
   // outline with the shooter's alien and name instead. A polite live region says who changed what.
   import { onMount } from "svelte";
-  import type { Avatar as AvatarData } from "./avatar";
+  import { decode, type Look } from "./look";
   import { store } from "./store.svelte";
   import { findMember, keyOf } from "./util";
   import { vars } from "./actions";
@@ -26,7 +26,7 @@
   interface Waiting { from: number; aim: Aim; at: number }
   interface Flying { id: number; look: LaserLook; from: Pt; to: Pt; edge: boolean; seed: number; at: number; flight: number; marked: boolean }
   interface Mark { id: number; impact: LaserLook["impact"]; at: Pt; seed: number; t0: number }
-  interface Outline { id: number; box: Box; name: string; avatar: AvatarData | null; seed: number; t0: number }
+  interface Outline { id: number; box: Box; name: string; look: Look | null; seed: number; t0: number }
 
   let waiting: Waiting[] = [];
   let shots = $state<Flying[]>([]);
@@ -87,7 +87,7 @@
     announce(w);
     const seed = (ids * 7.31) % 97;
     if (motion.reduce) {
-      outlines = [...outlines.slice(-(MAX_BEAMS - 1)), { id: ++ids, box: hit.box, name: m?.name ?? names.get(w.from) ?? "Someone", avatar: m?.avatar ?? null, seed: w.from, t0: t }];
+      outlines = [...outlines.slice(-(MAX_BEAMS - 1)), { id: ++ids, box: hit.box, name: m?.name ?? names.get(w.from) ?? "Someone", look: m ? decode(m.look, m.avatar) : null, seed: w.from, t0: t }];
       return;
     }
     const look = laserLookOf(m ?? { idx: w.from }, v.me, store.settings);
@@ -207,7 +207,7 @@
   </svg>
   {#each outlines as o (o.id)}
     <div class="outline" use:vars={box(o)}>
-      <span class="who">{#if o.avatar}<Avatar avatar={o.avatar} size={16} seed={o.seed} />{/if}<bdi>{o.name}</bdi></span>
+      <span class="who">{#if o.look}<Avatar look={o.look} size={16} seed={o.seed} />{/if}<bdi>{o.name}</bdi></span>
     </div>
   {/each}
 </div>

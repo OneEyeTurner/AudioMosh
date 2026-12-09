@@ -20,7 +20,9 @@ export type ModeKind = "open" | "elected" | "roundRobin" | "queue";
 
 export interface SourceView { id: number; label: string; kind: SourceKind }
 export interface KeyView { member: number; source: number }
-export interface MemberView { idx: number; name: string; peerShort: string; sources: SourceView[]; vote: KeyView | null; away: boolean; avatar: Avatar; lovesCurrent: boolean;
+export interface MemberView { idx: number; name: string; peerShort: string; sources: SourceView[]; vote: KeyView | null; away: boolean; avatar: Avatar;
+  /** The member's 19 look bytes (`look.ts`), from the room's looks table over `fromOld(avatar)`. */
+  look: number[]; lovesCurrent: boolean;
   /** How this member's alien behaves, from the room's looks table, or null from a member that shares none, such as a 0.4.0 peer. */
   temperament: Temperament | null;
   /** The tint around this member's bubbles: none, in your alien's color, for a member with none. */

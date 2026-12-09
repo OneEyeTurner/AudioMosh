@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_SETTINGS, MAX_TURN_SEC, MIN_TURN_SEC, accentChoice, accentPatch, hostIntent, migrate, plausibleName, turnSec } from "./settings.ts";
 import { DEFAULT_AVATAR } from "./avatar.ts";
+import { encode, fromOld } from "./look.ts";
 
 const ch = (...cps) => String.fromCodePoint(...cps);
 
@@ -84,6 +85,8 @@ test("the defaults match the Rust defaults", () => {
     avatar: DEFAULT_AVATAR,
     stageMark: "ring",
     othersMarks: "theirs",
+    look: encode(fromOld(DEFAULT_AVATAR)),
+    savedLooks: [null, null, null],
     updateChannel: "stable",
     keepDownloads: false,
     libraryCapGb: null,
