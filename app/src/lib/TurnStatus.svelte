@@ -54,7 +54,8 @@
   .rstat > * { flex: none; }
   .rstat > .next, .rstat > .idle { flex: 0 1 auto; min-width: 0; }
   .rstat > .idle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .rstat > .note { flex: 0 10 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--accent-text); }
+  /* A zero basis: the note fills only the room left, so it gives way before Next's name shrinks. */
+  .rstat > .note { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--accent-text); }
   .badge {
     display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11.5px; font-weight: 700;
     color: var(--accent-text); background: color-mix(in srgb, var(--accent) 16%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);

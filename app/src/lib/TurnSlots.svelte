@@ -50,7 +50,8 @@
 
 <style>
   .slots { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 1px; height: 26px; margin: 0; padding: 0; list-style: none; }
-  .slots.lane { height: 44px; }
+  /* A lane lines up with the sequencer's row: bars of 16 slots, one line each. */
+  .slots.lane { grid-template-columns: repeat(16, minmax(0, 1fr)); grid-auto-rows: 44px; height: auto; }
   .slot { position: relative; display: grid; place-items: center; min-width: 0; color: var(--text); background: color-mix(in srgb, var(--c) 20%, var(--surface-2)); }
   .slot.done { background: color-mix(in srgb, var(--c) 62%, var(--surface-2)); }
   .slot.now { z-index: 2; background: var(--c); box-shadow: 0 0 0 2px var(--text), 0 0 12px color-mix(in srgb, var(--c) 80%, transparent); animation: now 1.6s ease-in-out infinite; }

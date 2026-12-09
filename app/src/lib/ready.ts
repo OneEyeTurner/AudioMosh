@@ -43,9 +43,11 @@ export interface Row {
   solo: boolean;
   /** A queue row's songs in order. Empty for a share. */
   tracks: Track[];
-  /** Round robin's words for the state column, from the turns: "song 2 of 3" on stage, "Next · after
-   * this song", "Not in the sequence". Null when the state says it all. */
+  /** Round robin's words under the state's chip, from the turns: "song 2 of 3" on stage, "after this
+   * song" or "in 2 songs" on the next row. Null when the chip says it all. */
   note: string | null;
+  /** The member has no block in the sequence: the row says "Not in the sequence". */
+  out: boolean;
 }
 
 const same = (a: Key | null | undefined, m: number, s: number) => !!a && a.member === m && a.source === s;
@@ -118,8 +120,8 @@ function inSequence(t: TurnsView, member: number): boolean {
 
 const songs = (n: number) => (n === 1 ? "1 song" : `${n} songs`);
 
-/** The state column's words for one row of a round robin with turns. */
-function turnNote(t: TurnsView, onStage: boolean, isNext: boolean, member: number): string | null {
+/** The words under the state column's chip for one row of a round robin with turns. */
+function turnNote(t: TurnsView, onStage: boolean, isNext: boolean): string | null {
   const timed = t.rule.slot.kind === "time";
   if (onStage) {
     const slots = t.now[t.at]?.slots ?? 1;
@@ -127,11 +129,11 @@ function turnNote(t: TurnsView, onStage: boolean, isNext: boolean, member: numbe
     return `song ${Math.min(t.songsDone + 1, slots)} of ${slots}`;
   }
   if (isNext) {
-    if (t.onStage === null) return "Next";
-    if (timed) return t.finishing ? "Next · after this song" : "Next · after this turn";
-    return t.slotsLeft <= 1 ? "Next · after this song" : `Next · in ${songs(t.slotsLeft)}`;
+    if (t.onStage === null) return null;
+    if (timed) return t.finishing ? "after this song" : "after this turn";
+    return t.slotsLeft <= 1 ? "after this song" : `in ${songs(t.slotsLeft)}`;
   }
-  return inSequence(t, member) ? null : "Not in the sequence";
+  return null;
 }
 
 export function readyRows(v: ReadyView): Row[] {
@@ -184,11 +186,12 @@ export function readyRows(v: ReadyView): Row[] {
         mark = { kind: "place", n: v.queue.findIndex((e) => e.owner === m.idx) + 1 };
       }
       const state: State = onStage ? "stage" : same(next, m.idx, s.id) ? "next" : queue ? null : "live";
-      const note = turns ? turnNote(turns, onStage, state === "next", m.idx) : null;
+      const note = turns ? turnNote(turns, onStage, state === "next") : null;
+      const out = turns !== null && !inSequence(turns, m.idx);
       const tracks = queue
         ? owned.map((e, i) => ({ id: e.id, place: mode === "queue" ? v.queue.indexOf(e) + 1 : i + 1 }))
         : [];
-      rows.push({ member: m.idx, source: s.id, queue, mark, state, play, solo: !mine && published(s.id), tracks, note });
+      rows.push({ member: m.idx, source: s.id, queue, mark, state, play, solo: !mine && published(s.id), tracks, note, out });
     }
   }
   return rows;

@@ -536,7 +536,6 @@
   .bk.picked { transform: translateY(-5px); z-index: 3; border-color: var(--text); box-shadow: 0 10px 18px rgba(0, 0, 0, 0.45), 0 0 0 3px var(--accent); }
   .dropline { position: absolute; width: 4px; border-radius: 2px; background: var(--accent-text); box-shadow: 0 0 10px var(--accent); pointer-events: none; z-index: 5; }
 
-  .lane :global(ol) { display: flex; flex-wrap: wrap; gap: 2px; }
   @media (max-width: 899px) {
     .bk.one .cnt output { display: none; }
   }
