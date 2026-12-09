@@ -4,7 +4,7 @@ When a member's click changes the room, their alien shoots a laser at the thing 
 
 Status: built. On 2026-12-09 the owner answered the four questions (see Decisions), then signed off on the rest: "I sign off on all the alien shoot lazer changes it makes, just finish the work and get it in with what it thinks is cool." The first round was a prototype in `docs/design/proposals/action-lasers/`, removed with the build; the Decisions section says where the build differs from it. ARCHITECTURE.md (Action lasers, Menu presence) holds the rules as built.
 
-Each laser starts at the shooter's alien wherever the room shows it: the alien at work while the member is at a menu, else the first that shows of its avatar in the members list and its saucer in #153's sky, which carries the same `data-alien` mark.
+Each laser starts at the shooter's alien wherever the room shows it: the alien at work while the member is at a menu, else the first that shows, in page order, of its avatar in Everyone here, the alien on its first row in Ready to play and its saucer in #153's sky, which all carry `data-alien`. With none of them on screen it starts at the Everyone here button, which carries `data-aliens`.
 
 ## Screens
 
@@ -40,9 +40,9 @@ A shot means the host changed the room because a member asked. The host's `room:
 | Kick, confirmed | Member card (host) | shot where they were | `member:<idx>` | tap |
 | Admit a knock | Knock card (host) | shot | `member:<idx>` | tap |
 | Make host now (#155) | Host menu (host) | shot | `member:<idx>` | tap |
-| Join, Swap in, Leave a seat, take someone off (#151) | Seat tile, source row (Multi) | shot | `seat:<n>` | tap |
-| Seat level (#151) | Seat tile slider | shot | `seat:<n>` | drag |
-| Save the sequence, Pass (#154) | Sequencer, Ready to play | shot | `turns` | tap |
+| Join, Swap in, Leave a seat, take someone off (#151) | Seat tile, source row (Multi) | shot | `seat:<member>/<source>` | tap |
+| Seat level (#151) | Seat tile slider | shot | `seat:<member>/<source>` | drag |
+| Save the sequence, Pass (#154) | Sequencer, Ready to play | shot | `turns:sequence`, `turns:pass` | tap |
 
 These are shared, but fire no shot, because the change already shows on the member's own alien or in a message:
 
@@ -97,6 +97,8 @@ Only the host makes shots, and only from changes it applied:
 
 - After `room::apply(state, from, intent, now_ms)` returns `Ok` and the epoch moved, the host calls `shot::of_intent(&state, from, &intent)`. `from` is the index the host stamped from the connection, never a byte the peer sent.
 - When a sharer answers `Done` to a press the host's `Desk` passed on, the host fires `Key(action)` from the member who pressed.
+- When the host kicks a member or admits a knock, it fires `Member(idx)` at that member, from the host.
+- When `transfer` accepts Make host now, `hand_over` fires `Member(to)` at the member who takes over, from the host, just before it sends the move.
 - When the current queued track's owner sends a `Progress` on the same track at the same rate that lands more than #144's `DRIFT_MS` (1.5 s) from where the last one predicts, the host fires `Seek`. #144 sends a queued track's position only when it starts, when its speed changes and after a seek, so this is the seek.
 
 A peer never sends "I shot". A peer that wants a shot has to change the room, and the host checks that change like any other.
