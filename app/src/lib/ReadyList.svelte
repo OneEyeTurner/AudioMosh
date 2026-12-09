@@ -12,14 +12,13 @@
   const mode = $derived(v.mode);
   const rows = $derived(readyRows(v));
   const isHost = $derived(v.me === v.host);
-  // Round robin with turns has its own header. A 0.4.0 host sends none: the old line stays.
+  // A 0.4.0 host sends no turns: the old line stays.
   const turns = $derived(v.turns);
   const onStage = $derived(turns && turns.onStage !== null ? turns.onStage : null);
   const at = $derived(turns && onStage !== null ? turns.at : null);
   const nowName = $derived(onStage === null ? null : (findMember(v, onStage)?.name ?? null));
   const nextName = $derived(turns?.nextKey ? (findMember(v, turns.nextKey.member)?.name ?? null) : null);
   const summary = $derived(turns ? roundSummary(turns.round, slotsOf(turns.now, at), nowName, nextName) : "");
-  // Pass ends the turn on stage: the member on it, or the host.
   const canPass = $derived(onStage !== null && (isHost || onStage === v.me));
   const passName = $derived(onStage === v.me ? "Pass: your turn ends now" : `Pass: ${nowName}'s turn ends now`);
   let heading = $state<HTMLElement>();
@@ -50,7 +49,6 @@
         </div>
       {/if}
     {:else}
-      <!-- What the mode means for the buttons on the rows below. The top bar's chip shows the mode. -->
       <p class="rule" data-testid="room-mode" data-mode={mode.kind}>
         <span class="sr-only">{MODE_LABEL[mode.kind]} mode.</span>
         {#if mode.kind === "open"}Anyone can put a share or a queue on stage.
@@ -76,8 +74,6 @@
   .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 30px; padding: 0 2px; }
   .rule { flex: 1 1 240px; font-size: 12.5px; color: var(--muted); }
   .rule b { color: var(--text); font-weight: 600; }
-  /* The header is a grid, so its rows never depend on this turn's words or on whether Pass shows.
-     Below 900 px the status line takes a row of its own. */
   .ready { container: ready / inline-size; }
   .head.rr {
     display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; grid-template-areas: "t n s c" "b b b b";

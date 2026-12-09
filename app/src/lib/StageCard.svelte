@@ -15,7 +15,6 @@
   import { turnLeft } from "./turnclock.svelte";
 
   const v = $derived(store.view!);
-  // Round robin with turns: whose turn it is, and how far it has run.
   const turns = $derived(v.turns);
   const count = turnLeft(() => turns);
   const turnOf = $derived(turns && turns.onStage !== null ? findMember(v, turns.onStage) : undefined);

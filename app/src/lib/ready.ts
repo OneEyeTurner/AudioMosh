@@ -1,7 +1,5 @@
 // The "Ready to play" rows as pure rules over the room view: which sources get a row, the mode's
-// mark on each, its state and its play button. The only imports are types, `turns.ts` and `util.ts`,
-// so `node --test` runs it as is. The rules mirror `crates/mosh-core/src/room.rs`; round robin's
-// come from the turns the host sends. `ReadyList.svelte` only draws what this returns.
+// mark on each, its state and its play button.
 import type { KeyView, TurnsView } from "./api";
 import { slotOf, songs } from "./turns.ts";
 import { QUEUE_SOURCE, sameKey } from "./util.ts";
@@ -16,9 +14,6 @@ export interface ReadyView {
   turns: TurnsView | null;
 }
 
-/** What the mode adds to a row: Elected's votes, Round robin's turn, Queue mode's place. `n` is the
- * first turn. `turns` is every turn the member plays this round ("Turns 2, 5"), with a 0.4.0 host's
- * one turn alone. */
 export type RowMark = { kind: "votes"; n: number } | { kind: "turn"; n: number; turns: number[] } | { kind: "place"; n: number } | null;
 /** A share is Live unless it holds the stage or is next. A paused song is shown from the song itself. */
 export type State = "stage" | "next" | "live" | null;
@@ -41,16 +36,10 @@ export interface Row {
   solo: boolean;
   /** A queue row's songs in order. Empty for a share. */
   tracks: Track[];
-  /** Round robin's words under the state's chip, from the turns: "song 2 of 3" on stage, "after this
-   * song" or "in 2 songs" on the next row. Null when the chip says it all. */
   note: string | null;
-  /** The member has no block in the sequence: the row says "Not in the sequence". */
   out: boolean;
 }
 
-/** Each member with a live share, in member order, with the source that takes their turn: the
- * lowest share that is not the queue. A member who is away is left out. A 0.4.0 host's round
- * robin sends no turns, so this stands in for them. */
 function rotation(v: ReadyView): KeyView[] {
   const out: KeyView[] = [];
   for (const m of [...v.members].sort((a, b) => a.idx - b.idx)) {
@@ -61,10 +50,6 @@ function rotation(v: ReadyView): KeyView[] {
   return out;
 }
 
-/** The row that takes the stage next, if any. Round robin with turns: the stream the host says is
- * next. Without turns (a 0.4.0 host): the turn after the stage's member, wrapping. Queue mode: the
- * owner of the second entry, whose queue plays once the head ends, as `queue_stage` follows the
- * queue's head. Nothing when that is the row already on stage. */
 function nextKey(v: ReadyView): KeyView | null {
   let next: KeyView | null = null;
   if (v.turns) {
@@ -80,8 +65,6 @@ function nextKey(v: ReadyView): KeyView | null {
   return next && !sameKey(v.stage, next.member, next.source) ? next : null;
 }
 
-/** The turns `member` plays this round, counted over the blocks of members still in the room: a
- * block whose member left (`member: null`) takes no number. */
 function turnNumbers(t: TurnsView, member: number): number[] {
   const out: number[] = [];
   let n = 0;
@@ -93,12 +76,10 @@ function turnNumbers(t: TurnsView, member: number): number[] {
   return out;
 }
 
-/** Whether the host's sequence, as saved, holds a block of `member`. A saved change counts at once. */
 function inSequence(t: TurnsView, member: number): boolean {
   return t.now.some((p) => p.member === member) || (t.next ?? t.rule).blocks.some((b) => b.member === member);
 }
 
-/** The words under the state column's chip for one row of a round robin with turns. */
 function turnNote(t: TurnsView, onStage: boolean, isNext: boolean): string | null {
   const timed = t.rule.slot.kind === "time";
   if (onStage) {

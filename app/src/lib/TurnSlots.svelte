@@ -1,6 +1,4 @@
 <script lang="ts">
-  // A row of slots, one `<li>` per slot in play order: the one place a round is drawn, for the round
-  // bar and for the sequencer's lanes. 1 px gaps the card shows through, at every width.
   import type { Played } from "./api";
   import { store } from "./store.svelte";
   import { memberColor } from "./avatar";
@@ -9,13 +7,10 @@
   import { BAR_SLOTS } from "./sequencer";
 
   interface Props {
-    /** The round's blocks in play order. */
     played: Played[];
     /** The block on stage: `turns.at` while a turn plays, null for a past round or an empty stage. */
     at: number | null;
-    /** Names the list for screen readers. */
     label: string;
-    /** `bar` is the thin round bar; `lane` the sequencer's taller lane, with each block's letter. */
     size: "bar" | "lane";
   }
   let { played, at, label, size }: Props = $props();
@@ -42,13 +37,11 @@
 
 <style>
   .slots { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 1px; height: 26px; margin: 0; padding: 0; list-style: none; }
-  /* A lane lines up with the sequencer's row: bars of 16 slots, one line each. */
   .slots.lane { grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); grid-auto-rows: 44px; height: auto; }
   .slot { position: relative; display: grid; place-items: center; min-width: 0; color: var(--text); background: color-mix(in srgb, var(--c) 20%, var(--surface-2)); }
   .slot.done { background: color-mix(in srgb, var(--c) 62%, var(--surface-2)); }
   .slot.now { z-index: 2; background: var(--c); box-shadow: 0 0 0 2px var(--text), 0 0 12px color-mix(in srgb, var(--c) 80%, transparent); animation: now 1.6s ease-in-out infinite; }
   @keyframes now { 50% { box-shadow: 0 0 0 2px var(--text), 0 0 2px transparent; } }
-  /* Under reduced motion the stage slot keeps its outline and stands still. */
   @media (prefers-reduced-motion: reduce) { .slot.now { animation: none; box-shadow: 0 0 0 2px var(--text); } }
   :global(:root[data-motion="reduce"]) .slot.now { animation: none; box-shadow: 0 0 0 2px var(--text); }
   .slots > :first-child { border-top-left-radius: 6px; border-bottom-left-radius: 6px; }

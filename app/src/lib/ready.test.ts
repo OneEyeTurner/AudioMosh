@@ -136,8 +136,6 @@ test("Solo is offered on a friend's published source only", () => {
   assert.equal(at(rows, 0, Q).solo, false);
 });
 
-// Round robin with turns. Ada (0) has a queue and no share; Bo (1) a share and a queue; Cy (2) two
-// shares; Di (3) a queue. The room's join order is Ada, Bo, Cy, Di: A, B, C, D.
 const block = (member, slots = 1) => ({ member, slots });
 const played = (member, slots = 1, marks = []) => ({ member, slots, marks });
 const song = { kind: "song" };
@@ -163,7 +161,6 @@ const key = (member, source = Q) => ({ member, source });
 const rrView = (turns, over = {}) => view({ mode: { kind: "roundRobin", turnMs: 30000 }, turns, ...over });
 
 test("Round robin with turns: a row shows the turn number, and a member with two blocks both", () => {
-  // A B C A: Ada has turns 1 and 4.
   const t = turnsOf([played(0), played(1), played(2), played(0)], { nextKey: key(1) });
   const rows = readyRows(rrView(t, { stage: { member: 0, source: Q } }));
   assert.deepEqual(at(rows, 0, Q).mark, { kind: "turn", n: 1, turns: [1, 4] });
@@ -221,7 +218,6 @@ test("Round robin with turns: Next is the stream the host picked, a queue with s
   assert.equal(at(rows, 1, Q).state, "next", "Bo has songs queued");
   assert.equal(at(rows, 1, 0).state, "live");
   assert.equal(at(rows, 1, 0).note, null);
-  // The host says the share plays (a member on 0.4.0 has a queue that does not): the share is Next.
   t = turnsOf([played(2), played(1)], { onStage: 2, nextKey: key(1, 0) });
   rows = readyRows(rrView(t, { stage }));
   assert.equal(at(rows, 1, 0).state, "next", "the stream the host picked");

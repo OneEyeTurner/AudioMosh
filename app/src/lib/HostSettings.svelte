@@ -38,7 +38,6 @@
     if (t !== store.settings.turnSec) void store.saveSettings({ turnSec: t });
   }
 
-  // Four made-up members show what a preset gives a room, since a real room's members are not known here.
   const FRIENDS: AvatarData[] = [
     { ...DEFAULT_AVATAR, skin: "lime" },
     { ...DEFAULT_AVATAR, skin: "sky", head: "egg", eyes: "one", top: "antenna" },
@@ -112,7 +111,6 @@
               bind:value={turn}
               onfocus={() => (typingTurn = true)}
               onblur={() => {
-                // A save that failed while the field had focus leaves the saved length to show.
                 typingTurn = false;
                 if (!turnError) turn = store.settings.turnSec;
               }}

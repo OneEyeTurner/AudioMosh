@@ -1,5 +1,3 @@
-// The time left on a timed turn, counting down while it runs. Only components that show a countdown
-// call it: it ticks four times a second while the turn is playing, and stands still otherwise.
 import type { TurnsView } from "./api";
 import { store } from "./store.svelte";
 import { timeLeft } from "./turns";

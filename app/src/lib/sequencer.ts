@@ -1,24 +1,15 @@
-// The pure rules of the sequencer: how a preset fills the row, how a block moves, grows or goes,
-// the keyboard's pick, move and drop, what a screen reader hears for each, and whether Save is on.
-// `mosh-core`'s `turns.rs` has the last word on every limit; this mirrors `fit_each`, `fill` and
-// `Sequence::check`. No Svelte or Tauri imports, so `node --test` runs `sequencer.test.ts`.
-
 import type { Block, Rule, SlotView } from "./api";
 import { MAX_TURN_SEC } from "./settings.ts";
 import { PRESETS, letterAt, letters, preset, presetOf, unitNoun, type Follows, type PresetId } from "./turns.ts";
 import { fmtTurn } from "./util.ts";
 
-/** `MAX_SEQUENCE_SLOTS` in `mosh-core`. */
 export const MAX_SLOTS = 64;
-/** `MAX_BLOCK_SLOTS` in `mosh-core`. */
 export const MAX_BLOCK = 9;
-/** Slots in one bar of the row. */
 export const BAR_SLOTS = 16;
 export const MAX_BARS = 4;
 
 export const total = (blocks: Block[]): number => blocks.reduce((n, b) => n + b.slots, 0);
 
-/** The largest count, 1 to 9, with which `preset` gives each of `n` members a block in 64 slots. */
 export function fitEach(follows: Follows, n: number): number {
   const per = Math.max(1, (follows === "snake" ? 2 : 1) * n);
   return Math.min(MAX_BLOCK, Math.max(1, Math.floor(MAX_SLOTS / per)));
@@ -35,7 +26,6 @@ export function fill(follows: Follows, members: number[], each: number): Block[]
   return follows === "snake" ? [...row, ...[...members].reverse().map((member) => ({ member, slots }))] : row;
 }
 
-/** The rule's row as the editor shows it: a following preset is rebuilt from the room. */
 export function normalize(rule: Rule, members: number[]): Rule {
   const blocks = rule.follows ? fill(rule.follows, members, rule.each) : rule.blocks.map((b) => ({ ...b }));
   return { ...rule, blocks, slot: { ...rule.slot } };
@@ -46,13 +36,11 @@ export function pressed(rule: Pick<Rule, "follows" | "shuffle">): PresetId | nul
   return presetOf(rule)?.id ?? null;
 }
 
-/** "Snake · follows the room", "Custom". */
 export function kindOf(rule: Pick<Rule, "follows" | "shuffle">): string {
   const p = presetOf(rule);
   return p ? `${p.name} · follows the room` : "Custom";
 }
 
-/** A preset button: it fills the row and follows the room. */
 export function applyPreset(rule: Rule, id: PresetId, members: number[]): Rule {
   const { follows, shuffle } = preset(id);
   return { ...rule, follows, shuffle, blocks: fill(follows, members, rule.each) };
@@ -67,7 +55,6 @@ export function stepEach(rule: Rule, members: number[], by: 1 | -1): Rule | null
   return { ...rule, each, blocks: fill(rule.follows, members, each) };
 }
 
-/** Whether the count shows its "most that fits" note. */
 export function capped(rule: Rule, n: number): boolean {
   if (!rule.follows) return false;
   const fit = fitEach(rule.follows, n);
@@ -78,7 +65,6 @@ const custom = (rule: Rule, blocks: Block[]): Rule => ({ ...rule, follows: null,
 
 export type Edit = { rule: Rule; at: number; say: string } | { rule: null; at: number; say: string };
 
-/** `n` slots in the rule's unit. */
 export function unit(n: number, slot: SlotView): string {
   return `${n} ${unitNoun(slot.kind, n)}`;
 }
@@ -129,7 +115,6 @@ export const say = {
   dropped: (name: string, i: number, n: number) => `Dropped ${name} at ${placeOf(i, n)}.`,
   putBack: (name: string, i: number, n: number) => `Put ${name} back at ${placeOf(i, n)}.`,
   dragging: (name: string) => `Dragging ${name}.`,
-  /** A block's name for assistive tech: who, how many slots, and where in the row. */
   block: (name: string, rule: Rule, i: number) => `${name}, ${unit(rule.blocks[i].slots, rule.slot)}, ${placeOf(i, rule.blocks.length)}`,
 };
 
@@ -204,30 +189,23 @@ export function previewRounds(id: PresetId, each: number, members = 4): Block[][
   return [r1, r2];
 }
 
-/** Letters for the preview, A for the first member: "AA BB CC DD". */
 export const previewText = (round: Block[]): string => round.map((b) => letterAt(b.member).repeat(b.slots)).join(" ");
 
-/** The longest a turn of song slots may last, in minutes. */
 const MAX_TURN_MIN = MAX_TURN_SEC / 60;
 
-/** "A turn lasts at most 20 min, 10 min a song." for Settings. */
 export function atMost(slot: SlotView["kind"], each: number, longMin: number, timeSec: number, cut: boolean): string {
   if (slot === "song") return `A turn lasts at most ${Math.min(each * longMin, MAX_TURN_MIN)} min, ${longMin} min a song.`;
   const lasts = fmtTurn(each * timeSec * 1000);
   return cut ? `A turn lasts ${lasts}.` : `A turn lasts ${lasts}, plus the rest of the song that plays, ${longMin} min at most.`;
 }
 
-/** The blocks of members still in the room, which is all the host accepts. A member who left while
- * the editor was open leaves their blocks behind in the draft. */
 export function trimLeft(rule: Rule, members: number[]): Rule {
   const blocks = rule.blocks.filter((b) => members.includes(b.member));
   return blocks.length === rule.blocks.length ? rule : { ...rule, blocks };
 }
 
-/** What a change to the rule does and what a screen reader hears for it. */
 export interface Change { rule: Rule; say: string }
 
-/** A preset button: the row it gives, spelled out. */
 export function choosePreset(rule: Rule, id: PresetId, order: number[]): Change {
   const next = applyPreset(rule, id, order);
   return { rule: next, say: `${preset(id).name}: ${letters(next, order)}. It follows the room.` };
@@ -246,7 +224,6 @@ export function toggleShuffle(rule: Rule): Change {
   return { rule: { ...rule, shuffle }, say: shuffle ? "Shuffle each round is on. The blocks play in a new order each round." : "Shuffle each round is off." };
 }
 
-/** What a time slot was last set to, so flipping to Songs and back keeps it. */
 export interface LastTime { ms: number; cut: boolean }
 
 /** The Songs and Time buttons. Null when `kind` is already the slot. */
@@ -271,11 +248,8 @@ export function setLongSong(rule: Rule, min: number): Change {
   return { rule: { ...rule, longSongMs: min * 60_000 }, say: `A long song ends after ${min} min.` };
 }
 
-/** Where focus goes after a keyboard edit: a block of the row, or a member's tile in the tray. */
 export type Focus = { block: number } | { tray: number };
-/** A block the keyboard has picked up, and the rule to put back on Escape. */
 export interface PickedUp { orig: Rule; from: number }
-/** What the keyboard works on: the rule, the block it is on, and the block picked up. */
 export interface Editor { rule: Rule; cur: number; pick: PickedUp | null }
 /** One edit: the editor after it, what a screen reader hears (null keeps what it heard), and where
  * focus goes (null leaves it). */
@@ -283,13 +257,11 @@ export interface Step { editor: Editor; say: string | null; focus: Focus | null 
 
 const stay = (editor: Editor): Step => ({ editor, say: null, focus: null });
 
-/** A tile added to the row: at `at`, or the end. */
 export function addStep(ed: Editor, member: number, name: string, at?: number): Step {
   const e = addBlock(ed.rule, member, name, at);
   return { editor: e.rule ? { ...ed, rule: e.rule, cur: e.at } : ed, say: e.say, focus: null };
 }
 
-/** A block grown or shrunk by one slot. */
 export function bumpStep(ed: Editor, i: number, by: 1 | -1, name: string): Step {
   const e = bumpBlock(ed.rule, i, by, name);
   return { editor: { ...ed, rule: e.rule ?? ed.rule, cur: i }, say: e.say, focus: null };

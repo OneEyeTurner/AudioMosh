@@ -92,7 +92,6 @@ class RoomStore {
   listen = $state<ListenMode>({ kind: "stage" });
   soloPick = $state<KeyView | null>(null);
   volumes = $state<Record<string, number>>({});
-  /** The Sequence button sets it; the sequencer clears it when it closes. */
   sequencerOpen = $state(false);
   /** When the latest room view arrived (`performance.now()`): a timed turn's `timeLeftMs` counts
    * down from it. */
@@ -830,7 +829,6 @@ class RoomStore {
     const prev = this.view;
     this.view = v;
     this.viewAt = performance.now();
-    // The member whose turn starts hears of it once, as the turn begins.
     const mine = findMember(v, v.me)?.sources;
     const turn = turnToast(prev?.turns, v.turns, v.me, v.stage, (id) => mine?.find((s) => s.id === id)?.label ?? null);
     if (turn) this.toast(turn, "info");
@@ -985,7 +983,6 @@ class RoomStore {
     const cur = this.view?.mode;
     // Setting the current mode again would restart the turn for everyone.
     if (cur?.kind === mode && (cur.kind !== "roundRobin" || this.view?.turns)) return Promise.resolve();
-    // Round robin starts from the defaults in Settings, and the sequencer changes it from there.
     return this.intent(mode === "roundRobin" ? { kind: "setTurns", rule: hostRule(this.settings) } : { kind: "setMode", mode });
   }
   /** Host only: round robin plays `rule`. In round robin it plays from the next round. Returns why

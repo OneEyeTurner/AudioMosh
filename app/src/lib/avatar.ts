@@ -189,7 +189,6 @@ export function inkOn(hex: string): string {
   return contrast(INK, hex) >= contrast("#ffffff", hex) ? INK : "#ffffff";
 }
 
-/** The grey of a member who left, or whom the view no longer lists. */
 export const GONE_COLOR = "#8b93a7";
 
 /** The color a member's slots and tiles take from their alien's skin. A member who left, or who is

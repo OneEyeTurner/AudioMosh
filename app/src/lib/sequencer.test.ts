@@ -1,5 +1,3 @@
-// Run with `npm test` (node --test). Node strips the types, so this file uses no TypeScript-only
-// syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -151,7 +149,6 @@ test("the Settings preview gives 4 made-up members, two rounds", () => {
   assert.deepEqual(previewRounds("shuffle", 2), previewRounds("shuffle", 2));
 });
 
-// The keyboard, as the dialog drives it: an editor in, a step out.
 const names = { 0: "Ada", 1: "Bo", 2: "Cy" };
 const name = (m) => names[m] ?? "Someone";
 const editor = (blocks, over = {}) => ({ rule: rule(blocks), cur: 0, pick: null, ...over });

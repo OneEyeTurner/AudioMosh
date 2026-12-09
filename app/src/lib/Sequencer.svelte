@@ -1,7 +1,4 @@
 <script lang="ts">
-  // The host's sequencer: a modal that edits a copy of the sequence the room plays next. Save
-  // sends it as `setTurns`, and it plays from the next round. The rules, the keyboard and every
-  // announcement live in `sequencer.ts`; this draws the row and hands it keys and clicks.
   import { onMount, tick, untrack } from "svelte";
   import type { Rule } from "./api";
   import { store } from "./store.svelte";
@@ -27,7 +24,6 @@
   let draft = $state<Rule>(start);
   const playing = $derived(turns ? normalize(turns.next ?? turns.rule, order) : start);
 
-  // A following preset is the room's to fill, so it follows who is in the room while the editor is open.
   $effect(() => {
     const o = order;
     untrack(() => {
@@ -35,7 +31,6 @@
     });
   });
 
-  // Time slots remember their length and cut while the host flips to Songs and back.
   const firstMs = start.slot.kind === "time" ? start.slot.ms : store.settings.turnSec * 1000;
   let last = $state({ ms: firstMs, cut: start.slot.kind === "time" ? start.slot.cut : false });
   let timeSec = $state<number | null>(firstMs / 1000);
@@ -47,13 +42,11 @@
   let announced = $state("");
   let cur = $state(0);
   let pick = $state<Editor["pick"]>(null);
-  /** Why the room refused the sequence, shown until the draft changes. */
   let refused = $state("");
 
   const nameOf = (m: number) => members.find((x) => x.idx === m)?.name ?? "Someone";
   const colorOf = (m: number) => memberColor(store.view, m);
 
-  // A member who left while the editor was open leaves blocks in the draft. They are trimmed on Save.
   const sendable = $derived(trimLeft(draft, order));
   const tot = $derived(total(draft.blocks));
   const full = $derived(tot >= MAX_SLOTS);
@@ -93,7 +86,6 @@
   }
 
   const editor = (): Editor => ({ rule: $state.snapshot(draft) as Rule, cur, pick });
-  /** Takes what a pure edit decided: the draft, the block it is on, what to announce, where focus goes. */
   function run(step: Step | null) {
     if (!step) return;
     draft = step.editor.rule;
@@ -102,7 +94,6 @@
     if (step.say !== null) announced = step.say;
     if (step.focus) void focusAt(step.focus);
   }
-  /** A change to the rule that is not a block edit. */
   function change(c: Change | null) {
     if (!c) return;
     draft = c.rule;
@@ -140,7 +131,6 @@
     else refused = why;
   }
 
-  // The keyboard: Space picks a block up, the arrows move it, Space drops it, Escape puts it back.
   const blockKeys = (e: KeyboardEvent, i: number) => {
     const step = blockKey(editor(), e.key, i, nameOf);
     if (!step) return;
@@ -158,7 +148,6 @@
     trapTab(dlg, e);
   }
 
-  // The pointer: drag a tile into the row, or a block along it. A line shows where it lands.
   interface Drag { kind: "tile" | "block"; member: number; from: number; x0: number; y0: number; on: boolean; x: number; y: number; dx: number; dy: number; to: number; over: boolean; w: number; h: number }
   let drag = $state<Drag | null>(null);
   let line = $state<{ left: number; top: number; height: number } | null>(null);

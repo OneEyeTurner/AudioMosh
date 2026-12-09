@@ -14,7 +14,7 @@
   const mode = $derived(store.view!.mode);
   const isHost = $derived(store.view!.me === store.view!.host);
   const turns = $derived(store.view!.turns);
-  // "ABAB · 1 song" from the saved sequence. A 0.4.0 host sends no turns: its one length.
+  // A 0.4.0 host sends no turns: its one length.
   const sub = $derived(mode.kind !== "roundRobin" ? "" : turns ? `· ${chipSub(turns)}` : `· ${fmtTurn(mode.turnMs)}`);
   const why = $derived(turns ? ruleSentence(turns, letters(turns.next ?? turns.rule, turns.order)) : `${MODE_RULE[mode.kind]}.`);
   const open = $derived(pop.open === "mode");

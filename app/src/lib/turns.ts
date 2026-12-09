@@ -1,23 +1,15 @@
-// Round robin's words and numbers for the room's screens, as pure functions over the turns view:
-// the presets, the sequence's letters, the round bar's slots and their labels, the status line, the
-// stage card's line, the mode chip and the toast. The host's reducer decides who plays; this only
-// words what the view says. The only imports are types and `util.ts`, so `node --test` runs it as is.
 import type { Mark, Played, Rule, SlotView, TurnsView } from "./api";
 import { QUEUE_SOURCE, fmtTurn } from "./util.ts";
 
-/** What follows the room: In turn forward, Snake forward then back. */
 export type Follows = NonNullable<Rule["follows"]>;
-/** The three presets. Shuffle is In turn with the switch on. */
 export type PresetId = "inTurn" | "snake" | "shuffle";
 export interface Preset {
   id: PresetId;
   name: string;
-  /** The scheme the mode chip shows, or what the button says under its name. */
   sub: string;
   follows: Follows;
   shuffle: boolean;
 }
-/** Every preset, once. Settings, the sequencer, the chip and `hostRule` all read this table. */
 export const PRESETS: readonly Preset[] = [
   { id: "inTurn", name: "In turn", sub: "ABAB", follows: "inTurn", shuffle: false },
   { id: "snake", name: "Snake", sub: "ABBA", follows: "snake", shuffle: false },
@@ -33,12 +25,9 @@ export function presetOf(rule: Pick<Rule, "follows" | "shuffle">): Preset | null
   return same.find((p) => p.shuffle === rule.shuffle) ?? same[0] ?? null;
 }
 
-/** "song" or "slot", for `n` of them. */
 export const unitNoun = (kind: SlotView["kind"], n: number): string => (kind === "song" ? "song" : "slot") + (n === 1 ? "" : "s");
-/** "1 song", "2 songs". */
 export const songs = (n: number): string => `${n} ${unitNoun("song", n)}`;
 
-/** The letter at place `i` of the order: A for the first member to join, then B. */
 export const letterAt = (i: number): string => String.fromCharCode(65 + i);
 
 /** `member`'s letter in the room's join order. A member outside it has none: "?". */
@@ -47,9 +36,7 @@ export function letter(member: number, order: number[]): string {
   return i < 0 ? "?" : letterAt(i);
 }
 
-/** The most slots whose letters are spelled out one by one. */
 const SPELLED_SLOTS = 16;
-/** The most characters of letters the mode chip shows before it says "Custom". */
 export const CHIP_LETTERS = 14;
 
 /** The sequence as letters, one group per block: "AAA B CC A D". Past 16 slots each block is its
@@ -75,7 +62,6 @@ export function scheme(rule: Pick<Rule, "blocks" | "follows" | "shuffle">, order
   return spelled.length <= CHIP_LETTERS ? spelled : "Custom";
 }
 
-/** What each mark is called, for screen readers and tooltips. */
 export const MARK_WORD: Record<Mark, string> = {
   ended: "song ended",
   skipped: "song skipped",
@@ -110,7 +96,6 @@ export interface SlotCell {
   place: number;
   /** Null once the member left. */
   member: number | null;
-  /** The block it belongs to, and whether it opens that block. */
   block: number;
   first: boolean;
   mark: Mark | null;
@@ -131,14 +116,12 @@ export function slotsOf(played: Played[], at: number | null): SlotCell[] {
   return out;
 }
 
-/** "Slot 5 of 9, Cy, passed." */
 export function slotLabel(s: SlotCell, total: number, name: (member: number) => string): string {
   const who = s.member === null ? "a member who left" : name(s.member);
   const word = s.mark ? MARK_WORD[s.mark] : s.state === "now" ? "on stage now" : "still to come";
   return `Slot ${s.place} of ${total}, ${who}, ${word}.`;
 }
 
-/** "Round 4, 64 slots, slot 1 of 64, Ada now, Bo next." */
 export function roundSummary(round: number, slots: SlotCell[], nowName: string | null, nextName: string | null): string {
   const at = slots.find((s) => s.state === "now");
   const n = slots.length;
@@ -151,7 +134,6 @@ export function countdown(ms: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-/** The time left in a timed turn now: the snapshot less what passed since the view arrived. */
 export function timeLeft(t: TurnsView, arrivedAt: number, now: number): number {
   if (t.phase === "finishing" || t.timeLeftMs === null) return 0;
   return Math.max(0, t.timeLeftMs - Math.max(0, now - arrivedAt));
@@ -162,20 +144,17 @@ export function timePct(t: TurnsView, left: number): number {
   return t.turnTimeMs ? Math.min(100, Math.max(0, (1 - left / t.turnTimeMs) * 100)) : 0;
 }
 
-/** The slot on stage: the `n`th of the `of` slots in its block. */
 export function slotOf(t: TurnsView): { n: number; of: number } {
   const of = t.now[t.at]?.slots ?? 1;
   return { n: Math.min(t.marked + 1, of), of };
 }
 
-/** The turn on stage in a few words: "song 2 of 3", "0:24 left", "time's up". */
 export function turnWords(t: TurnsView, left: number): string {
   if (t.rule.slot.kind === "time") return t.phase === "finishing" ? "time's up" : `${countdown(left)} left`;
   const { n, of } = slotOf(t);
   return `song ${n} of ${of}`;
 }
 
-/** One pip per slot of a song turn: filled as songs end, the song on stage ringed. */
 export function pips(t: TurnsView): ("on" | "cur" | "off")[] {
   const { of } = slotOf(t);
   const done = Math.min(t.marked, of);
@@ -185,7 +164,6 @@ export function pips(t: TurnsView): ("on" | "cur" | "off")[] {
 export const IDLE_LINE = "The stage is empty. The first member in the sequence to share or queue starts a turn.";
 export const PENDING_LINE = "The saved sequence plays from the next round.";
 
-/** The status line as one sentence for screen readers. */
 export function statusSentence(t: TurnsView, who: string | null, next: string | null, left: number): string {
   if (t.phase === "idle" || !who) return `Round ${t.round}. ${IDLE_LINE}`;
   return `Round ${t.round}. ${who}'s turn, ${turnWords(t, left)}.${next ? ` Next: ${next}.` : ""}${t.next ? ` ${PENDING_LINE}` : ""}`;
@@ -205,13 +183,11 @@ export function slotWords(rule: Rule): string {
   return rule.slot.kind === "song" ? songs(n) : fmtTurn(rule.slot.ms * n);
 }
 
-/** The text after "Round robin" on the mode chip: "ABAB · 1 song". The saved sequence shows at once. */
 export function chipSub(t: TurnsView): string {
   const rule = t.next ?? t.rule;
   return `${scheme(rule, t.order)} · ${slotWords(rule)}`;
 }
 
-/** The rule in one sentence, for a member's chip. */
 export function ruleSentence(t: TurnsView, letters: string): string {
   const rule = t.next ?? t.rule;
   const unit = rule.slot.kind === "song" ? "song" : fmtTurn(rule.slot.ms);
