@@ -1,12 +1,12 @@
-//! The stage bars. The page asks for the stage's band levels while it shows them, and a task per
-//! room has the engine measure the stage only then and sends the levels as `stage://levels` about
-//! 30 times a second while the stage makes a sound. The engine measures off the audio callback;
+//! The stage visuals. The page asks for the stage's band levels and beat count while it shows them,
+//! and a task per room has the engine measure the stage only then and sends them as
+//! `stage://levels` about 30 times a second while the stage makes a sound. The engine measures off the audio callback;
 //! see `Session::stage_levels`.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use mosh_audio::levels::BANDS;
+use mosh_audio::levels::{BANDS, Reading};
 use mosh_engine::Session;
 use tauri::async_runtime::{JoinHandle, spawn};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -75,7 +75,8 @@ async fn run(app: AppHandle, session: Arc<Session>, mut wanted: watch::Receiver<
 
 /// Which frames go to the page: every frame with a sound in it, then one at rest when the stage
 /// falls silent, and nothing more until it sounds again. The first frame after the page asks
-/// again always goes.
+/// again always goes. A frame is the seven bands as bytes and the beat count as the eighth, which
+/// rides along in every frame sent and never decides whether one goes.
 #[derive(Debug)]
 struct Frames {
     at_rest: bool,
@@ -89,13 +90,15 @@ impl Default for Frames {
 }
 
 impl Frames {
-    fn next(&mut self, levels: [f32; BANDS]) -> Option<[u8; BANDS]> {
-        let frame = quantize(levels);
-        let rest = frame == [0; BANDS];
+    fn next(&mut self, reading: Reading) -> Option<[u8; BANDS + 1]> {
+        let bands = quantize(reading.bands);
+        let rest = bands == [0; BANDS];
         if rest && self.at_rest {
             return None;
         }
         self.at_rest = rest;
+        let mut frame = [reading.beats; BANDS + 1];
+        frame[..BANDS].copy_from_slice(&bands);
         Some(frame)
     }
 }
@@ -115,17 +118,22 @@ mod tests {
         assert_eq!(q, [0, 255, 128, 0, 255, 0, 0]);
     }
 
+    fn reading(bands: [f32; BANDS], beats: u8) -> Reading {
+        Reading { bands, beats }
+    }
+
     #[test]
     fn a_silent_stage_sends_one_frame_at_rest_and_then_nothing() {
         let mut f = Frames::default();
-        assert_eq!(f.next([0.0; BANDS]), None, "the bars start at rest");
-        let loud = [0.9, 0.5, 0.0, 0.0, 0.0, 0.0, 0.1];
+        let silent = Reading::default();
+        assert_eq!(f.next(silent), None, "the bars start at rest");
+        let loud = reading([0.9, 0.5, 0.0, 0.0, 0.0, 0.0, 0.1], 0);
         assert!(f.next(loud).is_some());
         assert!(f.next(loud).is_some(), "every frame with sound goes");
-        assert_eq!(f.next([0.0; BANDS]), Some([0; BANDS]), "one frame at rest");
-        assert_eq!(f.next([0.0; BANDS]), None);
+        assert_eq!(f.next(silent), Some([0; BANDS + 1]), "one frame at rest");
+        assert_eq!(f.next(silent), None);
         assert_eq!(
-            f.next([0.0001; BANDS]),
+            f.next(reading([0.0001; BANDS], 0)),
             None,
             "too quiet to show is at rest"
         );
@@ -137,10 +145,38 @@ mod tests {
         // As `run` sets it when the page asks again over a silent stage.
         let mut f = Frames { at_rest: false };
         assert_eq!(
-            f.next([0.0; BANDS]),
-            Some([0; BANDS]),
+            f.next(Reading::default()),
+            Some([0; BANDS + 1]),
             "clears what the page kept"
         );
-        assert_eq!(f.next([0.0; BANDS]), None);
+        assert_eq!(f.next(Reading::default()), None);
+    }
+
+    #[test]
+    fn the_beat_count_is_the_eighth_byte_of_every_frame_sent() {
+        let mut f = Frames::default();
+        let loud = [0.9, 0.5, 0.0, 0.0, 0.0, 0.0, 0.1];
+        assert_eq!(
+            f.next(reading(loud, 7)),
+            Some([230, 128, 0, 0, 0, 0, 26, 7])
+        );
+        assert_eq!(f.next(reading(loud, 255)).map(|b| b[BANDS]), Some(255));
+        assert_eq!(
+            f.next(reading(loud, 0)).map(|b| b[BANDS]),
+            Some(0),
+            "wrapped"
+        );
+        // The frame at rest keeps the count, so the page never sees it jump back.
+        assert_eq!(
+            f.next(reading([0.0; BANDS], 9)),
+            Some([0, 0, 0, 0, 0, 0, 0, 9])
+        );
+    }
+
+    #[test]
+    fn a_changing_beat_count_alone_does_not_wake_a_page_at_rest() {
+        let mut f = Frames::default();
+        assert_eq!(f.next(reading([0.0; BANDS], 3)), None);
+        assert_eq!(f.next(reading([0.0; BANDS], 4)), None);
     }
 }

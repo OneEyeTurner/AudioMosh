@@ -1,8 +1,8 @@
 //! Band levels for the stage visualizer: seven log-spaced bands of what a member hears, with
-//! attack and decay, published without a lock.
+//! attack and decay, and a count of its bass onsets, published without a lock.
 //!
 //! The mix thread feeds an [`Analyzer`] every block it renders, off the real-time callback, and
-//! stores the result in [`Levels`], which any thread reads.
+//! stores the [`Reading`] in [`Levels`], which any thread reads.
 
 use std::f32::consts::TAU;
 use std::ops::Range;
@@ -37,10 +37,79 @@ const FALL_S: f32 = 0.4;
 /// the same on any output. A tone on a bin spills only into its two neighbors, so 40 to 80 Hz stay
 /// in the lowest band, which holds the bins at 20, 40, 60 and 80 Hz.
 const WINDOW_S: f32 = 0.05;
+/// An onset needs the lowest band's rise to beat the mean of the last 100 rises by this many
+/// standard deviations, and to be at least [`ONSET_FLOOR`].
+const ONSET_K: f32 = 3.0;
+/// A rise of the lowest band's target smaller than this is never an onset, however quiet the past.
+const ONSET_FLOOR: f32 = 0.2;
+/// Two onsets are at least this far apart: a kick drum's tail never counts twice.
+const ONSET_MIN_GAP_S: f32 = 0.27;
+/// How many blocks of rises the onset threshold remembers: a second at 100 blocks a second.
+const ONSET_HISTORY: usize = 100;
+
+/// What the stage visualizer reads: the band levels and how many bass onsets the song has had.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Reading {
+    pub bands: [f32; BANDS],
+    /// Counts bass onsets, one more for each, and wraps from 255 to 0. A reader sees a beat when
+    /// it changes.
+    pub beats: u8,
+}
+
+/// Finds the kick drum: a sudden rise of the lowest band's target well above its recent rises.
+/// Fixed storage, so it never allocates.
+struct Onsets {
+    /// The last `n` rises, a ring whose next slot is `at`.
+    rises: [f32; ONSET_HISTORY],
+    n: usize,
+    at: usize,
+    prev: Option<f32>,
+    /// Time since the last onset.
+    since_s: f32,
+}
+
+impl Onsets {
+    fn new() -> Self {
+        Self {
+            rises: [0.0; ONSET_HISTORY],
+            n: 0,
+            at: 0,
+            prev: None,
+            since_s: f32::INFINITY,
+        }
+    }
+
+    /// Takes the lowest band's raw target for a block that covers `dt_s` seconds, and says
+    /// whether a beat starts in it. The first target only sets the level to rise from.
+    fn push(&mut self, target: f32, dt_s: f32) -> bool {
+        self.since_s += dt_s;
+        let Some(prev) = self.prev.replace(target) else {
+            return false;
+        };
+        let rise = (target - prev).max(0.0);
+        let seen = &self.rises[..self.n];
+        let mean = seen.iter().sum::<f32>() / self.n.max(1) as f32;
+        let var = seen.iter().map(|r| r * r).sum::<f32>() / self.n.max(1) as f32 - mean * mean;
+        let threshold = ONSET_FLOOR.max(mean + ONSET_K * var.max(0.0).sqrt());
+        self.rises[self.at] = rise;
+        self.at = (self.at + 1) % ONSET_HISTORY;
+        self.n = (self.n + 1).min(ONSET_HISTORY);
+        let beat = rise > threshold && self.since_s >= ONSET_MIN_GAP_S;
+        if beat {
+            self.since_s = 0.0;
+        }
+        beat
+    }
+
+    fn reset(&mut self) {
+        *self = Self::new();
+    }
+}
 
 /// Turns blocks of interleaved stereo audio into band levels from 0 to 1. Each block moves the
 /// levels by the time it covers: one FFT over the last window of audio sets each band's target, a
-/// band rises toward it quickly and falls toward it at a fixed rate. Allocates only in `new`.
+/// band rises toward it quickly and falls toward it at a fixed rate. Each block's raw lowest-band
+/// target also feeds an onset finder that counts the song's kick drum. Allocates only in `new`.
 pub struct Analyzer {
     fft: Arc<dyn RealToComplex<f32>>,
     window: Vec<f32>,
@@ -59,6 +128,8 @@ pub struct Analyzer {
     /// silence needs no FFT.
     quiet: usize,
     levels: [f32; BANDS],
+    onsets: Onsets,
+    beats: u8,
 }
 
 impl Analyzer {
@@ -89,6 +160,8 @@ impl Analyzer {
             rate,
             quiet: n,
             levels: [0.0; BANDS],
+            onsets: Onsets::new(),
+            beats: 0,
         }
     }
 
@@ -124,14 +197,32 @@ impl Analyzer {
         self.levels
     }
 
-    /// Forgets what it heard: every band drops to 0 at once.
+    /// How many bass onsets it has heard since it was built, modulo 256. [`Analyzer::reset`] keeps
+    /// it, so a reader never sees the count jump back.
+    pub fn beats(&self) -> u8 {
+        self.beats
+    }
+
+    pub fn reading(&self) -> Reading {
+        Reading {
+            bands: self.levels,
+            beats: self.beats,
+        }
+    }
+
+    /// Forgets what it heard: every band drops to 0 at once and the onset finder starts over. The
+    /// beat count stays.
     pub fn reset(&mut self) {
         self.history.fill(0.0);
         self.quiet = self.history.len();
         self.levels = [0.0; BANDS];
+        self.onsets.reset();
     }
 
-    /// Moves the levels by `frames` frames of time toward what the window holds now.
+    /// Moves the levels by `frames` frames of time toward what the window holds now, and counts a
+    /// beat when the lowest band's target jumps. The target is the window's own, before attack and
+    /// fall, so the jump is as sharp as the kick. A block that is quiet with every band at 0 feeds
+    /// the onset finder nothing.
     fn advance(&mut self, frames: usize) {
         let quiet = self.quiet == self.history.len();
         if quiet && self.levels == [0.0; BANDS] {
@@ -139,6 +230,9 @@ impl Analyzer {
         }
         let target = if quiet { [0.0; BANDS] } else { self.measure() };
         let dt = frames as f32 / self.rate;
+        if self.onsets.push(target[0], dt) {
+            self.beats = self.beats.wrapping_add(1);
+        }
         let rise = 1.0 - (-dt / ATTACK_S).exp();
         let fall = dt / FALL_S;
         for (level, target) in self.levels.iter_mut().zip(target) {
@@ -183,22 +277,31 @@ fn level_of(power: f32) -> f32 {
     ((db - FLOOR_DB) / (FULL_DB - FLOOR_DB)).clamp(0.0, 1.0)
 }
 
-/// The latest band levels, from 0 to 1. Stores and loads take no lock and may come from any thread:
-/// the mix thread stores a mixer's, and my sources' threads store mine in turn as the stage moves
-/// between them. A load can mix bands from two stores a block apart, which no one sees in a
-/// visualizer.
+/// The latest [`Reading`]. Stores and loads take no lock and may come from any thread: the mix
+/// thread stores a mixer's, and my sources' threads store mine in turn as the stage moves between
+/// them. A load can mix bands from two stores a block apart, or bands and a beat count from two,
+/// which no one sees in a visualizer.
 #[derive(Debug, Default)]
-pub struct Levels([AtomicU32; BANDS]);
+pub struct Levels {
+    bands: [AtomicU32; BANDS],
+    beats: AtomicU32,
+}
 
 impl Levels {
-    pub fn store(&self, levels: &[f32; BANDS]) {
-        for (slot, level) in self.0.iter().zip(levels) {
+    pub fn store(&self, reading: &Reading) {
+        for (slot, level) in self.bands.iter().zip(&reading.bands) {
             slot.store(level.to_bits(), Ordering::Relaxed);
         }
+        self.beats
+            .store(u32::from(reading.beats), Ordering::Relaxed);
     }
 
-    pub fn load(&self) -> [f32; BANDS] {
-        std::array::from_fn(|b| f32::from_bits(self.0[b].load(Ordering::Relaxed)))
+    pub fn load(&self) -> Reading {
+        Reading {
+            bands: std::array::from_fn(|b| f32::from_bits(self.bands[b].load(Ordering::Relaxed))),
+            // Only `store` writes it, from a `u8`.
+            beats: self.beats.load(Ordering::Relaxed) as u8,
+        }
     }
 }
 
@@ -329,15 +432,19 @@ mod tests {
     }
 
     #[test]
-    fn levels_cross_threads_without_a_lock() {
+    fn a_reading_crosses_threads_without_a_lock() {
         let levels = Arc::new(Levels::default());
-        assert_eq!(levels.load(), [0.0; BANDS]);
+        assert_eq!(levels.load(), Reading::default());
+        let reading = Reading {
+            bands: [0.5, 0.25, 1.0, 0.0, 0.125, 0.75, 0.375],
+            beats: 200,
+        };
         let writer = {
             let levels = levels.clone();
-            std::thread::spawn(move || levels.store(&[0.5, 0.25, 1.0, 0.0, 0.125, 0.75, 0.375]))
+            std::thread::spawn(move || levels.store(&reading))
         };
         writer.join().unwrap();
-        assert_eq!(levels.load(), [0.5, 0.25, 1.0, 0.0, 0.125, 0.75, 0.375]);
+        assert_eq!(levels.load(), reading);
     }
 
     #[test]
@@ -360,6 +467,130 @@ mod tests {
             a.push(&sine_stereo(60.0, 48_000.0, 0.5, k * 960, 960));
         }
         assert!(a.levels()[0] > 0.9, "{:?}", a.levels());
+    }
+
+    const RATE: u32 = 48_000;
+
+    /// A kick drum at `at_ms` into a signal: a 60 Hz burst that dies away in about 100 ms.
+    fn kick(ms_into: f32) -> f32 {
+        if ms_into < 0.0 {
+            return 0.0;
+        }
+        let t = ms_into / 1000.0;
+        0.8 * (-t / 0.04).exp() * (TAU * 60.0 * t).sin()
+    }
+
+    /// A kick every `every_ms`, the first at 0.
+    fn kicks(every_ms: f32) -> impl Fn(usize) -> f32 {
+        move |i| {
+            let ms = i as f32 * 1000.0 / RATE as f32;
+            kick(ms % every_ms)
+        }
+    }
+
+    /// A 5 kHz tick every 125 ms: the hi-hat, with nothing below it.
+    fn hats(i: usize) -> f32 {
+        let ms = i as f32 * 1000.0 / RATE as f32 % 125.0;
+        let t = ms / 1000.0;
+        0.8 * (-t / 0.02).exp() * (TAU * 5_000.0 * t).sin()
+    }
+
+    fn beats_in(ms: u32, signal: impl Fn(usize) -> f32) -> u8 {
+        let mut a = Analyzer::new(RATE);
+        feed(&mut a, RATE, 0, ms, signal);
+        a.beats()
+    }
+
+    #[test]
+    fn a_kick_every_half_second_counts_ten_beats_in_five_seconds() {
+        let beats = beats_in(5_000, kicks(500.0));
+        assert!((9..=11).contains(&beats), "{beats} beats");
+    }
+
+    #[test]
+    fn a_kick_counts_at_every_device_rate() {
+        for rate in [44_100, 48_000, 96_000] {
+            let mut a = Analyzer::new(rate);
+            let signal = move |i: usize| kick((i as f32 * 1000.0 / rate as f32) % 500.0);
+            feed(&mut a, rate, 0, 5_000, signal);
+            assert!(
+                (9..=11).contains(&a.beats()),
+                "{rate} Hz: {} beats",
+                a.beats()
+            );
+        }
+    }
+
+    #[test]
+    fn a_steady_60_hz_tone_counts_one_beat_at_its_start_and_no_more() {
+        assert_eq!(beats_in(5_000, sine(60.0, 0.5, RATE)), 1);
+    }
+
+    #[test]
+    fn a_hi_hat_pattern_alone_counts_no_beat() {
+        assert_eq!(beats_in(5_000, hats), 0);
+    }
+
+    #[test]
+    fn silence_counts_no_beat() {
+        assert_eq!(beats_in(5_000, |_| 0.0), 0);
+        let mut a = Analyzer::new(RATE);
+        for _ in 0..500 {
+            a.silence(RATE as usize / 100);
+        }
+        assert_eq!(a.reading(), Reading::default());
+    }
+
+    #[test]
+    fn kicks_150_ms_apart_count_at_most_one_beat_per_270_ms() {
+        let ms = 3_000;
+        let beats = u32::from(beats_in(ms, kicks(150.0)));
+        // One at 0 ms, then at most one more in each 270 ms after it.
+        assert!(beats <= ms / 270 + 1, "{beats} beats");
+        assert!(beats >= 5, "{beats} beats");
+    }
+
+    #[test]
+    fn a_kick_after_a_silence_counts_again() {
+        let mut a = Analyzer::new(RATE);
+        feed(&mut a, RATE, 0, 1_000, kicks(500.0));
+        let before = a.beats();
+        feed(&mut a, RATE, 1_000, 2_000, |_| 0.0);
+        assert_eq!(a.beats(), before);
+        feed(&mut a, RATE, 3_000, 1_000, kicks(500.0));
+        assert!(a.beats() > before, "{} then {}", before, a.beats());
+    }
+
+    #[test]
+    fn the_beat_count_wraps_from_255_to_0_and_survives_a_reset() {
+        let mut a = Analyzer::new(RATE);
+        let signal = kicks(400.0);
+        let (mut last, mut wrapped) = (a.beats(), false);
+        let block = RATE as usize / 100;
+        for b in 0..30_000 {
+            let stereo: Vec<f32> = (0..block)
+                .flat_map(|i| {
+                    let s = signal(b * block + i);
+                    [s, s]
+                })
+                .collect();
+            a.push(&stereo);
+            let now = a.beats();
+            assert!(
+                now == last || now == last.wrapping_add(1),
+                "{last} then {now}"
+            );
+            wrapped |= last == 255 && now == 0;
+            last = now;
+            if wrapped {
+                break;
+            }
+        }
+        assert!(wrapped, "stopped at {last}");
+        let at = a.beats();
+        a.reset();
+        assert_eq!(a.reading().beats, at);
+        assert_eq!(a.reading().bands, [0.0; BANDS]);
     }
 
     /// Cost of one 10 ms block at 48 kHz. Run in release:

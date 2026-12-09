@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use mosh_audio::capture::{self, Capture, CaptureTarget};
 use mosh_audio::codec::FRAME_LEN;
-use mosh_audio::levels::{Analyzer, BANDS, Levels};
+use mosh_audio::levels::{Analyzer, BANDS, Levels, Reading};
 use mosh_audio::playback::{Playback, PlaybackHandle};
 use mosh_audio::receive::{Mixer, StreamStats};
 use mosh_audio::send::Sender;
@@ -328,9 +328,9 @@ impl Sink {
         }
     }
 
-    fn levels(&self) -> [f32; BANDS] {
+    fn levels(&self) -> Reading {
         match self {
-            Sink::None => [0.0; BANDS],
+            Sink::None => Reading::default(),
             Sink::Device { handle, .. } => handle.levels(),
             Sink::Wav { levels, .. } => levels.load(),
         }
@@ -472,14 +472,18 @@ impl<'a> StageTap<'a> {
             self.dry = 0;
             self.analyzer.push(samples);
         }
-        self.own.levels.store(&self.analyzer.levels());
+        self.own.levels.store(&self.analyzer.reading());
     }
 
     /// The source left the stage or stopped, or no one asks: it no longer speaks for the bars.
     fn leave(&mut self) {
         if std::mem::take(&mut self.on) {
             self.analyzer.reset();
-            self.own.levels.store(&[0.0; BANDS]);
+            // The count stays, so the page never sees it jump back.
+            self.own.levels.store(&Reading {
+                bands: [0.0; BANDS],
+                beats: self.analyzer.beats(),
+            });
         }
     }
 }
@@ -889,20 +893,23 @@ impl Session {
         self.measure.send_replace(on);
     }
 
-    /// The stage's seven band levels, 0 to 1 from bass to treble, as this member hears it, while
-    /// [`Session::measure_stage`] is on: measured after decode from the stage stream before its
-    /// local volume, or for my own live share on stage, from what it sends. They fall to 0 within
-    /// `mosh_audio::levels::DECAY_MS` when the stage goes quiet or stops, when this member listens
-    /// to something else, or when measuring stops, and read 0 at once when the stage empties.
-    /// Lock-free.
-    pub fn stage_levels(&self) -> [f32; BANDS] {
+    /// The stage's seven band levels, 0 to 1 from bass to treble, and its beat count, as this
+    /// member hears it, while [`Session::measure_stage`] is on: measured after decode from the
+    /// stage stream before its local volume, or for my own live share on stage, from what it
+    /// sends. The bands fall to 0 within `mosh_audio::levels::DECAY_MS` when the stage goes quiet
+    /// or stops, when this member listens to something else, or when measuring stops, and read 0
+    /// at once when the stage empties. The count goes up by one on each bass onset and keeps its value
+    /// as the bands fall. It belongs to whichever analyzer measures the stage (my share's tap or
+    /// the mixer), so it is no count of the whole room: a reader takes a beat from a change, and
+    /// the first reading after the stage moves is a baseline. Lock-free.
+    pub fn stage_levels(&self) -> Reading {
         let stage = self.room.state().borrow().stage;
         match stage {
             Some(k) if !k.audible_to(self.room.me()) => self.own_stage.load(),
             // `follow` points the sink at the stage while this member hears it, and at nothing
             // otherwise.
             Some(_) => self.sink.borrow().levels(),
-            None => [0.0; BANDS],
+            None => Reading::default(),
         }
     }
 

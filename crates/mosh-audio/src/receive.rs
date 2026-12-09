@@ -268,7 +268,7 @@ impl Mixer {
         self.analyzed = stream;
     }
 
-    /// The analyzed stream's band levels, updated every block. The same `Levels` for the life of
+    /// The analyzed stream's band levels and beat count, updated every block. The same `Levels` for the life of
     /// the mixer, so a reader on another thread keeps it.
     pub fn levels(&self) -> Arc<Levels> {
         self.levels.clone()
@@ -288,7 +288,7 @@ impl Mixer {
         if !heard {
             self.analyzer.silence(self.block_frames());
         }
-        self.levels.store(&self.analyzer.levels());
+        self.levels.store(&self.analyzer.reading());
         for s in out.iter_mut() {
             *s = s.clamp(-1.0, 1.0);
         }
@@ -635,24 +635,28 @@ mod tests {
         };
         // The 200 ms prebuffer, then 400 ms of both tones.
         render(&mut mixer, 60);
-        let l = levels.load();
+        let l = levels.load().bands;
         assert!(l[0] > 0.9 && l[BANDS - 1] < 0.05, "60 Hz stream: {l:?}");
         // The other stream's bars fall at their own pace, not at once.
         mixer.analyze(Some(high));
         render(&mut mixer, DECAY_MS as usize / 10);
-        let l = levels.load();
+        let l = levels.load().bands;
         assert!(l[BANDS - 1] > 0.9 && l[0] < 0.05, "5 kHz stream: {l:?}");
         // Nothing analyzed: the bands fall while both streams play on.
         mixer.analyze(None);
         render(&mut mixer, DECAY_MS as usize / 10);
-        assert_eq!(levels.load(), [0.0; BANDS]);
+        assert_eq!(levels.load().bands, [0.0; BANDS]);
         // The analyzed stream stops: its player runs dry and the bands fall again.
         mixer.analyze(Some(low));
         render(&mut mixer, 20);
-        assert!(levels.load()[0] > 0.9, "{:?}", levels.load());
+        assert!(levels.load().bands[0] > 0.9, "{:?}", levels.load());
         // The 3 s streams play out by 3.2 s, and the bands are down 500 ms later.
         render(&mut mixer, 250);
-        assert_eq!(levels.load(), [0.0; BANDS], "after the stream stopped");
+        assert_eq!(
+            levels.load().bands,
+            [0.0; BANDS],
+            "after the stream stopped"
+        );
     }
 
     /// What measuring the stage adds to the mix thread: one stream decoded, resampled and mixed
