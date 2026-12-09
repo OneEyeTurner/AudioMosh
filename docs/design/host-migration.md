@@ -1,6 +1,6 @@
 # Host migration: the room outlives its host
 
-Status: implemented. Graceful hand-off and fail-over shipped as the two PRs at the end. "Hand-off" here always means the host moving. It is unrelated to the stage hand-off of `stage-handoff.md`.
+Status: implemented. Graceful hand-off and fail-over shipped as the two PRs at the end. Transfer, where the host hands the room on and stays, is described under Transfer. "Hand-off" here always means the host moving. It is unrelated to the stage hand-off of `stage-handoff.md`.
 
 Invites (P18) replaced the room secret after this design was written. Read each "until invites ship" and each mention of the secret as already past: a new host lets its room's members and the old host back in on their keys (`Gate::vouch`), followers and searchers send an all-zero token that no invite has, and a stranger with an old link is refused. As item 8 of Invites says, `Probe` carries nothing: a host answers one only for a key that may rejoin it on its own, and a searcher only for a key in its trusted state. Each host change also keeps the old host's key in `RoomState::former` (the last 4), and every later host vouches for those keys, so an old host that comes back after two host changes still finds the room. A host that turns off all its links, or kicks the device, takes those keys out of `former`, so a host it locked out stays out after the next host change. Fail-over took `audiomosh/4`. `ARCHITECTURE.md` (Host migration) describes the code as it is.
 
@@ -112,6 +112,62 @@ The host picks a member that is not away, but a member that crashed less than 8 
 **Restating sources.** A member is the authority on its own sources. After it reaches a new host, it compares the sources the new host lists for it with the sources it has, and sends `Publish` or `Unpublish` for each difference. In a graceful hand-off they match. After a fail-over they may not, because the successor's last snapshot can lag the old host's.
 
 **Subscriptions** live in each host's router, per connection, and do not carry over. The room handle remembers the last set the session asked for and sends it to every new host, its own router included when it is the one promoted.
+
+## Transfer
+
+A host that stays in the room can give the host role to a member it picks, and stay as a guest. Today the room moves only when its host leaves (graceful hand-off) or crashes (fail-over). A transfer is a graceful hand-off in which the old host does not leave.
+
+### Flow
+
+1. The host opens **Everyone here**, picks a member who is connected and not away, and confirms. `Room::transfer(to)` asks the host's actor, which applies `room::transfer(state, to)` and answers. `to` is the host, absent or away: `Reject::BadHeir`, and nothing changes. `Reject` is on the wire, so the rule has no variant of its own.
+2. `room::transfer` sets `host = to`, raises the term by one, and clears an heir equal to `to`, as `move_host` does. Unlike `move_host`, the old host stays a member at its index, with its shares, queue entries, vote and join order. Nothing goes to `former`, because nobody leaves.
+3. The old host sends that state to every guest as an ordinary `HostMsg::State` and stops hosting. A guest that reads a state naming another host closes its connection, as in a hand-off.
+4. The old host waits up to 2 s (`MOVE_WAIT`) for the new host's own connection to close, then returns from `Actor::run` with the state. A task it leaves behind holds the other guests' connections, gives them the rest of `MOVE_WAIT` to close, and closes any still open with `CLOSE_MOVED` and the new host's index. A close from the old host before then could discard a state a guest has not read yet. So the old host dials the new host one hop after the new host reads the state, not after the slowest guest.
+5. The driver searches with `Search::handed_off` on that state, the path every other guest takes after a hand-off. The old host dials the new host on its key every 250 ms, and the new host's refusals during its first 4 s do not count, because it refuses until it has read the state.
+6. The member picked reads a state that names it and runs `promote`. The state already names it as host, so `promote` removes nobody and does not raise the term again. It marks every other member away until each reconnects, and its gate vouches for every member of the state, the old host included.
+7. Each guest, the old host included, gets its own index back, because the new host's `join` finds its key. `migrate::accepts` passes: the new host is a member of the trusted state, the offered state names it as host, the term is the same, and the state lists the guest at its index.
+
+A guest that reads the state tells a transfer from a leave by the old host's key, which the state still lists. Its `HostChanged` says `how: Stayed`. The old host's own event is `{ from: None, how: Stayed }`. A guest that got `CLOSE_MOVED` before the state cannot tell, and reports a leave.
+
+### What the old host keeps
+
+| Part | After a transfer | Why |
+|---|---|---|
+| Index, name, alien, join order | Kept | It never leaves the state, so it keeps its place in the line. A host that opened the room is the oldest member, first in line after any heir. |
+| Shares | Kept, and a stage on its share stays there | Its sources stay in the state. The driver restates them to the new host, which finds nothing to change. |
+| Queue entries, the song that plays | Kept | The entries stay in the state under the same index, so the queue task's map from entries to files stays valid. The files never left its machine. |
+| Vote, the "loves the song" flag | Kept | The vote is in the state. The flag is restated, as after any host change. |
+| Favorites, settings, `known.json` | Kept | Local files. |
+| Invite links, knocks | Lost | They live in the old host's gate, and every link names the old host's address. A knock is closed with `CLOSE_MOVED` and reads "The host changed. Ask for a new link." |
+| Kicked and denied devices | Lost | Host-only, as after any host change (Invites, item 5). |
+| Intent rate limits, pending presses, the songs board | Start fresh | Host-local, as after any host change. Each sharer restates its song. |
+| Round robin turn | Restarts | `promote` restarts it on the new host's clock. |
+| Heir | Kept, unless it was the new host | The new host can pick another. |
+
+### The gap
+
+A transfer is as quiet as a graceful leave. Measured with a throwaway engine spike on loopback, release build: a host, Ann (who takes the room), Bo and Cy. A sender plays one 20 ms frame every 20 ms and Bo counts what arrives. Median of 10 runs per case, range in brackets:
+
+| Case | Longest silence | Frames lost | Everyone back |
+|---|---|---|---|
+| No host change (3 runs) | 20.9 ms (20.8 to 21.6) | 0 | |
+| Graceful leave, Cy's share on stage | 20.8 ms (20.6 to 40.7) | 0 (1 in one run) | 4.9 ms |
+| Transfer, Cy's share on stage | 20.7 ms (20.6 to 39.9) | 0 (1 in one run) | 5.9 ms |
+| Transfer, the old host's share on stage | 20.7 ms (20.6 to 40.5) | 0 (1 in one run) | 5.7 ms |
+
+The longest silence is one frame interval in all four cases, the baseline included. On loopback every member is back in about 5 ms, inside one frame, so the frame clock is what the number shows. Across the internet each member's silence grows by its own dial to the new host, for a leave and a transfer alike. The cases ran one after another, not interleaved. The spike made the old host dial the new host only after every guest had closed, which on a real network would bring the old host's share back one slow guest later than the rest. The build dials once the new host's own connection closes (step 4), and `tests/transfer.rs` holds a guest that never reads and checks the old host is back as a guest within 1.5 s, short of `MOVE_WAIT`. That test also checks that Bo hears the old host's share again within 1 s of the call, a loose bound for a debug build that guards against a regression, not a measurement.
+
+If the old host's first dial reaches the new host before it has promoted, the next try comes 250 ms later. The spike never hit this: the promotion took 0.4 ms.
+
+### Invites and Discord
+
+- **Links.** The old host's links stop working, because they name its address and it no longer hosts. No link is made for the new host: one nobody received helps nobody, and a new host makes no invite until the person copies one. The old host's confirm says so, and the new host's toast offers **Copy invite link**.
+- **Knocks.** A friend knocking at the old host stops with "The host changed. Ask for a new link." The confirm names whoever is knocking.
+- **Discord.** Nothing to build. The presence follower runs the Ask to Join offer only while both settings are on and this member hosts. The old host's follower takes its join code away and its status goes from Hosting to Listening, and the new host's follower starts an offer if the new host turned Ask to Join on itself. The confirm tells the old host that Ask to Join leaves its profile, when it was on.
+
+### Friends on 0.4.0
+
+No wire change, no new message, no ALPN number. A friend on 0.4.0 can be picked: it promotes with today's code and lets the old host back in. `crates/mosh-core/tests/transfer_0_4_0.rs` runs the transferred state through the code 0.4.0 runs (the wire's state check, `promote`, `join`, `accepts`). A guest on 0.4.0 follows with today's code, and its notice reads the hand-off line, "Ada left. Bo is hosting now.", while Ada stays in its list. A 0.4.0 host has no Make host action, so only a new build starts a transfer.
 
 ## Fail-over
 
@@ -349,3 +405,4 @@ Each PR adds its failing tests first: reducer and property tests for the line, t
 - Kill the host process (Task Manager, `kill -9`, Force Quit). Within about 15 s the guests show the new host and audio resumes.
 - Turn off one guest's Wi-Fi for 10 s. It shows "Reconnecting…", then rejoins under the same host with its share. The others see it as reconnecting meanwhile.
 - Put the host's laptop to sleep for a minute after the others moved on. On wake it joins the new room as a guest.
+- Three app instances. The host shares a tone and queues a file, picks a guest in **Everyone here**, **Make host now**, and confirms. The guest becomes the host, the old host stays in the list at its place with its share and song, audio goes on, and the old host's invite link no longer admits anyone.
