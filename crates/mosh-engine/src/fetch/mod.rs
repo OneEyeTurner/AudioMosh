@@ -357,10 +357,7 @@ impl Fetched {
             return Err(Box::new((self, e)));
         }
         let Fetched {
-            file: TempDownload {
-                lock,
-                path: mut file,
-            },
+            file: TempDownload { lock, path },
             ext: hint,
             title,
             artist,
@@ -368,51 +365,82 @@ impl Fetched {
             duration_ms,
             origin,
         } = self;
-        let mut tries = 0;
-        let failed = loop {
-            let dest = dir.join(format!("{:016x}.{ext}", rand::random::<u64>()));
+        let mut file = Some(path);
+        let placed = place_new(dir, ext, |dest| {
+            let Some(temp) = file.take() else {
+                return Err(std::io::ErrorKind::NotFound.into());
+            };
             // A rename that never replaces a file. On Windows it also clears the temporary
             // attribute the cache file was made with.
-            let e = match file.persist_noclobber(&dest) {
-                Ok(()) => {
-                    flush(&dest, dir);
-                    return Ok(dest);
-                }
+            match temp.persist_noclobber(dest) {
+                Ok(()) => Ok(()),
                 Err(back) => {
-                    file = back.path;
-                    back.error
-                }
-            };
-            let e = if e.kind() == std::io::ErrorKind::AlreadyExists {
-                e
-            } else {
-                // Another drive, or a file system that cannot rename into the folder.
-                match copy_new(&file, &dest) {
-                    Ok(()) => {
-                        // Dropping the temporary path deletes the original in the cache.
-                        drop(file);
-                        flush(&dest, dir);
-                        return Ok(dest);
+                    let temp = file.insert(back.path);
+                    if back.error.kind() == std::io::ErrorKind::AlreadyExists {
+                        return Err(back.error);
                     }
-                    Err(e) => e,
+                    // Another drive, or a file system that cannot rename into the folder.
+                    copy_new(temp, dest)?;
+                    // Dropping the temporary path deletes the original in the cache.
+                    file = None;
+                    Ok(())
                 }
-            };
-            if e.kind() != std::io::ErrorKind::AlreadyExists || tries >= 8 {
-                break e;
             }
-            tries += 1;
-        };
-        let back = Fetched {
-            file: TempDownload { lock, path: file },
-            ext: hint,
-            title,
-            artist,
-            fallback_title,
-            duration_ms,
-            origin,
-        };
-        Err(Box::new((back, failed)))
+        });
+        match (placed, file) {
+            (Ok(dest), _) => Ok(dest),
+            (Err(failed), Some(path)) => {
+                let back = Fetched {
+                    file: TempDownload { lock, path },
+                    ext: hint,
+                    title,
+                    artist,
+                    fallback_title,
+                    duration_ms,
+                    origin,
+                };
+                Err(Box::new((back, failed)))
+            }
+            (Err(_), None) => unreachable!("a failed placement keeps the file"),
+        }
     }
+}
+
+/// Places a new file in `dir` under a random name with `ext`, calling `place` with each name
+/// until one takes. `place` must never replace a file: on `AlreadyExists` the next name is tried,
+/// up to 8 more times. The file and its folder are flushed to disk before this returns.
+fn place_new(
+    dir: &Path,
+    ext: &str,
+    mut place: impl FnMut(&Path) -> std::io::Result<()>,
+) -> std::io::Result<PathBuf> {
+    let mut tries = 0;
+    loop {
+        let dest = dir.join(format!("{:016x}.{ext}", rand::random::<u64>()));
+        match place(&dest) {
+            Ok(()) => {
+                flush(&dest, dir);
+                return Ok(dest);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 8 => tries += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Copies the download at `src` into `dir` under a random name with its media's own extension
+/// (`ext` is the hint [`Fetched`] kept), so it outlives the queue. Unlike [`Fetched::keep_in`] it
+/// leaves `src` alone: its playback thread may hold it open. Fails with `InvalidData` when it
+/// has no extension `symphonia` decodes. Never replaces a file. Blocks on the file system.
+pub fn copy_kept(src: &Path, ext: Option<&str>, dir: &Path) -> std::io::Result<PathBuf> {
+    let Some(ext) = media_ext(ext, &head(src)) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "no media extension",
+        ));
+    };
+    make_private_dir(dir)?;
+    place_new(dir, ext, |dest| copy_new(src, dest))
 }
 
 /// Flushes a kept file and the folder that names it to disk, so the index, flushed after it,
@@ -999,6 +1027,32 @@ mod tests {
         assert!(old.exists());
         drop(back);
         assert!(!old.exists(), "still temporary");
+    }
+
+    #[test]
+    fn a_kept_copy_leaves_the_cache_file_and_never_replaces_a_file() {
+        let cache = tempfile::tempdir().unwrap();
+        let lib = tempfile::tempdir().unwrap();
+        let dir = lib.path().join("library");
+        let f = fetched(cache.path(), b"fLaC and the rest", None);
+        let a = copy_kept(f.path(), None, &dir).unwrap();
+        let b = copy_kept(f.path(), None, &dir).unwrap();
+        assert_ne!(a, b, "a second copy takes a new name");
+        for kept in [&a, &b] {
+            assert_eq!(kept.parent(), Some(dir.as_path()));
+            assert_eq!(kept.extension().unwrap(), "flac");
+            assert_eq!(std::fs::read(kept).unwrap(), b"fLaC and the rest");
+        }
+        assert!(f.path().exists(), "the cache file stays");
+        // The hint wins over the bytes when it names a format.
+        let mp3 = copy_kept(f.path(), Some("MP3"), &dir).unwrap();
+        assert_eq!(mp3.extension().unwrap(), "mp3");
+        // A download of no format AudioMosh knows is refused, and leaves nothing.
+        let before = std::fs::read_dir(&dir).unwrap().count();
+        let html = fetched(cache.path(), b"<html>", Some("html"));
+        let e = copy_kept(html.path(), Some("html"), &dir).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before);
     }
 
     #[test]

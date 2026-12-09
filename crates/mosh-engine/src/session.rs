@@ -27,7 +27,7 @@ use tokio::sync::{mpsc as tmpsc, watch};
 use tokio::task::JoinHandle as TaskHandle;
 
 use self::queue::{Naming, Queue, TrackFile};
-pub use self::queue::{NotListed, TrackHold};
+pub use self::queue::{NotListed, QueuedDownload, TrackHold};
 use crate::Room;
 use crate::fetch::Fetched;
 use crate::router::DropStats;
@@ -753,7 +753,12 @@ impl Session {
             fallback: Some(fetched.fallback_title),
             duration_ms: fetched.duration_ms,
         };
-        let file = TrackFile::temporary(fetched.file, fetched.ext, Some(fetched.origin));
+        let file = TrackFile::temporary(
+            fetched.file,
+            fetched.ext,
+            Some(fetched.origin),
+            fetched.artist,
+        );
         match self.queue.enqueue(&self.room, file, naming).await {
             // The file did not open, and its format says why. A refusal from the room says it
             // itself.
@@ -768,6 +773,22 @@ impl Session {
     /// knows it: the room has the title alone. None for a local file or another member's entry.
     pub fn entry_origin(&self, id: u32) -> Option<String> {
         self.queue.origin(id)
+    }
+
+    /// My queue entry `id`'s download, so the caller can keep a copy of the file. Some only for
+    /// my own entry whose file is a temporary download: None for a local file, a file the caller
+    /// keeps (see [`Session::enqueue_kept`]), another member's entry, and an entry that has left
+    /// the queue. The temporary file stays until the returned value drops too.
+    pub fn queued_download(&self, id: u32) -> Option<QueuedDownload> {
+        let file = self.queue.download(id)?;
+        let state = self.room.state();
+        let entry = state
+            .borrow()
+            .queue
+            .iter()
+            .find(|e| e.id == id && e.owner == self.room.me())
+            .map(|e| (e.title.clone(), e.duration_ms))?;
+        Some(QueuedDownload::new(file, entry.0, entry.1))
     }
 
     /// Queues a file the caller keeps, such as a library entry, like a local file but under
