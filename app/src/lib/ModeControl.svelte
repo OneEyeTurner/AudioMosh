@@ -6,8 +6,6 @@
   import Icon from "./Icon.svelte";
   import PopPanel from "./PopPanel.svelte";
 
-  // The room's mode as one chip. The host's opens the modes with their rules; everyone else's is a
-  // label with the rule in its tooltip.
   const ICON = { open: "stage", elected: "ballot", roundRobin: "repeat", queue: "list" } as const;
   const MODES = (Object.keys(MODE_LABEL) as ModeKind[]).map((kind) => ({ kind, label: MODE_LABEL[kind], rule: MODE_RULE[kind] }));
   const mode = $derived(store.view!.mode);

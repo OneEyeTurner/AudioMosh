@@ -54,7 +54,6 @@
 </script>
 
 <section class="qwrap" aria-label={label} use:pop.box={"queue"} onfocusout={pop.onfocusout}>
-  <!-- Link, files and library in one bar. The queue's list drops down from its button over the cards below. -->
   <div class="qbar">
     <LinkBox />
     <button class="btn qadd" data-testid="queue-add" disabled={store.adding} onclick={() => void store.addFiles()}>
@@ -131,7 +130,6 @@
 
 <style>
   .qwrap { position: relative; }
-  /* One row: the link field takes what is left, then Add files, the library and the queue's button. */
   .qbar { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; padding: 8px 12px; }
   .qbar > :global(.link) { flex: 1 1 260px; min-width: 0; }
   .qbar :global(.btn), .qbar :global(.icon-btn) { min-height: 32px; }
@@ -141,7 +139,6 @@
   .qtoggle[aria-expanded="true"] .chev { transform: rotate(180deg); }
   .chev { display: inline-grid; transition: transform 0.12s; }
   @media (max-width: 719px) { .qadd .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
-  /* The list opens over the cards under the bar, aligned to its right edge. */
   .panel { position: absolute; z-index: 20; top: calc(100% + 6px); right: 0; width: min(560px, 100%); padding: 14px 18px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 12px 32px rgb(0 0 0 / 0.35); }
   .head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
   /* Four buttons outgrow a narrow column, so they wrap, right-aligned. */

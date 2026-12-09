@@ -332,7 +332,6 @@ pub fn parse_listen(s: &str) -> Result<Listen> {
     })
 }
 
-/// What `--vote` votes for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VoteFor {
     OwnQueue,

@@ -1,7 +1,4 @@
 <script lang="ts">
-  // What you type for your alien to say, and the reactions it can pop. It sits in the status bar.
-  // The store keeps the host's limits, so it never sends what the host would drop, and says how
-  // long to wait instead.
   import { store } from "./store.svelte";
   import { MAX_WORDS, clean, graphemes, type ReactionName } from "./bubbles";
   import ReactionPicker from "./ReactionPicker.svelte";
@@ -82,7 +79,6 @@
 
 <style>
   .say { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-  /* The picker opens upward: the box sits at the bottom edge of the window. */
   .react-wrap :global(.picker) { top: auto; bottom: calc(100% + 6px); }
   .input { flex: 1; min-width: 0; height: 30px; padding: 0 8px; font-size: 13px; }
   .send { padding: 0 9px; }

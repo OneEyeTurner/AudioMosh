@@ -1,13 +1,7 @@
-// The top bar's popovers: the mode, your audio, everyone here and the invite menu. One is open at a
-// time. The button opens it (Enter and Space click a button), Tab walks it, Escape and a click or
-// focus outside close it, and Escape puts the focus back on the button.
-
 class Popovers {
-  /** The open popover's id, if any. */
   open = $state<string | null>(null);
   #boxes = new Map<string, HTMLElement>();
 
-  /** Registers the element that holds a popover's button and its panel. The button carries `data-pop`. */
   box = (node: HTMLElement, id: string) => {
     this.#boxes.set(id, node);
     return {
@@ -25,7 +19,6 @@ class Popovers {
     this.open = id;
   }
 
-  /** Closes the open one, and with `focus`, puts the focus on its button. */
   close(focus = false) {
     const id = this.open;
     this.open = null;

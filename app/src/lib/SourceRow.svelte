@@ -10,8 +10,6 @@
   import TalkingAlien from "./TalkingAlien.svelte";
   import VolumeSlider from "./VolumeSlider.svelte";
 
-  // One source on its own full-width row. `ready.ts` decides what the row holds; this draws it.
-  // `first`: the member's first row, which carries the alien that speaks. Later rows draw it plain.
   let { row, first, heading }: { row: Row; first: boolean; heading: HTMLElement | undefined } = $props();
 
   const view = $derived(store.view!);
@@ -51,8 +49,6 @@
   });
 
   let rowEl: HTMLLIElement;
-  /** The removed button goes with its song, so the focus moves first: to a neighbouring song's Remove
-   * while the fold stays open, else to the row's first button, else to the list's heading. */
   async function remove(id: number) {
     const at = songs.findIndex((s) => s.id === id);
     const stays = songs.length - 1 >= 2;
@@ -102,7 +98,6 @@
       {/if}
       <span class="text song">
         {#if song}
-          <!-- No whitespace around the separator: it carries its own spaces, so the row reads "title · artist". -->
           <span class="title trunc" class:muted={song.paused}><bdi>{song.title}</bdi></span>{#if song.artist}<span class="sr-only">{" · "}</span><span class="sub trunc"><bdi>{song.artist}</bdi></span>{/if}
         {:else}
           <span class="title trunc"><bdi>{label}</bdi></span>
@@ -195,8 +190,6 @@
 </li>
 
 <style>
-  /* One grid for every row, so the columns line up like a table: who, the song, a queue's next
-     songs, the mode's mark, the state, Solo, then the play button and a queue's chevron. */
   .source {
     --acts: 104px;
     position: relative; display: grid; align-items: center; column-gap: 14px; row-gap: 6px; min-width: 0;
@@ -205,8 +198,6 @@
     grid-template-areas: "who cover more flair state solo acts";
   }
   .source > * { min-width: 0; }
-  /* The ground drifts under every row, so a live row or your own takes `--live-soft`, and the one on
-     stage also takes the stage's bar on its left edge. */
   .source.mine, .source.stage { background: var(--live-soft); }
   .source.stage { box-shadow: 0 0 20px -8px var(--accent); }
   .source.stage::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--live); }
@@ -222,7 +213,6 @@
   .cover { grid-area: cover; display: flex; align-items: center; gap: 10px; }
   .art { flex: none; width: 44px; height: 44px; border-radius: 8px; object-fit: cover; background: var(--surface); }
   .tile { display: inline-grid; place-items: center; color: var(--muted); border: 1px solid var(--hairline); }
-  /* A queue's cover is a stack of tiles when it holds more than one song. */
   .qstack { color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: color-mix(in srgb, var(--accent) 22%, var(--surface)); }
   .qstack.many { box-shadow: 4px -4px 0 -1px color-mix(in srgb, var(--accent) 35%, var(--surface)), 8px -8px 0 -2px color-mix(in srgb, var(--accent) 18%, var(--surface)); margin-right: 8px; }
   .text { flex: 1; }
@@ -256,8 +246,6 @@
   @keyframes eq { from { height: 2px; } to { height: 9px; } }
 
   .solo { grid-area: solo; display: grid; justify-items: center; }
-  /* The play button and the chevron each keep a column of their own, empty or not, so every
-     row's buttons line up. */
   .acts { grid-area: acts; display: grid; grid-template-columns: minmax(0, 1fr) 34px; column-gap: 2px; align-items: center; }
   .play { display: inline-flex; justify-content: flex-end; }
   .fold { display: inline-grid; width: 34px; }
@@ -284,7 +272,6 @@
     .then { display: none; }
     .songs { padding-left: 138px; }
   }
-  /* Narrow: two lines, the buttons on the right of both. */
   @media (max-width: 719px) {
     .source {
       --acts: 70px; padding: 8px 10px;

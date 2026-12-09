@@ -16,8 +16,6 @@
     await click("join-button");
     await openIn("crew-button", "member-0", 30000);
     await report("JOINED");
-    // Only the host changes the mode. A guest gets a label that gives the reason, with no chip and
-    // no mode buttons, and the host refuses a guest's SetMode anyway.
     const locked = !!q("mode-label") && !q("mode-chip") && !["open", "elected", "roundRobin", "queue"].some((k) => q("mode-" + k));
     await report("MODE locked=" + locked + " why=" + q("mode-why")?.textContent.trim());
     await invoke("room_intent", { intent: { kind: "setMode", mode: "elected" } });

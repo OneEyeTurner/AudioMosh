@@ -1,6 +1,3 @@
-// Personal queues in Open and Elected mode and Open's free stage, as pure rules over the room view.
-// No imports, so `node --test` runs it as is.
-
 /** The reserved source a member's queue plays on. */
 export const QUEUE_SOURCE = 255;
 
@@ -13,13 +10,10 @@ export interface SpotView {
   queue: { id: number; owner: number; title: string }[];
 }
 
-/** Whether each member's queue is their own and plays when it holds the stage. */
 function personal(v: { mode: { kind: string } }): boolean {
   return v.mode.kind === "open" || v.mode.kind === "elected";
 }
 
-/** The queue entry that plays now: the head in Queue mode, and in Open and Elected mode the first
- * track of the member whose queue holds the stage. Mirrors `RoomState::current_track`. */
 export function currentTrack(v: SpotView): number | null {
   if (v.mode.kind === "queue") return v.queue[0]?.id ?? null;
   if (!personal(v) || v.stage?.source !== QUEUE_SOURCE) return null;

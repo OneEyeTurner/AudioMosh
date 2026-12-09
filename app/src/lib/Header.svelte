@@ -94,13 +94,11 @@
   .menu button { text-align: left; padding: 8px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text); }
   .menu button:hover, .menu button:focus-visible { background: var(--surface-2); }
   .warn { color: var(--amber-text); border-color: var(--amber); background: var(--amber-bg); }
-  /* The output device is a button with the speaker on it. Its select lies over it, unseen, and opens as usual. */
   .out { position: relative; display: inline-grid; place-items: center; width: 34px; height: 34px; flex: none; color: var(--muted); border: 1px solid var(--hairline); border-radius: 10px; background: var(--surface-2); }
   .out:hover { border-color: var(--muted); }
   .out:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
   .out select { position: absolute; inset: 0; width: 100%; min-height: 0; padding: 0; opacity: 0; cursor: pointer; }
   .confirm { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; font-size: 13px; }
-  /* Below 1000 px the invite button keeps its name for a screen reader and shows only its icon. */
   @media (max-width: 999px) {
     .wide { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
   }

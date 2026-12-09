@@ -807,10 +807,6 @@ async fn the_room_hears_a_live_share_again_after_the_last_track() {
     );
 }
 
-/// In Open mode a member's own queue plays while it holds the stage: their tracks in order, then
-/// the stage is left free for anyone, and a live share that was already playing does not take it.
-/// In Open mode the host puts a guest's queue on stage, and the guest's queue task starts it as
-/// for the guest's own pick: it publishes the queue source, and the host hears the track.
 #[tokio::test]
 async fn in_open_mode_a_friend_puts_my_queue_on_stage_and_my_app_starts_it() {
     let dir = Dir::new("picked");
@@ -896,6 +892,8 @@ async fn in_elected_mode_my_queue_wins_the_vote_plays_and_passes_the_stage_on() 
     h.close().await;
 }
 
+/// In Open mode a member's own queue plays while it holds the stage: their tracks in order, then
+/// the stage is left free for anyone, and a live share that was already playing does not take it.
 #[tokio::test]
 async fn in_open_mode_my_queue_plays_its_tracks_then_frees_the_stage() {
     let dir = Dir::new("personal");

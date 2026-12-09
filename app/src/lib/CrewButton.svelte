@@ -4,8 +4,6 @@
   import Members from "./Members.svelte";
   import PopPanel from "./PopPanel.svelte";
 
-  // Everyone here, folded to an alien and a count. It opens the member list. An amber dot means
-  // someone is reconnecting.
   const members = $derived(store.view!.members);
   const away = $derived(members.filter((m) => m.away).length);
   const open = $derived(pop.open === "crew");

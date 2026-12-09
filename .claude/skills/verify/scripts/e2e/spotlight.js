@@ -1,8 +1,3 @@
-// H: Open mode's personal queue. The app hosts and shares a 523 Hz tone, which takes the empty
-// stage, and only then makes the invite. A `mosh join` peer queues two short tones, and the app
-// puts the peer's queue on stage from its row, so the peer's engine starts it. Both play, the
-// stage is left free for anyone, the spotlight toast shows here, and its button takes the stage
-// with the tone. The app samples the stage for the timeline chart.
 // The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
 (async () => {
   try {
@@ -39,17 +34,15 @@
     await report("TICKET " + (await invoke("e2e_invite_link", { approval: false })));
     await openIn("crew-button", "member-1", 60000);
     await report("GUEST_JOINED stage=" + (await stageOf()));
-    // The guest's queue row, with its stage button, shows once its tracks are in the queue.
     const pick = await wait("stage-1-255", 30000);
     await report("PICK label=" + pick.getAttribute("aria-label") + " disabled=" + pick.disabled);
-    await sleep(2500); // verify.sh screenshots h-pick
+    await holdForShot();
     pick.click();
     for (let i = 0; i < 300 && (await stageOf()) !== "1:255"; i++) await sleep(100);
     const card = () => q("source-1-255");
     for (let i = 0; i < 50 && !card()?.classList.contains("stage"); i++) await sleep(100);
     // The app records the stage, so its card plays once the guest's first packets arrive.
     for (let i = 0; i < 30 && q("stage-card")?.dataset.state !== "playing"; i++) await sleep(100);
-    // The app's queue drops down from its bar: open it for the count and the note, then shut it.
     await openIn("queue-toggle", "queue-panel");
     await report("TURN stage=" + (await stageOf()) + " state=" + q("stage-card")?.dataset.state + " card=" + q("source-next-1-255")?.textContent.trim() +
       " on=" + !!card()?.classList.contains("stage") + " panel=" + document.querySelectorAll('[data-testid^="queue-entry-"]').length + " note=" + q("queue-note")?.textContent.trim());

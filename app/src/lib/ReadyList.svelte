@@ -15,7 +15,6 @@
   <div class="head">
     <h2 class="card-title" id="ready-title" tabindex="-1" bind:this={heading}>Ready to play</h2>
     <span class="chip num" aria-label={`${rows.length} ${rows.length === 1 ? "source" : "sources"}`}>{rows.length}</span>
-    <!-- What the mode means for the buttons on the rows below. The top bar's chip shows the mode. -->
     <p class="rule" data-testid="room-mode" data-mode={mode.kind}>
       <span class="sr-only">{MODE_LABEL[mode.kind]} mode.</span>
       {#if mode.kind === "open"}Anyone can put a share or a queue on stage.
