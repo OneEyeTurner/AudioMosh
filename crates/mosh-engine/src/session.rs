@@ -448,8 +448,10 @@ struct Measure {
 }
 
 impl Measure {
-    fn on(self) -> bool {
-        self.bars || self.alien
+    /// Whether seat `i` is measured: every seat for the bars, and the first for the alien, which
+    /// hears only that one.
+    fn seat(self, i: usize) -> bool {
+        self.bars || (self.alien && i == 0)
     }
 }
 
@@ -495,7 +497,15 @@ impl<'a> StageTap<'a> {
             member: self.room.me(),
             source: self.source,
         };
-        if !self.own.measure.borrow().on() || !self.state.borrow().on_stage(mine) {
+        let asked = *self.own.measure.borrow();
+        let measured = self
+            .state
+            .borrow()
+            .stage
+            .iter()
+            .position(|s| s.key == mine)
+            .is_some_and(|i| asked.seat(i));
+        if !measured {
             self.leave();
             return;
         }
@@ -980,7 +990,7 @@ impl Session {
         })
     }
 
-    /// Measures the stage for the stage bars while `on`, and nothing while not, so no one pays for
+    /// Measures every seat for the stage bars while `on`, and nothing while not, so no one pays for
     /// bars no one sees, unless [`Session::hear_stage`] asks. Off until asked.
     pub fn measure_stage(&self, on: bool) {
         self.measure.send_if_modified(|m| {
@@ -990,8 +1000,9 @@ impl Session {
         });
     }
 
-    /// Measures the stage for this member's alien while `on`, as [`Session::measure_stage`] does
-    /// for the bars: the stage is measured while either asks. Off until asked.
+    /// Measures the first seat for this member's alien while `on`, which hears only that one: the
+    /// first seat is measured while either this or [`Session::measure_stage`] asks, and the others
+    /// only for the bars. Off until asked.
     pub fn hear_stage(&self, on: bool) {
         self.measure.send_if_modified(|m| {
             let changed = m.alien != on;
@@ -1038,7 +1049,8 @@ impl Session {
     }
 
     /// Every seat on stage with its seven band levels, first seat first, as this member hears it
-    /// while [`Session::measure_stage`] is on, and empty when the stage is. The levels mean what
+    /// while [`Session::measure_stage`] is on (the first seat also while [`Session::hear_stage`]
+    /// is), and empty when the stage is. The levels mean what
     /// [`Session::stage_levels`]' do, seat by seat: my own live share on a seat reads from its tap,
     /// and every other seat, my queued track included, from the sink's gauge at that seat's index,
     /// so a seat this member does not hear, or one that goes quiet, falls to 0 within
@@ -1190,14 +1202,14 @@ async fn follow(
                     sink.set_gain(*k, gain_for(&state, *k, own, default, stage_gain));
                 }
             }
-            // The stage bars show the stage only while this member hears it and someone asks.
-            let measuring = measure.borrow_and_update().on();
+            // The bars measure every seat this member hears, and the alien only the first.
+            let asked = *measure.borrow_and_update();
             let stage: Measured = std::array::from_fn(|i| {
                 state
                     .stage
                     .get(i)
                     .map(|s| s.key)
-                    .filter(|k| measuring && applied.contains(k))
+                    .filter(|k| asked.seat(i) && applied.contains(k))
             });
             if analyzed != Some(stage) {
                 sink.analyze(stage);
