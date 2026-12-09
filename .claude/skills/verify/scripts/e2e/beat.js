@@ -155,10 +155,32 @@
       const m = e && /matrix\(([^)]+)\)/.exec(getComputedStyle(e).transform);
       return m ? Number(m[1].split(",")[0]) : 1;
     };
+    // The JS cost of a frame: for `ms`, every animation-frame callback the page runs is timed, which
+    // is the visual's draw, and a callback of our own counts the frames the window shows.
+    const frameCost = (ms) => new Promise((done) => {
+      const raf = window.requestAnimationFrame;
+      const costs = [];
+      let frames = 0;
+      let over = false;
+      window.requestAnimationFrame = (cb) => raf.call(window, (t) => {
+        const s = performance.now();
+        try { cb(t); } finally { costs.push(performance.now() - s); }
+      });
+      const count = () => { frames++; if (!over) raf.call(window, count); };
+      raf.call(window, count);
+      setTimeout(() => {
+        over = true;
+        window.requestAnimationFrame = raf;
+        costs.sort((a, b) => a - b);
+        const mean = costs.length ? costs.reduce((a, b) => a + b, 0) / costs.length : 0;
+        const p95 = costs.length ? costs[Math.min(costs.length - 1, Math.floor(costs.length * 0.95))] : 0;
+        done("ms=" + mean.toFixed(2) + "/" + p95.toFixed(2) + " fps=" + Math.round(frames / (ms / 1000)));
+      }, ms);
+    });
     for (const look of ["haloRibbons", "ribbons", "halo", "moons", "sparks", "aurora", "river"]) {
       await pickLook(look);
       await report("LOOK_START " + look + " card=" + rect());
-      await sleep(2500);
+      const cost = await frameCost(2500);
       const sums = new Set();
       const energy = [];
       let drawn = 0;
@@ -171,7 +193,7 @@
       const out = spill();
       const swing = energy.length ? (Math.max(...energy) - Math.min(...energy)) / Math.max(...energy, 1e-6) : 0;
       await report("LOOK " + look + " rendered=" + (q("stage-card").dataset.look === look && !q("stage-eq") && drawn >= 0.01) + " moved=" + (sums.size >= 20) + " follows=" + (swing >= 0.05) +
-        " frames=" + sums.size + " drawn=" + drawn.toFixed(3) + " swing=" + swing.toFixed(2) + " bump=" + bump.toFixed(3) + " thump=" + (bump > 1.005) + " below=" + (out?.below ?? "none") + " outside=" + (out?.outside ?? "none"));
+        " frames=" + sums.size + " drawn=" + drawn.toFixed(3) + " swing=" + swing.toFixed(2) + " bump=" + bump.toFixed(3) + " thump=" + (bump > 1.005) + " " + cost + " below=" + (out?.below ?? "none") + " outside=" + (out?.outside ?? "none"));
     }
 
     // Reduced motion: the page asks for no levels, and every look holds one still frame. A visual's

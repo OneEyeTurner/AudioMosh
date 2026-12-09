@@ -1221,7 +1221,7 @@ run_app_follows_beat() {
   for v in "${visuals[@]}"; do
     c=${cpu[$v]:-}
     [ -n "$c" ] && awk -v c="$c" -v m="$max" 'BEGIN { exit !(c + 0 <= m) }'
-    check "G the $v visual uses at most $max% of a core" $? "${c:-no reading}% (the bars ${cpu[bars]:-no reading}%)"
+    check "G the $v visual uses at most $max% of a core" $? "${c:-no reading}% (the bars ${cpu[bars]:-no reading}%), a frame's JS $(grep -o 'ms=[^ ]* fps=[0-9]*' <<<"$(grep "^E2E LOOK $v " "$log")")"
   done
   c=${cpu[reduced]:-}
   [ -n "$c" ] && [ -n "${cpu[river]:-}" ] && awk -v a="$c" -v b="${cpu[river]}" 'BEGIN { exit !(a <= b + 5) }'
