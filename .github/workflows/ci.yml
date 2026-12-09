@@ -203,12 +203,14 @@ jobs:
       # The level check must fail a friend who hears the app's volume, a leaked mute and a volume that never changed.
       # The stage check must fail a live share that takes a freed stage at once, and a track cut short.
       # The timeline check must fail a missing quip, an early or second answer, crowded bubbles and a guest that saw others.
-      - name: Test the tone, level, stage and timeline checks
+      # The Multi check must fail a heard own seat, a seat level that does not reach everyone, and a Your level that does.
+      - name: Test the tone, level, stage, timeline and Multi checks
         run: |
           python3 -I .claude/skills/verify/scripts/test_tone.py
           python3 -I .claude/skills/verify/scripts/test_levels.py
           python3 -I .claude/skills/verify/scripts/test_stages.py
           python3 -I .claude/skills/verify/scripts/test_timeline.py
+          python3 -I .claude/skills/verify/scripts/test_multi.py
       - name: Run the journeys
         id: run
         run: |
