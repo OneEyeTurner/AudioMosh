@@ -679,7 +679,7 @@ pub fn apply(
                     ModeKind::Open => set_mode(s, Next::Open),
                     ModeKind::Elected => set_mode(s, Next::Elected),
                     ModeKind::Queue => set_mode(s, Next::Queue),
-                    // Today's turns: one timed turn for each member, cut when the time is up.
+                    // 0.4.0's round robin: one timed turn for each member, cut when the time is up.
                     ModeKind::RoundRobin { turn_ms } => {
                         if !(MIN_TURN_MS..=MAX_TURN_MS).contains(&turn_ms) {
                             return Err(Reject::BadTurn);
@@ -1815,7 +1815,7 @@ mod tests {
                 Err(Reject::BadTurn)
             );
         }
-        // A turn that plays is today's: its limit, and its deadline on the host's clock.
+        // A turn that plays is 0.4.0's: its limit, and its deadline on the host's clock.
         for turn_ms in [T, 3_600_000] {
             let mut s = room(2);
             publish(&mut s, 1, 0);

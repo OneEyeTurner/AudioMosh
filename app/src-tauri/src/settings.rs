@@ -110,7 +110,8 @@ pub struct Settings {
     pub volume: u32,
     /// The mode a room you host starts in.
     pub host_mode: ModeName,
-    /// The round robin turn, in seconds, when you host in that mode or switch to it.
+    /// The length of one time slot of round robin, in seconds, for time slots and for a 0.4.0
+    /// host, which reads it as the length of the whole turn.
     pub turn_sec: u64,
     /// The sequence a round robin room you host starts with.
     pub rr_preset: RrPreset,
@@ -264,7 +265,12 @@ impl Settings {
             return Err(format!("Songs in a turn must be 1 to {MAX_BLOCK_SLOTS}."));
         }
         if !long_song_ok(self.rr_long_song_min) {
-            return Err("A long song must end after 5, 8, 10, 15, 20 or 30 minutes.".into());
+            let (last, rest) = LONG_SONG_MINUTES.split_last().expect("some choices");
+            let rest: Vec<String> = rest.iter().map(u8::to_string).collect();
+            return Err(format!(
+                "A long song must end after {} or {last} minutes.",
+                rest.join(", ")
+            ));
         }
         if self.last_apps.len() > MAX_APPS || !self.last_apps.iter().all(|a| text_ok(a)) {
             return Err("The list of apps you shared last is not valid.".into());

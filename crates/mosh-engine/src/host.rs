@@ -24,7 +24,7 @@ use mosh_core::room::{
     forget_former, join_as, leave, move_host, move_target, song_over, stalled, tick,
 };
 use mosh_core::songwatch::{Seen, SongWatch, Verdict};
-use mosh_core::turns::{Phase, Slot, Turns};
+use mosh_core::turns::Turns;
 use mosh_core::wire::{
     FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, Version,
     WireError, parse_datagram,
@@ -545,25 +545,15 @@ impl Actor {
     fn watch_song(&mut self, now_ms: u64) {
         let turns = self.state.turns.as_deref();
         let stage = turns.and(self.state.stage);
-        let verdict = match (turns, stage) {
-            (Some(t), Some(key)) => {
-                let seen = Seen {
-                    key,
-                    playing: self.board.shown().get(&key).map(|p| &**p),
-                    progress: self.progress.shown().get(&key).copied(),
-                };
-                self.songwatch.watch(
-                    Some(seen),
-                    &t.phase,
-                    &t.rule.slot,
-                    t.rule.long_song_ms,
-                    now_ms,
-                )
-            }
-            _ => self
-                .songwatch
-                .watch(None, &Phase::Idle, &Slot::Song, 0, now_ms),
-        };
+        let watched = turns.zip(stage).map(|(t, key)| {
+            let seen = Seen {
+                key,
+                playing: self.board.shown().get(&key).map(|p| &**p),
+                progress: self.progress.shown().get(&key).copied(),
+            };
+            (seen, t.into())
+        });
+        let verdict = self.songwatch.watch(watched, now_ms);
         let (Some(verdict), Some(key)) = (verdict, stage) else {
             return;
         };

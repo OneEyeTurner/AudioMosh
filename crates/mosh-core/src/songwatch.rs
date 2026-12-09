@@ -14,7 +14,7 @@
 use crate::ids::{SourceId, StreamKey};
 use crate::playing::Playing;
 use crate::progress::{DRIFT_MS, Stamped, jumped};
-use crate::turns::{Over, Phase, STALL_MS, Slot};
+use crate::turns::{Over, Phase, STALL_MS, Slot, Turns};
 
 /// How long after a progress reaches its end the song counts as ended: the audio is still on its
 /// way to the listeners.
@@ -43,6 +43,25 @@ pub struct Seen<'a> {
     pub playing: Option<&'a Playing>,
     /// The stage's progress, with the host's `now_ms` when it arrived.
     pub progress: Option<Stamped>,
+}
+
+/// What the watch reads of the turn on stage.
+#[derive(Debug, Clone, Copy)]
+pub struct Turn<'a> {
+    pub phase: &'a Phase,
+    pub slot: Slot,
+    /// The room's long-song limit.
+    pub long_song_ms: u32,
+}
+
+impl<'a> From<&'a Turns> for Turn<'a> {
+    fn from(t: &'a Turns) -> Self {
+        Turn {
+            phase: &t.phase,
+            slot: t.rule.slot,
+            long_song_ms: t.rule.long_song_ms,
+        }
+    }
 }
 
 /// The host's watch on the stage's song. Keeps nothing but the stage it watches.
@@ -84,6 +103,15 @@ struct Named {
     artist: String,
 }
 
+impl Named {
+    fn of(p: &Playing) -> Named {
+        Named {
+            title: p.title.clone(),
+            artist: p.artist.clone(),
+        }
+    }
+}
+
 /// How long the stage's player has held still, as the watch saw it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pause {
@@ -111,9 +139,9 @@ impl SongWatch {
     }
 
     /// Reads the stage at `now_ms` and says what became of it, if anything, once. Call it every
-    /// tick while a turn plays, with what the stage shows (`None` when nothing is on stage), the
-    /// turn's `phase` and `slot`, and the room's long-song limit. With [`Phase::Idle`] it says
-    /// nothing and forgets the stage.
+    /// tick with what the stage shows and the turn that plays on it, or `None` when nothing is on
+    /// stage or the room plays no turns. With [`Phase::Idle`] it says nothing and forgets the
+    /// stage.
     ///
     /// - A queued track (`SourceId::QUEUE`) never ends or skips here: the room counts it. It still
     ///   hits the long-song limit and stalls.
@@ -127,21 +155,13 @@ impl SongWatch {
     /// - A pause of [`STALL_MS`] gives [`Verdict::Stalled`].
     ///
     /// One verdict per call: a song's end first, then its limit, then the stall.
-    pub fn watch(
-        &mut self,
-        seen: Option<Seen<'_>>,
-        phase: &Phase,
-        slot: &Slot,
-        long_song_ms: u32,
-        now_ms: u64,
-    ) -> Option<Verdict> {
-        let seen = match seen {
-            Some(seen) if !matches!(phase, Phase::Idle) => seen,
-            _ => {
-                self.stage = None;
-                return None;
-            }
+    pub fn watch(&mut self, stage: Option<(Seen<'_>, Turn<'_>)>, now_ms: u64) -> Option<Verdict> {
+        let Some((seen, turn)) = stage.filter(|(_, turn)| !matches!(turn.phase, Phase::Idle))
+        else {
+            self.stage = None;
+            return None;
         };
+        let phase = turn.phase;
         if self.stage.as_ref().is_none_or(|s| s.key != seen.key) {
             self.stage = Some(Stage::begin(&seen, phase, now_ms));
         }
@@ -155,7 +175,7 @@ impl SongWatch {
         let live = seen.key.source != SourceId::QUEUE;
         let over = stage
             .song
-            .step(&seen, live, phase, slot, long_song_ms, now_ms);
+            .step(&seen, live, phase, &turn.slot, turn.long_song_ms, now_ms);
         over.map(Verdict::Over)
             .or_else(|| stage.pause.stalled(now_ms))
     }
@@ -211,10 +231,7 @@ fn ends_at(s: &Stamped) -> Option<u64> {
 impl Song {
     fn begin(seen: &Seen<'_>, now_ms: u64) -> Song {
         Song {
-            named: seen.playing.map(|p| Named {
-                title: p.title.clone(),
-                artist: p.artist.clone(),
-            }),
+            named: seen.playing.map(Named::of),
             play: seen.progress,
             since_ms: now_ms,
             counted: false,
@@ -314,10 +331,7 @@ impl Song {
     /// The same song plays on: take what the stage shows now of it.
     fn follow(&mut self, seen: &Seen<'_>) {
         if self.named.is_none() {
-            self.named = seen.playing.map(|p| Named {
-                title: p.title.clone(),
-                artist: p.artist.clone(),
-            });
+            self.named = seen.playing.map(Named::of);
         }
         self.play = match (self.play, seen.progress) {
             (Some(then), Some(now))
@@ -393,6 +407,23 @@ mod tests {
         cut: false,
     };
 
+    /// `w` reads `seen` under `phase` and `slot`.
+    fn run(
+        w: &mut SongWatch,
+        seen: Option<Seen<'_>>,
+        phase: &Phase,
+        slot: &Slot,
+        long_song_ms: u32,
+        now_ms: u64,
+    ) -> Option<Verdict> {
+        let turn = Turn {
+            phase,
+            slot: *slot,
+            long_song_ms,
+        };
+        w.watch(seen.map(|s| (s, turn)), now_ms)
+    }
+
     fn key(m: u8, s: u8) -> StreamKey {
         StreamKey {
             member: MemberIdx(m),
@@ -453,12 +484,12 @@ mod tests {
     }
 
     fn songs(w: &mut SongWatch, s: Option<Seen<'_>>, now: u64) -> Option<Verdict> {
-        w.watch(s, &SONGS, &Slot::Song, LONG, now)
+        run(w, s, &SONGS, &Slot::Song, LONG, now)
     }
 
     /// `Songs` of the turn that started at `since_ms`.
     fn turn(w: &mut SongWatch, s: Option<Seen<'_>>, since_ms: u64, now: u64) -> Option<Verdict> {
-        w.watch(s, &Phase::Songs { since_ms }, &Slot::Song, LONG, now)
+        run(w, s, &Phase::Songs { since_ms }, &Slot::Song, LONG, now)
     }
 
     #[test]
@@ -751,7 +782,8 @@ mod tests {
         let mut w = SongWatch::new();
         // Every 4 minutes ends it first, and counting restarts: no verdict is a limit.
         for t in (0..=40 * 60_000).step_by(1_000) {
-            let v = w.watch(
+            let v = run(
+                &mut w,
                 seen(share(), None, None),
                 &SONGS,
                 &Slot::Song,
@@ -763,7 +795,8 @@ mod tests {
         let mut w = SongWatch::new();
         for t in (0..=40 * 60_000).step_by(1_000) {
             assert_eq!(
-                w.watch(
+                run(
+                    &mut w,
                     seen(share(), None, None),
                     &TIMED,
                     &TIME_FINISH,
@@ -781,13 +814,14 @@ mod tests {
             let mut w = SongWatch::new();
             for t in [0, 239_999, 240_000, 700_000, 3_000_000] {
                 assert_eq!(
-                    w.watch(seen(share(), None, None), &TIMED, &slot, LONG, t),
+                    run(&mut w, seen(share(), None, None), &TIMED, &slot, LONG, t),
                     None,
                     "{slot:?} {t}"
                 );
             }
             assert_eq!(
-                w.watch(
+                run(
+                    &mut w,
                     seen(share(), None, None),
                     &FINISHING,
                     &slot,
@@ -797,7 +831,8 @@ mod tests {
                 over(Over::Ended)
             );
             assert_eq!(
-                w.watch(
+                run(
+                    &mut w,
                     seen(share(), None, None),
                     &FINISHING,
                     &slot,
@@ -809,7 +844,8 @@ mod tests {
             );
             // A new stage that waits for its song when the time is up ends at once too.
             assert_eq!(
-                w.watch(
+                run(
+                    &mut w,
                     seen(key(2, 0), None, None),
                     &FINISHING,
                     &slot,
@@ -827,7 +863,8 @@ mod tests {
         let mut w = SongWatch::new();
         let p = prog(0, 100_000, 0);
         let go = |w: &mut SongWatch, t| {
-            w.watch(
+            run(
+                w,
                 seen(share(), Some(&a), p),
                 &FINISHING,
                 &TIME_FINISH,
@@ -846,7 +883,14 @@ mod tests {
         let mut w = SongWatch::new();
         let p = prog(0, 3_600_000, 0);
         let go = |w: &mut SongWatch, t| {
-            w.watch(seen(share(), Some(&a), p), &SONGS, &Slot::Song, 300_000, t)
+            run(
+                w,
+                seen(share(), Some(&a), p),
+                &SONGS,
+                &Slot::Song,
+                300_000,
+                t,
+            )
         };
         assert_eq!(go(&mut w, 1_000), None);
         assert_eq!(go(&mut w, 300_999), None);
@@ -860,7 +904,8 @@ mod tests {
         let a = song("A", "x", false);
         let mut w = SongWatch::new();
         let go = |w: &mut SongWatch, t| {
-            w.watch(
+            run(
+                w,
                 seen(share(), Some(&a), None),
                 &SONGS,
                 &Slot::Song,
@@ -880,13 +925,13 @@ mod tests {
         for phase in [TIMED, FINISHING] {
             let mut w = SongWatch::new();
             let mut go =
-                |slot: &Slot, t| w.watch(seen(share(), Some(&a), p), &phase, slot, 300_000, t);
+                |slot: &Slot, t| run(&mut w, seen(share(), Some(&a), p), &phase, slot, 300_000, t);
             assert_eq!(go(&TIME_FINISH, 0), None);
             assert_eq!(go(&TIME_FINISH, 299_999), None);
             assert_eq!(go(&TIME_FINISH, 300_000), over(Over::Limit));
             let mut w = SongWatch::new();
             let mut go =
-                |slot: &Slot, t| w.watch(seen(share(), Some(&a), p), &phase, slot, 300_000, t);
+                |slot: &Slot, t| run(&mut w, seen(share(), Some(&a), p), &phase, slot, 300_000, t);
             assert_eq!(go(&TIME_CUT, 0), None);
             assert_eq!(
                 go(&TIME_CUT, 300_000),
@@ -902,7 +947,7 @@ mod tests {
         let a = song("A", "x", false);
         let b = song("B", "x", false);
         let mut w = SongWatch::new();
-        let go = |w: &mut SongWatch, s, t| w.watch(s, &SONGS, &Slot::Song, 300_000, t);
+        let go = |w: &mut SongWatch, s, t| run(w, s, &SONGS, &Slot::Song, 300_000, t);
         let pa = prog(0, 3_600_000, 0);
         assert_eq!(go(&mut w, seen(share(), Some(&a), pa), 0), None);
         let pb = prog(0, 3_600_000, 200_000);
@@ -923,7 +968,14 @@ mod tests {
         let mut w = SongWatch::new();
         let p = prog(0, 100_000, 0);
         let go = |w: &mut SongWatch, t| {
-            w.watch(seen(share(), Some(&a), p), &SONGS, &Slot::Song, 300_000, t)
+            run(
+                w,
+                seen(share(), Some(&a), p),
+                &SONGS,
+                &Slot::Song,
+                300_000,
+                t,
+            )
         };
         assert_eq!(go(&mut w, 0), None);
         assert_eq!(go(&mut w, 100_250), over(Over::Ended));
@@ -955,7 +1007,14 @@ mod tests {
             let mut w = SongWatch::new();
             for t in [0, 240_000, 480_000] {
                 assert_eq!(
-                    w.watch(seen(queue(), None, None), &phase, &slot, u32::MAX, t),
+                    run(
+                        &mut w,
+                        seen(queue(), None, None),
+                        &phase,
+                        &slot,
+                        u32::MAX,
+                        t
+                    ),
                     None,
                     "{phase:?} {t}"
                 );
@@ -966,7 +1025,7 @@ mod tests {
     #[test]
     fn a_queued_track_gets_the_limit_and_a_fresh_clock_for_each_track() {
         let go = |w: &mut SongWatch, p, t| {
-            w.watch(seen(queue(), None, p), &SONGS, &Slot::Song, 300_000, t)
+            run(w, seen(queue(), None, p), &SONGS, &Slot::Song, 300_000, t)
         };
         let mut w = SongWatch::new();
         let long = prog(0, 3_600_000, 0);
@@ -984,11 +1043,19 @@ mod tests {
         // The limit is for time slots with the cut off only, as for a share.
         let mut w = SongWatch::new();
         assert_eq!(
-            w.watch(seen(queue(), None, long), &TIMED, &TIME_CUT, 300_000, 0),
+            run(
+                &mut w,
+                seen(queue(), None, long),
+                &TIMED,
+                &TIME_CUT,
+                300_000,
+                0
+            ),
             None
         );
         assert_eq!(
-            w.watch(
+            run(
+                &mut w,
                 seen(queue(), None, long),
                 &TIMED,
                 &TIME_CUT,
@@ -1002,7 +1069,7 @@ mod tests {
     #[test]
     fn a_queued_track_that_starts_over_gets_a_fresh_clock() {
         let go = |w: &mut SongWatch, p, t| {
-            w.watch(seen(queue(), None, p), &SONGS, &Slot::Song, 300_000, t)
+            run(w, seen(queue(), None, p), &SONGS, &Slot::Song, 300_000, t)
         };
         let mut w = SongWatch::new();
         let first = prog(0, 400_000, 0);
@@ -1143,7 +1210,7 @@ mod tests {
         let a = song("A", "x", false);
         let held = song("A", "x", true);
         let go = |w: &mut SongWatch, k, pl: &Playing, t| {
-            w.watch(seen(k, Some(pl), None), &SONGS, &Slot::Song, 300_000, t)
+            run(w, seen(k, Some(pl), None), &SONGS, &Slot::Song, 300_000, t)
         };
         let mut w = SongWatch::new();
         assert_eq!(go(&mut w, share(), &held, 0), None);
@@ -1172,7 +1239,7 @@ mod tests {
     fn no_stage_and_an_idle_stage_say_nothing_and_are_forgotten() {
         let a = song("A", "x", true);
         let go = |w: &mut SongWatch, s: Option<Seen<'_>>, phase: &Phase, t| {
-            w.watch(s, phase, &Slot::Song, 300_000, t)
+            run(w, s, phase, &Slot::Song, 300_000, t)
         };
         let mut w = SongWatch::new();
         assert_eq!(go(&mut w, seen(share(), Some(&a), None), &SONGS, 0), None);
@@ -1322,7 +1389,7 @@ mod tests {
                     Mode::Title => seen(k, Some(&playing), None),
                     Mode::Silent => seen(k, None, None),
                 };
-                w.watch(s, &phase, &slot, long, now)
+                run(w, s, &phase, &slot, long, now)
             };
             let phases = |now: u64| -> Phase {
                 if !time_slots { SONGS }
@@ -1434,7 +1501,7 @@ mod tests {
                     _ => (TIMED, TIME_FINISH),
                 };
                 let s = k.map(|key| Seen { key, playing: playing.as_ref(), progress });
-                let _ = w.watch(s, &phase, &slot, long, now);
+                let _ = run(&mut w, s, &phase, &slot, long, now);
             }
         }
     }
