@@ -165,6 +165,20 @@
     q("show-playing-0").click();
     await waitText("stage-label", "mpv", 10000);
     await report("CLEARED art=" + !!q("stage-art") + " mine=" + !!q("my-song-0") + " switch=" + q("show-playing-0").checked);
+    const policy = await wait("handoff-select-0");
+    policy.value = "pause";
+    policy.dispatchEvent(new Event("change", { bubbles: true }));
+    const unqueued = await invoke("enqueue_files", { paths: ["__TRACK__"] });
+    await click("stage-0-255");
+    const hint = await wait("handoff-explain", 20000);
+    for (let i = 0; i < 50 && !q("handoff-note-0"); i++) await sleep(100);
+    const card = q("share-button").closest("section").getBoundingClientRect();
+    await report("HINT failed=" + unqueued.length + " role=" + hint.getAttribute("role") + " lead=" + (hint.querySelector("strong")?.textContent.trim() ?? "none") +
+      " items=" + hint.querySelectorAll("li").length + " held=" + (q("handoff-note-0")?.textContent.trim() ?? "none") +
+      " card=" + [card.x, card.y, card.width, card.height].map((v) => Math.round(v * devicePixelRatio)).join(","));
+    await sleep(2500);
+    await click("handoff-explain-ok");
+    await report("HINT_OK gone=" + !q("handoff-explain"));
     // The guest prints the cleared song before verify.sh stops it.
     await sleep(3000);
     await report("EXIT 0");

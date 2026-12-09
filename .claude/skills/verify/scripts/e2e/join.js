@@ -24,6 +24,13 @@
     const toasts = () => [...document.querySelectorAll('[data-testid="toast"]')].map((t) => t.textContent.trim());
     for (let i = 0; i < 50 && !toasts().some((t) => t.includes("host")); i++) await sleep(100);
     await report("MODE_REFUSED toasts=" + toasts().join("|") + " mode=" + q("room-mode").dataset.mode);
+    const failed = await invoke("enqueue_files", { paths: ["__TRACK__"] });
+    const owners = async () => new Set((await invoke("current_room")).room.queue.map((e) => e.owner));
+    for (let i = 0; i < 50 && (await owners()).size < 2; i++) await sleep(100);
+    for (let i = 0; i < 30 && !q("source-next-1-255"); i++) await sleep(100);
+    const row = (m) => (q(`source-${m}-255`)?.querySelector(".label")?.textContent.trim() ?? "none") + "|" + (q(`source-next-${m}-255`)?.textContent.trim() ?? "none");
+    const panel = [...document.querySelectorAll('[data-testid^="queue-entry-"] .title')].map((t) => t.textContent.trim()).join(",");
+    await report("MY_QUEUE failed=" + failed.length + " mine=" + row(1) + " host=" + row(0) + " panel=" + panel);
     await sleep(8000);
     const st = await invoke("stats");
     await report("STATS " + JSON.stringify({ rx: st.packetsReceived, underruns: st.underruns, streams: st.streams.length, lost: st.streams.map((s) => s.lost) }));
