@@ -12,9 +12,19 @@ Status: built. On 2026-12-09 the owner picked A, Drift, with Open surfaces from 
 - A new song's colors fade in over 2 s.
 - The room has no panels and no borders. Headings, lists and controls sit on the color. A faint row marks only the things that need one: your live share, each source and the current song in the queue. Buttons, fields and switches are soft pills with no outline.
 - Dialogs, menus and toasts stay solid sheets, tinted from the same colors.
-- With no cover, a cover with no color, or Album art off, the window shows the default ground: the app's navy (pale gray in the light theme) with dim violet and teal fields. The lobby shows it too.
+- With no cover, a cover that fails to read, or Album art off, the window shows the default ground: the app's navy (pale gray in the light theme) with dim violet and teal fields. The lobby shows it too. A gray cover gives its own gray ground under a violet accent.
 - Reduced motion shows one still frame and fades nothing. A hidden or minimized window paints nothing.
 - The lobby is a top bar (the wordmark, then the library and settings buttons) over the form, centered with no card, and the version small at the bottom, as in #148's Settings prototype.
+
+The same room on `main` and with this change, on three covers drawn from code in the dark theme and a pale one in the light theme, then the lobby with no cover. Each is the app's own UI build rendered in Chromium at 1100 × 720 against a stubbed room of four members; the verify gallery has the real app's window.
+
+| Before | After |
+|---|---|
+| ![Amber cover on main](album-theme/before-amber.webp) | ![Amber cover: a warm brown ground](album-theme/after-amber.webp) |
+| ![Neon cover on main](album-theme/before-neon.webp) | ![Neon cover: violet and deep blue fields](album-theme/after-neon.webp) |
+| ![Fern cover on main](album-theme/before-fern.webp) | ![Fern cover: a deep green ground](album-theme/after-fern.webp) |
+| ![Red stamp on paper, light theme, on main](album-theme/before-paper-light.webp) | ![Red stamp on paper, light theme: a pale paper ground with a faint red field](album-theme/after-paper-light.webp) |
+| ![Lobby on main](album-theme/before-lobby.webp) | ![Lobby: a top bar and the form on the default ground of dim violet and teal](album-theme/after-lobby.webp) |
 
 ## Options the owner saw
 
@@ -46,15 +56,17 @@ The cost of the build in the real app is under Cost.
 
 ### The ground
 
-`look(art, theme, accent)` returns a `Look`: the `Ground` the backdrop paints, the tokens the root takes, and two corner colors.
+`look(art, theme)` returns a `Look`: the `Ground` the backdrop paints, the tokens the root takes, and two pairs of corner colors. `App.svelte` passes no art while Album art is off.
 
 - **Band.** Each swatch is tone-mapped in OKLCH, keeping its hue, into the theme's luminance band: 0.006 to 0.06 in the dark theme, 0.62 to 0.86 in the light one. Chroma is capped at 0.11 (dark) or 0.05 (light) and cut to the sRGB gamut. A color's place in the band is half its own lightness and half its rank among the swatches, so a cover of near-equal colors still gets depth. Dark yellows turn toward amber, since a dark yellow reads as olive.
 - **Placement.** The base is the heaviest swatch. The four fields sit on four anchors near the window's corners, each swatch on the anchor nearest where it sits on the cover. A field's size is 0.5 + √weight and its alpha min(1, 0.45 + 1.4 × weight). A cover with fewer swatches repeats the heaviest.
-- **Default ground.** No art gives four fixed colors: navy, deep blue, teal and violet, put through the same band.
+- **Default ground.** No art gives four fixed colors, dim violet, deep blue, teal and plum, in a narrower band: 0.006 to 0.01 dark, 0.80 to 0.88 light. Its accent is `app.css`'s own, violet under Album art or the named one, and those fixed colors keep their contrast only on a ground this deep (dark) or this pale (light).
 
 ### Readability: corners and settling
 
-The room draws translucent layers over the ground: a row, a control on a row, the grain. Any blend of the ground's colors and those layers stays, channel by channel, between two corners: `lo`, the darkest channel of every ground color and solid sheet, darkened by the dark layers, and `hi`, the lightest, lightened by the light layers. Layers stack as 1 − Π(1 − a). A text color with the needed ratio against both corners has it everywhere on the window.
+The room draws translucent layers over the ground: a row, a control on a row, the grain. Any blend of the ground's colors and those layers stays, channel by channel, between two corners: `lo`, the darkest channel of every ground color and solid sheet, darkened by the dark layers, and `hi`, the lightest, lightened by the light layers. Layers stack as 1 − Π(1 − a). A text color with the needed ratio against both corners has it everywhere those layers reach.
+
+`look` keeps two pairs: `corners`, with a row and the grain, for text at rest, and `pressed`, with a hovered control on the row as well. Holding 7:1 under a hovered control too would leave the dark theme only near-black grounds, so `--text` holds 7:1 at rest and 4.5:1, still AA, under a hovered control.
 
 `theme.ts` holds the layers' alphas in one table, and a test checks that `app.css` uses the same:
 
@@ -63,15 +75,15 @@ The room draws translucent layers over the ground: a row, a control on a row, th
 | `--row` | white 0.07 | white 0.42 |
 | `--control-hover`, a control on a row | white 0.14 | white 0.75 |
 | grain | 0.025 both ways | 0.025 both ways |
-| `--field`, an input | black 0.2 | white 0.5 |
+| `--field`, an input | black 0.2 | white 0.42, no deeper than a row |
 
-Each text token keeps its hue and saturation and moves its lightness 1% at a time until it passes against both corners: `--text` 7:1, `--muted`, `--accent-text`, `--green-text`, `--red-text` and `--amber-text` 4.5:1, `--accent` and `--focus` 3:1, and white on `--accent-strong` and `--accent-deep` 4.5:1. If `--text` cannot reach 7:1, the band narrows away from the text and the ground is mapped again. The far end of the band always passes, so this ends.
+Each text token keeps its hue and saturation and moves its lightness 1% at a time until it passes: `--text` 7:1 on `corners` and 4.5:1 on `pressed`, `--muted`, `--green-text`, `--red-text` and `--amber-text` (over `--amber-bg`) 4.5:1 on `pressed`, and with a cover `--accent-text` 4.5:1, `--accent` and `--focus` 3:1 on `corners`, and white on `--accent-strong` and `--accent-deep` 4.5:1. If `--text` cannot reach 7:1, the band narrows away from the text and the ground is mapped again, and once the band is closed its chroma fades out. A closed gray band always passes, so this ends.
 
-With Album art on, the accent takes the cover's hue, or violet's when the cover has none. With a named accent, `app.css`'s `[data-accent]` tokens apply, and the tests check each one on the default ground.
+With Album art on, the accent takes the cover's hue, or violet's when the cover has none. With no cover or a named accent, `app.css`'s `[data-accent]` tokens apply on the default ground, and the tests check each one there. Five of `app.css`'s `--accent-text` colors moved a few steps for it: dark violet, blue and rose lighter, light teal and rose darker.
 
 ### Painting
 
-`Backdrop.svelte` is one fixed element behind the whole window. It paints four radial gradients over the base into a canvas about 64 × 40, and the window stretches it, so the browser blurs it for free. A loop throttled to 12 updates a second moves the fields along slow Lissajous paths (`drift.ts`). A field moves at most about 1.2 px per update on a 1280 px window. A new ground fades in over 2 s over the old one. A grain tile at 2.5% sits over the canvas to break up banding.
+`Backdrop.svelte` is one fixed element behind the whole window. It paints four radial gradients over the base into a canvas about 64 × 40, and the window stretches it, so the browser blurs it for free. A loop throttled to 6 updates a second moves the fields along slow Lissajous paths (`drift.ts`). A field moves at most about 2.3 px per update on a 1280 × 800 window, too little to see as a step. The prototype ran at 12; each update repaints the whole window, so 6 halves the cost (see Cost). A new ground fades in over 2 s over the old one, painted every frame while it fades. A grain tile at 2.5% sits over the canvas to break up banding.
 
 The loop stops while the page is hidden. Under reduced motion it draws one still frame at t = 0 and runs no loop, and a new ground replaces the old at once. `data-drift` on the element says `running`, `still` or `paused`.
 
@@ -96,14 +108,23 @@ The loop stops while the page is hidden. Under reduced motion it draws one still
 
 ## Cost
 
-Measured in the real app (WebKitGTK, debug build) under Xvfb on the Linux dev machine. The table is in #152's Verification section.
+Measured in the real app, a debug build on WebKitGTK 2.52, under Xvfb in a cloud container with no GPU, so WebKit paints in software and GPU use could not be measured. Each number is the CPU of the app's processes and the X server in % of one core, over 20 s samples.
+
+What sets the cost is the number of updates, because each one repaints the whole window. In the 1100 × 720 lobby, where nothing else moves (4.2 with the loop stopped):
+
+- At 12 updates a second, as in the prototype, the drift costs 18.2 to 20.2.
+- A canvas shrunk to 64 × 40 CSS px costs the same, 18.6 and 18.7, and so does a 12 Hz timer in place of the animation frame, 16.0 against 16.4.
+- A window filling a 1920 × 1080 screen costs 32.6 and 36.3 against 4.5 stopped.
+- 6 updates a second cost 10.0 and 11.5, about half.
+
+So the build runs 6. Reduced motion and a minimized window cost 0.0. A desktop with a GPU composites the page there, which should cost less; that is inferred, not measured.
 
 ## Tests
 
-- `theme.test.ts`: `artOf` on known pixel sets. `look` over generated covers in both themes, with Album art and each named accent: `contrastFails` against the corners finds nothing, `--text` has 7:1 on both corners, and every ground color is inside its band. No cover and Album art off give the default ground. `app.css`'s layer alphas match the table.
+- `theme.test.ts`: `artOf` on known pixel sets. `look` over 320 generated covers (gray, near black, near white, pale, vivid one hue, two clashing hues, noise, a red stamp on paper) in both themes, and the default ground under each named accent: `contrastFails` against the corners finds nothing, `--text` has 7:1 on `corners`, the text tokens have 4.5:1 on `pressed`, and every ground color is inside its band. No cover and a cover that fails to read give the default ground. `app.css`'s layer alphas and `--amber-bg` match `theme.ts`.
 - `drift.test.ts`: t = 0 is the still frame, the fields stay on screen, and each path repeats.
 - `appearance.test.ts`: every theme and accent in `app.css`.
-- The verify journey D checks that each song sets its own accent and mood on the root, and that white on `--accent-strong` keeps 4.5:1.
+- The verify journey D checks, in the real app, that each song sets its own accent, mood and ground on the root, that the backdrop drifts, that white on `--accent-strong` keeps 4.5:1, and that `--text` keeps 7:1 on the ground's base.
 
 ## What follows
 
