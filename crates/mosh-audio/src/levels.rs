@@ -348,28 +348,44 @@ fn level_of(power: f32) -> f32 {
 }
 
 /// The latest [`Reading`]. Stores and loads take no lock and may come from any thread: the mix
-/// thread stores a mixer's, and my sources' threads store mine in turn as the stage moves between
-/// them. A load can mix bands from two stores a block apart, or bands and a beat count from two,
-/// which no one sees in a visualizer.
+/// thread stores a mixer's, and my sources' threads [`Levels::add`] mine in turn as the stage moves
+/// between them. A load can mix bands from two stores a block apart, or bands and a beat count from
+/// two, which no one sees in a visualizer.
 #[derive(Debug, Default)]
 pub struct Levels {
     bands: [AtomicU32; BANDS],
+    /// The beat count modulo 256 in its low byte.
     beats: AtomicU32,
 }
 
 impl Levels {
+    /// One analyzer's reading, its count and all.
     pub fn store(&self, reading: &Reading) {
-        for (slot, level) in self.bands.iter().zip(&reading.bands) {
-            slot.store(level.to_bits(), Ordering::Relaxed);
-        }
+        self.store_bands(&reading.bands);
         self.beats
             .store(u32::from(reading.beats), Ordering::Relaxed);
+    }
+
+    /// For analyzers that take turns: stores `reading`'s bands, and adds to the count they share
+    /// what `reading`'s own count moved since `counted`, which each analyzer keeps for itself. Each
+    /// counts on its own, so storing its count would jump the shared one when the turn passes, and
+    /// a store from the last turn that lands late would jump it back.
+    pub fn add(&self, reading: &Reading, counted: &mut u8) {
+        let onsets = reading.beats.wrapping_sub(*counted);
+        *counted = reading.beats;
+        self.store_bands(&reading.bands);
+        self.beats.fetch_add(u32::from(onsets), Ordering::Relaxed);
+    }
+
+    fn store_bands(&self, bands: &[f32; BANDS]) {
+        for (slot, level) in self.bands.iter().zip(bands) {
+            slot.store(level.to_bits(), Ordering::Relaxed);
+        }
     }
 
     pub fn load(&self) -> Reading {
         Reading {
             bands: std::array::from_fn(|b| f32::from_bits(self.bands[b].load(Ordering::Relaxed))),
-            // Only `store` writes it, from a `u8`.
             beats: self.beats.load(Ordering::Relaxed) as u8,
         }
     }
@@ -716,6 +732,27 @@ mod tests {
         );
         let c = c.next(Meter::Mixer, 44);
         assert_eq!(c.shown(), 4);
+    }
+
+    #[test]
+    fn analyzers_that_take_turns_add_to_one_count() {
+        let levels = Levels::default();
+        let (mut a, mut b) = (0, 0);
+        let heard = |beats| Reading {
+            bands: [0.5; BANDS],
+            beats,
+        };
+        levels.add(&heard(37), &mut a);
+        assert_eq!(levels.load().beats, 37);
+        // The stage moves to B, and A's last store lands after B's first.
+        levels.add(&heard(2), &mut b);
+        levels.add(&heard(37), &mut a);
+        assert_eq!(levels.load().beats, 39);
+        levels.add(&heard(5), &mut b);
+        assert_eq!(levels.load().beats, 42);
+        // Back to A, which hears 220 more: its own count wraps past 255, and so does the shared one.
+        levels.add(&heard(1), &mut a);
+        assert_eq!(levels.load().beats, 6);
     }
 
     #[test]

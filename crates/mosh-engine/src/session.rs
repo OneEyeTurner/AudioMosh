@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use mosh_audio::capture::{self, Capture, CaptureTarget};
 use mosh_audio::codec::FRAME_LEN;
-use mosh_audio::levels::{Analyzer, BANDS, CarriedBeats, Levels, Meter, Reading};
+use mosh_audio::levels::{Analyzer, CarriedBeats, Levels, Meter, Reading};
 use mosh_audio::playback::{Playback, PlaybackHandle};
 use mosh_audio::receive::{Mixer, StreamStats};
 use mosh_audio::send::Sender;
@@ -434,6 +434,8 @@ struct StageTap<'a> {
     source: SourceId,
     own: OwnStage,
     analyzer: Analyzer,
+    /// The analyzer's count when this tap last added to my shared one.
+    counted: u8,
     on: bool,
     dry: u32,
 }
@@ -446,6 +448,7 @@ impl<'a> StageTap<'a> {
             source,
             own,
             analyzer: Analyzer::new(SAMPLE_RATE),
+            counted: 0,
             on: false,
             dry: 0,
         }
@@ -472,18 +475,19 @@ impl<'a> StageTap<'a> {
             self.dry = 0;
             self.analyzer.push(samples);
         }
-        self.own.levels.store(&self.analyzer.reading());
+        self.own
+            .levels
+            .add(&self.analyzer.reading(), &mut self.counted);
     }
 
     /// The source left the stage or stopped, or no one asks: it no longer speaks for the bars.
     fn leave(&mut self) {
         if std::mem::take(&mut self.on) {
+            // The count stays, so the bands fall to 0 and the count does not move.
             self.analyzer.reset();
-            // The count stays, so the page never sees it jump back.
-            self.own.levels.store(&Reading {
-                bands: [0.0; BANDS],
-                beats: self.analyzer.beats(),
-            });
+            self.own
+                .levels
+                .add(&self.analyzer.reading(), &mut self.counted);
         }
     }
 }
