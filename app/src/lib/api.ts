@@ -16,7 +16,10 @@ import type { LibraryView } from "./library";
 import type { MenuName } from "./lasers";
 
 export type SourceKind = "apps" | "system" | "device" | "file";
-export type ModeKind = "open" | "elected" | "roundRobin" | "queue";
+export type ModeKind = "open" | "elected" | "roundRobin" | "queue" | "multi";
+/** The modes Settings offers for rooms you host. `hostMode` is persisted and older builds cannot
+ * read "multi", so it never gains that value. */
+export type StartMode = Exclude<ModeKind, "multi">;
 
 export interface SourceView { id: number; label: string; kind: SourceKind }
 export interface KeyView { member: number; source: number }
@@ -36,7 +39,8 @@ export type ModeView =
   | { kind: "open" }
   | { kind: "elected" }
   | { kind: "roundRobin"; turnMs: number }
-  | { kind: "queue" };
+  | { kind: "queue" }
+  | { kind: "multi" };
 /** Whether a queue entry plays again: `more` plays after this one (1 to 9), or until turned off. */
 export type Repeat = { kind: "off" } | { kind: "times"; more: number } | { kind: "loop" };
 /** How a queued track sounds: speed in percent (pitch moves with it), bass boost in dB, reverb mix in percent. */
@@ -65,6 +69,17 @@ export interface NowPlayingView {
   effects: Effects;
   can: StageCan;
 }
+/** One seat on stage: its stream as the stage card draws it, and its shared level. */
+export interface SeatView extends NowPlayingView {
+  /** The share of the stream's own volume everyone hears, 0 to 100. Always 100 outside Multi. */
+  level: number;
+  /** The host's member index, when it set the level of another member's seat. */
+  setBy: number | null;
+  /** I may set the seat's level: its member, or the host, in Multi. */
+  canLevel: boolean;
+  /** I may take the seat off stage: the same members. */
+  canLeave: boolean;
+}
 export interface RoomView {
   me: number;
   host: number;
@@ -76,10 +91,14 @@ export interface RoomView {
   term: number;
   epoch: number;
   mode: ModeView;
+  /** The first seat. */
   stage: KeyView | null;
   members: MemberView[];
   queue: QueueView[];
+  /** The first seat's stream. */
   nowPlaying: NowPlayingView | null;
+  /** Every seat, in the order they took them: one outside Multi, up to four in it. */
+  seats: SeatView[];
   /** The link id of my own queued download on stage, never the link. */
   stageLink: string | null;
 }
@@ -112,7 +131,6 @@ export interface AppInfo {
 export interface AppEntry { name: string; binary: string | null; knownPlayer: boolean }
 export interface Joined { room: RoomView }
 export interface Resumed extends Joined {
-  listen: ListenMode;
   volumes: { member: number; source: number; gain: number }[];
   handoff: HandoffView[];
   playing: SongView[];
@@ -128,8 +146,6 @@ export type ShareSpec =
   | { kind: "device"; device: string | null }
   | { kind: "tone"; hz: number };
 
-export type ListenMode = { kind: "stage" } | { kind: "solo"; member: number; source: number } | { kind: "mix" };
-
 export type Intent =
   | { kind: "setMode"; mode: ModeKind; turnMs?: number }
   | { kind: "takeStage"; member: number; source: number }
@@ -138,7 +154,9 @@ export type Intent =
   | { kind: "removeQueued"; id: number }
   | { kind: "setRepeat"; id: number; repeat: Repeat }
   | { kind: "setEffects"; id: number; effects: Effects }
-  | { kind: "setHeir"; member: number | null };
+  | { kind: "setHeir"; member: number | null }
+  | { kind: "leaveStage"; member: number; source: number }
+  | { kind: "setSeatLevel"; member: number; source: number; level: number };
 
 export interface StreamStats {
   member: number; source: number; received: number; lost: number; late: number; underruns: number; errorMs: number;
@@ -250,9 +268,11 @@ export const onBusy = (f: (raw: unknown) => void) => listen<unknown>("room://bus
 /** The menu that covers the room on this screen, or null. Rust sends none while "Show the room
  * when I'm in a menu" is off. */
 export const setMenu = (menu: MenuName | null) => call<void>("set_menu", { menu });
-export const setListen = (listenMode: ListenMode) => call<void>("set_listen", { listen: listenMode });
 export const setVolume = (member: number, source: number, gain: number) =>
   call<void>("set_volume", { member, source, gain });
+/** This device's level for the whole Multi stage, 0 to 200 percent. It plays at once, is kept in
+ * settings and never goes on the wire. */
+export const setStageLevel = (level: number) => call<void>("set_stage_level", { level });
 export const setOutput = (device: string | null) => call<void>("set_output", { device });
 export const roomIntent = (intent: Intent) => call<void>("room_intent", { intent });
 /** Presses a media key on the live share on stage. The answer comes as `room://pressed`. */

@@ -36,11 +36,11 @@ fn flag_record_stays_bounded_while_devices_come_and_go_during_one_play() {
     let mut s = RoomState::default();
     join(&mut s, peer(0), "host".into(), PeerAddr::default()).unwrap();
     let mut fans = Fans::default();
-    fans.follow(&mut s, None);
+    fans.follow(&mut s, &[]);
     let before = LIVE.load(Relaxed);
     for n in 1..=50_000u32 {
         let idx = join(&mut s, peer(n), "visitor".into(), PeerAddr::default()).unwrap();
-        assert!(!fans.set(&mut s, None, idx, None), "no flag changes");
+        assert!(!fans.set(&mut s, &[], idx, None), "no flag changes");
         leave(&mut s, idx);
     }
     let grew = LIVE.load(Relaxed) - before;

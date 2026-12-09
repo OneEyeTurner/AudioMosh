@@ -3,7 +3,7 @@
   import Icon from "./Icon.svelte";
 
   // A toast that closes with the focus in it would drop the focus to the page. Svelte detaches it
-  // before any teardown runs, so hand the focus on before the page changes: the spotlight toast to
+  // before any teardown runs, so hand the focus on before the page changes: the spotlight and join toasts to
   // the stage heading, any other to the next toast that stays, else the stage heading, else the
   // first control of the page, or of the dialog the toast sits in (Settings), which holds the focus.
   // Moving it first also gives a sheet that Take the stage opens a place to return focus to. Only
@@ -20,15 +20,15 @@
       ?.querySelector<HTMLElement>("[data-testid='toast-dismiss']");
     const first = [...(dialog ?? document.getElementById("main-view"))?.querySelectorAll<HTMLElement>(":is(button, input, select, textarea, a[href]):not(:disabled)") ?? []]
       .find((el) => !el.closest("[data-toast-id]"));
-    const to = (from.dataset.kind === "spotlight" ? stage : null) ?? next ?? stage ?? first;
+    const to = (from.dataset.kind === "spotlight" || from.dataset.kind === "join" ? stage : null) ?? next ?? stage ?? first;
     to?.focus({ preventScroll: !held.matches(":focus-visible") });
   });
 </script>
 
 <div class="toasts" aria-live="polite" aria-atomic="false">
   {#each store.toasts as t (t.id)}
-    <div class="toast card" class:error={t.kind === "error"} class:love={t.kind === "love"} class:spotlight={t.kind === "spotlight"} data-testid="toast" data-kind={t.kind} data-toast-id={t.id} role={t.kind === "error" ? "alert" : "status"}>
-      <Icon name={t.kind === "error" ? "warning" : t.kind === "love" ? "heart" : t.kind === "spotlight" ? "stage" : "check"} />
+    <div class="toast card" class:error={t.kind === "error"} class:love={t.kind === "love"} class:spotlight={t.kind === "spotlight" || t.kind === "join"} data-testid="toast" data-kind={t.kind} data-toast-id={t.id} role={t.kind === "error" ? "alert" : "status"}>
+      <Icon name={t.kind === "error" ? "warning" : t.kind === "love" ? "heart" : t.kind === "spotlight" ? "stage" : t.kind === "join" ? "users" : "check"} />
       <span class="text"><bdi>{t.text}</bdi></span>
       {#if t.action}
         {@const action = t.action}
@@ -52,6 +52,7 @@
   .toast.spotlight { align-items: center; border-color: var(--accent); }
   .toast.spotlight > :global(svg) { color: var(--accent); margin-top: 0; }
   .toast.spotlight .text { font-weight: 600; padding-top: 0; }
+  .toast[data-kind="join"] .text { font-weight: 500; }
   .toast.error > :global(svg) { color: var(--red-text); }
   .toast.love > :global(svg) { color: var(--red-text); fill: currentColor; }
   .text { flex: 1; overflow-wrap: anywhere; padding-top: 1px; }

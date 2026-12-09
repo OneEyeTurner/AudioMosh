@@ -96,8 +96,8 @@ gif() {
 # about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-). E and F
 # run two `mosh` peers and no app, so their proof is their checks and charts: no screenshot (-) and no
 # recording. G plays a beat, not a tone: its chart and its room screenshot are in SHOTS, its close-up
-# GIF in CLIPS. H, K, L, M, N and P run the app and are recorded, but their moments are their SHOTS, so
-# they have no room screenshot (-) either. M's WAV is the app's recording cut at the hand-over.
+# GIF in CLIPS. H, K, L, M, N, P and R run the app and are recorded, but their moments are their
+# SHOTS, so they have no room screenshot (-) either. M's WAV is the app's recording cut at the hand-over.
 JOURNEYS=(
   "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
   "B 440 b-app.wav b-room mosh hosts a 440 Hz tone, the app joins and records it"
@@ -116,6 +116,7 @@ JOURNEYS=(
   "O 0 - o-feeling the app's temperament from Settings and the status bar, a guest's words in a feeling, the bubble tint, reduced motion, and a 0.4.0 guest that sees plain words"
   "P 0 - - in Elected mode mosh join's queue of two tones wins the vote, plays, then the stage falls to the app's share, the next most voted"
   "Q 0 - q-room the app hosts in a look with parts 0.4.0 lacks, and a mosh join built from v0.4.0 joins and sees the app's nearest 0.4.0 alien"
+  "R 0 - - the app hosts a Multi room, bo and cy take a seat each, the host sets bo's seat to 25% for everyone, and Your level at 50% changes only what the app hears"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -130,14 +131,13 @@ SHOTS=(
   "A a-looks-tab the temperament sheet's Looks tab in the room, wearing saved look 2"
   "A a-aliens eight aliens from Randomize, side by side"
   "Q q-maker the maker beside the alien a friend on 0.4.0 sees: the nearest one 0.4.0 can draw"
-  "A a-solo the room listening solo to the guest's tone"
-  "A a-solo-2col the same at 860 px"
-  "A a-solo-2col-audio 860 px, with Your audio open from the top bar"
-  "A a-solo-1col the same at 640 px, top of the page"
-  "A a-solo-1col-audio 640 px, with Your audio open from the top bar"
-  "A a-solo-1col-room 640 px, scrolled to Ready to play"
+  "A a-open the room in Open mode, the app's tone on stage"
+  "A a-open-2col the same at 860 px"
+  "A a-open-2col-audio 860 px, with Your audio open from the top bar"
+  "A a-open-1col the same at 640 px, top of the page"
+  "A a-open-1col-audio 640 px, with Your audio open from the top bar"
+  "A a-open-1col-room 640 px, scrolled to Ready to play"
   "A a-settings-narrow Settings at 640 px: the categories as a row of tabs across the top"
-  "A a-mix the room in Mix"
   "A a-elected-other Elected, the guest on stage, and its queue with a vote button"
   "A a-elected-me Elected, the app's own share on stage"
   "A a-queue-other Queue, the guest's queued track on stage"
@@ -214,6 +214,11 @@ SHOTS=(
   "P p-won the app voted for the guest's queue: two votes, so it took the stage and the guest's app plays it"
   "P p-fell the queue ran out: the stage fell to the app's share, the next most voted, and the empty queue's row is gone"
   "P p-stages who held the stage and what the guest heard over time: ada's share, the guest's queue, then ada's share at once"
+  "R r-mode the mode chip with Multi picked, and the empty Multi stage card"
+  "R r-seats two seats on stage, bo's 440 Hz and cy's 660 Hz, each seat level at 100%"
+  "R r-level bo's seat at 25% and Set by ada, the host's slider: everyone but bo hears 440 Hz 12 dB lower"
+  "R r-yours Your level at 50% in the app, and the seat levels as they were: only the app hears 6 dB less"
+  "R r-chart each recording's two tone levels over time in dBFS, with the host's two steps marked"
 )
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.

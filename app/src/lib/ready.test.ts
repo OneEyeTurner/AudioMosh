@@ -113,20 +113,24 @@ test("a queue row lists its songs, by place in its owner's queue and, in Queue m
   assert.deepEqual(at(readyRows(view()), 1, 0).tracks, [], "a share has no songs");
 });
 
-test("my own queue gets a row, a play button and no Solo", () => {
+test("my own queue gets a row and a play button", () => {
   const rows = readyRows(view({ stage: { member: 0, source: Q } }));
   const mine = at(rows, 0, Q);
   assert.equal(mine.state, "stage");
   assert.deepEqual(mine.tracks, [{ id: 13, place: 1 }]);
-  assert.equal(mine.solo, false);
+  assert.equal(mine.play.kind, "take");
   assert.equal(at(readyRows(view({ queue: [] })), 0, Q), undefined, "no songs: no row");
 });
 
-test("Solo is offered on a friend's published source only", () => {
-  const v = withMembers({ 1: { sources: [{ id: 0, label: "Spotify" }, { id: Q, label: "Queue" }] } })(view());
-  const rows = readyRows(v);
-  assert.equal(at(rows, 1, 0).solo, true);
-  assert.equal(at(rows, 1, Q).solo, true, "a queue the owner published");
-  assert.equal(at(rows, 3, Q).solo, false, "a queue nobody publishes has no stream");
-  assert.equal(at(rows, 0, Q).solo, false);
+test("Multi: every seat is on stage with its number, and only my own sources get Join", () => {
+  const me = withMembers({ 0: { sources: [{ id: 2, label: "Firefox" }] } });
+  const seats = [{ key: { member: 2, source: 1 } }, { key: { member: 0, source: Q } }];
+  const rows = readyRows(me(view({ mode: { kind: "multi" }, stage: seats[0].key, seats })));
+  assert.deepEqual(ids(rows), ["0:2", "0:255", "1:0", "1:255", "2:0", "2:1", "3:255"], "queues have rows, as in Open");
+  assert.deepEqual([at(rows, 2, 1).state, at(rows, 2, 1).mark], ["stage", { kind: "seat", n: 1 }]);
+  assert.deepEqual([at(rows, 0, Q).state, at(rows, 0, Q).mark], ["stage", { kind: "seat", n: 2 }]);
+  assert.deepEqual([at(rows, 1, 0).state, at(rows, 1, 0).mark], ["live", null]);
+  assert.deepEqual(at(rows, 0, 2).play, { kind: "seat", name: "Firefox" });
+  assert.deepEqual(at(rows, 0, Q).play, { kind: "seat", name: "your queue" });
+  assert.equal(at(rows, 1, 0).play, null, "a friend's source has no button");
 });

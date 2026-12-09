@@ -225,19 +225,20 @@ button:disabled, input:disabled, select:disabled, button[aria-disabled="true"] {
 .input:hover:not(:disabled) { border-color: var(--muted); }
 select.input { padding-right: 8px; }
 
-/* A volume slider. `--fill` is how far the track is filled, set with the `vars` action. */
-.range { flex: 1; min-width: 0; height: 18px; margin: 0; background: transparent; appearance: none; -webkit-appearance: none; }
+.range { --tone: var(--text); flex: 1; min-width: 0; height: 18px; margin: 0; background: transparent; appearance: none; -webkit-appearance: none; }
+.range.shared { --tone: var(--cyan); }
 .range::-webkit-slider-runnable-track {
   height: 3px; border-radius: 2px;
-  background: linear-gradient(to right, var(--text) var(--fill, 50%), var(--hairline) var(--fill, 50%));
+  background: linear-gradient(to right, var(--tone) var(--fill, 50%), var(--hairline) var(--fill, 50%));
 }
 .range::-webkit-slider-thumb {
   -webkit-appearance: none; width: 12px; height: 12px; margin-top: -4.5px; border-radius: 50%;
-  background: var(--text); border: 0;
+  background: var(--tone); border: 0;
 }
 .range::-moz-range-track { height: 3px; border-radius: 2px; background: var(--hairline); }
-.range::-moz-range-progress { height: 3px; border-radius: 2px; background: var(--text); }
-.range::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: var(--text); border: 0; }
+.range::-moz-range-progress { height: 3px; border-radius: 2px; background: var(--tone); }
+.range::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: var(--tone); border: 0; }
+.range:disabled { opacity: 0.5; }
 
 .seg {
   display: inline-flex; padding: 3px; gap: 2px;

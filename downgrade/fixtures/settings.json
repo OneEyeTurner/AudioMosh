@@ -122,5 +122,6 @@
   "othersMarks": "ring",
   "menuPresence": false,
   "laserType": 3,
-  "laserImpact": 5
+  "laserImpact": 5,
+  "stageLevel": 150
 }

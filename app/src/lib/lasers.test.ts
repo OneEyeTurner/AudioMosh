@@ -33,7 +33,7 @@ test("every aim the contract names parses and names its element's data-aim", () 
   const cases = [
     ["mode", "mode"], ["stage", "stage"], ["skip", "skip"], ["seek:0", "seek"], ["seek:1000", "seek"],
     ["repeat:7", "repeat:7"], ["effects:4294967295", "effects:4294967295"], ["queue-row:42", "queue-row:42"],
-    ["source:3/255", "source:3/255"], ["member:0", "member:0"],
+    ["source:3/255", "source:3/255"], ["seat:3/255", "seat:3/255"], ["member:0", "member:0"],
     ["key:previous", "key:previous"], ["key:play-pause", "key:play-pause"], ["key:next", "key:next"],
   ];
   for (const [wire, el] of cases) {
@@ -49,7 +49,7 @@ test("every aim the contract names parses and names its element's data-aim", () 
 test("an unknown kind or an argument out of range is ignored", () => {
   for (const bad of [
     "", "seat:1", "turns", "mode:1", "seek", "seek:1001", "seek:-1", "seek:5.5", "repeat:", "repeat:01", "repeat:4294967296",
-    "repeat:1e3", "queue-row:x", "source:3", "source:256/0", "source:0/256", "source:1/2/3", "member:256", "member:-1",
+    "repeat:1e3", "queue-row:x", "source:3", "source:256/0", "source:0/256", "source:1/2/3", "seat:256/0", "seat:0/1/2", "member:256", "member:-1",
     "key:stop", "key:toString", "key:constructor", "stage ", " skip",
   ]) {
     assert.equal(parseAim(bad), null, JSON.stringify(bad));
@@ -98,6 +98,7 @@ test("a hidden target falls back to the nearest container that holds it", () => 
   assert.deepEqual(chain({ kind: "effects", id: 7 }, onStage), ["effects:7", "stage-bar", "queue-row:7", "member:1", "queue"]);
   assert.deepEqual(chain({ kind: "source", member: 1, source: 0 }, v), ["source:1/0", "member:1", "members"]);
   assert.deepEqual(chain({ kind: "member", idx: 2 }, v), ["member:2", "members"]);
+  assert.deepEqual(chain({ kind: "seat", member: 1, source: 0 }, v), ["seat:1/0", "stage"]);
   assert.deepEqual(chain({ kind: "mode" }, v), ["mode"]);
 });
 
@@ -175,6 +176,16 @@ test("a screen reader hears who changed what, but not your own changes", () => {
   assert.equal(shotLine(1, { kind: "source", member: 1, source: 0 }, v, witness()), "bo shared Spotify");
   assert.equal(shotLine(1, { kind: "source", member: 1, source: 3 }, v, witness()), "bo stopped sharing");
   assert.equal(shotLine(1, { kind: "key", action: "next" }, room({ nowPlaying: { key: { member: 2, source: 0 }, title: "x" } }), witness()), "bo pressed Next on cy's player");
+});
+
+test("in Multi a screen reader hears whose seat level changed, and a stage change names no song", () => {
+  const seat = { key: { member: 1, source: 0 }, title: "Spotify", level: 25 };
+  const multi = room({ mode: { kind: "multi" }, nowPlaying: seat, seats: [seat] });
+  assert.equal(shotLine(0, { kind: "seat", member: 1, source: 0 }, room({ me: 2, mode: { kind: "multi" }, seats: [seat] }), witness()), "ada set bo's seat to 25%");
+  assert.equal(shotLine(1, { kind: "seat", member: 1, source: 0 }, multi, witness()), "bo set their seat to 25%");
+  assert.equal(shotLine(1, { kind: "seat", member: 2, source: 0 }, multi, witness()), null, "a seat gone since");
+  assert.equal(shotLine(2, { kind: "stage" }, multi, witness()), "cy changed who is on stage");
+  assert.equal(shotLine(2, { kind: "stage" }, room({ nowPlaying: seat }), witness()), "cy put Spotify on stage");
 });
 
 test("the live region skips what the room already announces, and words member changes", () => {

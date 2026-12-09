@@ -1,8 +1,8 @@
 //! Queue playback: the local files behind this member's queue entries.
 //!
 //! The room holds titles and lengths, never paths or URLs. `Files` maps this member's entries
-//! back to files, local or fetched from a URL, and one task plays the file of the room's current
-//! track (`RoomState::current_track`) on the reserved queue source when that track is mine.
+//! back to files, local or fetched from a URL, and one task plays the file of the track the room
+//! plays for this member (`RoomState::playing_track`) on the reserved queue source when it has one.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -264,10 +264,8 @@ impl Files {
         }
     }
 
-    /// My track to play: the room's current track when it is mine. In Queue mode that is the
-    /// head; in Open mode my first track, while my queue holds the stage.
     fn head(&self, state: &RoomState, me: MemberIdx) -> Head {
-        let Some(entry) = state.current_track().filter(|e| e.owner == me) else {
+        let Some(entry) = state.playing_track(me) else {
             return Head::NotMine;
         };
         match self.lock().my_paths.get(&entry.id) {
@@ -771,18 +769,18 @@ fn play(
 }
 
 /// What `end` does to the room, as the host will apply it: whether the next track the room plays
-/// (`current_track`) is mine, and whether the entry plays again. In Open mode that is my next
-/// track while my queue keeps the stage, whoever's entry heads the queue.
+/// for me (`playing_track`) is mine, and whether the entry plays again. In Open and Multi that is
+/// my next track while my queue keeps its seat, whoever's entry heads the queue.
 fn after_end(state: &RoomState, me: MemberIdx, end: &Intent) -> (bool, bool) {
     let Intent::TrackEnded { id, play } = *end else {
         return (false, false);
     };
     let repeats = state
-        .current_track()
+        .playing_track(me)
         .is_some_and(|e| e.id == id && e.played == play && e.repeat != Repeat::Off);
     let mut after = state.clone();
     let _ = apply(&mut after, me, end.clone(), 0);
-    let next_is_mine = after.current_track().is_some_and(|e| e.owner == me);
+    let next_is_mine = after.playing_track(me).is_some();
     (next_is_mine, repeats)
 }
 
@@ -790,6 +788,7 @@ fn after_end(state: &RoomState, me: MemberIdx, end: &Intent) -> (bool, bool) {
 mod tests {
     use super::*;
     use mosh_core::ids::{PeerAddr, PeerId, StreamKey};
+    use mosh_core::room::Seat;
     use mosh_core::room::{ModeKind, QueueEntry, apply, join};
     use std::path::Path;
 
@@ -938,10 +937,10 @@ mod tests {
         let mut s = state(ModeKind::Open, &[(4, 0), (5, 1), (6, 1)]);
         files.sync(&s, ME);
         assert!(matches!(files.head(&s, ME), Head::NotMine), "off stage");
-        s.stage = Some(StreamKey {
+        s.stage = vec![Seat::new(StreamKey {
             member: ME,
             source: SourceId::QUEUE,
-        });
+        })];
         let Head::Play(t) = files.head(&s, ME) else {
             panic!("my first track does not play")
         };
@@ -1112,18 +1111,18 @@ mod tests {
     #[test]
     fn in_open_mode_the_end_of_a_play_follows_my_queue_not_the_head() {
         let end = |s: &RoomState, id| after_end(s, ME, &Intent::TrackEnded { id, play: 0 });
-        let mine = Some(StreamKey {
+        let mine = vec![Seat::new(StreamKey {
             member: ME,
             source: SourceId::QUEUE,
-        });
+        })];
         // A friend's entry heads the queue, as turns slot it between my tracks.
         let mut s = state(ModeKind::Open, &[(4, 0), (5, 1), (6, 1)]);
-        s.stage = mine;
+        s.stage = mine.clone();
         assert_eq!(end(&s, 5), (true, false), "my next track, no tail");
         s.queue[1].repeat = Repeat::Loop;
         assert_eq!(end(&s, 5), (true, true), "a loop keeps its 1 s floor");
         let mut s = state(ModeKind::Open, &[(4, 0), (5, 1)]);
-        s.stage = mine;
+        s.stage = mine.clone();
         assert_eq!(end(&s, 5), (false, false), "my last track frees the stage");
     }
 

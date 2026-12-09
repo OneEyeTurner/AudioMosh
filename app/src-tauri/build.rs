@@ -31,7 +31,7 @@ const COMMANDS: &[&str] = &[
     "leave_room",
     "share",
     "stop_share",
-    "set_listen",
+    "set_stage_level",
     "set_volume",
     "set_output",
     "room_intent",

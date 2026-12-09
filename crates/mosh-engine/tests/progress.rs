@@ -14,7 +14,7 @@ use mosh_core::invite::InvitePolicy;
 use mosh_core::playing::Playing;
 use mosh_core::progress::Progress;
 use mosh_core::room::{Intent, SourceInfo, SourceKind};
-use mosh_core::wire::{ALPN_20, GuestMsg, HostMsg};
+use mosh_core::wire::{ALPN_20, ALPN_21, GuestMsg, HostMsg};
 use mosh_engine::{Progresses, Room, RoomTicket};
 
 /// A change waits at most 2 s, plus a host tick and the loopback.
@@ -89,7 +89,7 @@ async fn a_0_4_0_guest_reads_everything_but_progress_and_stays() {
     a.set_progress(SourceId(1), Some(p(10_000))).unwrap();
     let set = Instant::now();
     wait_progress(&host, |m| m.contains_key(&k)).await;
-    let mut old = RawGuest::join_old(&ticket, "old").await;
+    let mut old = RawGuest::join_speaking(&ticket, "old", ALPN_20).await;
     assert_eq!(old.conn.alpn(), ALPN_20);
     assert!(old.state.is_published(k));
     // A guest on this build, in the same room, gets the progress aged to when it was sent.
@@ -120,6 +120,29 @@ async fn a_0_4_0_guest_reads_everything_but_progress_and_stays() {
 }
 
 #[tokio::test]
+async fn a_21_guest_reads_progress_and_stays() {
+    let (host, ticket) = host().await;
+    let a = sharer(&host, &ticket, "ann").await;
+    let k = key(a.me(), 1);
+    a.set_playing(SourceId(1), Some(song("One"))).unwrap();
+    a.set_progress(SourceId(1), Some(p(10_000))).unwrap();
+    wait_progress(&host, |m| m.contains_key(&k)).await;
+    let mut dev = RawGuest::join_speaking(&ticket, "dev", ALPN_21).await;
+    assert_eq!(dev.conn.alpn(), ALPN_21);
+    a.set_progress(SourceId(1), Some(p(150_000))).unwrap();
+    let read = drain(&mut dev).await;
+    let at = |m: &HostMsg| match m {
+        HostMsg::Progress(s, Some(p)) if *s == k => Some(p.at_ms),
+        _ => None,
+    };
+    let seen: Vec<u32> = read.iter().filter_map(at).collect();
+    assert!(seen.first().is_some_and(|ms| *ms >= 10_000), "{read:?}");
+    assert!(seen.last().is_some_and(|ms| *ms >= 150_000), "{read:?}");
+    assert!(dev.conn.close_reason().is_none());
+    assert!(!host.state().borrow().members[&dev.me].is_away());
+}
+
+#[tokio::test]
 async fn a_guest_of_a_0_4_0_host_sends_no_progress_and_stays() {
     let host = Room::host(old_endpoint().await, "host".into())
         .await
@@ -145,7 +168,7 @@ async fn a_guest_of_a_0_4_0_host_sends_no_progress_and_stays() {
 #[tokio::test]
 async fn a_progress_on_a_20_connection_ends_the_senders_session() {
     let (host, ticket) = host().await;
-    let mut old = RawGuest::join_old(&ticket, "mallory").await;
+    let mut old = RawGuest::join_speaking(&ticket, "mallory", ALPN_20).await;
     old.send_msg(&GuestMsg::Intent(info())).await;
     let me = old.me;
     wait_state(&host, |s| s.is_published(key(me, 1))).await;

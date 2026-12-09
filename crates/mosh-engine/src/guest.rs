@@ -9,7 +9,7 @@ use mosh_core::busy::{Menu, RESTATE_MS};
 use mosh_core::chatter::{Feeling, Said, Say, feeling_of};
 use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
 use mosh_core::invite::{InviteToken, KNOCK_TIMEOUT_MS};
-use mosh_core::love::{self, Loves};
+use mosh_core::love::Loves;
 use mosh_core::migrate::Answer;
 use mosh_core::playing::{self, Playing, Shown};
 use mosh_core::progress::Progress;
@@ -402,8 +402,7 @@ impl Task<'_> {
                     Ok(Some(HostMsg::Loved { by, play })) => {
                         let state = state_tx.borrow();
                         let shown = playing_tx.borrow();
-                        let song = love::stage_song(&state, &shown);
-                        if let Some(l) = heard.heard(&state, song, me, by, play) {
+                        if let Some(l) = heard.heard(&state, &shown, me, by, play) {
                             let _ = events.try_send(RoomEvent::Loved { name: l.name, title: l.title });
                         }
                     }

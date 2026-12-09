@@ -64,6 +64,8 @@ pub enum Target {
     Member(MemberIdx),
     /// A media key on the stage bar.
     Key(MediaAction),
+    /// A seat on a Multi stage, by the stream on it.
+    Seat(StreamKey),
 }
 
 /// A [`Target`] on the wire: a kind and one number. Kinds are bytes that never change meaning;
@@ -86,6 +88,20 @@ mod kind {
     pub const SOURCE: u8 = 7;
     pub const MEMBER: u8 = 8;
     pub const KEY: u8 = 9;
+    pub const SEAT: u8 = 10;
+}
+
+/// A stream's argument: its member's byte, then its source's.
+fn key_arg(k: StreamKey) -> u32 {
+    u32::from(k.member.0) << 8 | u32::from(k.source.0)
+}
+
+fn arg_key(arg: u32) -> Option<StreamKey> {
+    let [member, source] = u16::try_from(arg).ok()?.to_be_bytes();
+    Some(StreamKey {
+        member: MemberIdx(member),
+        source: SourceId(source),
+    })
 }
 
 /// A media key's argument: its byte in `MediaAction`'s own wire order.
@@ -102,10 +118,8 @@ impl Target {
             Target::Repeat(id) => (kind::REPEAT, id),
             Target::Effects(id) => (kind::EFFECTS, id),
             Target::Row(id) => (kind::ROW, id),
-            Target::Source(k) => (
-                kind::SOURCE,
-                u32::from(k.member.0) << 8 | u32::from(k.source.0),
-            ),
+            Target::Source(k) => (kind::SOURCE, key_arg(k)),
+            Target::Seat(k) => (kind::SEAT, key_arg(k)),
             Target::Member(m) => (kind::MEMBER, u32::from(m.0)),
             Target::Key(a) => {
                 let at = KEYS
@@ -132,13 +146,8 @@ impl Target {
             kind::REPEAT => Target::Repeat(arg),
             kind::EFFECTS => Target::Effects(arg),
             kind::ROW => Target::Row(arg),
-            kind::SOURCE => {
-                let [member, source] = u16::try_from(arg).ok()?.to_be_bytes();
-                Target::Source(StreamKey {
-                    member: MemberIdx(member),
-                    source: SourceId(source),
-                })
-            }
+            kind::SOURCE => Target::Source(arg_key(arg)?),
+            kind::SEAT => Target::Seat(arg_key(arg)?),
             kind::MEMBER => Target::Member(MemberIdx(u8::try_from(arg).ok()?)),
             kind::KEY => Target::Key(*KEYS.get(usize::try_from(arg).ok()?)?),
             _ => return None,
@@ -165,6 +174,7 @@ impl fmt::Display for Target {
             Target::Effects(id) => write!(f, "effects:{id}"),
             Target::Row(id) => write!(f, "queue-row:{id}"),
             Target::Source(k) => write!(f, "source:{}/{}", k.member.0, k.source.0),
+            Target::Seat(k) => write!(f, "seat:{}/{}", k.member.0, k.source.0),
             Target::Member(m) => write!(f, "member:{}", m.0),
             Target::Key(MediaAction::Previous) => f.write_str("key:previous"),
             Target::Key(MediaAction::PlayPause) => f.write_str("key:play-pause"),
@@ -221,7 +231,8 @@ pub fn of_intent(
             (Mode::RoundRobin { .. }, Mode::RoundRobin { .. }) => Some(drag(Target::Mode)),
             _ => Some(tap(Target::Mode)),
         },
-        Intent::TakeStage(_) => Some(tap(Target::Stage)),
+        Intent::TakeStage(_) | Intent::LeaveStage(_) => Some(tap(Target::Stage)),
+        Intent::SetSeatLevel { key, .. } => Some(drag(Target::Seat(*key))),
         Intent::Vote(Some(k)) => Some(tap(Target::Source(*k))),
         Intent::Vote(None) => before
             .members
@@ -252,7 +263,7 @@ pub fn is_seek(before: &Progress, after: &Progress) -> bool {
 }
 
 /// The drags of one member that merge into one shot: every seek, every queue add, each entry's
-/// repeat and each entry's effects, and the mode.
+/// repeat and each entry's effects, each seat's level, and the mode.
 fn merge_key(t: Target) -> Target {
     match t {
         Target::Seek { .. } => Target::Seek { permille: 0 },
@@ -545,6 +556,28 @@ mod tests {
     }
 
     #[test]
+    fn a_seat_level_hits_its_seat_and_leaving_a_seat_hits_the_stage() {
+        use Feel::{Drag, Tap};
+        let mut s = room();
+        assert_eq!(
+            shot(&mut s, 0, Intent::SetMode(ModeKind::Multi)),
+            Some((Target::Mode, Tap))
+        );
+        let level = Intent::SetSeatLevel {
+            key: key(1, 0),
+            level: 40,
+        };
+        assert_eq!(
+            shot(&mut s, 0, level),
+            Some((Target::Seat(key(1, 0)), Drag))
+        );
+        assert_eq!(
+            shot(&mut s, 1, Intent::LeaveStage(key(1, 0))),
+            Some((Target::Stage, Tap))
+        );
+    }
+
+    #[test]
     fn what_a_members_app_does_on_its_own_fires_nothing() {
         let mut s = room();
         // The engine publishes the queue source when the member's queue takes the stage.
@@ -583,6 +616,7 @@ mod tests {
             (Target::Key(MediaAction::Previous), "key:previous"),
             (Target::Key(MediaAction::PlayPause), "key:play-pause"),
             (Target::Key(MediaAction::Next), "key:next"),
+            (Target::Seat(key(2, SourceId::QUEUE.0)), "seat:2/255"),
         ];
         for (t, name) in cases {
             assert_eq!(Target::parse(t.aim()), Some(t), "{t:?}");
@@ -595,12 +629,19 @@ mod tests {
                 arg: 0x03ff
             }
         );
+        assert_eq!(
+            Target::Seat(key(3, 255)).aim(),
+            Aim {
+                kind: 10,
+                arg: 0x03ff
+            }
+        );
     }
 
     #[test]
     fn an_unknown_kind_or_an_argument_out_of_range_aims_at_nothing() {
         let aim = |kind, arg| Target::parse(Aim { kind, arg });
-        for kind in 10..=u8::MAX {
+        for kind in 11..=u8::MAX {
             assert_eq!(aim(kind, 0), None, "kind {kind}");
         }
         for kind in [0, 1, 2] {
@@ -611,6 +652,7 @@ mod tests {
         assert_eq!(aim(7, 0x1_0000), None, "more than a member and a source");
         assert_eq!(aim(8, 256), None, "more than a member");
         assert_eq!(aim(9, 3), None, "no fourth key");
+        assert_eq!(aim(10, 0x1_0000), None, "more than a member and a source");
     }
 
     #[test]

@@ -1,9 +1,9 @@
 <script lang="ts">
-  import type { ModeKind } from "./api";
+  import type { StartMode } from "./api";
   import { store } from "./store.svelte";
   import { MAX_TURN_SEC, MIN_TURN_SEC, TURN_RULE, turnSec } from "./settings";
 
-  const MODES: { kind: ModeKind; label: string }[] = [
+  const MODES: { kind: StartMode; label: string }[] = [
     { kind: "open", label: "Open" },
     { kind: "elected", label: "Elected" },
     { kind: "roundRobin", label: "Round robin" },
@@ -42,7 +42,7 @@
       class="input"
       data-testid="settings-mode"
       value={store.settings.hostMode}
-      onchange={(e) => void store.saveSettings({ hostMode: e.currentTarget.value as ModeKind })}
+      onchange={(e) => void store.saveSettings({ hostMode: e.currentTarget.value as StartMode })}
     >
       {#each MODES as m (m.kind)}<option value={m.kind}>{m.label}</option>{/each}
     </select>

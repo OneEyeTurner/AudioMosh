@@ -40,7 +40,7 @@
     "allow-leave-room",
     "allow-share",
     "allow-stop-share",
-    "allow-set-listen",
+    "allow-set-stage-level",
     "allow-set-volume",
     "allow-set-output",
     "allow-room-intent",

@@ -2,9 +2,9 @@
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
 #   run     doctor, build, then journeys A to D, G, H, J, L and P against a `mosh` peer, E and F between
-#           two `mosh` peers, I and N between the app and two `mosh` peers, K with the app alone, M as the
-#           app hands the room to a `mosh` peer, O against this build's `mosh` and the last stable one,
-#           and Q against the last stable `mosh` alone. Default.
+#           two `mosh` peers, I, N and R between the app and two `mosh` peers, K with the app alone, M
+#           as the app hands the room to a `mosh` peer, O against this build's `mosh` and the last
+#           stable one, and Q against the last stable `mosh` alone. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
 # Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`,
 # launch_player plays mpv at volume 0 into a null sink only, and launch_tone plays into a null sink only.
@@ -332,7 +332,7 @@ PY
   wait_for 60 has_line "$log" FRIEND && shot a-friend
   wait_for 60 has_line "$log" LOOKS_TAB && shot a-looks-tab
   wait_for 60 has_line "$log" READY && shot a-room
-  for step in SOLO:a-solo SOLO_2COL:a-solo-2col SOLO_2COL_AUDIO:a-solo-2col-audio SOLO_1COL:a-solo-1col SOLO_1COL_AUDIO:a-solo-1col-audio SOLO_1COL_ROOM:a-solo-1col-room SETTINGS_NARROW:a-settings-narrow MIX:a-mix ELECTED_OTHER:a-elected-other ELECTED_ME:a-elected-me QUEUE_OTHER:a-queue-other; do
+  for step in OPEN:a-open OPEN_2COL:a-open-2col OPEN_2COL_AUDIO:a-open-2col-audio OPEN_1COL:a-open-1col OPEN_1COL_AUDIO:a-open-1col-audio OPEN_1COL_ROOM:a-open-1col-room SETTINGS_NARROW:a-settings-narrow ELECTED_OTHER:a-elected-other ELECTED_ME:a-elected-me QUEUE_OTHER:a-queue-other; do
     wait_for 30 has_line "$log" "${step%%:*} " || break
     shot "${step#*:}"
   done
@@ -377,14 +377,13 @@ PY
   check "A mosh join sees the look worn from the Looks tab" $? "$look"
   grep '^E2E STATS' "$log" | grep -q '"tx":[1-9]'; check "A app sent packets" $? "$(grep '^E2E STATS' "$log")"
   # The window's own width only has to draw the 3-column layout; the zoom brings it to 860 and 640.
-  local w; w=$(sed -n 's/^E2E SOLO width=\([0-9]*\).*/\1/p' "$log")
-  [ "${w:-0}" -ge 1000 ] && grep -q '^E2E SOLO_2COL width=8[4-7][0-9]$' "$log" && grep -q '^E2E SOLO_1COL width=6[2-5][0-9]$' "$log"
-  check "A the zoom draws the room about 860 and 640 px wide" $? "$(grep -E '^E2E SOLO(_[12]COL)? ' "$log" | tr '\n' ' ')"
-  grep -q '^E2E SOLO_2COL_AUDIO seen=true mine=On stage$' "$log" && grep -q '^E2E SOLO_1COL_AUDIO seen=true mine=On stage$' "$log" && grep -q '^E2E SOLO_1COL_ROOM seen=true room=open$' "$log"
-  check "A the narrow shots draw the audio popover whole, whose Your audio marks the share On stage, and Ready to play, which names the mode" $? "$(grep -E '^E2E SOLO_.COL_' "$log" | tr '\n' ' ')"
-  grep -q '^E2E SOLO width=[0-9]* note=You hear only guest / tone 330 Hz\. Pick Stage to hear the room again\.$' "$log"
-  check "A the stage card says Solo plays only the guest's tone" $? "$(grep '^E2E SOLO ' "$log")"
-  grep -q '^E2E MIX row=true queue=false$' "$log"; check "A Mix puts the guest's volume on its source in Ready to play, and none on its unpublished queue" $? "$(grep '^E2E MIX' "$log")"
+  local w; w=$(sed -n 's/^E2E OPEN width=\([0-9]*\).*/\1/p' "$log")
+  [ "${w:-0}" -ge 1000 ] && grep -q '^E2E OPEN_2COL width=8[4-7][0-9]$' "$log" && grep -q '^E2E OPEN_1COL width=6[2-5][0-9]$' "$log"
+  check "A the zoom draws the room about 860 and 640 px wide" $? "$(grep -E '^E2E OPEN(_[12]COL)? ' "$log" | tr '\n' ' ')"
+  grep -q '^E2E OPEN_2COL_AUDIO seen=true mine=On stage$' "$log" && grep -q '^E2E OPEN_1COL_AUDIO seen=true mine=On stage$' "$log" && grep -q '^E2E OPEN_1COL_ROOM seen=true room=open$' "$log"
+  check "A the narrow shots draw the audio popover whole, whose Your audio marks the share On stage, and Ready to play, which names the mode" $? "$(grep -E '^E2E OPEN_.COL_' "$log" | tr '\n' ' ')"
+  grep -q '^E2E OPEN width=[0-9]* owner=ada (you)$' "$log"
+  check "A the stage card shows the app's own tone on stage in Open mode" $? "$(grep '^E2E OPEN ' "$log")"
   grep -q "^E2E QUEUE_CARD row=Queue next=a-track stage=true panel=0 note=Queue songs, then take the stage to play them\.$" "$log"
   check "A in Open mode the guest's queued track waits on its row, with a stage button, and not in the app's queue" $? "$(grep '^E2E QUEUE_CARD' "$log")"
   grep -q '^E2E ELECTED_OTHER owner=guest room=elected bar=true mine=none ' "$log" && grep -q '^E2E ELECTED_ME owner=ada (you) ' "$log"
@@ -1277,7 +1276,7 @@ PY
 }
 
 # Run M: the app hosts and shares tone:523, `mosh join --publish tone:330` joins and records it, and the app
-# listens solo to the guest. The host menu hands the room to the guest, and the app stays as a guest. Each
+# puts the guest's tone on stage. The host menu hands the room to the guest, and the app stays as a guest. Each
 # side's recording is cut at the hand-over, so the tone checks cover only what it heard after.
 run_app_hands_over() {
   say "--- M: the app hands the room to a mosh peer and stays in it as a guest"
@@ -1306,8 +1305,8 @@ run_app_hands_over() {
   sleep 0.5
   check "M app exit 0" "$rc" "exit $rc"
   check "M mosh join exit 0" "$prc" "exit $prc"
-  grep -q '^E2E BEFORE host=ada me=0:ada share=live copyInvite=true modeChip=true why=none hostMenu=true solo="You hear only guest / tone 330 Hz\. Pick Stage to hear the room again\."$' "$log"
-  check "M before the hand-over the app hosts: Copy invite link, the mode chip and the guest's host menu, solo on the guest's tone" $? "$(grep '^E2E BEFORE' "$log")"
+  grep -q '^E2E BEFORE host=ada me=0:ada share=live copyInvite=true modeChip=true why=none hostMenu=true stage="guest"$' "$log"
+  check "M before the hand-over the app hosts: Copy invite link, the mode chip and the guest's host menu, the guest's tone on stage" $? "$(grep '^E2E BEFORE' "$log")"
   grep -q '^E2E MENU expanded=true label="Make host now" sub="guest hosts\. You stay in the room\." disabled=false next=false$' "$log"
   check "M the guest's host menu offers Make host now, and no Make next host, since the only guest is the next host already" $? "$(grep '^E2E MENU' "$log")"
   grep -q '^E2E CONFIRM lines=\[.*"guest gets the host.s controls.*You stay in the room with your shares and songs\."\] go="Make guest host" focus=transfer-go-1$' "$log"
@@ -1315,7 +1314,7 @@ run_app_hands_over() {
   grep -q '^"ada" handed the room to "guest"\.$' "$peer_err"; check "M the guest prints that ada handed the room to it" $? "$(grep 'handed the room' "$peer_err")"
   [ -s "$SECRET/m-new.ticket" ]; check "M the new host makes an invite of its own" $?
   local want='host=guest me=0:ada share=live copyInvite=false modeChip=false why="The host sets the mode" hostMenu=false'
-  [ "$(sed -n 's/^E2E HANDED \(.*\) solo=.*/\1/p' "$log")" = "$want" ] && [ "$(sed -n 's/^E2E STILL \(.*\) solo=.*/\1/p' "$log")" = "$want" ]
+  [ "$(sed -n 's/^E2E HANDED \(.*\) stage=.*/\1/p' "$log")" = "$want" ] && [ "$(sed -n 's/^E2E STILL \(.*\) stage=.*/\1/p' "$log")" = "$want" ]
   check "M the app's view names the guest as host, itself at index 0, its 523 Hz share live, with no Copy invite link, no host menus, and a mode chip that only shows the mode" $? "$(grep -E '^E2E (HANDED|STILL)' "$log" | cut -c1-200)"
   grep -q '^E2E HANDED .* confirm=false toasts=\["guest is the host now\. You are still in the room\."\]$' "$log"
   check "M the toast reads: guest is the host now. You are still in the room." $? "$(grep '^E2E HANDED' "$log" | sed 's/.* toasts=/toasts=/')"
@@ -1779,6 +1778,58 @@ run_app_meets_old() {
   check "Q the app draws its own whole look, and the $OLD_TAG guest's alien from its avatar" $? "$(grep '^E2E ROOM' "$log")"
 }
 
+# Run R: the app hosts and records what it hears, then picks Multi. Two `mosh join` peers, bo sharing
+# 440 Hz and cy sharing 660 Hz, join after that, each holds a seat and records the stage. The app, as
+# host, drags bo's seat level to 25%, then drags Your level to 50%, each held for 5 s or more.
+# multi.py cuts the three recordings at the times the app reports and checks each tone's level.
+run_multi_stage() {
+  say "--- R: the app hosts a Multi room, two mosh peers take seats, a seat level moves for everyone and Your level for the app only"
+  local log=$OUT/r-app.log; : >"$log"
+  cat "$E2E/lib.js" "$E2E/multi.js" >"$OUT/r-script.js"
+  rec_start r
+  launch_app "wav:$OUT/r-app.wav" "$OUT/r-script.js" "$SECRET/r-app.key" "$OUT/r-app.fifo" "$OUT/r-app.err"
+  local app=$LAUNCHED
+  wait_for 90 has_line "$log" MODE && shot r-mode
+  wait_for 60 has_file "$SECRET/r.ticket"; check "R app hosted (ticket issued)" $?
+  [ -s "$SECRET/r.ticket" ] || { kill "$app" 2>/dev/null; return; }
+  launch_mosh "wav:$OUT/r-bo.wav" "$SECRET/r.ticket" /dev/null "$OUT/r-bo.err" \
+    join - --name bo --identity "$SECRET/r-bo.key" --publish tone:440 --listen stage --relays disabled --duration 100
+  local bo=$LAUNCHED cy=
+  wait_for 60 has_line "$log" BO_SEAT
+  launch_mosh "wav:$OUT/r-cy.wav" "$SECRET/r.ticket" /dev/null "$OUT/r-cy.err" \
+    join - --name cy --identity "$SECRET/r-cy.key" --publish tone:660 --listen stage --relays disabled --duration 100
+  cy=$LAUNCHED
+  wait_for 60 has_line "$log" "SEATS " && shot r-seats
+  wait_for 30 has_line "$log" "LEVEL " && shot r-level
+  wait_for 30 has_line "$log" "YOURS " && shot r-yours
+  wait "$app"; local rc=$?
+  rec_stop
+  kill -INT "$bo" "$cy" 2>/dev/null; wait "$bo" "$cy" 2>/dev/null
+  sleep 0.5
+  check "R app exit 0" "$rc" "exit $rc"
+  grep -q '^E2E MODE mode=multi chip=Multi · 0 of 4 empty=Multi: up to 4 play at once\. Join with your audio\. seats=0$' "$log"
+  check "R the host picks Multi from the mode chip, and the stage card is empty" $? "$(grep '^E2E MODE' "$log")"
+  grep -q '^E2E BO_SEAT chip=Multi · 1 of 4 seats=1 ' "$log"
+  check "R bo's share takes the first seat on its own" $? "$(grep '^E2E BO_SEAT' "$log")"
+  grep -q '^E2E SEATS chip=Multi · 2 of 4 seats=2 layout=c2 .* owners=bo,cy levels=100%,100% yours=100% compact=false seatsEnd=[0-9][0-9]* freeEnd=[0-9][0-9]* edge=[0-9][0-9]* whole=true sets=none$' "$log"
+  check "R two seats play, bo's and cy's, each at 100%, side by side and whole inside the 720 px window" $? "$(grep '^E2E SEATS' "$log")"
+  grep -q '^E2E LEVEL seats=1:25:0:true,2:100:null:true by=Set by ada pct=25% cy=100%$' "$log"
+  check "R the host's slider sets bo's seat to 25% for the room, Set by ada, and cy's stays at 100%" $? "$(grep '^E2E LEVEL' "$log")"
+  grep -q '^E2E YOURS saved=50 shows=50% seats=25,100 by=Set by ada$' "$log"
+  check "R Your level at 50% is saved on this device and leaves the room's seat levels alone" $? "$(grep '^E2E YOURS' "$log")"
+  local r line
+  r=$(python3 -I "$HERE/multi.py" "$log" "$OUT/r-app.wav" "$OUT/r-bo.wav" "$OUT/r-cy.wav" "$OUT/r-chart.png" 2>&1)
+  while IFS= read -r line; do say "R $line"; done < <(grep '^level ' <<<"$r")
+  grep -q '^check ' <<<"$r" || check "R the three recordings give levels" 1 "$r"
+  while IFS= read -r line; do
+    line=${line#check }
+    case $line in
+      ok\ *) line=${line#ok }; check "R ${line%%: *}" 0 "${line#*: }" ;;
+      *) line=${line#FAIL }; check "R ${line%%: *}" 1 "${line#*: }" ;;
+    esac
+  done < <(grep '^check ' <<<"$r")
+}
+
 mode=${1:-run}
 case $mode in doctor | run) ;; *) echo "usage: verify.sh [doctor|run]" >&2; exit 2 ;; esac
 mkdir -p "$OUT"; chmod 700 "$OUT"
@@ -1800,7 +1851,7 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app m-app m-join n-app o-app p-app q-app; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app m-app m-join n-app o-app p-app q-app r-app; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
@@ -1822,6 +1873,7 @@ strip "$SECRET/n.ticket" "$OUT/n-app.log" <"$OUT/n-app.fifo" & PIDS+=($!)
 strip "$SECRET/o.ticket" "$OUT/o-app.log" <"$OUT/o-app.fifo" & PIDS+=($!)
 strip "$SECRET/p.ticket" "$OUT/p-app.log" <"$OUT/p-app.fifo" & PIDS+=($!)
 strip "$SECRET/q.ticket" "$OUT/q-app.log" <"$OUT/q-app.fifo" & PIDS+=($!)
+strip "$SECRET/r.ticket" "$OUT/r-app.log" <"$OUT/r-app.fifo" & PIDS+=($!)
 
 run_app_hosts
 run_app_joins
@@ -1840,6 +1892,7 @@ run_app_tempers
 run_app_shows_marks
 run_elected_queue
 run_app_meets_old
+run_multi_stage
 rec_stop
 
 cleanup

@@ -1,4 +1,4 @@
-// The app hosts a room, shares a 523 Hz tone and listens solo to a `mosh join` guest's 330 Hz tone.
+// The app hosts a room, shares a 523 Hz tone and puts a `mosh join` guest's 330 Hz tone on stage.
 // Then the host hands the room to the guest through the member's host menu, and stays as a guest.
 // The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
 (async () => {
@@ -23,11 +23,12 @@
     knock.click();
     await openIn("crew-button", "member-1", 30000);
     await closeIn("crew-button");
-    await click("solo-1-0");
-    await sleep(3000);
-    // What the page shows of the room: who hosts and who is me in Everyone here, my share, the host's controls, the stage card's solo note.
     // A name sits in <bdi>, and a toast's text carries direction marks around a name, which the check does not read.
     const bare = (s) => (s ?? "").replace(/[⁨⁩]/g, "").trim();
+    await click("stage-1-0");
+    for (let i = 0; i < 50 && bare(q("stage-owner")?.textContent) !== "guest"; i++) await sleep(100);
+    await sleep(3000);
+    // What the page shows of the room: who hosts and who is me in Everyone here, my share, the host's controls, who holds the stage.
     const nameOf = (idx) => bare(q("member-" + idx)?.querySelector(".name bdi")?.textContent) || "none";
     // Your audio and Everyone here are popovers, and one opens at a time: read the share, then the members.
     const seen = async () => {
@@ -42,7 +43,7 @@
         " modeChip=" + !!q("mode-chip") +
         " why=" + (q("mode-why") ? JSON.stringify(bare(q("mode-why").textContent)) : "none") +
         " hostMenu=" + !!q("host-menu-1") +
-        " solo=" + JSON.stringify(bare(q("listen-solo-note")?.textContent) || "none");
+        " stage=" + JSON.stringify(bare(q("stage-owner")?.textContent) || "none");
     };
     await report("BEFORE " + (await seen()));
     const shown = async (line) => { await report(line); await sleep(2500); };

@@ -99,5 +99,6 @@ test("the defaults match the Rust defaults", () => {
     menuPresence: true,
     laserType: 0,
     laserImpact: 0,
+    stageLevel: 100,
   });
 });

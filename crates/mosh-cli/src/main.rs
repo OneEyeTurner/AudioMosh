@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use args::{Cli, Cmd, Common, QueueItem, VoteFor, parse_key};
+use args::{Cli, Cmd, Command, Common, QueueItem, VoteFor, parse_command};
 use mosh_audio::control::Target;
 use mosh_audio::{capture, playback};
 use mosh_core::avatar::Avatar;
@@ -20,8 +20,8 @@ use mosh_core::invite::InvitePolicy;
 use mosh_core::looks::Looks;
 use mosh_core::love::{self, Play};
 use mosh_core::progress::Progress;
-use mosh_core::remote::Remote;
-use mosh_core::room::{Intent, Profile, RoomState, SourceInfo, may_enqueue};
+use mosh_core::remote::{MediaAction, Remote};
+use mosh_core::room::{Intent, Mode, Profile, RoomState, SourceInfo, may_enqueue};
 use mosh_core::shot::Shot;
 use mosh_core::temper::{Temperament, Tint};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, fetch};
@@ -215,7 +215,27 @@ fn describe(s: &RoomState) -> String {
         format!("{}:{}", name.escape_debug(), k.source.0)
     };
     let members: Vec<&str> = s.members.values().map(|m| m.name.as_str()).collect();
-    let stage = s.stage.map_or("none".into(), who);
+    let seats: Vec<String> = s
+        .stage
+        .iter()
+        .map(|seat| {
+            let by = seat
+                .set_by
+                .and_then(|h| s.members.get(&h))
+                .map_or_else(String::new, |m| {
+                    format!(" by {:?}", m.name.as_str().escape_debug().to_string())
+                });
+            match s.mode {
+                Mode::Multi => format!("{}@{}%{by}", who(seat.key), seat.level),
+                _ => who(seat.key),
+            }
+        })
+        .collect();
+    let stage = if seats.is_empty() {
+        "none".into()
+    } else {
+        seats.join(",")
+    };
     let host = host_name(s);
     format!(
         "host {host:?}, members {members:?}, mode {:?}, stage {stage}",
@@ -560,7 +580,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                     }
                     if c.love { love_new_play(session.room(), &mut loved) }
                 }
-                Some(line) = lines.recv() => press(session.room(), &line),
+                Some(line) = lines.recv() => command(&session, &line),
                 r = table.changed() => {
                     if r.is_err() { break }
                     let (now_looks, now_marks) = {
@@ -625,7 +645,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
 /// With `--love`: favorites the play on stage once, when it is new: tells the room this member
 /// loves it, and its owner too when that is another member.
 fn love_new_play(room: &Room, last: &mut Option<Play>) {
-    let Some(play) = room.stage_play() else {
+    let Some(play) = room.stage_plays().into_iter().next() else {
         return;
     };
     if last.replace(play) == Some(play) {
@@ -643,14 +663,68 @@ fn love_new_play(room: &Room, last: &mut Option<Play>) {
     }
 }
 
-/// Presses the key on `line` on the share on stage. The answer comes back as
-/// [`RoomEvent::Pressed`].
-fn press(room: &Room, line: &str) {
-    let action = match parse_key(line) {
-        Ok(a) => a,
+fn command(session: &Session, line: &str) {
+    let command = match parse_command(line) {
+        Ok(c) => c,
         Err(e) => return eprintln!("{e}"),
     };
-    let stage = room.state().borrow().stage;
+    let room = session.room();
+    let me = room.me();
+    let own = |source| StreamKey { member: me, source };
+    match command {
+        Command::Press(action) => press(room, action),
+        Command::JoinStage(source) => {
+            let source = source.or_else(|| first_share(&room.state().borrow(), me));
+            let key = own(source.unwrap_or(SourceId::QUEUE));
+            room.intent(Intent::TakeStage(key));
+            eprintln!("asked for a seat with {}", source_name(key.source));
+        }
+        Command::LeaveStage(source) => {
+            let key = match source {
+                Some(source) => Some(own(source)),
+                None => room.state().borrow().seat_of(me).map(|s| s.key),
+            };
+            match key {
+                Some(key) => {
+                    room.intent(Intent::LeaveStage(key));
+                    eprintln!("asked to leave the stage with {}", source_name(key.source));
+                }
+                None => eprintln!("no seat of your own to leave"),
+            }
+        }
+        Command::SeatLevel { key, level } => {
+            room.intent(Intent::SetSeatLevel { key, level });
+            eprintln!(
+                "asked for seat {}:{} at {level}%",
+                key.member.0, key.source.0
+            );
+        }
+        Command::StageLevel { gain } => {
+            session.set_stage_gain(gain);
+            eprintln!("stage level {}%", (session.stage_gain() * 100.0).round());
+        }
+    }
+}
+
+fn first_share(s: &RoomState, member: mosh_core::ids::MemberIdx) -> Option<SourceId> {
+    s.members
+        .get(&member)?
+        .sources
+        .keys()
+        .copied()
+        .find(|id| *id != SourceId::QUEUE)
+}
+
+fn source_name(source: SourceId) -> String {
+    if source == SourceId::QUEUE {
+        "its queue".into()
+    } else {
+        format!("share {}", source.0)
+    }
+}
+
+fn press(room: &Room, action: MediaAction) {
+    let stage = room.state().borrow().first_seat();
     let Some(key) = stage else {
         return eprintln!("nothing is on stage to press {action:?} on");
     };
@@ -809,7 +883,7 @@ mod tests {
     use super::*;
     use clap::Parser;
     use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
-    use mosh_core::room::Member;
+    use mosh_core::room::{Member, Seat};
 
     #[test]
     fn join_tells_the_room_its_look_and_chatter() {
@@ -864,10 +938,10 @@ mod tests {
                 },
             )]
             .into(),
-            stage: Some(StreamKey {
+            stage: vec![Seat::new(StreamKey {
                 member: MemberIdx(0),
                 source: SourceId(0),
-            }),
+            })],
             ..Default::default()
         };
         let line = describe(&s);
@@ -931,6 +1005,43 @@ mod tests {
         );
         looks.insert(MemberIdx(0), hat);
         assert!(describe_marks(&s, &looks).ends_with("\"=partyHat"));
+    }
+
+    #[test]
+    fn multi_prints_each_seat_with_its_level_and_who_set_it() {
+        let mut s = RoomState::default();
+        for (i, name) in ["ada", "bo"].into_iter().enumerate() {
+            mosh_core::room::join(
+                &mut s,
+                PeerId([i as u8 + 1; 32]),
+                name.into(),
+                Default::default(),
+            )
+            .unwrap();
+        }
+        let key = |m| StreamKey {
+            member: MemberIdx(m),
+            source: SourceId(0),
+        };
+        s.stage = vec![
+            Seat::new(key(0)),
+            Seat {
+                key: key(1),
+                level: 35,
+                set_by: Some(MemberIdx(0)),
+            },
+        ];
+        assert!(
+            describe(&s).ends_with("stage ada:0,bo:0"),
+            "{}",
+            describe(&s)
+        );
+        s.mode = Mode::Multi;
+        assert!(
+            describe(&s).ends_with(r#"mode Multi, stage ada:0@100%,bo:0@35% by "ada""#),
+            "{}",
+            describe(&s)
+        );
     }
 
     #[test]

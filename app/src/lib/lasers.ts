@@ -5,7 +5,8 @@
 
 import type { Laser, RoomView } from "./api";
 import { LABELS, type MediaKey } from "./presses.ts";
-import { MODE_LABEL, findMember, fmtElapsed } from "./util.ts";
+import { MODE_LABEL } from "./modes.ts";
+import { findMember, fmtElapsed } from "./util.ts";
 
 // ---- Looks ----------------------------------------------------------------------------------
 
@@ -203,6 +204,7 @@ export type Aim =
   | { kind: "effects"; id: number }
   | { kind: "queue-row"; id: number }
   | { kind: "source"; member: number; source: number }
+  | { kind: "seat"; member: number; source: number }
   | { kind: "member"; idx: number }
   | { kind: "key"; action: MediaKey };
 
@@ -224,6 +226,7 @@ export const AIM = {
   effects: (id: number) => `effects:${id}`,
   row: (id: number) => `queue-row:${id}`,
   source: (member: number, source: number) => `source:${member}/${source}`,
+  seat: (member: number, source: number) => `seat:${member}/${source}`,
   member: (idx: number) => `member:${idx}`,
   key: (action: MediaKey) => `key:${KEY_WORD[action]}`,
 } as const;
@@ -252,7 +255,8 @@ export function parseAim(s: string): Aim | null {
       const id = uint(arg, MAX_U32);
       return id === null ? null : { kind, id };
     }
-    case "source": {
+    case "source":
+    case "seat": {
       const [m, src, extra] = arg.split("/");
       const member = uint(m ?? "", 255);
       const source = uint(src ?? "", 255);
@@ -284,6 +288,8 @@ export function aimId(a: Aim): string {
       return AIM.row(a.id);
     case "source":
       return AIM.source(a.member, a.source);
+    case "seat":
+      return AIM.seat(a.member, a.source);
     case "member":
       return AIM.member(a.idx);
     case "key":
@@ -315,6 +321,8 @@ export function chain(a: Aim, view: Pick<RoomView, "queue" | "nowPlaying">): str
       return [aimId(a), AIM.member(a.member), AIM.members];
     case "member":
       return [aimId(a), AIM.members];
+    case "seat":
+      return [aimId(a), AIM.stage];
     default:
       return [aimId(a)];
   }
@@ -439,6 +447,7 @@ export function shotLine(from: number, a: Aim, view: RoomView, w: Witness): stri
         ? `${who} set the room to Round robin, ${Math.round(view.mode.turnMs / 1000)} s turns`
         : `${who} set the room to ${MODE_LABEL[view.mode.kind]} mode`;
     case "stage":
+      if (view.mode.kind === "multi") return `${who} changed who is on stage`;
       return view.nowPlaying ? `${who} put ${view.nowPlaying.title} on stage` : `${who} cleared the stage`;
     case "skip":
       return `${who} skipped a song`;
@@ -468,6 +477,11 @@ export function shotLine(from: number, a: Aim, view: RoomView, w: Witness): stri
         return `${who} voted for ${name(a.member)}'s ${label ?? "source"}`;
       }
       return `${who} took back a vote`;
+    }
+    case "seat": {
+      const seat = view.seats.find((s) => s.key.member === a.member && s.key.source === a.source);
+      if (!seat) return null;
+      return `${who} set ${a.member === from ? "their" : `${name(a.member)}'s`} seat to ${seat.level}%`;
     }
     case "member": {
       if (a.idx === view.host && from !== a.idx) return null;
