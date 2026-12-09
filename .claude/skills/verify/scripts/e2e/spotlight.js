@@ -25,14 +25,16 @@
     // Who holds the stage, each change with its time in ms, from the share on.
     const t0 = performance.now();
     const timeline = [];
-    let sampling = true;
+    // The sampler learns to stop from an await, not from a flag it reads: WebKitGTK 2.52's optimizing
+    // JIT kept reading a cleared `let` flag as true in this loop, and H hung until its timeout.
+    let stop;
+    const stopped = new Promise((r) => (stop = r));
     const sampler = (async () => {
       let last = null;
-      while (sampling) {
+      do {
         const s = await stageOf();
         if (s !== last) { timeline.push([Math.round(performance.now() - t0), s]); last = s; }
-        await sleep(50);
-      }
+      } while (!(await Promise.race([stopped, sleep(50).then(() => false)])));
     })();
     await report("TICKET " + (await invoke("e2e_invite_link", { approval: false })));
     await wait("member-1", 60000);
@@ -66,7 +68,7 @@
     for (let i = 0; i < 100 && (await stageOf()) !== "0:0"; i++) await sleep(100);
     await report("CLAIMED stage=" + (await stageOf()) + " toast=" + count() + " focus=" + document.activeElement?.id);
     await sleep(2500); // verify.sh screenshots h-claimed
-    sampling = false;
+    stop(true);
     await sampler;
     timeline.push([Math.round(performance.now() - t0), "end"]);
     await report("TIMELINE " + JSON.stringify(timeline));

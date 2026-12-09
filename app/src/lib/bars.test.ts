@@ -2,16 +2,11 @@
 // syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BAR_STYLES, PEAK_FALL, STILL, capsFalling, holdPeaks, nextStyle, wavePath } from "./bars.ts";
+import { BAR_STYLES, PEAK_FALL, STILL, capsFalling, holdPeaks, wavePath } from "./bars.ts";
 import { BARS, CALM, barHeights } from "./levels.ts";
 
-test("the style button walks through all four styles and comes back", () => {
+test("there are four bar styles, in the order the Rust enum has them", () => {
   assert.deepEqual(BAR_STYLES, ["bars", "mirror", "peaks", "wave"]);
-  let s = "bars";
-  const seen = [];
-  for (let i = 0; i < 4; i++) { seen.push(s); s = nextStyle(s); }
-  assert.deepEqual(seen, ["bars", "mirror", "peaks", "wave"]);
-  assert.equal(s, "bars");
 });
 
 test("a cap jumps up with its bar and falls slowly after it", () => {
@@ -26,8 +21,9 @@ test("a cap jumps up with its bar and falls slowly after it", () => {
 });
 
 test("in a silence the caps land on their bars within about 1.1 s, though no frame comes", () => {
-  // What levels.rs sends: a second of loud frames every 33 ms, the analyzer falling over 400 ms,
-  // one frame of zeros, then nothing for as long as the stage stays silent.
+  // What levels.rs sends, read as bands from 0 to 1: a second of loud frames every 33 ms, the
+  // analyzer falling over 400 ms, one frame of zeros, then nothing for as long as the stage
+  // stays silent.
   let t = 0;
   let at = 0;
   let caps = null;
@@ -37,8 +33,8 @@ test("in a silence the caps land on their bars within about 1.1 s, though no fra
     caps = holdPeaks(caps, bars, t - at);
     at = t;
   };
-  for (; t < 1000; t += 33) frame(Array(BARS).fill(255));
-  for (let l = 255; l > 0; l -= 21, t += 33) frame(Array(BARS).fill(l));
+  for (; t < 1000; t += 33) frame(Array(BARS).fill(1));
+  for (let l = 255; l > 0; l -= 21, t += 33) frame(Array(BARS).fill(l / 255));
   frame(Array(BARS).fill(0));
   assert.ok(caps.every((c, i) => c > bars[i] + 0.5), "the frame of zeros leaves the caps in the air");
   // The page's animation frames take over until every cap rests on its bar.

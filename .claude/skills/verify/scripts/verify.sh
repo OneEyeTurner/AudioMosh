@@ -393,7 +393,8 @@ PY
   launch_app "wav:$OUT/b-app.wav" "$SECRET/b-script.js" "$SECRET/b-app.key" "$OUT/b-app.fifo" "$OUT/b-app.err"
   local app=$LAUNCHED
   wait_for 60 has_line "$log" LOBBY && shot b-lobby
-  wait_for 90 has_line "$log" BARS && shot b-bars && crop_card b-bars "$log"
+  wait_for 90 has_line "$log" LOOK && shot b-visual && crop_card b-visual "$log" LOOK
+  wait_for 90 has_line "$log" BARS && shot b-bars && crop_card b-bars "$log" BARS
   wait_for 90 has_line "$log" READY && shot b-room
   wait "$app"; local rc=$?
   rec_stop
@@ -411,6 +412,8 @@ PY
   grep -q '"rx":[1-9]' <<<"$st" && grep -q '"underruns":0' <<<"$st" && grep -q '"streams":1[,}]' <<<"$st"
   check "B app received packets, no underruns, one stream" $? "$st"
   grep -q '^E2E UI .*stage=playing' "$log"; check "B stage shows playing" $?
+  grep -q '^E2E LOOK default=haloRibbons canvases=2 bars=false drawn=true card=' "$log"
+  check "B a new install's stage card shows Halo + Ribbons: two canvases with ink on them and no bars" $? "$(grep '^E2E LOOK ' "$log")"
   # 440 Hz sits in the fourth of the seven bands, near its lower edge, so the third may rise too.
   local bars; bars=$(grep '^E2E BARS' "$log")
   python3 -c 'import re, sys
@@ -768,10 +771,11 @@ run_app_shows_playing() {
   check "D white on --accent-strong is at least 4.5:1 for both covers" $? "$c1 and $c2"
   local held resumed
   held=$(grep '^E2E PAUSED' "$log"); resumed=$(grep '^E2E RESUMED' "$log")
-  grep -q 'state=Paused title=Second Wind artist=Mosh Test art=128x128 data=true bar=true barSong=none mine=Second Wind · Mosh Test On stage dim=true row=Second Wind · Mosh Test rowPaused=true minePaused=true bars=idle' <<<"$held"
-  check "D a paused song stays on the stage card, dimmed, and on the share row and in Your audio, all marked Paused, with the stage bars at rest" $? "$held"
-  grep -q 'state=Playing title=Second Wind artist=Mosh Test art=128x128 data=true bar=true barSong=none mine=Second Wind · Mosh Test On stage dim=false rowPaused=false' <<<"$resumed"
-  check "D playing again shows the same song live" $? "$resumed"
+  grep -q 'state=Paused title=Second Wind artist=Mosh Test art=128x128 data=true bar=true barSong=none mine=Second Wind · Mosh Test On stage dim=true row=Second Wind · Mosh Test rowPaused=true minePaused=true look=haloRibbons drawn=true frames=1$' <<<"$held"
+  check "D a paused song stays on the stage card, dimmed, and on the share row and in Your audio, all marked Paused, with the stage visual at rest on one picture" $? "$held"
+  grep -q 'state=Playing title=Second Wind artist=Mosh Test art=128x128 data=true bar=true barSong=none mine=Second Wind · Mosh Test On stage dim=false rowPaused=false look=haloRibbons drawn=true frames=[0-9]*' <<<"$resumed" &&
+    [ "$(sed -nE 's/.* frames=([0-9]+)$/\1/p' <<<"$resumed")" -ge 5 ]
+  check "D playing again shows the same song live, and the stage visual moves again" $? "$resumed"
   grep -q '^E2E CLEARED art=false mine=false switch=false' "$log"; check "D turning the switch off clears the song" $? "$(grep '^E2E CLEARED' "$log")"
   grep -q '^E2E HINT failed=0 role=note lead=No clashing with the stage items=3 held=mpv paused while your queued track plays card=' "$log"
   check "D the first time the hand-off pauses mpv, Your audio explains it in a note: a bold lead and three points" $? "$(grep '^E2E HINT ' "$log")"
@@ -1241,14 +1245,17 @@ run_app_hands_over() {
 
 # Run G: `mosh host --mode queue` plays a beat from its queue, and the app joins and records what it
 # hears. The page samples its stage bars for 10 s, and beat.py lines them up with the recording:
-# each bar must rise and fall with its band of the input, which a canned animation cannot.
+# each bar must rise and fall with its band of the input, which a canned animation cannot. Then the
+# page steps the stage card's look through the other three bar styles and the seven canvas visuals,
+# and once more through all eleven looks with reduced motion. Each look gets 2.5 s with nothing
+# reading it, and cpu.py reads what the app and its helpers use in it.
 run_app_follows_beat() {
-  say "--- G: mosh hosts a beat from its queue, the app joins and its stage bars follow it"
+  say "--- G: mosh hosts a beat from its queue, the app joins and its stage bars and visuals follow it"
   local log=$OUT/g-app.log beat=$OUT/g-beat.wav; : >"$log"
   python3 "$HERE/beat.py" make "$beat"; check "G beat fixture" $?
   [ -s "$beat" ] || return
   launch_mosh none /dev/null "$OUT/g-host.fifo" "$OUT/g-host.err" \
-    host --name h --mode queue --queue "$beat" --relays disabled --identity "$SECRET/g-host.key" --duration 120
+    host --name h --mode queue --queue "$beat" --relays disabled --identity "$SECRET/g-host.key" --duration 150
   local host=$LAUNCHED
   # When the host's queue started the beat, to within the 0.3 s poll: a late guest's line must show
   # how far it has played since.
@@ -1260,16 +1267,30 @@ run_app_follows_beat() {
   # The app joins late, once the beat has played 6 s, so its line has somewhere to stand.
   sleep_until "$(awk -v s="${started:-0}" 'BEGIN { printf "%.3f", s + 6 }')"
   rec_start g
-  launch_app "wav:$OUT/g-app.wav" "$SECRET/g-script.js" "$SECRET/g-app.key" "$OUT/g-app.fifo" "$OUT/g-app.err"
+  APP_TIMEOUT=170 launch_app "wav:$OUT/g-app.wav" "$SECRET/g-script.js" "$SECRET/g-app.key" "$OUT/g-app.fifo" "$OUT/g-app.err"
   local app=$LAUNCHED
-  wait_for 90 has_line "$log" CARD && rec_card g-bars "$log" 11 && shot g-room
-  wait_for 60 has_line "$log" LATE_RUN && shot g-late && crop_card g-late "$log"
-  # The page presses the style button through the other three styles, 4 s each: a close-up of each.
+  # The CPU of the app and its helpers, in percent of one core, while the card shows each look and the
+  # page reads nothing: the bars first, as the baseline, then the visuals, then reduced motion.
+  local -A cpu=()
+  wait_for 120 has_line "$log" "LOOK_START bars " && cpu[bars]=$(python3 "$HERE/cpu.py" "$app" 2)
+  wait_for 90 has_line "$log" CARD && rec_card g-bars "$log" 11 CARD && shot g-room
+  wait_for 60 has_line "$log" LATE_RUN && shot g-late && crop_card g-late "$log" CARD
+  # The page presses the look button through the other three styles, 4 s each: a close-up of each.
   # Peaks starts a second before a rest of the beat, so its close-up shows the caps landing.
-  local st
+  local st v name
   for st in mirror peaks wave; do
     wait_for 90 has_line "$log" "STYLE_START $st" && rec_card "g-$st" "$log" 3.5
   done
+  # Then the visuals, each close-up 5 s: the 2.5 s of quiet and the start of the page's readings.
+  local visuals=(haloRibbons ribbons halo moons sparks aurora river)
+  for v in "${visuals[@]}"; do
+    name=g-$(sed 's/[A-Z]/-\L&/g' <<<"$v")
+    if wait_for 60 has_line "$log" "LOOK_START $v "; then
+      rec_card "$name" "$log" 5 "LOOK_START $v "
+      cpu[$v]=$(python3 "$HERE/cpu.py" "$app" 2)
+    fi
+  done
+  wait_for 90 has_line "$log" "REDUCED_START " && cpu[reduced]=$(python3 "$HERE/cpu.py" "$app" 2)
   wait "$app"; local rc=$?
   rec_stop
   kill "$host" 2>/dev/null; wait "$host" 2>/dev/null
@@ -1278,12 +1299,12 @@ run_app_follows_beat() {
   grep -q '^E2E MASKED type=password$' "$log"; check "G the ticket field masks the pasted ticket" $?
   grep -q '^E2E JOINED' "$log"; check "G app joined the room" $?
   local late drawn at want; late=$(grep '^E2E LATE ' "$log")
-  grep -q '^E2E LATE seek=false seekable=false thumb=false length=2:30 ' <<<"$late"
-  check "G a late guest's line shows the beat's length, 2:30, with no slider, which only the owner gets" $? "$late"
+  grep -q '^E2E LATE seek=false seekable=false thumb=false length=3:00 ' <<<"$late"
+  check "G a late guest's line shows the beat's length, 3:00, with no slider, which only the owner gets" $? "$late"
   drawn=$(grep -o ' drawn=[0-9]*' <<<"$late" | cut -d= -f2); at=$(grep -o ' at=[0-9]*' <<<"$late" | cut -d= -f2)
   # Where the host's queue stood when the app drew its line: the host's first progress line, plus
   # the time from when it was seen to the draw.
-  want=$(sed -n 's#^progress h/255 \([0-9]*\):\([0-9]*\) of 2:30 playing$#\1 \2#p' "$OUT/g-host.err" | head -n1 |
+  want=$(sed -n 's#^progress h/255 \([0-9]*\):\([0-9]*\) of 3:00 playing$#\1 \2#p' "$OUT/g-host.err" | head -n1 |
     awk -v d="${drawn:-0}" -v s="${started:-0}" '{ printf "%d", d - (s - $1 * 60 - $2) * 1000 }')
   [ -n "$want" ] && [ -n "$at" ] && [ "$want" -ge 5000 ] && [ $((at - want)) -le 2000 ] && [ $((want - at)) -le 2000 ]
   check "G on its first draw a late guest's line stands where the host's queue has reached, within 2 s" $? "at ${at:-?} ms, the host at ${want:-?} ms"
@@ -1293,11 +1314,58 @@ run_app_follows_beat() {
   local r; r=$(python3 "$HERE/beat.py" check "$OUT/g-app.wav" "$log" "$OUT/g-chart.png" 2>&1)
   check "G the bass and treble bars follow their bands of the beat, r >= 0.8" $? "$r"
   for st in mirror peaks wave; do
-    grep -q "^E2E STYLE_START $st label=Bar style: ${st^}\$" "$log"; check "G the style button names $st after a press" $? "$(grep "^E2E STYLE_START $st" "$log")"
+    grep -q "^E2E STYLE_START $st label=Stage visual: ${st^}\$" "$log"; check "G the look button names $st after a press" $? "$(grep "^E2E STYLE_START $st" "$log")"
     grep -q "^E2E STYLE $st rendered=true .*moved=true" "$log"; check "G the $st style drew itself and moved with the beat" $? "$(grep "^E2E STYLE $st " "$log")"
   done
   grep -q '^E2E STYLE peaks .*capsAbove=true' "$log"; check "G the peaks caps ride at or above their bars" $? "$(grep '^E2E STYLE peaks ' "$log")"
   grep -q '^E2E STYLE peaks .* landed=true' "$log"; check "G the peaks caps land on their bars in a rest of the beat" $? "$(grep -o 'rest=.*' <<<"$(grep '^E2E STYLE peaks ' "$log")")"
+  # The visuals: each one has ink, changes picture and swells and falls with the music; keeps the
+  # row's bottom margin clear (the Aurora lights the whole card) and draws in front of the cover only
+  # inside its box; fades out before the card's edge and draws nothing under its text; and only the two with a Halo bump the cover, which means the engine's beat
+  # counter reached the painter.
+  for v in "${visuals[@]}"; do
+    grep -q "^E2E LOOK $v rendered=true moved=true follows=true " "$log"
+    check "G the $v visual drew itself, changed picture and followed the beat" $? "$(grep "^E2E LOOK $v " "$log")"
+    if [ "$v" = aurora ]; then
+      grep -q "^E2E LOOK $v .* outside=0\$" "$log"
+      check "G the $v visual draws in front of the cover only inside its box" $? "$(grep -o 'below=.*' <<<"$(grep "^E2E LOOK $v " "$log")")"
+    else
+      grep -q "^E2E LOOK $v .* below=0 outside=0\$" "$log"
+      check "G the $v visual draws nothing below the row's bottom margin, and in front of the cover only inside its box" $? "$(grep -o 'below=.*' <<<"$(grep "^E2E LOOK $v " "$log")")"
+    fi
+    edge=$(grep "^E2E LOOK $v " "$log" | grep -o 'edge=[0-9]*')
+    [ -n "$edge" ] && [ "${edge#edge=}" -le 8 ]
+    check "G the $v visual fades out before the card's edge" $? "${edge:-no reading}: the most opaque pixel of the back canvas's outermost ring, of 255"
+    text=$(grep "^E2E LOOK $v " "$log" | grep -o 'text=[0-9]*')
+    [ -n "$text" ] && [ "${text#text=}" -le 2 ]
+    check "G the $v visual leaves the card's text on the bare ground" $? "${text:-no reading}: the most opaque pixel of the back canvas under any line of text, of 255"
+    case $v in
+      halo | haloRibbons)
+        grep -q "^E2E LOOK $v .* thump=true " "$log"
+        check "G the $v visual bumps the cover on a beat" $? "$(grep -o 'bump=.*' <<<"$(grep "^E2E LOOK $v " "$log")" | cut -d' ' -f1,2)" ;;
+      *)
+        grep -q "^E2E LOOK $v .* thump=false " "$log"
+        check "G the $v visual leaves the cover still" $? "$(grep -o 'bump=.*' <<<"$(grep "^E2E LOOK $v " "$log")" | cut -d' ' -f1,2)" ;;
+    esac
+  done
+  local still_bad=() l
+  for l in bars mirror peaks wave "${visuals[@]}"; do
+    grep -q "^E2E STILL $l held=true drawn=true frames=1\$" "$log" || still_bad+=("$l")
+  done
+  [ "${#still_bad[@]}" = 0 ]; check "G with reduced motion every look holds one still picture" $? "${still_bad[*]:+did not hold: ${still_bad[*]}}"
+  # Cost: the mean JavaScript time of the page's animation frames, which beat.js times and which
+  # holds within half a millisecond from run to run. The CPU of the app and its helpers moved by 15
+  # points between two runs on Xvfb's software rendering, the bars' own reading included, so it
+  # gates only reduced motion below and is in each detail for the PR to quote.
+  local max_ms=8 c ms
+  for v in "${visuals[@]}"; do
+    ms=$(grep "^E2E LOOK $v " "$log" | grep -o 'ms=[^ ]* fps=[0-9]*')
+    [ -n "$ms" ] && awk -v c="${ms#ms=}" -v m="$max_ms" 'BEGIN { exit !(c + 0 <= m) }'
+    check "G the $v visual's frames take at most $max_ms ms of JavaScript on average" $? "${ms:-no reading} (mean/95th percentile), CPU ${cpu[$v]:-no reading}% of a core (the bars ${cpu[bars]:-no reading}%)"
+  done
+  c=${cpu[reduced]:-}
+  [ -n "$c" ] && [ -n "${cpu[river]:-}" ] && awk -v a="$c" -v b="${cpu[river]}" 'BEGIN { exit !(a <= b + 5) }'
+  check "G a still picture under reduced motion costs no more than the river flowing" $? "reduced ${c:-no reading}%, the river ${cpu[river]:-no reading}%"
   grep -q '^E2E LEFT' "$log"; check "G app left cleanly" $?
 }
 

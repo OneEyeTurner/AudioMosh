@@ -1,9 +1,11 @@
 // The app joins a `mosh host --mode queue --queue <beat>` room late, and first reads the line that
 // shows how far the beat has played. Then it samples its stage bars while the beat plays.
 // MOSH_E2E_OUTPUT records what the app hears, which beat.py compares the bars against.
-// Then it presses the stage card's style button through mirror, peaks and wave, 4 s each, and checks
+// Then it presses the stage card's look button through mirror, peaks and wave, 4 s each, and checks
 // that each style drew itself and moved with the beat, and that the peaks caps land in a rest;
-// verify.sh records a close-up of each.
+// then through the seven canvas visuals, each with 2.5 s of quiet for verify.sh's CPU reading and
+// close-up and 3 s of its canvases read every 40 ms; then once more through all eleven looks with
+// reduced motion, each of which must hold one still frame. verify.sh records a close-up of each.
 // verify.sh replaces __TICKET__ in a private copy that it deletes after the run.
 (async () => {
   try {
@@ -36,13 +38,22 @@
     const lengthMs = length ? (Number(length[1]) * 60 + Number(length[2])) * 1000 : NaN;
     await report("LATE seek=" + !!q("stage-seek") + " seekable=" + stageLine.classList.contains("seekable") + " thumb=" + !!stageLine.querySelector(".thumb") +
       " length=" + length?.slice(1).join(":") + " at=" + Math.round(f0 * lengthMs) + " left=" + l0 + "s drawn=" + drawn);
+    // A new install shows Halo + Ribbons; the bars come first, as this journey always read them.
+    await pickLook("bars");
     const eq = await wait("stage-eq", 30000);
     const live = () => q("stage-card")?.dataset.state === "playing" && eq.classList.contains("on");
     for (let i = 0; i < 300 && !live(); i++) await sleep(100);
     await report("PLAYING state=" + q("stage-card")?.dataset.state + " on=" + eq.classList.contains("on"));
+    // The card's box in device pixels, for verify.sh's close-ups.
+    const rect = () => {
+      const r = q("stage-card").getBoundingClientRect();
+      return [r.x, r.y, r.width, r.height].map((v) => Math.round(v * devicePixelRatio)).join(",");
+    };
+    // The bars with nothing reading them for 2.5 s: verify.sh's CPU baseline for the visuals below.
+    await report("LOOK_START bars card=" + rect());
+    await sleep(2500);
     // verify.sh records the stage card alone from here and screenshots the room.
-    const card = q("stage-card").getBoundingClientRect();
-    await report("CARD card=" + [card.x, card.y, card.width, card.height].map((v) => Math.round(v * devicePixelRatio)).join(","));
+    await report("CARD card=" + rect());
     await sleep(1500);
     // Each bar's height as the screen shows it, mid transition included. A bar with no transform is
     // an idle one, which stands at the idle height (`IDLE` in levels.ts), not at full height.
@@ -100,8 +111,8 @@
       // Peaks starts a second before a rest, so its 4 s, and verify.sh's close-up, hold the caps
       // falling onto the resting bars.
       if (style === "peaks" && rest !== null) await sleep((((rest - 1000 - performance.now()) % PERIOD) + PERIOD) % PERIOD);
-      await click("stage-bars-style");
-      for (let i = 0; i < 50 && q("stage-eq").dataset.style !== style; i++) await sleep(100);
+      await pickLook(style);
+      for (let i = 0; i < 50 && q("stage-eq")?.dataset.style !== style; i++) await sleep(100);
       const label = q("stage-bars-style").getAttribute("aria-label");
       await report("STYLE_START " + style + " label=" + label);
       const eq = q("stage-eq");
@@ -156,6 +167,98 @@
       }
       await report("STYLE " + style + " " + line);
     }
+
+    // The visuals. Each one's canvases are read for 3 s, 6 s for the two that bump the cover, since the
+    // engine finds a beat in this track about every 2 s and not at once after a rest. It has ink, it
+    // changes picture, its ink swells and falls with the music, it leaves everything below the row
+    // clear but for the Aurora, it draws in front of the cover only inside the cover's box, and only
+    // the Halo bumps the cover, with a transform.
+    const coverScale = () => {
+      const e = (q("stage-art") ?? q("stage-art-none"))?.parentElement;
+      const m = e && /matrix\(([^)]+)\)/.exec(getComputedStyle(e).transform);
+      return m ? Number(m[1].split(",")[0]) : 1;
+    };
+    // The JS cost of a frame: for `ms`, every animation-frame callback the page runs is timed, which
+    // is the visual's draw, and a callback of our own counts the frames the window shows.
+    const frameCost = (ms) => new Promise((done) => {
+      const raf = window.requestAnimationFrame;
+      const costs = [];
+      let frames = 0;
+      let over = false;
+      window.requestAnimationFrame = (cb) => raf.call(window, (t) => {
+        const s = performance.now();
+        try { cb(t); } finally { costs.push(performance.now() - s); }
+      });
+      const count = () => { frames++; if (!over) raf.call(window, count); };
+      raf.call(window, count);
+      setTimeout(() => {
+        over = true;
+        window.requestAnimationFrame = raf;
+        costs.sort((a, b) => a - b);
+        const mean = costs.length ? costs.reduce((a, b) => a + b, 0) / costs.length : 0;
+        const p95 = costs.length ? costs[Math.min(costs.length - 1, Math.floor(costs.length * 0.95))] : 0;
+        done("ms=" + mean.toFixed(2) + "/" + p95.toFixed(2) + " fps=" + Math.round(frames / (ms / 1000)));
+      }, ms);
+    });
+    for (const look of ["haloRibbons", "ribbons", "halo", "moons", "sparks", "aurora", "river"]) {
+      await pickLook(look);
+      await report("LOOK_START " + look + " card=" + rect());
+      const cost = await frameCost(2500);
+      const sums = new Set();
+      const energy = [];
+      let drawn = 0;
+      let bump = 1;
+      for (const end = Date.now() + (look.startsWith("halo") ? 6000 : 3000); Date.now() < end; await sleep(40)) {
+        const i = ink();
+        if (i) { sums.add(i.sum); energy.push(i.energy); drawn = Math.max(drawn, i.drawn); }
+        bump = Math.max(bump, coverScale());
+      }
+      const out = spill();
+      const swing = energy.length ? (Math.max(...energy) - Math.min(...energy)) / Math.max(...energy, 1e-6) : 0;
+      await report("LOOK " + look + " rendered=" + (q("stage-card").dataset.look === look && !q("stage-eq") && drawn >= 0.01) + " moved=" + (sums.size >= 20) + " follows=" + (swing >= 0.05) +
+        " frames=" + sums.size + " drawn=" + drawn.toFixed(3) + " swing=" + swing.toFixed(2) + " bump=" + bump.toFixed(3) + " thump=" + (bump > 1.005) + " " + cost + " edge=" + (out?.edge ?? "none") + " text=" + (out?.text ?? "none") + " below=" + (out?.below ?? "none") + " outside=" + (out?.outside ?? "none"));
+    }
+
+    // Reduced motion: the page asks for no levels, and every look holds one still frame. A visual's
+    // is its canvases; a bar style's is its bars, caps and curve. 2.5 s of the river's, with nothing
+    // reading it, is verify.sh's CPU reading.
+    // Picked in Settings as a member picks it: each look saved afterwards writes the root's
+    // `data-motion` again from the setting, so one set by hand would last only until the first.
+    const setMotion = async (value) => {
+      const checked = () => document.querySelector("input[name='settings-motion']:checked")?.value;
+      await click("settings-button");
+      await click("settings-tab-appearance");
+      const radio = await wait("settings-motion-" + value, 5000);
+      const was = checked();
+      radio.click();
+      for (let i = 0; i < 50 && checked() !== value; i++) await sleep(100);
+      await click("settings-close");
+      return was;
+    };
+    const root = document.documentElement;
+    const motion = await setMotion("reduce");
+    await sleep(800);
+    await report("REDUCED motion=" + root.dataset.motion);
+    await report("REDUCED_START card=" + rect());
+    await sleep(2500);
+    const picture = () => {
+      const i = ink();
+      return i ? "ink" + i.sum : [...(q("stage-eq")?.children ?? [])].map((c) => c.style.cssText).join("|") + (q("stage-wave")?.getAttribute("d") ?? "");
+    };
+    for (const look of ["bars", "mirror", "peaks", "wave", "haloRibbons", "ribbons", "halo", "moons", "sparks", "aurora", "river"]) {
+      await pickLook(look);
+      await sleep(500);
+      const pictures = new Set();
+      let drawn = 0;
+      for (const end = Date.now() + 800; Date.now() < end; await sleep(40)) {
+        pictures.add(picture());
+        drawn = Math.max(drawn, ink()?.drawn ?? (q("stage-eq") ? 1 : 0));
+      }
+      await report("STILL " + look + " held=" + (pictures.size === 1 && root.dataset.motion === "reduce") + " drawn=" + (drawn >= 0.01) + " frames=" + pictures.size);
+    }
+    await setMotion(motion || "system");
+    await sleep(500);
+
     await click("leave-button");
     await wait("name-input");
     await report("LEFT");

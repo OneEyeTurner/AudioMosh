@@ -227,9 +227,10 @@ export const seekQueue = (atMs: number) => call<void>("seek_queue", { atMs });
 export const setHandoff = (source: number, policy: HandoffPolicy) => call<void>("set_handoff", { source, policy });
 /** The page shows the stage bars, or stops. Levels come as `stage://levels` only while it does. */
 export const setStageLevels = (on: boolean) => call<void>("set_stage_levels", { on });
-/** The stage's band levels, 0 to 255 each, bass first, about 30 times a second while the stage
- * sounds, then one frame of zeros when it falls silent. */
-export const onStageLevels = (f: (levels: number[]) => void) => listen<number[]>("stage://levels", (e) => f(e.payload));
+/** The stage's levels as the backend sends them, about 30 times a second while the stage sounds,
+ * then one frame of zeros when it falls silent: eight numbers from 0 to 255, the seven bands bass
+ * first and a beat counter that wraps. The page reads them with `parseFrame` (`levels.ts`). */
+export const onStageLevels = (f: (payload: unknown) => void) => listen<unknown>("stage://levels", (e) => f(e.payload));
 export const stopShare = (source: number) => call<void>("stop_share", { source });
 export const setListen = (listenMode: ListenMode) => call<void>("set_listen", { listen: listenMode });
 export const setVolume = (member: number, source: number, gain: number) =>
