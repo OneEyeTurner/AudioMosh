@@ -268,7 +268,10 @@ async fn a_transfer_to_myself_an_away_member_or_a_stranger_changes_nothing() {
         "non-member"
     );
     let me = h.transfer(hi).await.unwrap_err();
-    assert!(format!("{me:#}").contains("already the host"), "{me:#}");
+    assert!(
+        format!("{me:#}").contains("cannot hand the room to yourself"),
+        "{me:#}"
+    );
     assert!(a.transfer(hi).await.is_err());
 
     assert!(h.is_host());

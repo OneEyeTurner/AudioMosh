@@ -235,6 +235,18 @@ pub enum Handover {
     Stayed,
 }
 
+/// How a hand-off to `to` happened, from the state a guest got: a transfer names `to` and still
+/// lists the old host, a graceful leave does not.
+fn handover(state: &RoomState, to: MemberIdx, old_host: Option<PeerId>) -> Handover {
+    let stayed = state.host == to
+        && old_host.is_some_and(|key| state.members.values().any(|m| m.peer == key));
+    if stayed {
+        Handover::Stayed
+    } else {
+        Handover::Left
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoomEvent {
     /// The host refused one of our intents.
@@ -978,7 +990,7 @@ impl Room {
     /// [`RoomEvent::HostChanged`] with [`Handover::Stayed`] once it joins.
     pub async fn transfer(&self, to: MemberIdx) -> Result<()> {
         if to == self.me() {
-            bail!("already the host");
+            bail!("cannot hand the room to yourself");
         }
         let (reply, answer) = oneshot::channel();
         self.host_cmd(HostCmd::Transfer { to, reply })?;
@@ -1384,13 +1396,7 @@ impl Driver {
         old_host: Option<PeerId>,
     ) -> Next {
         let me = self.shared.me();
-        let stayed = trusted.host == to
-            && old_host.is_some_and(|key| trusted.members.values().any(|m| m.peer == key));
-        let how = if stayed {
-            Handover::Stayed
-        } else {
-            Handover::Left
-        };
+        let how = handover(&trusted, to, old_host);
         if to == me {
             let started = Instant::now();
             if promote(&mut trusted, me, 0, AWAY_GRACE.as_millis() as u64).is_err() {
@@ -1546,6 +1552,31 @@ mod tests {
         )
         .unwrap();
         (me, state)
+    }
+
+    #[test]
+    fn the_state_tells_a_transfer_from_a_leave() {
+        let (ann, mut state) = me_in(Avatar::default());
+        let bob_key = PeerId([2; 32]);
+        let bob = join(
+            &mut state,
+            bob_key,
+            Profile::new("bob", Avatar::default()),
+            PeerAddr::default(),
+        )
+        .unwrap();
+        let old = Some(PeerId([1; 32]));
+        // The state still names the old host as a member: it stayed.
+        let mut moved = state.clone();
+        moved.host = bob;
+        assert_eq!(handover(&moved, bob, old), Handover::Stayed);
+        // The old host's key is gone: it left.
+        let mut left = moved.clone();
+        left.members.remove(&ann);
+        assert_eq!(handover(&left, bob, old), Handover::Left);
+        // The state does not name `to` yet, or no old host is known: a leave.
+        assert_eq!(handover(&state, bob, old), Handover::Left);
+        assert_eq!(handover(&moved, bob, None), Handover::Left);
     }
 
     #[test]
