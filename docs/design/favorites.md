@@ -1,8 +1,8 @@
-# Favorites search and manager
+# Favorites: search, manager and covers
 
-The owner asked for a clear button in the room that opens a clean favorites manager with search. They also asked for a small cover for each favorite, with a neat icon when no art exists, "something not too large for size reasons". This folder held the design for sign-off. The owner signed it off on 2026-12-09 ("favorites looks good") and moved the button to the stage card. The decisions below are final.
+The owner asked for a clear button in the room that opens a clean favorites manager with search. They also asked for a small cover for each favorite, with a neat icon when no art exists, "something not too large for size reasons". The owner signed off the design on 2026-12-09 ("favorites looks good") and moved the button to the stage card.
 
-Open `index.html` in a browser. The switches on the left change where the button sits, the layout, the icon for a song with no cover, the cover file size, the theme, the motion, the window width, how many favorites there are, and whether you are in a room. Every song, artist and cover is made up. The page makes no outside request.
+The clickable prototype the owner chose from, with 500 made-up favorites and every option below, lived in `docs/design/proposals/favorites-manager/` until the build landed. It is in the history at [9e1cf03](https://github.com/OneEyeTurner/AudioMosh/tree/9e1cf03074097a7c832b024c22c09e374daa905b/docs/design/proposals/favorites-manager). The pictures here are the prototype's.
 
 ## Decisions
 
@@ -14,9 +14,19 @@ Open `index.html` in a browser. The switches on the left change where the button
 | Cover file | 64 px, 128 px | 64 px JPEG, quality 80, 4 KiB cap | 1.8 KB typical and 3.3 KB at most for 12 test covers. 500 covers take at most 2 MiB. |
 | Rows drawn | All, visible | Only the visible rows | 6 ms a keystroke instead of 143 ms with 500 favorites. |
 
+| Compact | List (decided) | Grid |
+|---|---|---|
+| ![Compact rows](favorites/compact.webp) | ![List rows](favorites/list.webp) | ![Grid](favorites/grid.webp) |
+
+| No cover: note (decided) | Vinyl | Bars |
+|---|---|---|
+| ![Note icon](favorites/note.webp) | ![Vinyl icon](favorites/vinyl.webp) | ![Bars icon](favorites/bars.webp) |
+
 ## The button
 
 The button is an icon button on the stage card, under the heart, with the tooltip **All your favorites**. It shows whenever you are in a room, with or without a song on stage. Its icon is three lines and a small heart, so it does not read as the heart itself, which saves the song on stage. The lobby has the same button beside Library.
+
+![The button under the heart on the stage card](favorites/button-stage.webp)
 
 ## The manager
 
@@ -57,7 +67,7 @@ The manager only offers actions the app already has. Each one runs in Rust by th
 
 ### Only the visible rows are drawn
 
-Drawing 500 rows on every keystroke is too slow. In this container's headless Chromium, filtering and drawing took 143 ms a keystroke with every row drawn, and 6 ms with only the visible rows drawn (11 ms in the grid). Each figure is the median of 5 runs through 11 queries. A frame with nothing to do took 33 ms there, so the figures leave that frame out. The prototype rebuilds rows with `innerHTML`, which is not how Svelte draws. Still, the cost grows with the number of rows on the page. Rows have one height, so the build can draw only the rows in view, plus 6 on each side, and keep spacers for the scrollbar. Set **Rows drawn** to **All** in the prototype to compare.
+Drawing 500 rows on every keystroke is too slow. In this container's headless Chromium, filtering and drawing took 143 ms a keystroke with every row drawn, and 6 ms with only the visible rows drawn (11 ms in the grid). Each figure is the median of 5 runs through 11 queries. A frame with nothing to do took 33 ms there, so the figures leave that frame out. The prototype rebuilt rows with `innerHTML`, which is not how Svelte draws, but the cost grows with the number of rows on the page either way. Rows have one height, so the manager draws only the rows in view, plus 6 on each side, and keeps spacers for the scrollbar (`visibleRange` in `favorites.ts`).
 
 ## Covers
 
@@ -80,7 +90,7 @@ Drawing 500 rows on every keystroke is too slow. In this container's headless Ch
 | **Median** | **4466** | **1816** | **1581** | **1202** | **3088** | **4372** | **3897** |
 | **Largest** | **9612** | **3331** | **2770** | **2345** | **5718** | **8925** | **9930** |
 
-Sizes are in bytes. Each cover went through the room's real pipeline with the `image` crate the app builds: the sharer's `art::encode`, the receiver's `art::reencode`, then a square crop scaled with Lanczos3 and saved as a JPEG. `thumbs/` holds the tool, the script that makes the covers, and `sizes.tsv`.
+Sizes are in bytes. Each cover went through the room's real pipeline with the `image` crate the app builds: the sharer's `art::encode`, the receiver's `art::reencode`, then a square crop scaled with Lanczos3 and saved as a JPEG. How they were measured is at the end of this page.
 
 - A 64 px JPEG at quality 80 is 1.8 KB for the median cover and 3.3 KB for the largest. On a 2x screen it fills a 32 px cover exactly and a 40 px cover from 1.25x.
 - WebP is not worth it. The `image` crate writes only lossless WebP, which is twice the size of the JPEG. Lossy WebP needs libwebp, a C library the app does not have.
@@ -114,19 +124,6 @@ The webview gets covers as `data:` URLs, which the CSP already allows for art. T
 
 The icon takes its hue from the favorite's key, from a list of 14 hues that read well in both themes. The same song keeps the same color everywhere. The tile is a soft gradient of that hue, and the glyph is a lighter or darker shade of it, depending on the theme.
 
-## The build
-
-The build follows in the same PR once the owner signs off. It is expected to touch these files:
-
-- `crates/mosh-engine/src/playing/art.rs`: a thumbnail function that uses the same decode limits.
-- `app/src-tauri/src/favorites.rs`: covers, the undo stash, the orphan sweep, and the `favorite_covers`, `queue_favorite`, `open_favorite_link`, `copy_favorites` and `undo_remove_favorites` commands, with Rust tests for saving, the caps, the sweep, and missing art.
-- `app/src/lib/favorites.ts`, `favorites.test.ts` and `favorites.cases.json`: search folding, matching, marks and sort, with cases.
-- New `FavoritesPanel.svelte` and `FavoritesButton.svelte`. Changes to `Header.svelte`, `Lobby.svelte`, `App.svelte`, `store.svelte.ts`, `api.ts`, `Icon.svelte` and `FavoritesSettings.svelte`.
-- `.claude/skills/verify/`: a journey that favorites a song with art, opens the manager, searches, removes and undoes.
-- `ARCHITECTURE.md`: Favorites and Persisted files, with the limits above.
-
-The prototype is deleted once the build is done.
-
 ## Answers to the open questions
 
 The owner kept every pick but the button's place.
@@ -141,24 +138,6 @@ The owner kept every pick but the button's place.
 8. **How do covers reach the webview?** In one call when the manager opens.
 9. **Does the manager remember the sort?** Yes, until the app closes. It is not saved in `settings.json`.
 
-## Rerun the evidence
+## How the sizes were measured
 
-Each command runs from the repository root.
-
-```bash
-node docs/design/proposals/favorites-manager/shots.cjs
-```
-
-```bash
-node docs/design/proposals/favorites-manager/check.cjs
-```
-
-```bash
-python3 docs/design/proposals/favorites-manager/thumbs/covers.py /tmp/covers
-```
-
-```bash
-cargo run --release --manifest-path docs/design/proposals/favorites-manager/thumbs/Cargo.toml --target-dir /tmp/thumbs-target -- /tmp/thumbs /tmp/covers/*.png
-```
-
-`shots.cjs` needs Playwright's Chromium and ffmpeg with libwebp. `check.cjs` drives the manager by keyboard and checks 26 behaviors. `covers.py` needs Pillow. Four of its covers crop pictures that ship with Go and LibreOffice on Linux, and it skips them where those files are missing.
+The cover sizes above come from the measuring tool that sat beside the prototype (`thumbs/` at [9e1cf03](https://github.com/OneEyeTurner/AudioMosh/tree/9e1cf03074097a7c832b024c22c09e374daa905b/docs/design/proposals/favorites-manager/thumbs)). It ran 12 made-up covers through the room's own `art::encode` and `art::reencode`, then cut each to a square and saved it at each size and quality. The build's `art::cover` does the same in one step, and its tests check that every cover is 64 × 64 and at most 4 KiB.
