@@ -187,7 +187,7 @@ mod tests {
     #[test]
     fn the_ear_hears_the_mean_of_the_bands_and_the_beat_count() {
         let reading = Reading {
-            bands: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.7],
+            bands: [0.1, 0.2, 0.3, 0.0, 0.4, 0.2, 0.2],
             beats: 9,
         };
         let h = heard(&reading);
