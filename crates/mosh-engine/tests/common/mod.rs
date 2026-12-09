@@ -13,8 +13,7 @@ use mosh_core::ids::{MemberIdx, PeerAddr, SourceId, StreamKey};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::room::{Intent, RoomState, SourceInfo, SourceKind};
 use mosh_core::wire::{
-    ALPN, ALPN_20, AudioHeader, FrameDecoder, GuestMsg, HostMsg, Version, encode_datagram,
-    encode_frame,
+    ALPN, AudioHeader, FrameDecoder, GuestMsg, HostMsg, Version, encode_datagram, encode_frame,
 };
 use mosh_engine::{Relays, Room, RoomTicket, bind};
 
@@ -123,9 +122,9 @@ impl RawGuest {
         RawGuest::join_offering(ep, ticket, name, addr, avatar, ALPN).await
     }
 
-    pub async fn join_old(ticket: &RoomTicket, name: &str) -> RawGuest {
+    pub async fn join_speaking(ticket: &RoomTicket, name: &str, alpn: &[u8]) -> RawGuest {
         let (addr, avatar) = (PeerAddr::default(), Default::default());
-        RawGuest::join_offering(endpoint().await, ticket, name, addr, avatar, ALPN_20).await
+        RawGuest::join_offering(endpoint().await, ticket, name, addr, avatar, alpn).await
     }
 
     async fn join_offering(

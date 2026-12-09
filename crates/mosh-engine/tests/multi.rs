@@ -8,7 +8,7 @@ use iroh::endpoint::presets;
 use iroh::{Endpoint, RelayMode, SecretKey};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::room::{Intent, Mode, ModeKind, Reject, RoomState};
-use mosh_core::wire::{ALPN_20, GuestMsg, HostMsg, MAX_STAGE};
+use mosh_core::wire::{ALPN_20, ALPN_21, GuestMsg, HostMsg, MAX_STAGE};
 use mosh_engine::{Room, RoomTicket};
 
 async fn multi_host() -> (Room, RoomTicket) {
@@ -87,13 +87,21 @@ async fn a_guest_that_sets_another_members_seat_level_gets_not_yours() {
     assert_eq!(s.seat(kb).unwrap().set_by, Some(host.me()));
 }
 
+const OLDER: [&[u8]; 2] = [ALPN_20, ALPN_21];
+
 #[tokio::test]
-async fn a_0_4_0_guest_in_a_multi_room_sees_open_with_its_own_seat() {
+async fn an_older_guest_in_a_multi_room_sees_open_with_its_own_seat() {
+    for alpn in OLDER {
+        an_older_guest_sees_open_with_its_own_seat(alpn).await;
+    }
+}
+
+async fn an_older_guest_sees_open_with_its_own_seat(alpn: &[u8]) {
     let (host, ticket) = multi_host().await;
     let a = seated(&host, &ticket, "ann").await;
     let ka = key(a.me(), 1);
-    let mut old = RawGuest::join_old(&ticket, "old").await;
-    assert_eq!(old.conn.alpn(), ALPN_20);
+    let mut old = RawGuest::join_speaking(&ticket, "old", alpn).await;
+    assert_eq!(old.conn.alpn(), alpn);
     assert_eq!(old.state.mode, Mode::Open);
     assert_eq!(old.state.first_seat(), Some(ka));
     assert_eq!(old.state.stage.len(), 1);
@@ -115,14 +123,20 @@ async fn a_0_4_0_guest_in_a_multi_room_sees_open_with_its_own_seat() {
 }
 
 #[tokio::test]
-async fn a_full_stage_turns_a_0_4_0_guest_away_with_wrong_mode() {
+async fn a_full_stage_turns_an_older_guest_away_with_wrong_mode() {
+    for alpn in OLDER {
+        a_full_stage_turns_away_with_wrong_mode(alpn).await;
+    }
+}
+
+async fn a_full_stage_turns_away_with_wrong_mode(alpn: &[u8]) {
     let (host, ticket) = multi_host().await;
     let mut seats = Vec::new();
     for i in 0..MAX_STAGE {
         seats.push(seated(&host, &ticket, &format!("g{i}")).await);
     }
     assert_eq!(host.state().borrow().stage.len(), MAX_STAGE);
-    let mut old = RawGuest::join_old(&ticket, "old").await;
+    let mut old = RawGuest::join_speaking(&ticket, "old", alpn).await;
     let mut new = RawGuest::join(&ticket, "new").await;
     for raw in [&mut old, &mut new] {
         raw.send_msg(&GuestMsg::Intent(info())).await;
@@ -136,14 +150,20 @@ async fn a_full_stage_turns_a_0_4_0_guest_away_with_wrong_mode() {
 }
 
 #[tokio::test]
-async fn a_new_guest_joins_a_host_that_speaks_only_audiomosh_20() {
+async fn a_new_guest_joins_an_older_host() {
+    for alpn in OLDER {
+        a_new_guest_joins_a_host_that_speaks_only(alpn).await;
+    }
+}
+
+async fn a_new_guest_joins_a_host_that_speaks_only(alpn: &[u8]) {
     let old = Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .clear_ip_transports()
         .bind_addr((Ipv4Addr::LOCALHOST, 0))
         .unwrap()
         .secret_key(SecretKey::generate())
-        .alpns(vec![ALPN_20.to_vec()])
+        .alpns(vec![alpn.to_vec()])
         .bind()
         .await
         .unwrap();

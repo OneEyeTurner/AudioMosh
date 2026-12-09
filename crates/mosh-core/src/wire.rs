@@ -22,12 +22,14 @@ use crate::room::{Effects, Intent, ModeKind, Reject, Repeat, RoomState, SourceIn
 pub mod v20;
 
 /// The newest protocol version, which this build offers first.
-pub const ALPN: &[u8] = b"audiomosh/21";
-/// The protocol of AudioMosh 0.4.0, which this build still speaks: it differs only in the
-/// messages it lacks (see [`Message::since`]).
+pub const ALPN: &[u8] = b"audiomosh/26";
+/// The protocol of the dev builds since 0.4.0, which this build still speaks: 0.4.0's room with
+/// song progress (see [`Message::since`] and [`v20`]).
+pub const ALPN_21: &[u8] = b"audiomosh/21";
+/// The protocol of AudioMosh 0.4.0, which this build still speaks.
 pub const ALPN_20: &[u8] = b"audiomosh/20";
 /// Every protocol this build speaks, newest first: the order an accepting endpoint prefers.
-pub const ALPNS: [&[u8]; 2] = [ALPN, ALPN_20];
+pub const ALPNS: [&[u8]; 3] = [ALPN, ALPN_21, ALPN_20];
 
 /// A protocol version this build speaks. A connection speaks the one its ALPN negotiated, and
 /// never carries a message newer than that.
@@ -37,15 +39,18 @@ pub enum Version {
     V20,
     /// `audiomosh/21`: song progress.
     V21,
+    /// `audiomosh/26`: Multi, its seats and their levels.
+    V26,
 }
 
 impl Version {
-    pub const NEWEST: Version = Version::V21;
+    pub const NEWEST: Version = Version::V26;
 
     /// The version a negotiated ALPN names, or `None` for one this build does not speak.
     pub fn from_alpn(alpn: &[u8]) -> Option<Version> {
         match alpn {
-            ALPN => Some(Version::V21),
+            ALPN => Some(Version::V26),
+            ALPN_21 => Some(Version::V21),
             ALPN_20 => Some(Version::V20),
             _ => None,
         }
@@ -248,7 +253,7 @@ pub trait Message: Serialize + DeserializeOwned {
     fn since(&self) -> Version;
 
     /// The postcard body `peer` reads, or `None` for a message newer than its version. A message
-    /// whose shape changed since 0.4.0 writes the old shape for a `Version::V20` peer.
+    /// whose shape changed writes the old shape for a peer on an older version.
     fn body_for(&self, peer: Peer) -> Option<Vec<u8>> {
         (self.since() <= peer.version).then(|| to_body(self))
     }
@@ -313,7 +318,12 @@ impl Message for GuestMsg {
             GuestMsg::Intent(
                 Intent::Publish(..)
                 | Intent::Unpublish(_)
-                | Intent::SetMode(_)
+                | Intent::SetMode(
+                    ModeKind::Open
+                    | ModeKind::Elected
+                    | ModeKind::RoundRobin { .. }
+                    | ModeKind::Queue,
+                )
                 | Intent::TakeStage(_)
                 | Intent::Vote(_)
                 | Intent::Enqueue { .. }
@@ -325,8 +335,12 @@ impl Message for GuestMsg {
                 | Intent::SetHeir(_)
                 | Intent::SetAvatar(_),
             ) => Version::V20,
-            GuestMsg::Intent(Intent::LeaveStage(_) | Intent::SetSeatLevel { .. })
-            | GuestMsg::Progress(..) => Version::V21,
+            GuestMsg::Progress(..) => Version::V21,
+            GuestMsg::Intent(
+                Intent::SetMode(ModeKind::Multi)
+                | Intent::LeaveStage(_)
+                | Intent::SetSeatLevel { .. },
+            ) => Version::V26,
         }
     }
 }
@@ -373,14 +387,18 @@ impl Message for HostMsg {
     }
 
     fn body_for(&self, peer: Peer) -> Option<Vec<u8>> {
-        if peer.version == Version::V20 {
-            return v20::HostMsg20::of(self, peer.member).map(|m| to_body(&m));
+        if self.since() > peer.version {
+            return None;
         }
-        (self.since() <= peer.version).then(|| to_body(self))
+        Some(if peer.version < Version::V26 {
+            to_body(&v20::HostMsg20::of(self, peer.member))
+        } else {
+            to_body(self)
+        })
     }
 
     fn read_body(version: Version, body: &[u8]) -> Result<Self, WireError> {
-        if version == Version::V20 {
+        if version < Version::V26 {
             return from_body::<v20::HostMsg20>(body).map(v20::HostMsg20::into_msg);
         }
         from_body(body)
@@ -1391,17 +1409,27 @@ mod tests {
 
     #[test]
     fn each_alpn_names_its_version_and_the_newest_comes_first() {
-        assert_eq!(ALPNS, [b"audiomosh/21".as_slice(), b"audiomosh/20"]);
+        assert_eq!(
+            ALPNS,
+            [b"audiomosh/26".as_slice(), b"audiomosh/21", b"audiomosh/20"]
+        );
         assert_eq!(Version::from_alpn(ALPN), Some(Version::NEWEST));
+        assert_eq!(Version::from_alpn(ALPN_21), Some(Version::V21));
         assert_eq!(Version::from_alpn(ALPN_20), Some(Version::V20));
-        assert!(Version::V20 < Version::V21);
-        for other in [&b"audiomosh/19"[..], b"audiomosh/22", b"audiomosh/2", b""] {
+        assert!(Version::V20 < Version::V21 && Version::V21 < Version::V26);
+        for other in [
+            &b"audiomosh/19"[..],
+            b"audiomosh/22",
+            b"audiomosh/25",
+            b"audiomosh/2",
+            b"",
+        ] {
             assert_eq!(Version::from_alpn(other), None);
         }
     }
 
-    /// A connection on `audiomosh/20` never sends a message 0.4.0 does not know, and a peer that
-    /// sends one on it broke the protocol.
+    /// A connection never sends a message newer than its version, and a peer that sends one on it
+    /// broke the protocol.
     #[test]
     fn a_message_newer_than_the_connection_is_never_sent_and_refused_when_read() {
         let newer = [
@@ -1423,18 +1451,18 @@ mod tests {
             encode_frame_for(&GuestMsg::Progress(SourceId(0), None), Version::V21),
             Some(newer[1].clone())
         );
-        for m in guest_msgs() {
-            let want = (m.since() == Version::V20).then(|| encode_frame(&m));
-            assert_eq!(encode_frame_for(&m, Version::V20), want, "{m:?}");
-            assert_eq!(encode_frame_for(&m, Version::V21), Some(encode_frame(&m)));
-        }
-        for m in host_msgs() {
-            if matches!(m, HostMsg::Welcome { .. } | HostMsg::State(_)) {
-                continue;
+        for v in [Version::V20, Version::V21, Version::V26] {
+            for m in guest_msgs() {
+                let want = (m.since() <= v).then(|| encode_frame(&m));
+                assert_eq!(encode_frame_for(&m, v), want, "{v:?} {m:?}");
             }
-            let want = (m.since() == Version::V20).then(|| encode_frame(&m));
-            assert_eq!(encode_frame_for(&m, Version::V20), want, "{m:?}");
-            assert_eq!(encode_frame_for(&m, Version::V21), Some(encode_frame(&m)));
+            for m in host_msgs() {
+                if matches!(m, HostMsg::Welcome { .. } | HostMsg::State(_)) {
+                    continue;
+                }
+                let want = (m.since() <= v).then(|| encode_frame(&m));
+                assert_eq!(encode_frame_for(&m, v), want, "{v:?} {m:?}");
+            }
         }
         // A /20 reader takes what 0.4.0 sends, then fails for good on a newer message.
         for frame in newer {
@@ -1447,7 +1475,7 @@ mod tests {
         }
         let mut d = FrameDecoder::<HostMsg>::speaking(Version::V20);
         d.push(&encode_frame(&HostMsg::Progress(key(0, 0), None)));
-        assert!(matches!(d.next_msg(), Err(WireError::Decode(_))));
+        assert_eq!(d.next_msg(), Err(WireError::TooNew));
         // A /21 reader takes both.
         let mut d = FrameDecoder::<HostMsg>::speaking(Version::V21);
         let msg = HostMsg::Progress(key(0, 0), Some(progress()));
@@ -1642,7 +1670,7 @@ mod tests {
     }
 
     #[test]
-    fn multi_adds_variants_last_and_the_new_intents_need_v21() {
+    fn multi_adds_variants_last_and_its_intents_need_v26() {
         let tag = |m: &GuestMsg| postcard::to_stdvec(m).unwrap()[1];
         let leave = GuestMsg::Intent(Intent::LeaveStage(key(1, 0)));
         let level = GuestMsg::Intent(Intent::SetSeatLevel {
@@ -1650,15 +1678,19 @@ mod tests {
             level: 5,
         });
         assert_eq!((tag(&leave), tag(&level)), (13, 14));
-        assert_eq!((leave.since(), level.since()), (Version::V21, Version::V21));
+        let multi = GuestMsg::Intent(Intent::SetMode(ModeKind::Multi));
+        for m in [&leave, &level, &multi] {
+            assert_eq!(m.since(), Version::V26, "{m:?}");
+            assert_eq!(encode_frame_for(m, Version::V21), None, "{m:?}");
+            assert_eq!(encode_frame_for(m, Version::V26), Some(encode_frame(m)));
+        }
+        assert_eq!(
+            GuestMsg::Intent(Intent::SetMode(ModeKind::Queue)).since(),
+            Version::V20
+        );
         assert_eq!(
             GuestMsg::Intent(Intent::SetAvatar(Avatar::default())).since(),
             Version::V20
-        );
-        assert_eq!(encode_frame_for(&leave, Version::V20), None);
-        assert_eq!(
-            encode_frame_for(&level, Version::V21),
-            Some(encode_frame(&level))
         );
         let mode = |m| postcard::to_stdvec(&m).unwrap()[0];
         assert_eq!(mode(crate::room::Mode::Queue), 3);
@@ -2024,6 +2056,51 @@ mod tests {
                 assert_eq!(d.next_msg(), Ok(Some(msg)), "{name} {kind}");
             }
         }
+    }
+
+    /// The bytes the dev builds write on `/21` are the bytes this build writes for a `/21` member,
+    /// and this build reads them back. `wire/v21_golden.txt` is what c12feca, the commit of
+    /// 0.4.1-dev.98, writes on `/21` for the rooms of `golden_states` and for progress, by the
+    /// same builder with `stage = Some(key)`; that build's own `/21` reader took each frame back.
+    /// Its rooms are 0.4.0's bytes in `v20_golden.txt`: `/21` changed no layout.
+    #[test]
+    fn v21_goldens() {
+        let goldens: std::collections::BTreeMap<&str, &str> = include_str!("wire/v21_golden.txt")
+            .lines()
+            .map(|l| l.rsplit_once(' ').unwrap())
+            .collect();
+        let mut host = Vec::new();
+        for (name, state) in golden_states() {
+            let welcome = HostMsg::Welcome {
+                you: MemberIdx(1),
+                state: state.clone(),
+            };
+            host.push((format!("{name} welcome"), welcome));
+            host.push((format!("{name} state"), HostMsg::State(state)));
+        }
+        host.push((
+            "progress host".into(),
+            HostMsg::Progress(key(1, 0), Some(progress())),
+        ));
+        host.push(("cleared host".into(), HostMsg::Progress(key(1, 0), None)));
+        assert_eq!(goldens.len(), host.len() + 1);
+        let peer = Peer {
+            version: Version::V21,
+            member: Some(MemberIdx(1)),
+        };
+        for (label, msg) in host {
+            let frame = encode_frame_for(&msg, peer).unwrap();
+            assert_eq!(hex(&frame[4..]), goldens[label.as_str()], "{label}");
+            let mut d = FrameDecoder::<HostMsg>::speaking(Version::V21);
+            d.push(&frame);
+            assert_eq!(d.next_msg(), Ok(Some(msg)), "{label}");
+        }
+        let said = GuestMsg::Progress(SourceId(0), Some(progress()));
+        let frame = encode_frame_for(&said, Version::V21).unwrap();
+        assert_eq!(hex(&frame[4..]), goldens["progress guest"]);
+        let mut d = FrameDecoder::<GuestMsg>::speaking(Version::V21);
+        d.push(&frame);
+        assert_eq!(d.next_msg(), Ok(Some(said)));
     }
 
     #[test]

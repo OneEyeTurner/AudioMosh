@@ -1,6 +1,7 @@
-//! The room as AudioMosh 0.4.0 lays it out on `audiomosh/20`.
+//! The room as AudioMosh 0.4.0 lays it out on `audiomosh/20`, and the dev builds since it on
+//! `audiomosh/21`, which added only `Progress` at the end of `HostMsg`.
 //!
-//! 0.4.0 reads one stream on stage and four modes. [`RoomState20`], [`Mode20`] and [`HostMsg20`]
+//! Both read one stream on stage and four modes. [`RoomState20`], [`Mode20`] and [`HostMsg20`]
 //! are 0.4.0's `RoomState`, `Mode` and `HostMsg` field for field, in its order, and nothing else
 //! in the protocol changed under them: `Member`, `QueueEntry`, `Reject` and the rest are shared,
 //! and a `Reject` this build added is mapped to one 0.4.0 knows. Everything else about the old
@@ -15,6 +16,7 @@ use crate::chatter::Said;
 use crate::ids::{MemberIdx, PeerId, RoomId, SourceId, StreamKey};
 use crate::love::Play;
 use crate::playing::Playing;
+use crate::progress::Progress;
 use crate::remote::{MediaAction, MediaResult};
 use crate::room::{Member, Mode, QueueEntry, Reject, RoomState, Seat};
 
@@ -46,7 +48,8 @@ pub struct RoomState20 {
     pub former: Vec<PeerId>,
 }
 
-/// 0.4.0's `HostMsg`: twelve variants, no `Progress`.
+/// The dev builds' `HostMsg` on `/21`: 0.4.0's twelve variants, then `Progress`, which a
+/// `/20` peer never sends or gets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HostMsg20 {
     Welcome {
@@ -78,6 +81,7 @@ pub enum HostMsg20 {
         result: MediaResult,
     },
     Said(Said),
+    Progress(StreamKey, Option<Progress>),
 }
 
 impl Mode20 {
@@ -169,11 +173,11 @@ fn reject_for_v20(reject: &Reject) -> Reject {
 }
 
 impl HostMsg20 {
-    /// `msg` as 0.4.0 reads it when `receiver` is the member it goes to, or `None` for a message
-    /// 0.4.0 lacks. A `Welcome` names its receiver itself.
-    pub fn of(msg: &super::HostMsg, receiver: Option<MemberIdx>) -> Option<HostMsg20> {
+    /// `msg` as a peer before `/26` reads it when `receiver` is the member it goes to. A
+    /// `Welcome` names its receiver itself.
+    pub fn of(msg: &super::HostMsg, receiver: Option<MemberIdx>) -> HostMsg20 {
         use super::HostMsg as H;
-        Some(match msg {
+        match msg {
             H::Welcome { you, state } => HostMsg20::Welcome {
                 you: *you,
                 state: RoomState20::of(state, Some(*you)),
@@ -210,8 +214,8 @@ impl HostMsg20 {
                 result: *result,
             },
             H::Said(s) => HostMsg20::Said(s.clone()),
-            H::Progress(..) => return None,
-        })
+            H::Progress(k, p) => HostMsg20::Progress(*k, *p),
+        }
     }
 
     pub fn into_msg(self) -> super::HostMsg {
@@ -250,6 +254,7 @@ impl HostMsg20 {
                 result,
             },
             HostMsg20::Said(s) => H::Said(s),
+            HostMsg20::Progress(k, p) => H::Progress(k, p),
         }
     }
 }
