@@ -1978,8 +1978,8 @@ PY
 }
 
 # T: the saucers. The app picks its saucer in Settings, hosts, and 15 `mosh join` guests make a room
-# of 16: dj puts a beat on stage from its queue, eleven more and old, the last stable release's
-# `mosh` on audiomosh/20, love it and dance, and rex pops a headbang last. The page forces the mosh
+# of 16: dj, in a party hat, puts a beat on stage from its queue, eleven more and old, the last
+# stable release's `mosh` on audiomosh/20, love it and dance, and rex pops a headbang last. The page forces the mosh
 # pit and a showpiece through its debug-only e2e events, then parks the saucers under Motion: Reduced.
 run_app_flies_saucers() {
   say "--- T: the app picks its saucer, then 16 saucers swarm over the room to a beat, with a guest's headbang, the mosh pit, a showpiece, reduced motion and a 0.4.0 guest"
@@ -2003,7 +2003,7 @@ run_app_flies_saucers() {
   [ -s "$SECRET/t.ticket" ] || { kill "$app" 2>/dev/null; rec_stop; return; }
   local guests=() g
   launch_mosh none "$SECRET/t.ticket" /dev/null "$OUT/t-dj.err" \
-    join - --name dj --identity "$SECRET/t-dj.key" --relays disabled --duration 200 --listen solo:0:0 --love --queue "$beat" --play-queue
+    join - --name dj --identity "$SECRET/t-dj.key" --relays disabled --duration 200 --listen solo:0:0 --love --mark partyHat --queue "$beat" --play-queue
   guests+=("$LAUNCHED")
   for g in bo cy di ed fe gu hu io ju ko lu; do
     launch_mosh none "$SECRET/t.ticket" /dev/null "$OUT/t-$g.err" \
@@ -2035,8 +2035,12 @@ run_app_flies_saucers() {
   wait_for 30 has_line "$log" CROWD && shot t-swarm
   wait_for 30 has_line "$log" MOSHING && rec_window t-mosh
   wait_for 30 has_line "$log" "MOSH " && { rec_window_stop; shot t-mosh; }
+  wait_for 30 has_line "$log" "SEATSHOT phase=flight" && shot t-seat-flight
+  wait_for 30 has_line "$log" "SEATSHOT phase=out" && shot t-seat-out
   wait_for 30 has_line "$log" MOVE && shot t-move
+  wait_for 30 has_line "$log" "SEATSHOT phase=move" && shot t-seat-move
   wait_for 30 has_line "$log" STILL && shot t-still
+  wait_for 30 has_line "$log" "SEATSHOT phase=rest" && shot t-seat-rest
   wait "$app"; local rc=$?
   rec_stop
   local old_alive=1; kill -0 "$old" 2>/dev/null && old_alive=0
@@ -2059,6 +2063,25 @@ run_app_flies_saucers() {
   check "T dj's saucer plays Cow Lift" $? "$(grep '^E2E MOVE' "$log")"
   grep -qE '^E2E STILL motion=reduce still=true saucers=16 held=true running=0 crowded=0\.0% errors=0$' "$log"
   check "T with Motion set to Reduced all 16 saucers park apart, hold still and run no animation" $? "$(grep '^E2E STILL' "$log")"
+  # The page pinned dj's alien and its seat in each shot (e2e/saucers.js); seat.py finds both. Out
+  # at work in a menu, the rider's alien hides with its mark, and no dot shows in the whole window.
+  local p pinned px seated=0 says=()
+  for p in flight out move rest; do
+    pinned=$(grep -m1 "^E2E SEATSHOT phase=$p " "$log")
+    px=$(python3 -I "$HERE/seat.py" "$OUT/t-seat-$p.png" "$(grep -o 'view=[^ ]*' <<<"$pinned" | cut -d= -f2)" \
+      "$(grep -o 'near=[^ ]*' <<<"$pinned" | cut -d= -f2)" 2>&1)
+    says+=("$p: $(grep -o 'marked=.* rider=[0-9.]*' <<<"$pinned") $px")
+    grep -q 'marked=true' <<<"$pinned" || seated=1
+    case $p in
+      out) grep -q ' rider=0 ' <<<"$pinned" && grep -q '^alien=none ' <<<"$px" || seated=1 ;;
+      *) grep -q ' rider=1 ' <<<"$pinned" && grep -qE ' off=[0-2]\.[0-9]$' <<<"$px" || seated=1 ;;
+    esac
+    case $p in
+      flight) grep -qE 'move=- tilt=([6-9]|[1-9][0-9]+) ' <<<"$pinned" || seated=1 ;;
+      move) grep -q 'move=cow ' <<<"$pinned" || seated=1 ;;
+    esac
+  done
+  check "T dj's alien, in its party hat, is drawn in its dome, within 3 px, tilted in flight, during Cow Lift and parked, and hides when it is out at work in a menu" "$seated" "${says[*]}"
   grep -qE '^E2E OLD here=true saucer=true hull=[a-z]+ errors=0$' "$log"
   check "T old is still in the room, in a saucer drawn from its alien" $? "$(grep '^E2E OLD' "$log")"
   if [ "$old_built" = 0 ]; then
