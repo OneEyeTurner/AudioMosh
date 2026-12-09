@@ -1,31 +1,27 @@
-// The stage's levels and beat, shared by the stage bars and the on-stage marks: one subscription to
-// `stage://levels`, asked for only while `wantLevels` holds, a `Groove` fed with each message, and
-// at most one animation frame loop. The loop runs only while the stage sounds, motion is full, the
-// window shows and a mark that moves is on the page; each frame it writes the marks' beat values on
-// the root as `--mk-k` and the rest (`marks.ts`). Otherwise the root holds the still pose, or the
-// silent one, and the marks run no animation. `App.svelte` starts it.
+// The stage's beat for the on-stage marks: a `Groove` fed with each frame `stageLevels` takes, and
+// at most one animation frame loop. It reads `stageLevels` for as long as it runs, so the levels flow
+// whenever `wantLevels` holds. The loop runs only while the stage sounds, motion is full, the window
+// shows and a mark that moves is on the page; each frame it writes the marks' beat values on the root
+// as `--mk-k` and the rest (`marks.ts`). Otherwise the root holds the still pose, or the silent one,
+// and the marks run no animation. `App.svelte` starts it.
 import { untrack } from "svelte";
-import * as api from "./api";
-import { store } from "./store.svelte";
 import { Groove } from "./groove";
-import { parseFrame, wantLevels } from "./levels";
+import { stageLevels } from "./levels.svelte";
 import { POSE_KEYS, SILENT, STILL, pose, spinRate, type Pose } from "./marks";
 
 /** How long the drop's confetti and burst play. */
 const DROP_MS = 1300;
 
 class Beat {
-  /** The last levels frame while the page asks for them, else null. */
+  /** The last frame's seven bands, 0 to 255 each, bass first, while the page asks for levels, else null. */
   levels = $state<number[] | null>(null);
   visible = $state(document.visibilityState === "visible");
   /** `App` sets the motion on the root from Settings and the system. */
   reduce = $state(document.documentElement.dataset.motion === "reduce");
   /** The stage plays and its share is not paused. A paused share may still send silence. */
-  sounding = $derived(store.stagePlaying && !store.stagePaused);
+  sounding = $derived(stageLevels.sounding);
   /** The page asks the backend for levels. */
-  want = $derived(
-    wantLevels(this.sounding, this.reduce, this.visible, store.settingsOpen, store.settingsOpen && store.settingsTab === "profile"),
-  );
+  want = $derived(stageLevels.flowing);
   /** Every mark holds its still pose and runs no animation: reduced motion, or a stage that does not sound. */
   still = $derived(this.reduce || !this.sounding);
   /** The song just dropped: the marks that burst at the drop do. */
@@ -53,45 +49,34 @@ class Beat {
       for (const k of POSE_KEYS) root.style.setProperty(`--mk-${k}`, p[k].toFixed(3));
     };
     let dropTimer: ReturnType<typeof setTimeout> | undefined;
+    const release = stageLevels.read();
     const stopEffects = $effect.root(() => {
       $effect(() => {
         const onVisible = () => (this.visible = document.visibilityState === "visible");
         document.addEventListener("visibilitychange", onVisible);
         const motion = new MutationObserver(() => (this.reduce = root.dataset.motion === "reduce"));
         motion.observe(root, { attributes: true, attributeFilter: ["data-motion"] });
-        let off: (() => void) | undefined;
-        let gone = false;
-        void api
-          .onStageLevels((payload) => {
-            // A frame already on its way when the page stopped asking must not stay up.
-            const frame = parseFrame(payload);
-            if (!this.want || !frame) return;
-            const l = frame.bands.map((b) => Math.round(b * 255));
-            this.levels = l;
-            if (this.#groove.feed(l, performance.now()).drop) {
-              this.dropping = true;
-              clearTimeout(dropTimer);
-              dropTimer = setTimeout(() => (this.dropping = false), DROP_MS);
-            }
-          })
-          .then((f) => (gone ? f() : (off = f)));
         return () => {
-          gone = true;
-          off?.();
           document.removeEventListener("visibilitychange", onVisible);
           motion.disconnect();
         };
       });
 
-      let asked = false;
+      // `stageLevels` drops its frame when the page stops asking, so the groove starts again when it asks again.
       $effect(() => {
-        const want = this.want;
-        if (!want) {
+        const frame = stageLevels.frame;
+        if (!frame) {
           this.levels = null;
           this.#groove = new Groove();
+          return;
         }
-        if (want !== asked) void api.setStageLevels(want).catch(() => {});
-        asked = want;
+        const l = frame.bands.map((b) => Math.round(b * 255));
+        this.levels = l;
+        if (this.#groove.feed(l, performance.now()).drop) {
+          this.dropping = true;
+          clearTimeout(dropTimer);
+          dropTimer = setTimeout(() => (this.dropping = false), DROP_MS);
+        }
       });
 
       $effect(() => {
@@ -117,8 +102,8 @@ class Beat {
     });
     return () => {
       stopEffects();
+      release();
       clearTimeout(dropTimer);
-      if (this.want) void api.setStageLevels(false).catch(() => {});
     };
   }
 }

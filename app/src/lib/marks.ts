@@ -100,8 +100,8 @@ export const spinRate = (energy: number): number => 5 + liveliness(energy) * 28;
 
 /** The values at one moment of a playing stage. `beats` is the beat position: the beats heard plus
  * how far into the current one (`Groove.beats`), or null before the first kick, when the parts that
- * follow the beat rest as in the still pose. `levels` is the last `stage://levels` frame, 0 to 255 a
- * band, bass first. `spin` is the plasma's turn, which the loop adds up with `spinRate`. */
+ * follow the beat rest as in the still pose. `levels` is the last `stage://levels` frame's seven bands,
+ * 0 to 255 a band, bass first. `spin` is the plasma's turn, which the loop adds up with `spinRate`. */
 export function pose(beats: number | null, energy: number, levels: readonly number[], spin: number): Pose {
   const band = (i: number) => clamp01((levels[i] ?? 0) / 255);
   const flow = {
