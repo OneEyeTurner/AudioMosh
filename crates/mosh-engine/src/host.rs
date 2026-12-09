@@ -21,7 +21,7 @@ use mosh_core::progress::{self, Progress};
 use mosh_core::remote::{Answered, Desk, Forward, MediaAction, MediaResult};
 use mosh_core::room::{
     Intent, Profile, Reject, RoomState, Start, StartWait, apply, away, check_start, expired,
-    forget_former, join, leave, move_host, move_target, set_legacy_queue, song_over, stalled, tick,
+    forget_former, join_as, leave, move_host, move_target, song_over, stalled, tick,
 };
 use mosh_core::songwatch::{Seen, SongWatch, Verdict};
 use mosh_core::turns::{Phase, Slot, Turns};
@@ -1466,16 +1466,12 @@ impl Actor {
         ctrl: mpsc::Sender<HostMsg>,
         via: Option<InviteId>,
     ) -> Answer {
-        let idx = match join(&mut self.state, peer, me, addr) {
+        // A 0.4.0 member's queue task never publishes in round robin, so its queue is no turn.
+        let legacy_queue = crate::net::version(&conn) < Version::V21;
+        let idx = match join_as(&mut self.state, peer, me, addr, legacy_queue) {
             Ok(idx) => idx,
             Err(reject) => return Answer::Rejected(reject),
         };
-        // A 0.4.0 member's queue task never publishes in round robin, so its queue is no turn.
-        set_legacy_queue(
-            &mut self.state,
-            idx,
-            crate::net::version(&conn) < Version::V21,
-        );
         // Its `Hello` brought the avatar it has now, newer than any change still waiting.
         if let Some((held, pace)) = self.avatar_paces.get_mut(&idx)
             && *held == peer
@@ -2283,6 +2279,7 @@ mod tests {
     use super::*;
     use crate::{Relays, bind};
     use iroh::SecretKey;
+    use mosh_core::room::join;
     use mosh_core::wire::ALPN;
 
     /// A router whose state lists the host: a Welcome only parses when its state names a host

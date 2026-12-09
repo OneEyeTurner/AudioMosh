@@ -1729,7 +1729,7 @@ mod tests {
                 rule: rule.clone(),
                 next: Some(rule),
                 seed: u64::MAX,
-                round: u32::MAX,
+                round: crate::turns::MAX_ROUND,
                 now: {
                     let mut now = blocks.clone();
                     now[MAX_SEQUENCE_SLOTS - 1].marks.clear();

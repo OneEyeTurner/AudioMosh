@@ -66,7 +66,7 @@ pub struct Member {
     pub loves_current: bool,
     /// The member speaks `audiomosh/20`, whose queue task never publishes in round robin: its
     /// queue is not a turn to play, its live shares still are. The host's engine sets it when the
-    /// member joins ([`set_legacy_queue`]); the state's bytes never carry it.
+    /// member joins ([`join_as`]); the state's bytes never carry it.
     #[serde(skip)]
     pub legacy_queue: bool,
 }
@@ -449,6 +449,20 @@ pub fn join(
     profile: Profile,
     addr: PeerAddr,
 ) -> Result<MemberIdx, Reject> {
+    join_as(state, peer, profile, addr, false)
+}
+
+/// [`join`] for a member that speaks `audiomosh/20` when `legacy_queue` is set, whose queue task
+/// never publishes in round robin: its queue is no turn to play, its live shares still are. It is
+/// part of the join, so no turn starts on that queue before the room knows. The host reads it off
+/// the connection at every join; the state's bytes never carry it.
+pub fn join_as(
+    state: &mut RoomState,
+    peer: PeerId,
+    profile: Profile,
+    addr: PeerAddr,
+    legacy_queue: bool,
+) -> Result<MemberIdx, Reject> {
     let Profile { name, avatar } = profile;
     let name = name.trim();
     if !valid_name(name) {
@@ -468,6 +482,7 @@ pub fn join(
             m.addr = addr;
             m.away_until = None;
             m.avatar = avatar;
+            m.legacy_queue = legacy_queue;
             // A member back from away can be picked for an empty stage again. It is no new member,
             // so a Custom row the host left it out of stays as it is.
             repair(s);
@@ -492,7 +507,7 @@ pub fn join(
                 away_until: None,
                 avatar,
                 loves_current: false,
-                legacy_queue: false,
+                legacy_queue,
             },
         );
         s.next_join = s.next_join.saturating_add(1);
@@ -500,22 +515,6 @@ pub fn join(
         repair(s);
         Ok(idx)
     })
-}
-
-/// Marks whether `who` speaks `audiomosh/20`, so round robin keeps its queue out of the turns.
-/// Unknown members are ignored. The host calls it after every join, the version of that
-/// connection in hand.
-pub fn set_legacy_queue(state: &mut RoomState, who: MemberIdx, legacy: bool) {
-    let _ = transact(state, |s| {
-        if let Some(m) = s.members.get_mut(&who)
-            && m.legacy_queue != legacy
-        {
-            m.legacy_queue = legacy;
-            step(s, Event::Ready);
-            repair(s);
-        }
-        Ok(())
-    });
 }
 
 /// Removes a member with its sources and queue entries. Unknown members are ignored, and so is
@@ -1161,14 +1160,20 @@ pub fn roster(s: &RoomState) -> Vec<(MemberIdx, bool)> {
 /// What `member` plays on their turn: their queue while it has songs, else their first live
 /// share. A member on `audiomosh/20` has no queue to play: its queue task publishes nothing here.
 pub fn turn_share(s: &RoomState, member: MemberIdx) -> Option<StreamKey> {
-    let legacy = s.members.get(&member).is_some_and(|m| m.legacy_queue);
-    if s.has_queued(member) && !legacy {
+    if queue_plays(s, member) {
         return Some(StreamKey {
             member,
             source: SourceId::QUEUE,
         });
     }
     live_share(s, member)
+}
+
+/// Whether `member`'s queue can be their turn: it has songs, and its player can play them in round
+/// robin.
+fn queue_plays(s: &RoomState, member: MemberIdx) -> bool {
+    let legacy = s.members.get(&member).is_some_and(|m| m.legacy_queue);
+    s.has_queued(member) && !legacy
 }
 
 /// `member`'s lowest live share: their lowest published stream that is not the queue's.
@@ -1191,7 +1196,7 @@ fn round_robin_stage(s: &RoomState) -> Option<StreamKey> {
     let plays = |k: &StreamKey| {
         k.member == member
             && if k.source == SourceId::QUEUE {
-                s.has_queued(member)
+                queue_plays(s, member)
             } else {
                 s.is_published(*k)
             }
@@ -3789,6 +3794,11 @@ mod tests {
         fn queue_of(m: u8) -> StreamKey {
             key(m, SourceId::QUEUE.0)
         }
+        /// Member `who` joins again on a connection that speaks `audiomosh/20`.
+        fn legacy(s: &mut RoomState, who: u8) {
+            let name = format!("m{who}");
+            join_as(s, peer(who), name.into(), PeerAddr::default(), true).unwrap();
+        }
         /// The owner of the song on stage plays it to its end.
         fn end_song(s: &mut RoomState) {
             let e = s.current_track().cloned().expect("a song is on stage");
@@ -4503,7 +4513,7 @@ mod tests {
             enqueue(&mut s, 1, "b");
             enqueue(&mut s, 2, "c");
             publish(&mut s, 1, 0);
-            set_legacy_queue(&mut s, MemberIdx(1), true);
+            legacy(&mut s, 1);
             go(
                 &mut s,
                 0,
@@ -4581,6 +4591,33 @@ mod tests {
             assert_eq!(t.rule.long_song_ms, 7 * 60_000);
             assert_eq!(state.stage, Some(queue_of(1)));
             assert_eq!(title_on_stage(&state).as_deref(), Some("b2"));
+        }
+
+        #[test]
+        fn the_stage_leaves_the_queue_of_a_0_4_0_member_when_round_robin_starts() {
+            let mut s = room(2);
+            legacy(&mut s, 1);
+            enqueue(&mut s, 1, "b");
+            publish(&mut s, 1, 0);
+            // In Open, B's queue holds the stage.
+            go(&mut s, 1, Intent::TakeStage(queue_of(1))).unwrap();
+            assert_eq!(s.stage, Some(queue_of(1)));
+            play(&mut s, row(&[(1, 1)]));
+            assert_eq!(s.stage, Some(key(1, 0)), "its live share is its turn");
+        }
+
+        #[test]
+        fn a_member_who_rejoins_on_0_4_0_leaves_its_queue_in_the_same_step() {
+            let mut s = room(2);
+            enqueue(&mut s, 1, "b");
+            enqueue(&mut s, 0, "a");
+            play(&mut s, row(&[(1, 1), (0, 1)]));
+            assert_eq!(s.stage, Some(queue_of(1)));
+            let epoch = s.epoch;
+            legacy(&mut s, 1);
+            assert_eq!(s.epoch, epoch + 1, "one step, with no turn started between");
+            assert_eq!(s.stage, Some(queue_of(0)), "B has nothing to play on 0.4.0");
+            assert_eq!(marks(&s)[0], [Mark::Absent]);
         }
 
         #[test]
