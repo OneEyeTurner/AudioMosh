@@ -17,8 +17,8 @@ d-stages.svg: the stage's states over time, measured: 3 changes in 12 s
 mermaid: how a knock reaches the host
 ```
 
-A file is a gallery file of the proof job: the journey's letter, dashed words, then .png, .gif,
-.webp, .webm or .svg (.png when left out). Pick the format by what it shows. Tested in a PR body
+A file is a gallery file of the proof job: the journey's letter or name, dashed words, then .png,
+.gif, .webp, .webm or .svg (.png when left out). Pick the format by what it shows. Tested in a PR body
 from the proof branch's raw URLs:
 - .png: a still of the exact screen. The default. Shows inline.
 - .webp: a short animation of one step. Shows inline and moves, much smaller than a GIF.
