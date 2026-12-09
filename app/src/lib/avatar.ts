@@ -188,3 +188,13 @@ export function contrast(a: string, b: string): number {
 export function inkOn(hex: string): string {
   return contrast(INK, hex) >= contrast("#ffffff", hex) ? INK : "#ffffff";
 }
+
+/** The grey of a member who left, or whom the view no longer lists. */
+export const GONE_COLOR = "#8b93a7";
+
+/** The color a member's slots and tiles take from their alien's skin. A member who left, or who is
+ * not in the view, is grey. */
+export function memberColor(view: { members: { idx: number; avatar: unknown }[] } | null | undefined, member: number | null): string {
+  const a = member === null ? undefined : view?.members.find((m) => m.idx === member)?.avatar;
+  return a ? SKIN_RGB[safe(a).skin] : GONE_COLOR;
+}

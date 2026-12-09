@@ -5,6 +5,7 @@
 import type { Intent, ModeKind, Rule } from "./api";
 import type { Avatar } from "./avatar";
 import type { BarStyle } from "./bars";
+import { preset, type PresetId } from "./turns.ts";
 
 export type Theme = "system" | "light" | "dark";
 export type Accent = "violet" | "blue" | "teal" | "rose";
@@ -14,8 +15,6 @@ export type TextSize = "normal" | "large";
 export type UpdateChannel = "stable" | "dev";
 /** How often your alien speaks on its own. `off` also hides the other aliens' quips and answers. */
 export type Chatter = "off" | "rare" | "lively";
-/** The sequence a round robin room you host starts with. */
-export type RrPreset = "inTurn" | "snake" | "shuffle";
 /** Whether a round robin slot is one song or a stretch of `turnSec`. */
 export type RrSlot = "song" | "time";
 
@@ -30,7 +29,8 @@ export interface Settings {
   hostMode: ModeKind;
   /** The length of a time slot. */
   turnSec: number;
-  rrPreset: RrPreset;
+  /** The sequence a round robin room you host starts with. */
+  rrPreset: PresetId;
   /** The preset's count of slots a block plays, 1 to 9. */
   rrEach: number;
   rrSlot: RrSlot;
@@ -115,7 +115,6 @@ export const MAX_VOLUME = 200;
 export const MIN_TURN_SEC = 10;
 export const MAX_TURN_SEC = 3600;
 export const MIN_EACH = 1;
-export const MAX_EACH = 9;
 export const LONG_SONG_MINUTES = [5, 8, 10, 15, 20, 30];
 export const MAX_NAME_CHARS = 32;
 export const NAME_RULE = `Use up to ${MAX_NAME_CHARS} characters, with no control or text direction characters.`;
@@ -170,11 +169,12 @@ export function migrate(s: Settings, old: Remembered): Partial<Settings> | null 
 /** The rule a round robin room you host starts with: the preset follows the room, so it names no
  * blocks. Shuffle is In turn with its switch on. */
 export function hostRule(s: Settings): Rule {
+  const { follows, shuffle } = preset(s.rrPreset);
   return {
     blocks: [],
-    follows: s.rrPreset === "snake" ? "snake" : "inTurn",
+    follows,
     each: s.rrEach,
-    shuffle: s.rrPreset === "shuffle",
+    shuffle,
     slot: s.rrSlot === "time" ? { kind: "time", ms: s.turnSec * 1000, cut: s.rrCut } : { kind: "song" },
     longSongMs: s.rrLongSongMin * 60_000,
   };

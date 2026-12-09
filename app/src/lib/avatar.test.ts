@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   BACKDROP_RGB, DEFAULT_AVATAR, FEATURE_LABEL, INK, LABELS, OPTIONS, SKIN_RGB,
-  contrast, describe, eyeSpots, inkOn, position, reroll, safe, spiral, step,
+  contrast, describe, eyeSpots, inkOn, memberColor, GONE_COLOR, position, reroll, safe, spiral, step,
 } from "./avatar.ts";
 
 // The enums in `mosh-core`, read from the source: `feature! { /// doc  Name { A, B, ... } }`.
@@ -172,4 +172,13 @@ test("a dizzy eye's spiral starts in the middle and stays inside its radius", ()
   const d = spiral(50, 50, 8);
   assert.match(d, /^M50\.00 50\.00( L-?[0-9.]+ -?[0-9.]+){40}$/);
   for (const [, x, y] of d.matchAll(/(-?[0-9.]+) (-?[0-9.]+)/g)) assert.ok(Math.hypot(x - 50, y - 50) <= 8.01);
+});
+
+test("memberColor: a member's skin, grey for one who left or is not listed", () => {
+  const view = { members: [{ idx: 2, avatar: { ...DEFAULT_AVATAR, skin: "coral" } }, { idx: 3, avatar: "junk" }] };
+  assert.equal(memberColor(view, 2), SKIN_RGB.coral);
+  assert.equal(memberColor(view, 3), SKIN_RGB[DEFAULT_AVATAR.skin], "an alien the app cannot read falls back to the default");
+  assert.equal(memberColor(view, 9), GONE_COLOR);
+  assert.equal(memberColor(view, null), GONE_COLOR);
+  assert.equal(memberColor(null, 2), GONE_COLOR);
 });

@@ -1,16 +1,18 @@
 <script lang="ts">
   // The host's sequencer: a modal that edits a copy of the sequence the room plays next. Save
-  // sends it as `setTurns`, and it plays from the next round. The rules live in `sequencer.ts`.
+  // sends it as `setTurns`, and it plays from the next round. The rules, the keyboard and every
+  // announcement live in `sequencer.ts`; this draws the row and hands it keys and clicks.
   import { onMount, tick, untrack } from "svelte";
   import type { Rule } from "./api";
   import { store } from "./store.svelte";
   import { trapTab } from "./dialog";
-  import { SKIN_RGB } from "./avatar";
+  import { memberColor } from "./avatar";
   import { LONG_SONG_MINUTES, MAX_TURN_SEC, MIN_TURN_SEC, TURN_RULE, turnSec } from "./settings";
-  import { letters, scheme } from "./ready";
+  import { PRESETS, letter, letters, scheme } from "./turns";
   import {
-    MAX_BLOCK, MAX_SLOTS, addBlock, applyPreset, bars, bumpBlock, capped, effectiveEach, fill, fitEach, kindOf, moveBlock, normalize,
-    pressed, removeBlock, saveState, say, stepEach, total, unit, type PresetButton,
+    BAR_SLOTS, MAX_BLOCK, MAX_SLOTS, addStep, blockKey, bars, bumpStep, capped, chooseSlot, choosePreset, dropStep, effectiveEach, fill, fitEach, kindOf, normalize,
+    pressed, putBackStep, removeStep, saveState, say, setCut, setLongSong, setSlotSeconds, stepCount, toggleShuffle, total, trimLeft, unit,
+    type Change, type Editor, type Focus, type Step,
   } from "./sequencer";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
@@ -34,9 +36,8 @@
   });
 
   // Time slots remember their length and cut while the host flips to Songs and back.
-  const firstMs = start.slot.kind === "time" ? start.slot.ms : store.turnSec * 1000;
-  let lastMs = $state(firstMs);
-  let lastCut = $state(start.slot.kind === "time" ? start.slot.cut : false);
+  const firstMs = start.slot.kind === "time" ? start.slot.ms : store.settings.turnSec * 1000;
+  let last = $state({ ms: firstMs, cut: start.slot.kind === "time" ? start.slot.cut : false });
   let timeSec = $state<number | null>(firstMs / 1000);
   const timeError = $derived(draft.slot.kind === "time" && turnSec(timeSec) === null ? TURN_RULE : "");
 
@@ -45,18 +46,15 @@
   let rowEl: HTMLElement;
   let announced = $state("");
   let cur = $state(0);
-  let pick = $state<{ orig: Rule; from: number } | null>(null);
+  let pick = $state<Editor["pick"]>(null);
+  /** Why the room refused the sequence, shown until the draft changes. */
+  let refused = $state("");
 
   const nameOf = (m: number) => members.find((x) => x.idx === m)?.name ?? "Someone";
-  const colorOf = (m: number) => {
-    const a = members.find((x) => x.idx === m)?.avatar;
-    return a ? SKIN_RGB[a.skin] ?? SKIN_RGB.lime : "#8b93a7";
-  };
-  const letterOf = (m: number) => {
-    const i = order.indexOf(m);
-    return i < 0 ? "?" : String.fromCharCode(65 + i);
-  };
+  const colorOf = (m: number) => memberColor(store.view, m);
 
+  // A member who left while the editor was open leaves blocks in the draft. They are trimmed on Save.
+  const sendable = $derived(trimLeft(draft, order));
   const tot = $derived(total(draft.blocks));
   const full = $derived(tot >= MAX_SLOTS);
   const spelled = $derived(letters(draft, order).split(" "));
@@ -66,16 +64,16 @@
   const press = $derived(pressed(draft));
   const fit = $derived(draft.follows ? fitEach(draft.follows, order.length) : MAX_BLOCK);
   const each = $derived(draft.follows ? effectiveEach(draft.follows, draft.each, order.length) : draft.each);
-  const save = $derived(saveState(draft, playing, timeError));
+  const save = $derived(saveState(sendable, playing, timeError));
   const showLong = $derived(draft.slot.kind === "song" || !draft.slot.cut);
   const longMin = $derived(draft.longSongMs / 60_000);
   const longChoices = $derived(LONG_SONG_MINUTES.includes(longMin) ? LONG_SONG_MINUTES : [...LONG_SONG_MINUTES, longMin].sort((a, b) => a - b));
   const past = $derived([...(turns?.past ?? [])].reverse());
-  const PRESETS: { id: PresetButton; name: string; sub: string }[] = [
-    { id: "inTurn", name: "In turn", sub: "ABAB" },
-    { id: "snake", name: "Snake", sub: "ABBA" },
-    { id: "shuffle", name: "Shuffle", sub: "new order" },
-  ];
+
+  $effect(() => {
+    void $state.snapshot(draft);
+    untrack(() => (refused = ""));
+  });
 
   onMount(() => {
     dlg.showModal();
@@ -88,136 +86,74 @@
     document.getElementById("seq-open")?.focus();
   }
 
-  async function focusBlock(i: number) {
+  async function focusAt(f: Focus) {
     await tick();
-    dlg.querySelector<HTMLElement>(`[data-testid="seq-block-${i}"]`)?.focus({ preventScroll: true });
+    const id = "block" in f ? `seq-block-${f.block}` : `seq-tray-${f.tray}`;
+    dlg.querySelector<HTMLElement>(`[data-testid="${id}"]`)?.focus({ preventScroll: true });
   }
 
-  function apply(rule: Rule | null, text: string) {
-    announced = text;
-    if (rule) draft = rule;
-    return rule !== null;
+  const editor = (): Editor => ({ rule: $state.snapshot(draft) as Rule, cur, pick });
+  /** Takes what a pure edit decided: the draft, the block it is on, what to announce, where focus goes. */
+  function run(step: Step | null) {
+    if (!step) return;
+    draft = step.editor.rule;
+    cur = step.editor.cur;
+    pick = step.editor.pick;
+    if (step.say !== null) announced = step.say;
+    if (step.focus) void focusAt(step.focus);
+  }
+  /** A change to the rule that is not a block edit. */
+  function change(c: Change | null) {
+    if (!c) return;
+    draft = c.rule;
+    announced = c.say;
   }
 
-  function choose(p: PresetButton) {
-    apply(applyPreset(draft, p, order), `${PRESETS.find((x) => x.id === p)!.name}: ${letters({ blocks: fill(p === "snake" ? "snake" : "inTurn", order, draft.each) }, order)}. It follows the room.`);
+  function choose(id: (typeof PRESETS)[number]["id"]) {
+    change(choosePreset(draft, id, order));
     cur = 0;
   }
-  function step(by: 1 | -1) {
-    const r = stepEach(draft, order, by);
-    if (r) apply(r, `Each member plays ${unit(effectiveEach(r.follows!, r.each, order.length), r.slot)}. ${letters(r, order)}.`);
-  }
-  function toggleShuffle() {
-    draft = { ...draft, shuffle: !draft.shuffle };
-    announced = draft.shuffle ? "Shuffle each round is on. The blocks play in a new order each round." : "Shuffle each round is off.";
-  }
-
-  function add(m: number, at?: number) {
-    const e = addBlock(draft, m, nameOf(m), at);
-    if (apply(e.rule, e.say)) cur = e.at;
-  }
-  function bump(i: number, by: 1 | -1) {
-    const e = bumpBlock(draft, i, by, nameOf(draft.blocks[i]?.member));
-    apply(e.rule, e.say);
-    cur = i;
-  }
-  function remove(i: number) {
-    const m = draft.blocks[i]?.member;
-    const e = removeBlock(draft, i, nameOf(m));
-    if (!apply(e.rule, e.say)) return;
-    pick = null;
-    cur = Math.max(0, e.at);
-    if (e.at >= 0) void focusBlock(e.at);
-    else void tick().then(() => dlg.querySelector<HTMLElement>(`[data-testid="seq-tray-${m}"]`)?.focus());
-  }
+  const add = (m: number, at?: number) => run(addStep(editor(), m, nameOf(m), at));
+  const bump = (i: number, by: 1 | -1) => run(bumpStep(editor(), i, by, nameOf(draft.blocks[i]?.member)));
+  const remove = (i: number) => run(removeStep(editor(), i, nameOf(draft.blocks[i]?.member)));
 
   function setSlot(kind: "song" | "time") {
-    if (kind === draft.slot.kind) return;
-    draft = { ...draft, slot: kind === "song" ? { kind: "song" } : { kind: "time", ms: lastMs, cut: lastCut } };
-    announced = kind === "song" ? "A slot is one song." : `A slot is a stretch of time, ${lastMs / 1000} seconds.`;
+    change(chooseSlot(draft, kind, last));
   }
   function setTime() {
     const s = turnSec(timeSec);
-    if (s === null || draft.slot.kind !== "time") return;
-    lastMs = s * 1000;
-    draft = { ...draft, slot: { ...draft.slot, ms: lastMs } };
-    announced = `A slot is ${s} seconds.`;
+    if (s === null) return;
+    const c = setSlotSeconds(draft, s);
+    if (c) last.ms = s * 1000;
+    change(c);
   }
-  function setCut(cut: boolean) {
-    if (draft.slot.kind !== "time") return;
-    lastCut = cut;
-    draft = { ...draft, slot: { ...draft.slot, cut } };
-    announced = cut ? "The song is cut when time is up." : "The song finishes after time is up.";
-  }
-  function setLong(min: number) {
-    draft = { ...draft, longSongMs: min * 60_000 };
-    announced = `A long song ends after ${min} min.`;
+  function setCutting(cut: boolean) {
+    const c = setCut(draft, cut);
+    if (c) last.cut = cut;
+    change(c);
   }
 
-  function submit() {
+  async function submit() {
     if (!save.on) return;
-    void store.setTurns($state.snapshot(draft) as Rule);
-    dlg.close();
+    const why = await store.setTurns($state.snapshot(sendable) as Rule);
+    if (why === null) dlg.close();
+    else refused = why;
   }
 
   // The keyboard: Space picks a block up, the arrows move it, Space drops it, Escape puts it back.
-  function blockKey(e: KeyboardEvent, i: number) {
-    const b = draft.blocks[i];
-    if (!b) return;
-    const name = nameOf(b.member);
-    const dir = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
-    cur = i;
-    if (e.key === " ") {
-      e.preventDefault();
-      if (pick) {
-        pick = null;
-        announced = say.dropped(name, i, draft.blocks.length);
-      } else {
-        pick = { orig: $state.snapshot(draft) as Rule, from: i };
-        announced = say.pickedUp(name, draft, i);
-      }
-    } else if (dir) {
-      e.preventDefault();
-      if (pick) {
-        const r = moveBlock(draft, i, i + dir);
-        if (r) {
-          draft = r;
-          cur = i + dir;
-          announced = say.moved(name, cur, r.blocks.length);
-          void focusBlock(cur);
-        }
-      } else if (draft.blocks[i + dir]) {
-        cur = i + dir;
-        void focusBlock(cur);
-      }
-    } else if (e.key === "+" || e.key === "=") {
-      e.preventDefault();
-      bump(i, 1);
-    } else if (e.key === "-" || e.key === "_") {
-      e.preventDefault();
-      bump(i, -1);
-    } else if (e.key === "Delete" || e.key === "Backspace") {
-      e.preventDefault();
-      remove(i);
-    } else if (e.key === "Home" || e.key === "End") {
-      e.preventDefault();
-      cur = e.key === "Home" ? 0 : draft.blocks.length - 1;
-      void focusBlock(cur);
-    }
-  }
+  const blockKeys = (e: KeyboardEvent, i: number) => {
+    const step = blockKey(editor(), e.key, i, nameOf);
+    if (!step) return;
+    e.preventDefault();
+    run(step);
+  };
 
   function dialogKey(e: KeyboardEvent) {
     if (e.key === "Escape" && (pick || drag)) {
       e.preventDefault();
       e.stopPropagation();
       if (drag) return endDrag(false);
-      const p = pick!;
-      draft = p.orig;
-      pick = null;
-      cur = p.from;
-      announced = say.putBack(nameOf(draft.blocks[p.from].member), p.from, draft.blocks.length);
-      void focusBlock(p.from);
-      return;
+      return run(putBackStep(editor(), nameOf));
     }
     trapTab(dlg, e);
   }
@@ -270,15 +206,7 @@
     setTimeout(() => (noClick = false));
     if (!drop || !d.over) return;
     if (d.kind === "tile") add(d.member, d.to);
-    else {
-      const r = moveBlock(draft, d.from, d.to);
-      if (r) {
-        draft = r;
-        cur = d.to;
-        announced = say.moved(nameOf(d.member), d.to, r.blocks.length);
-        void focusBlock(d.to);
-      }
-    }
+    else run(dropStep(editor(), d.from, d.to, nameOf(d.member)));
   }
 </script>
 
@@ -309,12 +237,12 @@
       {#if draft.follows}
         <span class="step" role="group" aria-label="Slots each member plays">
           <span class="lab">each</span>
-          <button type="button" class="icon-btn" data-testid="seq-each-dec" aria-label="Each member, one slot fewer" aria-disabled={each <= 1} onclick={() => step(-1)}><Icon name="minus" size={14} /></button>
+          <button type="button" class="icon-btn" data-testid="seq-each-dec" aria-label="Each member, one slot fewer" aria-disabled={each <= 1} onclick={() => change(stepCount(draft, order, -1))}><Icon name="minus" size={14} /></button>
           <output class="num" data-testid="seq-each">×{each}</output>
-          <button type="button" class="icon-btn" data-testid="seq-each-inc" aria-label="Each member, one slot more" aria-disabled={each >= fit} onclick={() => step(1)}><Icon name="plus" size={14} /></button>
+          <button type="button" class="icon-btn" data-testid="seq-each-inc" aria-label="Each member, one slot more" aria-disabled={each >= fit} onclick={() => change(stepCount(draft, order, 1))}><Icon name="plus" size={14} /></button>
         </span>
       {/if}
-      <button type="button" class="sw" role="switch" data-testid="seq-shuffle" aria-checked={draft.shuffle} onclick={toggleShuffle}><i></i>Shuffle each round</button>
+      <button type="button" class="sw" role="switch" data-testid="seq-shuffle" aria-checked={draft.shuffle} onclick={() => change(toggleShuffle(draft))}><i></i>Shuffle each round</button>
       <span class="kind" data-testid="seq-kind">{kindOf(draft)}</span>
     </div>
     {#if capped(draft, order.length)}<p class="note" role="status">×{each} each, the most that fits {MAX_SLOTS} slots</p>{/if}
@@ -330,11 +258,11 @@
           <input class="input num" type="number" min={MIN_TURN_SEC} max={MAX_TURN_SEC} step="1" data-testid="seq-time" aria-label="Slot length in seconds" aria-invalid={timeError ? "true" : undefined} aria-describedby={timeError ? "seq-time-error" : undefined} bind:value={timeSec} oninput={setTime} />
           <span class="muted">s a slot</span>
         </label>
-        <label class="chk"><input type="checkbox" data-testid="seq-cut" checked={draft.slot.cut} onchange={(e) => setCut(e.currentTarget.checked)} /><span>Cut the song when time is up</span></label>
+        <label class="chk"><input type="checkbox" data-testid="seq-cut" checked={draft.slot.cut} onchange={(e) => setCutting(e.currentTarget.checked)} /><span>Cut the song when time is up</span></label>
       {/if}
       {#if showLong}
         <label class="long"><span class="lab">A long song ends after</span>
-          <select class="input" data-testid="seq-long" value={longMin} onchange={(e) => setLong(+e.currentTarget.value)}>{#each longChoices as m (m)}<option value={m}>{m} min</option>{/each}</select>
+          <select class="input" data-testid="seq-long" value={longMin} onchange={(e) => change(setLongSong(draft, +e.currentTarget.value))}>{#each longChoices as m (m)}<option value={m}>{m} min</option>{/each}</select>
         </label>
       {/if}
     </div>
@@ -358,24 +286,24 @@
             onclick={() => { if (!noClick) add(m); }}
           >
             {#if mem}<Avatar avatar={mem.avatar} size={30} />{/if}
-            <span class="tl"><b><span class="lt">{letterOf(m)}</span> {nameOf(m)}</b><small>{isOut ? (full ? "Waiting: sequence full" : "Not in the sequence") : `${k} block${k === 1 ? "" : "s"}`}</small></span>
+            <span class="tl"><b><span class="lt">{letter(m, order)}</span> {nameOf(m)}</b><small>{isOut ? (full ? "Waiting: sequence full" : "Not in the sequence") : `${k} block${k === 1 ? "" : "s"}`}</small></span>
           </button>
         {/each}
       </div>
     </section>
 
     <section aria-labelledby="seq-row-h">
-      <div class="sechead"><h3 id="seq-row-h">Row</h3><small>Bars of 16 slots. Each block plays its slots, left to right.</small></div>
+      <div class="sechead"><h3 id="seq-row-h">Row</h3><small>Bars of {BAR_SLOTS} slots. Each block plays its slots, left to right.</small></div>
       <div class="row" role="list" aria-label="Sequence" bind:this={rowEl}>
         {#each rows as segs, k (k)}
-          <div class="bar" role="presentation">
-            {#each { length: 16 } as _, j (j)}<span class="pad" class:g={(j >> 2) & 1} style:grid-column={j + 1} aria-hidden="true">{k * 16 + j + 1}</span>{/each}
+          <div class="bar" role="presentation" style:--cols={BAR_SLOTS}>
+            {#each { length: BAR_SLOTS } as _, j (j)}<span class="pad" class:g={(j >> 2) & 1} style:grid-column={j + 1} aria-hidden="true">{k * BAR_SLOTS + j + 1}</span>{/each}
             {#if !draft.blocks.length && k === 0}<span class="hint0">Drag members here, or click a tile.</span>{/if}
             {#each segs as s (`${s.block}-${s.cont}`)}
               {@const b = draft.blocks[s.block]}
               {@const lifted = drag?.on && drag.kind === "block" && drag.from === s.block}
               {#if s.cont}
-                <div class="bk cont" class:lifted data-block={s.block} style:grid-column="{s.col} / span {s.span}" style:--c={colorOf(b.member)} aria-hidden="true"><span class="lt">{letterOf(b.member)}</span></div>
+                <div class="bk cont" class:lifted data-block={s.block} style:grid-column="{s.col} / span {s.span}" style:--c={colorOf(b.member)} aria-hidden="true"><span class="lt">{letter(b.member, order)}</span></div>
               {:else}
                 {@const mem = members.find((x) => x.idx === b.member)}
                 <div
@@ -386,12 +314,12 @@
                   <button
                     type="button" class="bk-main" data-testid={`seq-block-${s.block}`} tabindex={s.block === Math.min(cur, draft.blocks.length - 1) ? 0 : -1}
                     aria-pressed={!!pick && cur === s.block}
-                    aria-label={`${nameOf(b.member)}, ${unit(b.slots, draft.slot)}, place ${s.block + 1} of ${draft.blocks.length}`}
-                    onkeydown={(e) => blockKey(e, s.block)} onfocus={() => (cur = s.block)}
+                    aria-label={say.block(nameOf(b.member), draft, s.block)}
+                    onkeydown={(e) => blockKeys(e, s.block)} onfocus={() => (cur = s.block)}
                   >
                     <span class="grip" aria-hidden="true"></span>
                     {#if mem}<Avatar avatar={mem.avatar} size={26} />{/if}
-                    <b class="lt" aria-hidden="true">{letterOf(b.member)}</b>
+                    <b class="lt" aria-hidden="true">{letter(b.member, order)}</b>
                   </button>
                   <span class="cnt">
                     <button type="button" class="mini" tabindex="-1" aria-label={`${nameOf(b.member)}, one fewer`} aria-disabled={b.slots <= 1} onclick={() => bump(s.block, -1)}><Icon name="minus" size={11} /></button>
@@ -427,16 +355,20 @@
   <p class="sr-only" role="status" aria-live="polite" data-testid="seq-live">{announced}</p>
 
   <footer>
-    <span class="foot" class:bad={!save.on && draft.blocks.length === 0} data-testid="seq-note">{save.why}</span>
+    {#if refused}
+      <span class="foot err" role="alert" data-testid="seq-refused">{refused}</span>
+    {:else}
+      <span class="foot" class:bad={!save.on && sendable.blocks.length === 0} data-testid="seq-note">{save.why}</span>
+    {/if}
     <button type="button" class="btn" data-testid="seq-cancel" onclick={() => dlg.close()}>Cancel</button>
-    <button type="button" class="btn btn-primary" data-testid="seq-save" disabled={!save.on} onclick={submit}>Save</button>
+    <button type="button" class="btn btn-primary" data-testid="seq-save" disabled={!save.on} onclick={() => void submit()}>Save</button>
   </footer>
 </dialog>
 
 {#if drag?.on}
   <div class="ghost tile" style:--c={colorOf(drag.member)} style:left="{drag.x}px" style:top="{drag.y}px" style:width="{drag.w}px" style:height="{drag.h}px" aria-hidden="true">
     {#if members.find((x) => x.idx === drag!.member)}<Avatar avatar={members.find((x) => x.idx === drag!.member)!.avatar} size={26} />{/if}
-    <b class="lt">{letterOf(drag.member)}</b>
+    <b class="lt">{letter(drag.member, order)}</b>
   </div>
 {/if}
 
@@ -454,6 +386,7 @@
   footer { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--border); }
   .foot { flex: 1; color: var(--muted); font-size: 13px; }
   .foot.bad { color: var(--amber-text); }
+  .foot.err { color: var(--red-text); }
   .lab { color: var(--muted); font-size: 13px; font-weight: 500; }
   .help, .note { font-size: 12.5px; color: var(--muted); margin-top: 8px; }
   .note { margin: -6px 0 0; color: var(--amber-text); }
@@ -513,7 +446,7 @@
   .ghost { position: fixed; z-index: 99; pointer-events: none; opacity: 0.92; transform: rotate(2deg) scale(1.04); box-shadow: 0 14px 30px rgba(0, 0, 0, 0.5); justify-content: center; }
 
   .row { position: relative; display: flex; flex-direction: column; gap: 8px; }
-  .bar { position: relative; display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); grid-template-rows: 106px; padding: 6px 8px; border-radius: 12px; background: var(--bg); border: 1px solid var(--border); }
+  .bar { position: relative; display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); grid-template-rows: 106px; padding: 6px 8px; border-radius: 12px; background: var(--bg); border: 1px solid var(--border); }
   .bar > :global(*) { grid-row: 1; }
   .pad { margin: 2px; border-radius: 7px; background: var(--surface-2); border: 1px solid var(--border); display: flex; align-items: flex-end; padding: 2px 5px; font-size: 9.5px; color: var(--muted); }
   .pad.g { background: color-mix(in srgb, var(--surface-2) 70%, var(--text) 5%); }

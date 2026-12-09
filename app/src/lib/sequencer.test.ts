@@ -3,8 +3,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  addBlock, applyPreset, bars, bumpBlock, capped, fill, fitEach, kindOf, moveBlock, normalize, previewRounds, previewText,
-  removeBlock, sameRule, saveState, say, stepEach, total, unit,
+  addBlock, addStep, applyPreset, atMost, blockKey, bars, bumpBlock, capped, chooseSlot, choosePreset, dropStep, fill, fitEach, kindOf, moveBlock, normalize,
+  previewRounds, previewText, putBackStep, removeBlock, removeStep, sameRule, saveState, say, setCut, setLongSong, setSlotSeconds, stepCount, stepEach,
+  toggleShuffle, total, trimLeft, unit,
 } from "./sequencer.ts";
 
 const song = { kind: "song" };
@@ -148,4 +149,148 @@ test("the Settings preview gives 4 made-up members, two rounds", () => {
   assert.deepEqual([...r1].map((x) => x.member).sort(), [0, 1, 2, 3]);
   assert.notEqual(r2[0].member, r1[3].member);
   assert.deepEqual(previewRounds("shuffle", 2), previewRounds("shuffle", 2));
+});
+
+// The keyboard, as the dialog drives it: an editor in, a step out.
+const names = { 0: "Ada", 1: "Bo", 2: "Cy" };
+const name = (m) => names[m] ?? "Someone";
+const editor = (blocks, over = {}) => ({ rule: rule(blocks), cur: 0, pick: null, ...over });
+const order = (ed) => ed.rule.blocks.map((x) => x.member).join("");
+
+test("Space picks a block up and drops it where it is", () => {
+  const picked = blockKey(editor([b(0), b(1, 2)]), " ", 1, name);
+  assert.equal(picked.say, "Picked up Bo, 2 songs, place 2 of 2.");
+  assert.equal(picked.editor.pick.from, 1);
+  assert.equal(picked.editor.cur, 1);
+  const dropped = blockKey(picked.editor, " ", 1, name);
+  assert.equal(dropped.say, "Dropped Bo at place 2 of 2.");
+  assert.equal(dropped.editor.pick, null);
+});
+
+test("with a block picked up the arrows move it, and stop at the ends", () => {
+  let step = blockKey(editor([b(0), b(1), b(2)], { pick: { orig: rule([b(0), b(1), b(2)]), from: 0 } }), "ArrowRight", 0, name);
+  assert.equal(order(step.editor), "102");
+  assert.equal(step.editor.cur, 1);
+  assert.equal(step.say, "Ada, place 2 of 3.");
+  assert.deepEqual(step.focus, { block: 1 });
+  step = blockKey(step.editor, "ArrowLeft", 1, name);
+  assert.equal(order(step.editor), "012");
+  step = blockKey(step.editor, "ArrowLeft", 0, name);
+  assert.equal(order(step.editor), "012", "no further left");
+  assert.equal(step.say, null, "and nothing new to announce");
+  assert.equal(step.focus, null);
+});
+
+test("without a pick the arrows only move the focus, and Home and End jump", () => {
+  const ed = editor([b(0), b(1), b(2)]);
+  const right = blockKey(ed, "ArrowDown", 0, name);
+  assert.deepEqual([right.editor.cur, right.focus, order(right.editor)], [1, { block: 1 }, "012"]);
+  assert.equal(blockKey(ed, "ArrowLeft", 0, name).focus, null, "the first block has nothing before it");
+  assert.deepEqual(blockKey(ed, "End", 0, name).focus, { block: 2 });
+  assert.deepEqual(blockKey(ed, "Home", 2, name).focus, { block: 0 });
+});
+
+test("+ and - change a block's count and say why when they cannot", () => {
+  const more = blockKey(editor([b(0, 2)]), "+", 0, name);
+  assert.equal(more.editor.rule.blocks[0].slots, 3);
+  assert.equal(more.say, "Ada, 3 songs.");
+  assert.equal(blockKey(editor([b(0, 3)]), "_", 0, name).editor.rule.blocks[0].slots, 2);
+  const least = blockKey(editor([b(0)]), "-", 0, name);
+  assert.equal(least.editor.rule.blocks[0].slots, 1);
+  assert.match(least.say, /the least a block holds/);
+  const most = blockKey(editor([b(0, 9)]), "=", 0, name);
+  assert.match(most.say, /the most a block holds/);
+});
+
+test("Delete removes the block, drops any pick and sends focus on", () => {
+  const ed = editor([b(0), b(1), b(2)], { pick: { orig: rule([b(0), b(1), b(2)]), from: 1 } });
+  const step = blockKey(ed, "Delete", 1, name);
+  assert.equal(order(step.editor), "02");
+  assert.equal(step.editor.pick, null);
+  assert.deepEqual(step.focus, { block: 1 }, "the next block");
+  assert.equal(step.say, "Removed Bo. 2 blocks left.");
+  assert.deepEqual(blockKey(editor([b(0), b(1)]), "Backspace", 1, name).focus, { block: 0 }, "the last block when the end goes");
+  assert.deepEqual(blockKey(editor([b(1)]), "Delete", 0, name).focus, { tray: 1 }, "the member's tile when the row empties");
+});
+
+test("a key the sequencer does not own is left to the browser", () => {
+  assert.equal(blockKey(editor([b(0)]), "Tab", 0, name), null);
+  assert.equal(blockKey(editor([b(0)]), "a", 0, name), null);
+  assert.equal(blockKey(editor([b(0)]), " ", 5, name), null, "no such block");
+});
+
+test("Escape puts a picked-up block back, and does nothing without one", () => {
+  const orig = rule([b(0), b(1), b(2)]);
+  const moved = { rule: rule([b(1), b(2), b(0)]), cur: 2, pick: { orig, from: 0 } };
+  const step = putBackStep(moved, name);
+  assert.equal(order(step.editor), "012");
+  assert.deepEqual([step.editor.cur, step.editor.pick, step.focus], [0, null, { block: 0 }]);
+  assert.equal(step.say, "Put Ada back at place 1 of 3.");
+  assert.equal(putBackStep(editor([b(0)]), name), null);
+});
+
+test("a tile dropped on the row, and a block dragged along it", () => {
+  const added = addStep(editor([b(0)]), 1, "Bo", 0);
+  assert.equal(order(added.editor), "10");
+  assert.equal(added.editor.cur, 0);
+  assert.equal(added.say, "Added Bo, 1 song, place 1 of 2.");
+  const full = addStep(editor(Array.from({ length: 64 }, () => b(0))), 1, "Bo");
+  assert.equal(full.editor.rule.blocks.length, 64, "a full row refuses");
+  assert.equal(full.say, "The sequence is full: 64 of 64 slots.");
+  const dragged = dropStep(editor([b(0), b(1)]), 0, 1, "Ada");
+  assert.equal(order(dragged.editor), "10");
+  assert.equal(dragged.say, "Ada, place 2 of 2.");
+  assert.equal(dropStep(editor([b(0), b(1)]), 0, 0, "Ada"), null, "dropped where it was");
+  assert.equal(removeStep(editor([b(0)]), 4, "x").editor.rule.blocks.length, 1, "no such block");
+});
+
+test("what a screen reader hears when a preset, the count, shuffle or a slot setting changes", () => {
+  const room = [0, 1];
+  const snake = choosePreset(rule([]), "snake", room);
+  assert.equal(snake.say, "Snake: A B B A. It follows the room.");
+  assert.equal(snake.rule.follows, "snake");
+  assert.equal(choosePreset(rule([]), "shuffle", room).rule.shuffle, true);
+  const more = stepCount(applyPreset(rule([]), "inTurn", room), room, 1);
+  assert.equal(more.say, "Each member plays 2 songs. AA BB.");
+  assert.equal(stepCount(rule([b(0)]), room, 1), null, "a Custom row has no count");
+  assert.match(toggleShuffle(rule([])).say, /^Shuffle each round is on\./);
+  assert.equal(toggleShuffle(rule([], { shuffle: true })).say, "Shuffle each round is off.");
+  const time = chooseSlot(rule([]), "time", { ms: 45_000, cut: true });
+  assert.deepEqual(time.rule.slot, { kind: "time", ms: 45_000, cut: true });
+  assert.equal(time.say, "A slot is a stretch of time, 45 seconds.");
+  assert.equal(chooseSlot(time.rule, "time", { ms: 1, cut: false }), null, "already time");
+  assert.equal(chooseSlot(time.rule, "song", { ms: 1, cut: false }).say, "A slot is one song.");
+  assert.equal(setSlotSeconds(time.rule, 20).rule.slot.ms, 20_000);
+  assert.equal(setSlotSeconds(rule([]), 20), null, "song slots have no length");
+  assert.equal(setCut(time.rule, false).say, "The song finishes after time is up.");
+  assert.equal(setCut(rule([]), true), null);
+  assert.deepEqual([setLongSong(rule([]), 15).rule.longSongMs, setLongSong(rule([]), 15).say], [900_000, "A long song ends after 15 min."]);
+});
+
+test("Save sends only members still in the room", () => {
+  const draft = rule([b(0), b(5, 2), b(1)]);
+  assert.equal(text(trimLeft(draft, [0, 1]).blocks), "0x1 1x1");
+  assert.equal(trimLeft(draft, [0, 1, 5]), draft, "nobody left: the same rule");
+  assert.deepEqual(trimLeft(rule([b(5)]), [0]).blocks, [], "an empty row cannot be saved");
+  assert.equal(saveState(trimLeft(rule([b(5)]), [0]), rule([b(0)])).on, false);
+});
+
+test("a count reads as the song or slot it counts", () => {
+  assert.equal(unit(1, { kind: "time", ms: 1000, cut: false }), "1 slot");
+  assert.equal(unit(2, { kind: "song" }), "2 songs");
+});
+
+test("atMost words the longest turn", () => {
+  assert.equal(atMost("song", 2, 10, 60, false), "A turn lasts at most 20 min, 10 min a song.");
+  assert.equal(atMost("song", 9, 30, 60, false), "A turn lasts at most 60 min, 30 min a song.", "capped at the longest turn");
+  assert.equal(atMost("time", 2, 10, 60, true), "A turn lasts 2 min.");
+  assert.equal(atMost("time", 1, 10, 45, false), "A turn lasts 45 s, plus the rest of the song that plays, 10 min at most.");
+});
+
+test("the preview spells its rounds from the preset table", () => {
+  assert.equal(previewText(previewRounds("snake", 1, 3)[0]), "A B C C B A");
+  assert.equal(previewText(previewRounds("inTurn", 2, 2)[1]), "AA BB");
+  const [r1, r2] = previewRounds("shuffle", 1, 4);
+  assert.deepEqual(r1.map((x) => x.member).sort(), [0, 1, 2, 3]);
+  assert.notEqual(r1[r1.length - 1].member, r2[0].member, "a new round does not start with the member who ended the last");
 });

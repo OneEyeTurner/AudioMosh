@@ -2,8 +2,7 @@
   import type { ModeKind } from "./api";
   import { store } from "./store.svelte";
   import { MODE_LABEL, MODE_RULE, fmtTurn } from "./util";
-  import { letters } from "./ready";
-  import { chipSub, ruleSentence } from "./turns";
+  import { chipSub, letters, ruleSentence } from "./turns";
   import { pop } from "./popovers.svelte";
   import Icon from "./Icon.svelte";
   import PopPanel from "./PopPanel.svelte";
@@ -14,7 +13,7 @@
   const MODES = (Object.keys(MODE_LABEL) as ModeKind[]).map((kind) => ({ kind, label: MODE_LABEL[kind], rule: MODE_RULE[kind] }));
   const mode = $derived(store.view!.mode);
   const isHost = $derived(store.view!.me === store.view!.host);
-  const turns = $derived(mode.kind === "roundRobin" ? store.view!.turns : null);
+  const turns = $derived(store.view!.turns);
   // "ABAB · 1 song" from the saved sequence. A 0.4.0 host sends no turns: its one length.
   const sub = $derived(mode.kind !== "roundRobin" ? "" : turns ? `· ${chipSub(turns)}` : `· ${fmtTurn(mode.turnMs)}`);
   const why = $derived(turns ? ruleSentence(turns, letters(turns.next ?? turns.rule, turns.order)) : `${MODE_RULE[mode.kind]}.`);

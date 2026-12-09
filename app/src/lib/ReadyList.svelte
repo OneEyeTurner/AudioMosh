@@ -13,11 +13,11 @@
   const rows = $derived(readyRows(v));
   const isHost = $derived(v.me === v.host);
   // Round robin with turns has its own header. A 0.4.0 host sends none: the old line stays.
-  const turns = $derived(mode.kind === "roundRobin" ? v.turns : null);
+  const turns = $derived(v.turns);
   const onStage = $derived(turns && turns.onStage !== null ? turns.onStage : null);
   const at = $derived(turns && onStage !== null ? turns.at : null);
   const nowName = $derived(onStage === null ? null : (findMember(v, onStage)?.name ?? null));
-  const nextName = $derived(turns?.nextUp == null ? null : (findMember(v, turns.nextUp)?.name ?? null));
+  const nextName = $derived(turns?.nextKey ? (findMember(v, turns.nextKey.member)?.name ?? null) : null);
   const summary = $derived(turns ? roundSummary(turns.round, slotsOf(turns.now, at), nowName, nextName) : "");
   // Pass ends the turn on stage: the member on it, or the host.
   const canPass = $derived(onStage !== null && (isHost || onStage === v.me));

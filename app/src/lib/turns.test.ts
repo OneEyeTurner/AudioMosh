@@ -2,15 +2,19 @@
 // syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chipSub, clock, pips, roundSummary, ruleSentence, slotLabel, slotWords, slotsOf, stageLine, statusSentence, timeLeft, timePct, turnToast, turnWords } from "./turns.ts";
+import {
+  PRESETS, chipSub, countdown, letter, letterAt, letters, pips, preset, presetOf, roundSummary, ruleSentence, scheme, slotLabel, slotOf, slotWords, slotsOf,
+  songs, stageLine, statusSentence, timeLeft, timePct, turnToast, turnWords, unitNoun,
+} from "./turns.ts";
 
 const played = (member, slots = 1, marks = []) => ({ member, slots, marks });
 const song = { kind: "song" };
 const rule = (over = {}) => ({ blocks: [{ member: 0, slots: 1 }, { member: 1, slots: 1 }], follows: "inTurn", each: 1, shuffle: false, slot: song, longSongMs: 600_000, ...over });
 const turns = (over = {}) => ({
   rule: rule(), next: null, round: 4, now: [played(0, 3, ["ended"]), played(1)], at: 0, past: [], order: [0, 1],
-  onStage: 0, nextUp: 1, songsDone: 1, slotsLeft: 2, idle: false, finishing: false, turnMs: null, timeLeftMs: null, ...over,
+  onStage: 0, nextKey: { member: 1, source: 255 }, marked: 1, slotsLeft: 2, phase: "playing", turnTimeMs: null, timeLeftMs: null, ...over,
 });
+const block = (member, slots = 1) => ({ member, slots });
 const names = ["Ada", "Bo", "Cy"];
 const name = (m) => names[m];
 
@@ -48,48 +52,48 @@ test("roundSummary names the round, the slot on stage and who is next", () => {
   assert.equal(roundSummary(2, slotsOf([played(0, 2)], null), null, "Bo"), "Round 2, 2 slots, Bo next.");
 });
 
-test("clock rounds up so a turn with time left never reads 0:00", () => {
-  assert.equal(clock(24_001), "0:25");
-  assert.equal(clock(60_000), "1:00");
-  assert.equal(clock(0), "0:00");
-  assert.equal(clock(-5), "0:00");
+test("countdown rounds up so a turn with time left never reads 0:00", () => {
+  assert.equal(countdown(24_001), "0:25");
+  assert.equal(countdown(60_000), "1:00");
+  assert.equal(countdown(0), "0:00");
+  assert.equal(countdown(-5), "0:00");
 });
 
 test("timeLeft counts down from when the view arrived, and is 0 while finishing", () => {
-  const t = turns({ rule: rule({ slot: { kind: "time", ms: 30_000, cut: true } }), turnMs: 60_000, timeLeftMs: 40_000 });
+  const t = turns({ rule: rule({ slot: { kind: "time", ms: 30_000, cut: true } }), turnTimeMs: 60_000, timeLeftMs: 40_000 });
   assert.equal(timeLeft(t, 1000, 1000), 40_000);
   assert.equal(timeLeft(t, 1000, 11_000), 30_000);
   assert.equal(timeLeft(t, 1000, 99_000), 0);
-  assert.equal(timeLeft({ ...t, finishing: true }, 1000, 1000), 0);
+  assert.equal(timeLeft({ ...t, phase: "finishing" }, 1000, 1000), 0);
   assert.equal(timeLeft({ ...t, timeLeftMs: null }, 1000, 1000), 0);
   assert.equal(timePct(t, 15_000), 75);
-  assert.equal(timePct({ ...t, turnMs: null }, 0), 0);
+  assert.equal(timePct({ ...t, turnTimeMs: null }, 0), 0);
 });
 
 test("turnWords: song n of m, or the time left, or time's up", () => {
   assert.equal(turnWords(turns(), 0), "song 2 of 3");
-  assert.equal(turnWords(turns({ songsDone: 9 }), 0), "song 3 of 3");
+  assert.equal(turnWords(turns({ marked: 9 }), 0), "song 3 of 3");
   const timed = turns({ rule: rule({ slot: { kind: "time", ms: 30_000, cut: false } }) });
   assert.equal(turnWords(timed, 24_000), "0:24 left");
-  assert.equal(turnWords({ ...timed, finishing: true }, 0), "time's up");
+  assert.equal(turnWords({ ...timed, phase: "finishing" }, 0), "time's up");
 });
 
 test("pips: filled for songs that ended, the song on stage ringed", () => {
   assert.deepEqual(pips(turns()), ["on", "cur", "off"]);
-  assert.deepEqual(pips(turns({ songsDone: 0 })), ["cur", "off", "off"]);
+  assert.deepEqual(pips(turns({ marked: 0 })), ["cur", "off", "off"]);
 });
 
 test("stageLine: whose turn it is, and how far", () => {
   assert.equal(stageLine(turns(), "Ada", 0), "Ada's turn · song 2 of 3");
   const timed = turns({ rule: rule({ slot: { kind: "time", ms: 30_000, cut: false } }) });
   assert.equal(stageLine(timed, "Ada", 24_000), "Ada's turn · 0:24 left");
-  assert.equal(stageLine({ ...timed, finishing: true }, "Ada", 0), "Ada's turn · Next · after this song");
+  assert.equal(stageLine({ ...timed, phase: "finishing" }, "Ada", 0), "Ada's turn · Next · after this song");
 });
 
 test("statusSentence: one sentence, with the saved sequence while one waits", () => {
   assert.equal(statusSentence(turns(), "Ada", "Bo", 0), "Round 4. Ada's turn, song 2 of 3. Next: Bo.");
   assert.equal(statusSentence(turns({ next: rule() }), "Ada", null, 0), "Round 4. Ada's turn, song 2 of 3. The saved sequence plays from the next round.");
-  assert.equal(statusSentence(turns({ idle: true, onStage: null }), null, null, 0), "Round 4. The stage is empty. The first member in the sequence to share or queue starts a turn.");
+  assert.equal(statusSentence(turns({ phase: "idle", onStage: null }), null, null, 0), "Round 4. The stage is empty. The first member in the sequence to share or queue starts a turn.");
 });
 
 test("slotWords: songs or time for the turn, from the preset's count", () => {
@@ -127,4 +131,55 @@ test("turnToast: only when the turn becomes mine, and it says what plays", () =>
   assert.equal(turnToast(before, turns({ onStage: 2 }), 0, { member: 2, source: 0 }, label), null, "not my turn");
   assert.equal(turnToast(null, mine, 0, { member: 0, source: 255 }, label), null, "a first view is no edge");
   assert.equal(turnToast(before, mine, 0, null, label), null);
+});
+
+const order = [0, 1, 2, 3, 4];
+const row = (...pairs) => ({ blocks: pairs.map(([member, slots]) => block(member, slots)) });
+
+test("letters spell the blocks, and past 16 slots count them", () => {
+  assert.equal(letters(row([0, 3], [1, 1], [2, 2], [0, 1], [3, 1]), [0, 1, 2, 3]), "AAA B CC A D");
+  assert.equal(letters(row([0, 1], [1, 1], [2, 1]), order), "A B C");
+  assert.equal(letters(row([0, 9], [1, 9], [2, 9]), order), "A×9 B×9 C×9");
+  assert.equal(letters(row([0, 8], [1, 8]), order), "AAAAAAAA BBBBBBBB", "16 slots still spell out");
+  assert.equal(letters(row([0, 8], [1, 8], [2, 1]), order), "A×8 B×8 C", "17 slots count, and one slot is its letter");
+  assert.equal(letters(row([4, 2], [1, 1]), [1, 0, 2]), "?? A", "a member outside the order has no letter");
+  assert.equal(letters(row(), order), "");
+  assert.equal(letters(row([7, 1], [0, 1]), [7, 0]), "A B");
+});
+
+test("the chip's scheme: ABAB, ABBA, Shuffle, or the Custom letters while they fit", () => {
+  const follow = (follows, shuffle = false) => ({ blocks: [], follows, shuffle });
+  assert.equal(scheme(follow("inTurn"), order), "ABAB");
+  assert.equal(scheme(follow("snake"), order), "ABBA");
+  assert.equal(scheme(follow("inTurn", true), order), "Shuffle");
+  assert.equal(scheme({ ...row([0, 3], [1, 1], [2, 2], [0, 1], [3, 1]), follows: null, shuffle: false }, [0, 1, 2, 3]), "AAA B CC A D");
+  assert.equal(scheme({ ...row([0, 1], [1, 1], [2, 1]), follows: null, shuffle: false }, order), "A B C");
+  assert.equal(scheme({ ...row([0, 4], [1, 4], [2, 3], [3, 1]), follows: null, shuffle: false }, order), "Custom", "AAAA BBBB CCC D is 15 characters");
+  assert.equal(scheme({ ...row([0, 4], [1, 4], [2, 2], [3, 1]), follows: null, shuffle: false }, order), "AAAA BBBB CC D", "14 characters fit");
+  assert.equal(scheme({ ...row([0, 9], [1, 9]), follows: null, shuffle: false }, order), "A×9 B×9");
+  assert.equal(scheme({ ...row([0, 2], [1, 1]), follows: null, shuffle: true }, order), "Shuffle", "Shuffle each round decides the play order");
+});
+
+test("the presets: one table, and a rule is the preset it follows", () => {
+  assert.deepEqual(PRESETS.map((p) => p.id), ["inTurn", "snake", "shuffle"]);
+  assert.deepEqual([preset("shuffle").follows, preset("shuffle").shuffle], ["inTurn", true]);
+  const is = (follows, shuffle) => presetOf({ follows, shuffle })?.id ?? null;
+  assert.deepEqual([is("inTurn", false), is("inTurn", true), is("snake", false), is(null, false), is(null, true)], ["inTurn", "shuffle", "snake", null, null]);
+  assert.equal(is("snake", true), "snake", "a snake room keeps its preset whatever the switch says");
+});
+
+test("letters name slots A, B, C in the room's join order", () => {
+  assert.deepEqual([letterAt(0), letterAt(2)], ["A", "C"]);
+  assert.deepEqual([letter(5, [3, 5]), letter(9, [3, 5])], ["B", "?"]);
+});
+
+test("songs and slots agree with their count", () => {
+  assert.deepEqual([songs(1), songs(3)], ["1 song", "3 songs"]);
+  assert.deepEqual([unitNoun("song", 1), unitNoun("time", 1), unitNoun("time", 2)], ["song", "slot", "slots"]);
+});
+
+test("slotOf: the slot on stage is the first unmarked one, never past its block", () => {
+  assert.deepEqual(slotOf(turns()), { n: 2, of: 3 });
+  assert.deepEqual(slotOf(turns({ marked: 9 })), { n: 3, of: 3 });
+  assert.deepEqual(slotOf(turns({ now: [], marked: 0 })), { n: 1, of: 1 });
 });

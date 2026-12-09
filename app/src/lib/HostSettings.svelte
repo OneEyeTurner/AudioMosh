@@ -1,9 +1,10 @@
 <script lang="ts">
   import type { ModeKind } from "./api";
   import { store } from "./store.svelte";
-  import { LONG_SONG_MINUTES, MAX_EACH, MAX_TURN_SEC, MIN_EACH, MIN_TURN_SEC, TURN_RULE, turnSec, type RrPreset } from "./settings";
+  import { LONG_SONG_MINUTES, MAX_TURN_SEC, MIN_EACH, MIN_TURN_SEC, TURN_RULE, turnSec } from "./settings";
   import { DEFAULT_AVATAR, SKIN_RGB, type Avatar as AvatarData } from "./avatar";
-  import { atMost, previewRounds, previewText } from "./sequencer";
+  import { MAX_BLOCK, atMost, previewRounds, previewText } from "./sequencer";
+  import { PRESETS, letterAt, unitNoun } from "./turns";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
 
@@ -37,11 +38,6 @@
     if (t !== store.settings.turnSec) void store.saveSettings({ turnSec: t });
   }
 
-  const PRESETS: { id: RrPreset; name: string; sub: string }[] = [
-    { id: "inTurn", name: "In turn", sub: "ABAB" },
-    { id: "snake", name: "Snake", sub: "ABBA" },
-    { id: "shuffle", name: "Shuffle", sub: "new order" },
-  ];
   // Four made-up members show what a preset gives a room, since a real room's members are not known here.
   const FRIENDS: AvatarData[] = [
     { ...DEFAULT_AVATAR, skin: "lime" },
@@ -51,7 +47,7 @@
   ];
   const s = $derived(store.settings);
   const rounds = $derived(previewRounds(s.rrPreset, s.rrEach, FRIENDS.length));
-  const unitWord = $derived(s.rrSlot === "song" ? (s.rrEach === 1 ? "song" : "songs") : "slots");
+  const unitWord = $derived(unitNoun(s.rrSlot, s.rrEach));
   const showLong = $derived(s.rrSlot === "song" || !s.rrCut);
 </script>
 
@@ -89,7 +85,7 @@
       <span class="step" role="group" aria-label="Slots each member plays">
         <button type="button" class="icon-btn" data-testid="settings-rr-each-dec" aria-label="Slots each member plays, one fewer" aria-disabled={s.rrEach <= MIN_EACH} onclick={() => s.rrEach > MIN_EACH && void store.saveSettings({ rrEach: s.rrEach - 1 })}><Icon name="minus" size={14} /></button>
         <output class="num" data-testid="settings-rr-each">×{s.rrEach}</output>
-        <button type="button" class="icon-btn" data-testid="settings-rr-each-inc" aria-label="Slots each member plays, one more" aria-disabled={s.rrEach >= MAX_EACH} onclick={() => s.rrEach < MAX_EACH && void store.saveSettings({ rrEach: s.rrEach + 1 })}><Icon name="plus" size={14} /></button>
+        <button type="button" class="icon-btn" data-testid="settings-rr-each-inc" aria-label="Slots each member plays, one more" aria-disabled={s.rrEach >= MAX_BLOCK} onclick={() => s.rrEach < MAX_BLOCK && void store.saveSettings({ rrEach: s.rrEach + 1 })}><Icon name="plus" size={14} /></button>
       </span>
       <span class="muted">{unitWord} a turn</span>
     </div>
@@ -148,7 +144,7 @@
           <span class="pr" aria-hidden="true">
             <small>Round {r + 1}</small>
             {#each round as b, i (i)}
-              <span class="pill" style:--c={SKIN_RGB[FRIENDS[b.member].skin]}><Avatar avatar={FRIENDS[b.member]} size={16} /><b>{String.fromCharCode(65 + b.member)}{#if b.slots > 1}<i>×{b.slots}</i>{/if}</b></span>
+              <span class="pill" style:--c={SKIN_RGB[FRIENDS[b.member].skin]}><Avatar avatar={FRIENDS[b.member]} size={16} /><b>{letterAt(b.member)}{#if b.slots > 1}<i>×{b.slots}</i>{/if}</b></span>
             {/each}
           </span>
         {/each}

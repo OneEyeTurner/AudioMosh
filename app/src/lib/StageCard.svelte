@@ -11,15 +11,15 @@
   import { queueNote } from "./notice";
   import ListenControl from "./ListenControl.svelte";
   import ListenNote from "./ListenNote.svelte";
-  import { stageLine, timeLeft } from "./turns";
-  import { turnClock } from "./turnclock.svelte";
+  import { stageLine } from "./turns";
+  import { turnLeft } from "./turnclock.svelte";
 
   const v = $derived(store.view!);
   // Round robin with turns: whose turn it is, and how far it has run.
-  const turns = $derived(v.mode.kind === "roundRobin" ? v.turns : null);
-  const clock = turnClock(() => !!turns && turns.rule.slot.kind === "time" && !turns.finishing && turns.onStage !== null);
+  const turns = $derived(v.turns);
+  const count = turnLeft(() => turns);
   const turnOf = $derived(turns && turns.onStage !== null ? findMember(v, turns.onStage) : undefined);
-  const turnLine = $derived(turns && turnOf ? stageLine(turns, turnOf.name, timeLeft(turns, store.viewAt, clock.now)) : null);
+  const turnLine = $derived(turns && turnOf ? stageLine(turns, turnOf.name, count.left) : null);
   const np = $derived(v.nowPlaying);
   const owner = $derived(np ? findMember(v, np.key.member) : undefined);
   const playing = $derived(store.stagePlaying);

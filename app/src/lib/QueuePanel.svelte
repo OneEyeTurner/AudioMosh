@@ -3,7 +3,7 @@
   import { QUEUE_SOURCE, findMember, fmtDuration } from "./util";
   import type { QueueView, Repeat } from "./api";
   import { canAddPlay, canDropPlay, oneFewer, oneMore, pressBase, repeatLabel, repeatWords, toggleLoop, type Pressed } from "./repeat";
-  import { currentTrack, myQueueOnStage, panelNote, panelTracks } from "./spotlight";
+  import { myQueueOnStage, panelNote, panelTracks } from "./spotlight";
   import { effectsLabel, effectsWords, playMs } from "./effects";
   import EffectsPanel from "./EffectsPanel.svelte";
   import Icon from "./Icon.svelte";
@@ -19,7 +19,7 @@
   const openMode = $derived(v.mode.kind === "open");
   const tracks = $derived(panelTracks(v));
   const note = $derived(panelNote(v));
-  const playingHere = $derived(tracks.find((q) => q.id === currentTrack(v))?.id ?? null);
+  const playingHere = $derived(tracks.find((q) => q.id === v.nowPlaying?.entry)?.id ?? null);
   const myTurn = $derived(myQueueOnStage(v));
   const label = $derived(live ? "Queue" : "Your queue");
   const open = $derived(pop.open === "queue");

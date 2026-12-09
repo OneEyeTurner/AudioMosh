@@ -4,20 +4,19 @@
   // ellipsis, and the note, then Next's name, give way first.
   import type { TurnsView } from "./api";
   import { store } from "./store.svelte";
-  import { SKIN_RGB, safe } from "./avatar";
+  import { memberColor } from "./avatar";
   import { findMember } from "./util";
-  import { IDLE_LINE, PENDING_LINE, pips, statusSentence, timeLeft, timePct, turnWords } from "./turns";
-  import { turnClock } from "./turnclock.svelte";
+  import { IDLE_LINE, PENDING_LINE, pips, statusSentence, timePct, turnWords } from "./turns";
+  import { turnLeft } from "./turnclock.svelte";
   import Avatar from "./Avatar.svelte";
 
   let { turns }: { turns: TurnsView } = $props();
 
   const timed = $derived(turns.rule.slot.kind === "time");
-  const clock = turnClock(() => timed && !turns.finishing && turns.onStage !== null);
-  const left = $derived(timeLeft(turns, store.viewAt, clock.now));
-  const now = $derived(turns.idle || turns.onStage === null ? undefined : findMember(store.view, turns.onStage));
-  const next = $derived(turns.nextUp === null ? undefined : findMember(store.view, turns.nextUp));
-  const colour = (m: { avatar: Parameters<typeof safe>[0] } | undefined) => (m ? SKIN_RGB[safe(m.avatar).skin] : "var(--muted)");
+  const count = turnLeft(() => turns);
+  const left = $derived(count.left);
+  const now = $derived(turns.phase === "idle" || turns.onStage === null ? undefined : findMember(store.view, turns.onStage));
+  const next = $derived(turns.nextKey === null ? undefined : findMember(store.view, turns.nextKey.member));
   const sentence = $derived(statusSentence(turns, now?.name ?? null, next?.name ?? null, left));
 </script>
 
@@ -25,7 +24,7 @@
   <span class="sr-only">{sentence}</span>
   <span class="badge num" aria-hidden="true">Round {turns.round}</span>
   {#if now}
-    <span class="pill now" style:--c={colour(now)} aria-hidden="true">
+    <span class="pill now" style:--c={memberColor(store.view, now.idx)} aria-hidden="true">
       <small>Now</small>
       <Avatar avatar={now.avatar} size={20} seed={now.idx} />
       <b><span class="nm" title={now.name}><bdi>{now.name}</bdi></span>'s turn</b>
@@ -37,7 +36,7 @@
       {/if}
     </span>
     {#if next}
-      <span class="pill next" style:--c={colour(next)} aria-hidden="true">
+      <span class="pill next" style:--c={memberColor(store.view, next.idx)} aria-hidden="true">
         <small>Next</small>
         <Avatar avatar={next.avatar} size={18} seed={next.idx} />
         <b><span class="nm" title={next.name}><bdi>{next.name}</bdi></span></b>

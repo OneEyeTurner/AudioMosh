@@ -76,16 +76,18 @@ export interface TurnsView {
   /** The room's members in join order: `order[0]` is "A", `order[1]` "B". */
   order: number[];
   onStage: number | null;
-  nextUp: number | null;
-  /** Marks on the turn on stage. */
-  songsDone: number;
+  /** The stream the next member plays, as the host's reducer picks it: their queue while it has
+   * songs, else their lowest live share. Null when nobody is next. */
+  nextKey: KeyView | null;
+  /** Slots of the block on stage that have a mark: "song 2 of 3" is `marked + 1` of its slots. */
+  marked: number;
   slotsLeft: number;
-  /** Nobody in the sequence is ready. */
-  idle: boolean;
-  /** Time slots: the time is up and the turn waits for the song. */
-  finishing: boolean;
-  /** Time slots: the turn's whole length, for the time bar. */
-  turnMs: number | null;
+  /** `idle`: nobody in the sequence is ready. `finishing`: time slots, the time is up and the
+   * song that plays finishes. */
+  phase: "idle" | "playing" | "finishing";
+  /** Time slots: the turn's whole time, slots times the slot length, for the time bar. Null for
+   * song slots. */
+  turnTimeMs: number | null;
   /** Time slots: the deadline less now, as the view left Rust. The host reads its own clock and a
    * guest the clock the turns landed on, so count down from the moment the view arrived. */
   timeLeftMs: number | null;
@@ -158,7 +160,8 @@ export type ShareSpec =
 export type ListenMode = { kind: "stage" } | { kind: "solo"; member: number; source: number } | { kind: "mix" };
 
 export type Intent =
-  | { kind: "setMode"; mode: ModeKind; turnMs?: number }
+  /** Round robin is entered through `setTurns`. */
+  | { kind: "setMode"; mode: Exclude<ModeKind, "roundRobin"> }
   /** Host only: round robin plays `rule`, from the next round when it already does. */
   | { kind: "setTurns"; rule: Rule }
   /** The member on turn, or the host, ends the turn. */

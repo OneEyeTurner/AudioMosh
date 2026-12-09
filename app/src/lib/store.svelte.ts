@@ -3,7 +3,7 @@ import type { AppEntry, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Hel
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./util";
-import { DEFAULT_SETTINGS, TURN_RULE, hostIntent, hostRule, migrate, turnSec, type Settings } from "./settings";
+import { DEFAULT_SETTINGS, hostIntent, hostRule, migrate, type Settings } from "./settings";
 import type { Category, Entry } from "./categories";
 import { EMPTY_INBOX, INVALID_LINK, clock, lapseDelay, linkMessage, newer, tooSoon, type InboxView } from "./invite";
 import { DEFAULT_LINK_SETTINGS, EMPTY_GATE, copiedText, nextSettle, settleCards, type GateUi, type LinkSettings, type Slot } from "./invites";
@@ -92,8 +92,6 @@ class RoomStore {
   listen = $state<ListenMode>({ kind: "stage" });
   soloPick = $state<KeyView | null>(null);
   volumes = $state<Record<string, number>>({});
-  turnSec = $state(60);
-  editingTurn = false;
   /** The Sequence button sets it; the sequencer clears it when it closes. */
   sequencerOpen = $state(false);
   /** When the latest room view arrived (`performance.now()`): a timed turn's `timeLeftMs` counts
@@ -364,7 +362,7 @@ class RoomStore {
     try {
       const { settings, notice } = await api.getSettings();
       this.#saved = settings;
-      this.#show(settings);
+      this.settings = settings;
       if (notice) this.toast(notice);
     } catch (e) {
       this.toast(errText(e));
@@ -438,20 +436,13 @@ class RoomStore {
     }
   }
 
-  /** Shows `s` as the settings. The room header's turn length follows, unless a round robin
-   * room or the user typing sets it. */
-  #show(s: Settings) {
-    this.settings = s;
-    if (this.view?.mode.kind !== "roundRobin" && !this.editingTurn) this.turnSec = s.turnSec;
-  }
-
   /** Queues `write` behind the saves before it. `settings` shows what it saves at once and
    * becomes the saved settings once the last queued write ends, so a failed save goes back. */
   #write<T>(show: Partial<Settings> | null, write: () => Promise<T>): Promise<T> {
-    if (show) this.#show({ ...this.settings, ...show });
+    if (show) this.settings = { ...this.settings, ...show };
     this.#pendingWrites++;
     const run = this.#writes.then(write).finally(() => {
-      if (--this.#pendingWrites === 0) this.#show(this.#saved);
+      if (--this.#pendingWrites === 0) this.settings = this.#saved;
     });
     this.#writes = run.catch(() => {});
     return run;
@@ -748,7 +739,6 @@ class RoomStore {
     this.#endSpotlight();
     this.shareSheet = false;
     this.sequencerOpen = false;
-    this.turnSec = this.settings.turnSec;
     this.progress = {};
     this.#fetchSeq++;
     this.fetching = null;
@@ -850,7 +840,6 @@ class RoomStore {
     // A kicked member's index goes to the next who joins, so forget it once the kick has landed.
     const kicked = this.#ends.kicked;
     if (kicked !== null && !v.members.some((m) => m.idx === kicked)) this.#ends = { ...this.#ends, kicked: null };
-    if (v.mode.kind === "roundRobin" && !this.editingTurn) this.#followTurn(v);
     if (this.sequencerOpen && v.mode.kind !== "roundRobin") this.sequencerOpen = false;
     const has = (k: KeyView) => !!findMember(v, k.member)?.sources.some((s) => s.id === k.source);
     // The engine forgets a volume when its stream is unpublished.
@@ -992,17 +981,6 @@ class RoomStore {
       this.#fail(e);
     }
   }
-  /** The length of a time slot the room shows: the saved rule's, else the one turn of a 0.4.0 host. */
-  #roomTurnSec(v: RoomView): number | null {
-    if (v.mode.kind !== "roundRobin") return null;
-    if (!v.turns) return Math.round(v.mode.turnMs / 1000);
-    const slot = (v.turns.next ?? v.turns.rule).slot;
-    return slot.kind === "time" ? Math.round(slot.ms / 1000) : null;
-  }
-  #followTurn(v: RoomView) {
-    const sec = this.#roomTurnSec(v);
-    if (sec !== null) this.turnSec = sec;
-  }
   setMode(mode: ModeKind) {
     const cur = this.view?.mode;
     // Setting the current mode again would restart the turn for everyone.
@@ -1010,27 +988,19 @@ class RoomStore {
     // Round robin starts from the defaults in Settings, and the sequencer changes it from there.
     return this.intent(mode === "roundRobin" ? { kind: "setTurns", rule: hostRule(this.settings) } : { kind: "setMode", mode });
   }
-  /** Host only: round robin plays `rule`. In round robin it plays from the next round. */
-  setTurns(rule: Rule) {
-    return this.intent({ kind: "setTurns", rule });
+  /** Host only: round robin plays `rule`. In round robin it plays from the next round. Returns why
+   * the room refused it, for the sequencer to show, or null once it took it. */
+  async setTurns(rule: Rule): Promise<string | null> {
+    try {
+      await api.roomIntent({ kind: "setTurns", rule });
+      return null;
+    } catch (e) {
+      return errText(e);
+    }
   }
   /** The member on turn, or the host, ends the turn now. */
   passTurn() {
     return this.intent({ kind: "passTurn" });
-  }
-  commitTurn(value: number | null) {
-    const v = this.view;
-    if (turnSec(value) === null) {
-      this.toast(TURN_RULE);
-      this.turnSec = (v && this.#roomTurnSec(v)) ?? this.settings.turnSec;
-      return;
-    }
-    this.turnSec = value as number;
-    if (v?.mode.kind !== "roundRobin") return;
-    // The length is the time slot's: save it with the rest of the rule. Song slots have none.
-    // A host always has turns, since this build runs the room.
-    const saved = v.turns?.next ?? v.turns?.rule;
-    if (saved?.slot.kind === "time") void this.setTurns({ ...saved, slot: { ...saved.slot, ms: this.turnSec * 1000 } });
   }
   takeStage = (m: number, s: number) => this.intent({ kind: "takeStage", member: m, source: s });
 

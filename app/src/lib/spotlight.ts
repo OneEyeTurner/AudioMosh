@@ -1,30 +1,16 @@
-// Personal queues in Open and Elected mode and Open's free stage, as pure rules over the room view.
-// No imports, so `node --test` runs it as is.
+// Personal queues in Open, Elected and Round robin and Open's free stage, as pure rules over the
+// room view. The only imports are a type and `util.ts`, so `node --test` runs it as is.
+import type { KeyView } from "./api";
+import { QUEUE_SOURCE } from "./util.ts";
 
-/** The reserved source a member's queue plays on. */
-export const QUEUE_SOURCE = 255;
-
-export interface Key { member: number; source: number }
 export interface SpotView {
   me: number;
   mode: { kind: string };
-  stage: Key | null;
+  stage: KeyView | null;
+  /** What plays now: `entry` is the queue entry on stage, as the host's `current_track` picks it. */
+  nowPlaying: { entry: number | null } | null;
   members: { idx: number; sources: { id: number; label: string }[] }[];
   queue: { id: number; owner: number; title: string }[];
-}
-
-/** Whether each member's queue is their own and plays when it holds the stage. */
-function personal(v: { mode: { kind: string } }): boolean {
-  return v.mode.kind === "open" || v.mode.kind === "elected";
-}
-
-/** The queue entry that plays now: the head in Queue mode, and in Open and Elected mode the first
- * track of the member whose queue holds the stage. Mirrors `RoomState::current_track`. */
-export function currentTrack(v: SpotView): number | null {
-  if (v.mode.kind === "queue") return v.queue[0]?.id ?? null;
-  if (!personal(v) || v.stage?.source !== QUEUE_SOURCE) return null;
-  const owner = v.stage.member;
-  return v.queue.find((q) => q.owner === owner)?.id ?? null;
 }
 
 /** Whether my own queue holds the stage. */
@@ -47,7 +33,7 @@ export function spotlightFreed(prev: SpotView | null, next: SpotView, mine: MyEn
   const was = prev.stage;
   if (was.member === next.me) return was.source === QUEUE_SOURCE;
   if (was.member === mine.kicked) return false;
-  return was.source !== QUEUE_SOURCE || mine.entry === null || mine.entry !== currentTrack(prev);
+  return was.source !== QUEUE_SOURCE || mine.entry === null || mine.entry !== (prev.nowPlaying?.entry ?? null);
 }
 
 /** What "Take the stage" does for me: my first live share, else my queue if it has tracks, else
@@ -77,5 +63,5 @@ export function panelNote(v: SpotView): string | null {
   const mine = v.queue.some((q) => q.owner === v.me);
   if (v.mode.kind === "open") return mine ? "Your tracks play when you take the stage." : "Queue songs, then take the stage to play them.";
   if (v.mode.kind === "elected") return mine ? "Your tracks play when your queue wins the vote." : "Queue songs, and they play when your queue wins the vote.";
-  return mine ? "This mode plays no queue. Your tracks wait for Queue or Open mode." : "Queue mode plays friends' songs in turn. Add files now and they wait for it.";
+  return mine ? "Your tracks play on your turn." : "Queue songs, and they play on your turn.";
 }
