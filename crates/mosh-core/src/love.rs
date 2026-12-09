@@ -1037,7 +1037,7 @@ mod tests {
     }
 
     #[test]
-    fn devices_that_turn_their_flags_on_and_leave_keep_the_record_bounded() {
+    fn a_member_who_stays_keeps_its_count_while_devices_come_and_go() {
         let mut s = live();
         let one = song("One");
         let now = current_play(&s, Some(&one));
@@ -1060,11 +1060,45 @@ mod tests {
             );
             leave(&mut s, idx);
         }
-        assert!(fans.changes.len() <= MAX_CHANGE_COUNTS);
         assert!(
             !fans.set(&mut s, &plays(now), m(2), now),
             "a member who stays keeps its count"
         );
+    }
+
+    #[test]
+    fn a_member_who_left_gets_its_changes_back_only_after_64_other_devices_changed_theirs() {
+        // The number the docs give, so a change to `MAX_CHANGE_COUNTS` changes them too.
+        for others in [63, 64] {
+            let mut s = live();
+            let now = current_play(&s, Some(&song("One")));
+            let mut fans = Fans::default();
+            let x = PeerId([7; 32]);
+            let idx = join(&mut s, x, "x".into(), PeerAddr::default()).unwrap();
+            for i in 0..MAX_FLAG_CHANGES {
+                let word = (i % 2 == 0).then_some(now.unwrap());
+                assert!(fans.set(&mut s, &plays(now), idx, word), "change {i}");
+            }
+            assert!(
+                !fans.set(&mut s, &plays(now), idx, now),
+                "x used its changes"
+            );
+            leave(&mut s, idx);
+            for n in 0..others as u16 {
+                let mut peer = [9; 32];
+                peer[..2].copy_from_slice(&n.to_le_bytes());
+                let idx =
+                    join(&mut s, PeerId(peer), "visitor".into(), PeerAddr::default()).unwrap();
+                assert!(fans.set(&mut s, &plays(now), idx, now), "device {n}");
+                leave(&mut s, idx);
+            }
+            let idx = join(&mut s, x, "x".into(), PeerAddr::default()).unwrap();
+            assert_eq!(
+                fans.set(&mut s, &plays(now), idx, now),
+                others >= 64,
+                "x back after {others} other devices changed their flags"
+            );
+        }
     }
 
     #[test]

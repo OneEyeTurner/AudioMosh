@@ -1,10 +1,11 @@
 //! The host's `loves_current` record must stay bounded by the room while devices come and go.
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 
 use mosh_core::ids::{PeerAddr, PeerId};
-use mosh_core::love::Fans;
+use mosh_core::love::{Fans, Play};
 use mosh_core::room::{RoomState, join, leave};
 
 struct Counting;
@@ -21,6 +22,8 @@ unsafe impl GlobalAlloc for Counting {
 }
 #[global_allocator]
 static A: Counting = Counting;
+/// The count is the whole process's, so the tests here measure one at a time.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 fn peer(n: u32) -> PeerId {
     let mut b = [0u8; 32];
@@ -33,6 +36,7 @@ fn peer(n: u32) -> PeerId {
 /// leave. No flag ever changes, yet the host keeps a record for every device that came by.
 #[test]
 fn flag_record_stays_bounded_while_devices_come_and_go_during_one_play() {
+    let _one = ONE_AT_A_TIME.lock().unwrap();
     let mut s = RoomState::default();
     join(&mut s, peer(0), "host".into(), PeerAddr::default()).unwrap();
     let mut fans = Fans::default();
@@ -48,5 +52,32 @@ fn flag_record_stays_bounded_while_devices_come_and_go_during_one_play() {
         grew < 64 * 1024,
         "Fans grew by {grew} bytes for 50000 devices that left; the room holds {} member(s)",
         s.members.len()
+    );
+}
+
+/// One play holds the stage. Devices join, each turns its flag on for the play, and leaves. Each
+/// change counts for its device during the play, so the host keeps a count for every device that
+/// changed its flag, up to the counts it drops for members who left.
+#[test]
+fn flag_record_stays_bounded_while_devices_turn_their_flags_on_and_leave() {
+    let _one = ONE_AT_A_TIME.lock().unwrap();
+    let mut s = RoomState::default();
+    join(&mut s, peer(0), "host".into(), PeerAddr::default()).unwrap();
+    let play = Play::Queued { entry: 1 };
+    let mut fans = Fans::default();
+    fans.follow(&mut s, &[play]);
+    let before = LIVE.load(Relaxed);
+    for n in 1..=50_000u32 {
+        let idx = join(&mut s, peer(n), "visitor".into(), PeerAddr::default()).unwrap();
+        assert!(
+            fans.set(&mut s, &[play], idx, Some(play)),
+            "device {n} turns its flag on"
+        );
+        leave(&mut s, idx);
+    }
+    let grew = LIVE.load(Relaxed) - before;
+    assert!(
+        grew < 64 * 1024,
+        "Fans grew by {grew} bytes for 50000 devices that turned their flags on and left"
     );
 }
