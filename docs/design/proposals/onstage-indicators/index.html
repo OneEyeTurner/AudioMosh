@@ -230,6 +230,8 @@
   .spec section h3 { margin-top: 14px; }
   .spec p, .spec li { font-size: 13.5px; }
   pre { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; overflow-x: auto; font: 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  table.layout { border-collapse: collapse; font-size: 12.5px; margin: 6px 0 10px; }
+  table.layout th, table.layout td { border-bottom: 1px solid var(--border); padding: 4px 14px 4px 0; text-align: left; }
   ol.qs { padding-left: 22px; }
   ol.qs li { margin: 10px 0; }
   ol.qs .pick { display: block; color: var(--accent-text); margin-top: 2px; }
@@ -250,11 +252,11 @@
     <button class="chip" id="dark" aria-pressed="true">Dark</button><button class="chip" id="light" aria-pressed="false">Light</button>
   </span>
   <label><input type="checkbox" id="reduce"> Reduced motion</label>
-  <nav class="jump" aria-label="On this page"><a href="#room-h">Room</a><a href="#picker-h">Picker</a><a href="#sizes-h">Sizes</a><a href="#build-h">Wire</a><a href="#q-h">Questions</a></nav>
+  <nav class="jump" aria-label="On this page"><a href="#room-h">Room</a><a href="#picker-h">Picker</a><a href="#sizes-h">Sizes</a><a href="#build-h">Wire</a><a href="#q-h">Decisions</a></nav>
 </div>
 
 <main>
-  <p class="kicker">Design proposal · PR #157 · not built</p>
+  <p class="kicker">Design record · PR #157 · built on audiomosh/23</p>
   <h1>“I’m on stage”: a mark for every alien</h1>
   <p class="lede">While a member is on stage, everyone in the room sees a mark on that member’s alien: in Ready to play, on the stage card’s turn line and owner line, and on the member’s saucer in the sky. Each member picks their own from 15 options in four groups. Some hold still, some move, and some follow the beat or the song’s energy. The mark is one small choice in the member’s profile, so nothing but a number travels.</p>
   <p class="muted">Try it: pick a mark in the Settings mock below, then change who is on stage, the tempo, the theme and reduced motion in the test bar. Ada is you. Bo, Cy, Dee, Fen, Gus and Hana have picked their own. Eli runs AudioMosh 0.4.0 and shows the default.</p>
@@ -285,7 +287,7 @@
       <h3>Who shows a mark</h3>
       <p>The member whose stream <code>RoomState::stage</code> names (<code>StreamKey::member</code>). That works in every mode with no new room state: Open, Elected, Round robin and Queue. In Multi (#151) every member on stage shows their own. A paused or silent stage keeps the mark and holds it at its still pose, the one reduced motion shows, with the Mini EQ’s bars at rest as the stage bars are. The test bar’s Music off is that stage.</p>
       <h3>The beat</h3>
-      <p>Beat marks key off #150’s beat counter in <code>stage://levels</code>, and energy marks off #153’s <code>Groove</code> (<code>groove.ts</code>), fed each levels message with its own time step. This page normalizes the energy as <code>(energy − 0.06) / 0.2</code>, which puts #153’s loop at about 0.3 in its quiet bars and 0.8 in its loud ones. Nothing about the beat travels: every app hears the same stage, so marks pulse together within the playout gap, about 0.25 s, as #153’s dances do. Moon orbits once a bar. The drop (<code>Groove</code>’s <code>drop</code>) makes Stardust burst and the Party hat throw confetti.</p>
+      <p>Beat and energy marks key off #153’s <code>Groove</code> (<code>groove.ts</code>), which <code>beat.svelte.ts</code> feeds each <code>stage://levels</code> frame, the one the stage bars read, with its own time step. It counts a kick when the bass rises well past its mean rise and measures the beat from the gaps between kicks. This page normalizes the energy as <code>(energy − 0.06) / 0.2</code>, which puts #153’s loop at about 0.3 in its quiet bars and 0.8 in its loud ones. Nothing about the beat travels: every app hears the same stage, so marks pulse together within the playout gap, about 0.25 s, as #153’s dances do. Moon orbits once a bar. The drop (<code>Groove</code>’s <code>drop</code>) makes Stardust burst and the Party hat throw confetti.</p>
       <h3>Reduced motion</h3>
       <p>Every mark has a still pose and runs no loop. The still poses use fixed beat values (a moon parked at the upper right, the EQ at a calm 55, 90 and 40%, all five stars lit, three sparkles). Under full motion the page runs one animation frame loop only while music plays and the window is visible. It writes about 25 numbers on the root per frame, and the marks move by transform and opacity only, with no filters.</p>
       <h3>Accessibility</h3>
@@ -293,30 +295,45 @@
     </section>
     <section>
       <h3>The wire</h3>
-      <p><code>mosh_core::mark::StageMark</code> is one enum of 15 unit variants, one byte on the wire, <code>Ring</code> by default. No text, color, image, path or URL ever travels with it. It rides the <code>audiomosh/21</code> bump that #144 lands, in two messages that only <code>/21</code> speaks, like #153’s saucer, so no message 0.4.0 knows changes:</p>
-<pre>GuestMsg::StageMark(StageMark)         // after Welcome and on each change
-HostMsg::StageMarks(Vec&lt;(MemberIdx, StageMark)&gt;)   // the host's table, at most 16</pre>
-      <p><b>Parsed at the boundary.</b> <code>StageMark::from_byte</code> is total: a byte it does not know becomes <code>Ring</code>. The avatar refuses an unknown byte and fails the frame; a mark is decoration, so a newer friend’s new mark shows as the ring and never ends a session. The host stamps the sender’s index from the connection, never from the message, keeps one mark per member beside the room state, drops it when the member leaves, and paces changes with <code>avatar::Pace</code> (a burst of 4, then one per 2 s). Every <code>/21</code> member holds the table, so a host that takes over after fail-over has it, and each member restates its own mark to a new host, as <code>Replay::restate</code> does for the avatar.</p>
-      <p><b>A 0.4.0 friend</b> joins on <code>/20</code> and never hears these messages. Everyone on a new build sees the default ring around them while they are on stage. Their own app shows no marks, since 0.4.0 has none. The <code>mosh</code> CLI sends none, so it shows the ring.</p>
+      <p><code>mosh_core::mark::StageMark</code> is one enum of 15 unit variants, <code>Ring</code> by default. It travels as byte 0 of #160’s shared <code>mosh_core::looks::Looks</code>, a member’s looks of at most 64 bytes, in the two messages that came with <code>audiomosh/23</code>. No text, color, image, path or URL ever travels with it.</p>
+<pre>GuestMsg::Looks(Looks)                  // after every Welcome and on each change
+HostMsg::Looks(Vec&lt;(MemberIdx, Looks)&gt;)  // the host's table, at most 16</pre>
+      <p><b>One message for four PRs.</b> The saucer and the other looks share <code>Looks</code> instead of a message each. Each part has fixed positions:</p>
+      <table class="layout">
+        <thead><tr><th scope="col">Bytes</th><th scope="col">Part</th><th scope="col">Added by</th></tr></thead>
+        <tbody>
+          <tr><td>0</td><td>the stage mark</td><td>#157</td></tr>
+          <tr><td>1-5</td><td>the saucer</td><td>#153</td></tr>
+          <tr><td>6-24</td><td>the alien’s extras</td><td>#158</td></tr>
+          <tr><td>25-37</td><td>the saucer’s extras</td><td>#158</td></tr>
+          <tr><td>38-42</td><td>the temperament</td><td>#160</td></tr>
+          <tr><td>43-44</td><td>the bubble tint</td><td>#160</td></tr>
+        </tbody>
+      </table>
+      <p><b>Byte 0.</b> A missing byte 0, 255 (<code>looks::UNSET</code>, no choice), or a byte of 15 or more reads as <code>Ring</code>, so a member on an older build, one who never picked, and a newer friend’s new mark all show the Spotlight ring, and an unknown mark never ends a session. The app writes the saved mark there in every <code>Looks</code> it sends; <code>mosh</code> writes the one <code>--mark</code> names, the ring by default.</p>
+      <p><b>Parsed at the boundary.</b> A <code>Looks</code> over 64 bytes fails the frame, the only refusal. A reader takes a missing byte, 255, or a byte past a part’s options as that part’s default, and ignores the bytes past the parts it knows; a sender writes 255 for each part it does not know.</p>
+      <p><b>Relayed unchanged.</b> The host stamps the sender’s index from the connection, never from the message, keeps each member’s bytes exactly as they came, paced like the avatar (a burst of 4, then one per 2 s), and drops them when the member leaves. It sends the whole table to every member on each change and to a member after its <code>Welcome</code>. A member sends its own after every <code>Welcome</code>, so a host that takes over after fail-over hears every mark again.</p>
+      <p><b>An older friend</b> joins on <code>/22</code>, <code>/21</code> or 0.4.0’s <code>/20</code>, stays in the room, and never hears these messages. Everyone on a new build sees the ring around them while they are on stage. Their own app shows no marks.</p>
       <h3>The file</h3>
-      <p><code>settings.json</code> gains <code>stageMark</code>, the option’s camelCase name (<code>"partyHat"</code>), as a top-level field beside <code>avatar</code>, because <code>avatar</code> refuses unknown keys. A missing or unknown name loads as <code>"ring"</code>. 0.4.0 reads the file field by field and ignores the new one, so <code>downgrade/check.sh</code> stays green once the fixture is written again with <code>MOSH_WRITE_FIXTURES=1</code>. The list is fixed when it first ships: a mark added later is a variant an older build reads, which the Persisted files rule forbids, so it would need a field of its own.</p>
+      <p><code>settings.json</code> gains two top-level fields, beside <code>avatar</code> because <code>avatar</code> refuses unknown keys. <code>stageMark</code> is the member’s mark by its camelCase name (<code>"partyHat"</code>), <code>"ring"</code> by default. <code>othersMarks</code> is Appearance’s <b>On-stage marks</b>: <code>"theirs"</code> (each member’s pick, the default) or <code>"ring"</code> (just the ring for everyone but you). A missing or unknown value takes its default, and the avatar and the rest of the file still load. 0.4.0 reads the file field by field and ignores both, so <code>downgrade/check.sh</code> stays green. The list of 15 is fixed now that it ships: a mark added later is a variant an older build reads, which the Persisted files rule forbids, so it would need a field of its own.</p>
       <h3>What the build touches</h3>
-      <p><code>crates/mosh-core</code> (<code>mark.rs</code>, <code>wire.rs</code>), <code>crates/mosh-engine</code> (the host’s table, the restate), <code>crates/mosh-cli</code> (prints each member’s mark by name), <code>app/src-tauri/src</code> (<code>settings.rs</code> and its fixture, <code>view.rs</code>), and in <code>app/src/lib</code> a pure <code>marks.ts</code> (the list, labels, groups and still poses, with a test that reads the order from <code>mark.rs</code>), <code>StageMark.svelte</code> (wraps <code>Avatar.svelte</code>, takes the mark and the alien’s size in pixels), <code>MarkPicker.svelte</code> in Profile, and the three places above. Then <code>ARCHITECTURE.md</code> (Avatars) and a verify journey that checks another member sees the app’s pick.</p>
+      <p><code>crates/mosh-core</code> (<code>mark.rs</code>, and byte 0 in #160’s <code>looks.rs</code>), <code>crates/mosh-cli</code> (<code>--mark</code>, and a <code>marks:</code> line naming each member’s mark), <code>app/src-tauri/src</code> (<code>settings.rs</code> and its fixture, <code>view.rs</code>, the looks the app sends), and in <code>app/src/lib</code> a pure <code>marks.ts</code> (the list, labels, groups and still poses, with a test that reads the order from <code>mark.rs</code>), <code>markArt.ts</code> (the drawings), <code>groove.ts</code> and <code>beat.svelte.ts</code> (the beat, from the levels the stage bars share), <code>StageMark.svelte</code> (wraps <code>Avatar.svelte</code>, takes the mark and the alien’s size in pixels), <code>MarkPicker.svelte</code> in Profile, the Appearance choice, and the three places above. Then <code>ARCHITECTURE.md</code> (Avatars, Looks, Settings) and verify’s journey N, which checks that another member sees the app’s pick and that a 0.4.0 guest wears the ring.</p>
     </section>
   </div>
 
-  <h2 id="q-h">Questions for the owner</h2>
+  <h2 id="q-h">Decisions</h2>
+  <p>The owner settled these questions before the build.</p>
   <ol class="qs">
-    <li>Which marks ship? All 15 are one enum and one small drawing each.<span class="pick">My pick: all 15. Cut any you don’t love now, because the list is fixed once it ships.</span></li>
-    <li>What shows for a member who never picked: a new install, a 0.4.0 friend, the <code>mosh</code> CLI?<span class="pick">My pick: Spotlight ring. It reads at 16 px, holds still, and suits every alien.</span></li>
-    <li>Where does the picker live?<span class="pick">My pick: Settings, Profile, Your alien, under the maker. No second way in from the room for now.</span></li>
-    <li>May a member tone down everyone else’s marks, for a quieter room?<span class="pick">My pick: yes, one local choice in Appearance: “On-stage marks: each member’s pick / just the ring”. Reduced motion already stills every mark.</span></li>
-    <li>Should the beat marks follow the beat each app hears, rather than a shared clock?<span class="pick">My pick: yes. Nothing travels, and screens agree within about 0.25 s, like #153’s dances.</span></li>
-    <li>Two messages of its own, or one <code>Looks</code> message with #153’s saucer, if both build on <code>/21</code>?<span class="pick">My pick: one message: one pace, one table and one restate for both. Its shape is free until <code>/21</code> ships in a release.</span></li>
-    <li>An unknown mark from a newer friend: show the default, or refuse the frame as the avatar does?<span class="pick">My pick: show the default. A mark is decoration and should never end a session.</span></li>
-    <li>During one of #153’s showpiece moves, does the saucer keep its mark?<span class="pick">My pick: hide the marks around the saucer (rings, auras, moon, beam, badges) while the move plays, and keep the ones on the head (hat, shades, mustache).</span></li>
-    <li>On the 16 px owner line a decorative mark is only a hint (see the sizes table). Should it fall back to the ring there?<span class="pick">My pick: no. The member’s pick shows everywhere, and the 22 px turn line just above it carries it clearly.</span></li>
-    <li>Does the member up next get a hint of their mark?<span class="pick">My pick: no. “Next” keeps its chip, and only the stage shows a mark, so it always means one thing.</span></li>
+    <li>Which marks ship?<span class="pick">All 15.</span></li>
+    <li>What shows for a member who never picked: a new install, a 0.4.0 friend, the <code>mosh</code> CLI?<span class="pick">The Spotlight ring, the default.</span></li>
+    <li>Where does the picker live?<span class="pick">Settings › Profile, under the alien maker.</span></li>
+    <li>May a member tone down everyone else’s marks, for a quieter room?<span class="pick">Yes, one local choice in Appearance: “On-stage marks: each member’s pick / just the ring”.</span></li>
+    <li>Should the beat marks follow the beat each app hears, rather than a shared clock?<span class="pick">Yes, the beat each app hears. Nothing about the beat travels.</span></li>
+    <li>Two messages of its own, or one message shared with #153’s saucer?<span class="pick">One shared <code>Looks</code> message, #160’s, with the mark in byte 0 (see The wire).</span></li>
+    <li>An unknown mark from a newer friend: show the default, or refuse the frame as the avatar does?<span class="pick">Show the default, the ring.</span></li>
+    <li>During one of #153’s showpiece moves, does the saucer keep its mark?<span class="pick">Body marks (rings, auras, moon, beam, badges) hide while the move plays. Head marks (hat, shades, mustache) stay.</span></li>
+    <li>On the 16 px owner line a decorative mark is only a hint (see the sizes table). Should it fall back to the ring there?<span class="pick">No. The member’s pick shows at 16 px too.</span></li>
+    <li>Does the member up next get a hint of their mark?<span class="pick">No. Only the stage shows a mark.</span></li>
   </ol>
 </main>
 <div id="say" class="sr-only" aria-live="polite"></div>
