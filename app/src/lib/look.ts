@@ -1,5 +1,6 @@
 // This module has no Svelte or Tauri imports, so `node --test` runs `look.test.ts`.
 import { safe, type Avatar } from "./avatar.ts";
+import type { SaucerColorSlot } from "./saucer.ts";
 
 /** The outline and the face. Every body color keeps it readable: see `LADDERS`. */
 export const INK = "#1e1433";
@@ -153,7 +154,11 @@ export type Slot = ShapeSlot | ColorSlot;
 /** What a member wears: a shape option's id for each shape slot, a color byte for each color. */
 export type Look = Record<ShapeSlot, string> & Record<ColorSlot, number>;
 
-const ROLES: Record<ColorSlot, { ladder: LadderKey; classics: readonly Classic[] }> = {
+/** Every part that takes a color, by role. The saucer's six sit under `saucer.`, since its pattern
+ * color is not the alien's. Each role names a ladder and its classic list. */
+export type ColorRole = ColorSlot | `saucer.${SaucerColorSlot}`;
+
+const ROLES: Record<ColorRole, { ladder: LadderKey; classics: readonly Classic[] }> = {
   skin: {
     ladder: "body",
     classics: [c("lime", "Lime", "#a3e635"), c("mint", "Mint", "#6ee7b7"), c("aqua", "Aqua", "#5eead4"), c("sky", "Sky", "#7dd3fc"), c("periwinkle", "Periwinkle", "#a5b4fc"), c("lilac", "Lilac", "#c4b5fd"), c("orchid", "Orchid", "#e879f9"), c("bubblegum", "Bubblegum", "#f9a8d4"), c("coral", "Coral", "#ff8a65"), c("tangerine", "Tangerine", "#fb923c"), c("lemon", "Lemon", "#fde047"), c("silver", "Silver", "#cbd5e1")],
@@ -168,13 +173,29 @@ const ROLES: Record<ColorSlot, { ladder: LadderKey; classics: readonly Classic[]
   hatColor: { ladder: "body", classics: [c("natural", "Natural", "natural")] },
   glassesColor: { ladder: "body", classics: [c("natural", "Natural", "natural")] },
   neckColor: { ladder: "body", classics: [c("natural", "Natural", "natural")] },
+  // The saucer's classics are #153's palettes, in its order (`saucer.ts` names them as options).
+  "saucer.paint": {
+    ladder: "body",
+    classics: [c("silver", "Silver", "#cbd5e1"), c("steel", "Steel", "#94a3b8"), c("cobalt", "Cobalt", "#60a5fa"), c("mint", "Mint", "#6ee7b7"), c("lilac", "Lilac", "#c4b5fd"), c("peach", "Peach", "#fdba74"), c("cherry", "Cherry", "#fb7185"), c("gold", "Gold", "#facc15"), c("sea", "Sea", "#2dd4bf"), c("snow", "Snow", "#f1f5f9")],
+  },
+  "saucer.domeTint": {
+    ladder: "body",
+    classics: [c("clear", "Clear", "#e0f2fe"), c("mint", "Mint", "#a7f3d0"), c("rose", "Rose", "#fecdd3"), c("amber", "Amber", "#fde68a"), c("violet", "Violet", "#ddd6fe")],
+  },
+  "saucer.lightColor": {
+    ladder: "body",
+    classics: [c("lemon", "Lemon", "#fde047"), c("cyan", "Cyan", "#67e8f9"), c("pink", "Pink", "#f9a8d4"), c("lime", "Lime", "#bef264"), c("white", "White", "#ffffff"), c("rainbow", "Rainbow", "rainbow")],
+  },
+  "saucer.trailColor": { ladder: "body", classics: [c("lights", "Same as lights", "lights")] },
+  "saucer.patternColor": { ladder: "body", classics: [c("ink", "Ink", INK)] },
+  "saucer.decalColor": { ladder: "body", classics: [c("natural", "Natural", "natural")] },
 };
 
-export const classics = (role: ColorSlot): readonly Classic[] => ROLES[role].classics;
-export const ladderOf = (role: ColorSlot): LadderKey => ROLES[role].ladder;
+export const classics = (role: ColorRole): readonly Classic[] => ROLES[role].classics;
+export const ladderOf = (role: ColorRole): LadderKey => ROLES[role].ladder;
 export const hueByte = (hue: number, t: number) => hue * TONE_COUNT + t;
 
-export function validColor(role: ColorSlot, b: number): boolean {
+export function validColor(role: ColorRole, b: number): boolean {
   return Number.isInteger(b) && b >= 0 && (b < CLASSIC || b - CLASSIC < ROLES[role].classics.length);
 }
 
@@ -184,7 +205,7 @@ export type Color =
   | { kind: "grey"; byte: number; tone: number; hex: string; name: string }
   | { kind: "classic"; byte: number; id: string; word: string; hex: string | null; name: string };
 
-export function color(role: ColorSlot, byte: number): Color {
+export function color(role: ColorRole, byte: number): Color {
   const { ladder, classics: list } = ROLES[role];
   const b = validColor(role, byte) ? byte : CLASSIC;
   if (b >= CLASSIC) {
@@ -201,7 +222,7 @@ export function color(role: ColorSlot, byte: number): Color {
 }
 
 /** The hue and tone on `role`'s ladder nearest to `hex`: where the sliders rest for a classic. */
-export function nearestTone(role: ColorSlot, hex: string): [hue: number, tone: number] {
+export function nearestTone(role: ColorRole, hex: string): [hue: number, tone: number] {
   const ladder = ROLES[role].ladder;
   let best: [number, number] = [12, 2];
   let bestDistance = Infinity;
@@ -283,16 +304,16 @@ const optionOf = (slot: ShapeSlot, id: string) => SHAPES[slot].find((x) => x.id 
 /** One maker part: the shape slots and the color it changes together, and the one lock over all of them. */
 export type PartKey = "head" | "eyes" | "mouth" | "top" | "extra" | "pattern" | "hat" | "glasses" | "neck" | "sky";
 
-export interface Part {
-  key: PartKey;
+export interface Part<K extends string = PartKey, S extends string = ShapeSlot, C extends string = ColorSlot> {
+  key: K;
   label: string;
   /** What the lock says it keeps: "Keep hat when randomizing". */
   noun: string;
-  shapes: readonly ShapeSlot[];
-  color?: ColorSlot;
+  shapes: readonly S[];
+  color?: C;
   colorLabel?: string;
   /** Names the shape groups of a part that has more than one. */
-  groupLabels?: Partial<Record<ShapeSlot, string>>;
+  groupLabels?: Partial<Record<S, string>>;
 }
 
 export const PARTS: readonly Part[] = [
@@ -319,23 +340,27 @@ export function fromOld(avatar: Avatar): Look {
   return look as Look;
 }
 
+/** The index of the classic of `role` that `byte` is, or, for a hue, a tone or a grey, the nearest
+ * classic by OKLab distance: for the old skins and backdrops, and for the saucer's #153 colors. A
+ * classic that is a word, such as the rainbow, is only ever its own. */
+export function nearestClassic(role: ColorRole, byte: number): number {
+  const col = color(role, byte);
+  if (col.kind === "classic") return col.byte - CLASSIC;
+  let best = 0;
+  let bestDistance = Infinity;
+  ROLES[role].classics.forEach((k, i) => {
+    const d = k.v.startsWith("#") ? oklabDistance(col.hex, k.v) : Infinity;
+    if (d < bestDistance) [bestDistance, best] = [d, i];
+  });
+  return best;
+}
+
 /** The nearest 0.4.0 alien: what a 0.4.0 friend sees, and what `avatar` in settings keeps. */
 export function nearestOld(look: Look): Avatar {
   const avatar: Record<string, string> = {};
   for (const slot of OLD_SLOTS) {
     if (slot === "skin" || slot === "backdrop") {
-      const col = color(slot, look[slot]);
-      if (col.kind === "classic") {
-        avatar[slot] = col.id;
-        continue;
-      }
-      let best = ROLES[slot].classics[0].id;
-      let bestDistance = Infinity;
-      for (const k of ROLES[slot].classics) {
-        const d = oklabDistance(col.hex, k.v);
-        if (d < bestDistance) [bestDistance, best] = [d, k.id];
-      }
-      avatar[slot] = best;
+      avatar[slot] = ROLES[slot].classics[nearestClassic(slot, look[slot])].id;
     } else {
       const op = optionOf(slot, look[slot]);
       avatar[slot] = op.old ?? op.id;
@@ -386,15 +411,22 @@ export function tileLook(look: Look, slot: ShapeSlot, id: string): Look {
 
 const NOTHING_ODDS: Partial<Record<ShapeSlot, number>> = { pattern: 0.5, hat: 0.45, glasses: 0.6, neck: 0.6, sky: 0.5, extra: 0.4 };
 
-const pickIndex = (n: number, rand: () => number) => Math.min(n - 1, Math.floor(rand() * n));
-
-function pickShape(slot: ShapeSlot, rand: () => number): string {
-  const odds = NOTHING_ODDS[slot];
-  if (odds !== undefined && rand() < odds) return SHAPES[slot][0].id;
-  return SHAPES[slot][pickIndex(SHAPES[slot].length, rand)].id;
+/** What a member wears on one side, the alien or the saucer, as the maker and Randomize read it. */
+export interface Side<K extends string, S extends string, C extends string> {
+  parts: readonly Part<K, S, C>[];
+  shapes: Record<S, readonly ShapeOption[]>;
+  /** The color role a color slot draws from. */
+  role(slot: C): ColorRole;
+  /** The shapes Randomize leaves on their first option, and the share of draws that does. */
+  nothing: Partial<Record<S, number>>;
 }
+export type Worn<S extends string, C extends string> = Record<S, string> & Record<C, number>;
 
-function pickColor(role: ColorSlot, rand: () => number): number {
+export const ALIEN_SIDE: Side<PartKey, ShapeSlot, ColorSlot> = { parts: PARTS, shapes: SHAPES, role: (slot) => slot, nothing: NOTHING_ODDS };
+
+export const pickIndex = (n: number, rand: () => number) => Math.min(n - 1, Math.floor(rand() * n));
+
+function pickColor(role: ColorRole, rand: () => number): number {
   const n = ROLES[role].classics.length;
   const x = rand();
   if (x < (n > 1 ? 0.35 : 0.3)) return CLASSIC + pickIndex(n, rand);
@@ -402,31 +434,43 @@ function pickColor(role: ColorSlot, rand: () => number): number {
   return hueByte(pickIndex(HUE_COUNT, rand), pickIndex(TONE_COUNT, rand));
 }
 
-const sameLook = (a: Look, b: Look) => SLOTS.every((slot) => a[slot] === b[slot]);
-
 /**
- * A new random look, never the one given, that keeps every locked part. `rand` returns a number
- * in [0, 1), like `Math.random`. With every part locked there is nothing to change, and the look
- * comes back as it was.
+ * A new random look of `side`, never the one given, that keeps every locked part. `rand` returns a
+ * number in [0, 1), like `Math.random`. With every part locked there is nothing to change, and the
+ * look comes back as it was.
  */
-export function randomize(look: Look, lockedParts: ReadonlySet<PartKey>, rand: () => number): Look {
-  const free = PARTS.filter((p) => !lockedParts.has(p.key));
+export function randomizeSide<K extends string, S extends string, C extends string>(
+  side: Side<K, S, C>,
+  look: Worn<S, C>,
+  lockedParts: ReadonlySet<string>,
+  rand: () => number,
+): Worn<S, C> {
+  const free = side.parts.filter((p) => !lockedParts.has(p.key));
   if (free.length === 0) return look;
-  let next = look;
-  for (let tries = 0; tries < 10 && sameLook(next, look); tries++) {
+  const slots = side.parts.flatMap((p) => [...p.shapes, ...(p.color ? [p.color] : [])]);
+  const same = (a: Record<string, string | number>) => slots.every((slot) => a[slot] === look[slot]);
+  const pickShape = (slot: S) => {
+    const list = side.shapes[slot];
+    const odds = side.nothing[slot];
+    return odds !== undefined && rand() < odds ? list[0].id : list[pickIndex(list.length, rand)].id;
+  };
+  let next: Record<string, string | number> = look;
+  for (let tries = 0; tries < 10 && same(next); tries++) {
     next = { ...look };
     for (const part of free) {
-      for (const slot of part.shapes) next[slot] = pickShape(slot, rand);
-      if (part.color) next[part.color] = pickColor(part.color, rand);
+      for (const slot of part.shapes) next[slot] = pickShape(slot);
+      if (part.color) next[part.color] = pickColor(side.role(part.color), rand);
     }
   }
-  if (sameLook(next, look)) {
+  if (same(next)) {
     const slot = free[0].shapes[0];
-    const list = SHAPES[slot];
+    const list = side.shapes[slot];
     next = { ...look, [slot]: list[(list.findIndex((x) => x.id === look[slot]) + 1) % list.length].id };
   }
-  return next;
+  return next as Worn<S, C>;
 }
+
+export const randomize = (look: Look, lockedParts: ReadonlySet<string>, rand: () => number): Look => randomizeSide(ALIEN_SIDE, look, lockedParts, rand);
 
 /** The alien in words: "Lime alien, round head, two googly eyes, smile, two antennae, night background". */
 export function describe(look: Look): string {

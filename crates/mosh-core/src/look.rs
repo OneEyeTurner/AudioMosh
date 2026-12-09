@@ -25,8 +25,8 @@ pub const CLASSIC: u8 = 200;
 /// Color bytes below this are `hue * 8 + tone`; up to [`CLASSIC`] they are greys.
 const HUES: u8 = 24;
 const TONES: u8 = 8;
-const GREYS: u8 = 8;
-const MIXED: u8 = HUES * TONES;
+pub(crate) const GREYS: u8 = 8;
+pub(crate) const MIXED: u8 = HUES * TONES;
 
 /// What a slot's byte can name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +77,31 @@ pub const SLOTS: [Slot; LOOK_BYTES] = [
 /// shapes keep their slot; its skin and backdrop are the look's classics.
 const OLD_SLOTS: [usize; AVATAR_BYTES] = [0, 1, 2, 3, 4, 5, 11, 12];
 
+/// Reads `bytes` over `base`, one byte per slot: a byte that names an option of its slot replaces
+/// the base's, a missing or invalid byte keeps it, and bytes past the last slot are ignored. None
+/// for more than [`MAX_LOOK_BYTES`] bytes. [`Look::parse`] and `SaucerLook::parse` read this way.
+pub(crate) fn parse_over<const N: usize>(
+    bytes: &[u8],
+    base: [u8; N],
+    slots: [Slot; N],
+) -> Option<[u8; N]> {
+    if bytes.len() > MAX_LOOK_BYTES {
+        return None;
+    }
+    let mut b = base;
+    for ((out, slot), &byte) in b.iter_mut().zip(slots).zip(bytes) {
+        if slot.names(byte) {
+            *out = byte;
+        }
+    }
+    Some(b)
+}
+
+/// Whether every byte names an option of its slot.
+pub(crate) fn all_name<const N: usize>(bytes: &[u8; N], slots: [Slot; N]) -> bool {
+    bytes.iter().zip(slots).all(|(&b, s)| s.names(b))
+}
+
 /// A look: one byte per slot. Not every value of the type names options: [`Look::is_valid`] says,
 /// and the constructors and serde only make valid ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -105,16 +130,7 @@ impl Look {
     /// base's; a missing byte, or one that names nothing, keeps it; bytes past the last slot are
     /// ignored. None only for more than [`MAX_LOOK_BYTES`] bytes.
     pub fn parse(bytes: &[u8], base: Look) -> Option<Look> {
-        if bytes.len() > MAX_LOOK_BYTES {
-            return None;
-        }
-        let mut b = base.0;
-        for ((out, slot), &byte) in b.iter_mut().zip(SLOTS).zip(bytes) {
-            if slot.names(byte) {
-                *out = byte;
-            }
-        }
-        Some(Look(b))
+        parse_over(bytes, base.0, SLOTS).map(Look)
     }
 
     /// The look from exactly [`LOOK_BYTES`] bytes, each naming an option of its slot.
@@ -125,7 +141,7 @@ impl Look {
 
     /// Whether every byte names an option of its slot.
     pub fn is_valid(&self) -> bool {
-        self.0.iter().zip(SLOTS).all(|(&b, s)| s.names(b))
+        all_name(&self.0, SLOTS)
     }
 
     pub fn bytes(&self) -> [u8; LOOK_BYTES] {

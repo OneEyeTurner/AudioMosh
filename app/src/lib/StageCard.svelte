@@ -68,15 +68,18 @@
 
   // Skipping the last track removes the Skip button with focus in it. Svelte detaches it before
   // any teardown runs, so note the focus before the page changes and give it to the heading after.
+  // A click leaves the focus on Skip too, so only a focus the keyboard showed scrolls to the heading.
   let heading: HTMLHeadingElement;
   let skipHadFocus = false;
+  let skipFocusShown = false;
   $effect.pre(() => {
     void seats;
     skipHadFocus = document.activeElement?.closest("[data-testid='stage-skip']") != null;
+    skipFocusShown = skipHadFocus && document.activeElement!.matches(":focus-visible");
   });
   $effect(() => {
     void seats;
-    if (skipHadFocus && (document.activeElement === null || document.activeElement === document.body)) heading.focus();
+    if (skipHadFocus && (document.activeElement === null || document.activeElement === document.body)) heading.focus({ preventScroll: !skipFocusShown });
   });
 </script>
 

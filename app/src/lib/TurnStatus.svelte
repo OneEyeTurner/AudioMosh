@@ -6,6 +6,7 @@
   import { IDLE_LINE, PENDING_LINE, pips, statusSentence, timePct, turnWords } from "./turns";
   import { turnLeft } from "./turnclock.svelte";
   import Avatar from "./Avatar.svelte";
+  import StageMark from "./StageMark.svelte";
 
   let { turns }: { turns: TurnsView } = $props();
 
@@ -23,7 +24,7 @@
   {#if now}
     <span class="pill now" style:--c={memberColor(store.view, now.idx)} aria-hidden="true">
       <small>Now</small>
-      <Avatar look={decode(now.look, now.avatar)} size={20} seed={now.idx} />
+      <StageMark look={decode(now.look, now.avatar)} size={20} seed={now.idx} mark={store.stageMarkOf(now)} ground="var(--pill-bg)" />
       <b><span class="nm" title={now.name}><bdi>{now.name}</bdi></span>'s turn</b>
       <span class="words num" data-testid="rr-words">{turnWords(turns, left)}</span>
       {#if timed}
@@ -57,11 +58,12 @@
   }
   .pill {
     display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 4px; border-radius: 9px; white-space: nowrap;
-    border: 1px solid color-mix(in srgb, var(--c) 45%, var(--border)); background: color-mix(in srgb, var(--c) 10%, var(--surface));
+    --pill-bg: color-mix(in srgb, var(--c) 10%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--c) 45%, var(--border)); background: var(--pill-bg);
     color: color-mix(in srgb, var(--c) 60%, var(--text));
   }
   .pill small { font-size: 9.5px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; padding: 2px 5px; border-radius: 5px; background: color-mix(in srgb, var(--c) 30%, transparent); color: var(--text); }
-  .pill :global(svg) { flex: none; border-radius: 50%; }
+  .pill :global(svg:not(.layer)) { flex: none; border-radius: 50%; }
   .pill b { display: flex; min-width: 0; font-weight: 650; }
   .pill.next { opacity: 0.85; min-width: 0; }
   .nm { display: inline-block; max-width: 8em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }

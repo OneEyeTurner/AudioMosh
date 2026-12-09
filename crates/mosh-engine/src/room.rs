@@ -39,6 +39,7 @@ use crate::guest::{Connected, GuestEnd, HostClosed, OtherVersion, host_key};
 use crate::host::{
     AWAY_GRACE, Actor, Clock, Exit, GateView, Greeted, HostCmd, LOCAL_SESSION, wall_clock,
 };
+use crate::looks::{self, Carried};
 use crate::router::{DropStats, Out, Router, Sink};
 use crate::search::{Found, Searcher};
 use crate::{LooksTable, RoomTicket, addr, guest};
@@ -1135,8 +1136,8 @@ impl Room {
     }
 
     /// Each member's looks as the host shows them: an entry for every member that set some, which
-    /// goes when it leaves. Empty for a moment after a host change, until each member says its
-    /// own again.
+    /// goes when it leaves. Across a host change each member keeps the looks the last host showed
+    /// until it says its own again. Empty under a host before `audiomosh/23`.
     pub fn looks(&self) -> watch::Receiver<LooksTable> {
         self.looks.clone()
     }
@@ -1523,9 +1524,9 @@ impl Driver {
             } => Ready::Host(Box::new(self.host(state, vouched, changed, first))),
             Next::Search { trusted, from, how } => Ready::Search(Box::new(trusted), from, how),
             Next::Guest(c) => {
-                // Each host shows its own boards, which start empty. Cleared before `replay` is
-                // taken, so a caller that holds a borrow of `playing` while it calls in cannot
-                // deadlock with this.
+                // Each host shows its own boards, which start empty; the looks carried over show
+                // until the host lists each member. Cleared before `replay` is taken, so a caller
+                // that holds a borrow of `playing` while it calls in cannot deadlock with this.
                 self.clear_boards();
                 let replay = self.shared.replay();
                 let (cmd, cmd_rx) = mpsc::channel(CMD_QUEUE);
@@ -1678,6 +1679,8 @@ impl Driver {
             delays: latency::Board::default(),
             seen_tracks: Default::default(),
         };
+        // Each member's looks show as the last host showed them until it restates its own.
+        actor.looks.seed(&actor.state, self.carried_looks());
         // The old host's songs go before the new state, which may no longer list their shares.
         self.clear_boards();
         // The flags the old host set are for its view of the stage: each member says its word again.
@@ -1685,6 +1688,7 @@ impl Driver {
         actor.publish();
         actor.publish_playing();
         actor.publish_progress();
+        actor.publish_looks();
         // Told once the link is up and the state names this member, so the handle can invite.
         if let Some(changed) = changed {
             let _ = self.events.try_send(changed);
@@ -1794,6 +1798,7 @@ impl Driver {
                 self.shared.me.store(c.me.0, Relaxed);
                 // The old room's songs go before the new state names its shares.
                 self.clear_boards();
+                self.carry_looks(&c);
                 self.state_tx.send_replace(c.state.clone());
                 let _ = self.events.try_send(if same {
                     RoomEvent::Reconnected
@@ -1824,6 +1829,7 @@ impl Driver {
         self.shared.me.store(c.me.0, Relaxed);
         // The old room's songs go before the new state names its shares.
         self.clear_boards();
+        self.carry_looks(&c);
         self.state_tx.send_replace(c.state.clone());
         let _ = self.events.try_send(RoomEvent::HostChanged {
             from: None,
@@ -1832,14 +1838,32 @@ impl Driver {
         Next::Guest(c)
     }
 
+    /// Forgets what the last host showed: each share's song and progress, who was at work, and
+    /// each guest's delay. Every member's looks carry over instead (`carry_looks`).
     fn clear_boards(&self) {
         self.playing_tx.send_replace(Shown::new());
         self.progress_tx.send_replace(Progresses::new());
-        self.looks_tx.send_replace(LooksTable::new());
         self.at_work_tx
             .send_if_modified(|a| !std::mem::take(a).is_empty());
         self.delays_tx
             .send_if_modified(|d| !std::mem::take(d).is_empty());
+    }
+
+    /// Each member's looks as the room shows them now, by key.
+    fn carried_looks(&self) -> Carried {
+        looks::carry(&self.state_tx.borrow(), &self.looks_tx.borrow())
+    }
+
+    /// Shows the looks the last host showed under the indices of the host `c` joined, before the
+    /// state changes. The guest task keeps them until that host lists each member. A host before
+    /// `audiomosh/23` shows none.
+    fn carry_looks(&self, c: &Connected) {
+        let table = if c.version >= Version::V23 {
+            looks::shown(&c.state, &LooksTable::new(), &mut self.carried_looks())
+        } else {
+            LooksTable::new()
+        };
+        guest::show_looks(&self.looks_tx, table);
     }
 
     async fn lost(&self) -> Next {

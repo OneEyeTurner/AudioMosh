@@ -355,9 +355,9 @@ pub struct EntryView {
     pub file_name: Option<String>,
     /// The file is gone, or is no longer a regular file.
     pub missing: bool,
-    /// For a download: the id (`favorites::link_id`) of its link's library key, never the link,
-    /// so a queue row can tell whether its link is here. None for a local file.
-    pub link_key: Option<String>,
+    /// For a download: its link's id (`favorites::link_key`), never the link, so a queue row can
+    /// tell whether its link is here. None for a local file.
+    pub link_key: Option<crate::favorites::LinkKey>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -541,9 +541,7 @@ impl Library {
                             .as_ref()
                             .map_or_else(|_| "Link".into(), |u| u.source_name()),
                         None,
-                        parsed
-                            .ok()
-                            .map(|u| crate::favorites::link_id(&u.library_key())),
+                        parsed.is_ok().then(|| crate::favorites::link_key(url)),
                     )
                 }
                 Source::Local { path } => (
@@ -1924,8 +1922,7 @@ pub(crate) mod tests {
             ("Queued Song", Some("Ann"), Some(100))
         );
         assert_eq!((e.kind, e.added_ms, e.missing), ("download", 5, false));
-        let key = MediaUrl::parse(link).unwrap().library_key();
-        assert_eq!(e.link_key, Some(crate::favorites::link_id(&key)));
+        assert_eq!(e.link_key, Some(crate::favorites::link_key(link)));
         let files = library_files(&d);
         assert_eq!(files.len(), 1);
         let name = files[0].file_name().unwrap().to_string_lossy().into_owned();

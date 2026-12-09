@@ -1,0 +1,46 @@
+{
+  "about": "The saucer look as bytes, Looks bytes 25 to 37, one per slot in this order. mosh_core::saucer and saucer.ts must both pass every case. A shape byte is the option's index. A color byte is hue * 8 + tone (0 to 191), a grey (192 to 199), or a classic (200 plus its index). A byte that names no option keeps the base's byte; base is SaucerLook::from_old(saucer). want null means the bytes are refused and the base flies.",
+  "maxBytes": 64,
+  "slots": [
+    { "key": "hull", "kind": "shape", "count": 10 },
+    { "key": "dome", "kind": "shape", "count": 6 },
+    { "key": "rim", "kind": "shape", "count": 6 },
+    { "key": "lights", "kind": "shape", "count": 6 },
+    { "key": "trail", "kind": "shape", "count": 10 },
+    { "key": "pattern", "kind": "shape", "count": 7 },
+    { "key": "decal", "kind": "shape", "count": 8 },
+    { "key": "paint", "kind": "color", "classics": 10 },
+    { "key": "domeTint", "kind": "color", "classics": 5 },
+    { "key": "lightColor", "kind": "color", "classics": 6 },
+    { "key": "trailColor", "kind": "color", "classics": 1 },
+    { "key": "patternColor", "kind": "color", "classics": 1 },
+    { "key": "decalColor", "kind": "color", "classics": 1 }
+  ],
+  "options": {
+    "hull": ["classic", "flat", "ringed", "pod", "bell", "stacked", "wedge", "teacup", "jelly", "orb"],
+    "dome": ["bubble", "open", "tall", "faceted", "fishbowl", "cage"],
+    "rim": ["smooth", "ridged", "studs", "scalloped", "double", "spikes"],
+    "lights": ["chasers", "portholes", "strip", "blinkers", "runway", "none"],
+    "trail": ["none", "sparkles", "puffs", "rainbow", "stars", "bubbles", "comet", "notes", "hearts", "bolts"],
+    "pattern": ["none", "stripe", "checks", "dots", "zigzag", "waves", "panels"],
+    "decal": ["none", "flames", "stars", "bolt", "heart", "planet", "eye", "moon"]
+  },
+  "fromOld": [
+    {"saucer": {"hull": "classic", "paint": "silver", "lights": "lemon", "dome": "clear", "trim": "plain"}, "want": [0, 0, 0, 0, 0, 0, 0, 200, 200, 200, 200, 200, 200]},
+    {"saucer": {"hull": "pod", "paint": "snow", "lights": "rainbow", "dome": "open", "trim": "stars"}, "want": [3, 1, 0, 0, 0, 0, 2, 209, 200, 205, 200, 200, 200]},
+    {"saucer": {"hull": "ringed", "paint": "cherry", "lights": "cyan", "dome": "violet", "trim": "checks"}, "want": [2, 0, 0, 0, 0, 2, 0, 206, 204, 201, 200, 200, 200]},
+    {"saucer": {"hull": "flat", "paint": "gold", "lights": "white", "dome": "amber", "trim": "flames"}, "want": [1, 0, 0, 0, 0, 0, 1, 207, 203, 204, 200, 200, 200]},
+    {"saucer": {"hull": "classic", "paint": "sea", "lights": "lime", "dome": "rose", "trim": "stripe"}, "want": [0, 0, 0, 0, 0, 1, 0, 208, 202, 203, 200, 200, 200]}
+  ],
+  "parse": [
+    {"why": "nothing sent: the member's #153 saucer", "saucer": {"hull": "ringed", "paint": "cherry", "lights": "cyan", "dome": "violet", "trim": "checks"}, "bytes": [], "want": [2, 0, 0, 0, 0, 2, 0, 206, 204, 201, 200, 200, 200]},
+    {"why": "every byte names an option", "saucer": {"hull": "classic", "paint": "silver", "lights": "lemon", "dome": "clear", "trim": "plain"}, "bytes": [9, 5, 5, 4, 9, 6, 7, 15, 196, 205, 100, 192, 200], "want": [9, 5, 5, 4, 9, 6, 7, 15, 196, 205, 100, 192, 200]},
+    {"why": "a short look keeps the rest of the base", "saucer": {"hull": "ringed", "paint": "cherry", "lights": "cyan", "dome": "violet", "trim": "checks"}, "bytes": [4, 2], "want": [4, 2, 0, 0, 0, 2, 0, 206, 204, 201, 200, 200, 200]},
+    {"why": "a shape past its list keeps the base's", "saucer": {"hull": "ringed", "paint": "cherry", "lights": "cyan", "dome": "violet", "trim": "checks"}, "bytes": [10, 6, 6, 6, 10, 7, 8], "want": [2, 0, 0, 0, 0, 2, 0, 206, 204, 201, 200, 200, 200]},
+    {"why": "a classic past the slot's classics keeps the base's", "saucer": {"hull": "classic", "paint": "silver", "lights": "lemon", "dome": "clear", "trim": "plain"}, "bytes": [0, 0, 0, 0, 0, 0, 0, 210, 205, 206, 201, 201, 201], "want": [0, 0, 0, 0, 0, 0, 0, 200, 200, 200, 200, 200, 200]},
+    {"why": "232 to 255 name no color; 255 is unset", "saucer": {"hull": "ringed", "paint": "cherry", "lights": "cyan", "dome": "violet", "trim": "checks"}, "bytes": [255, 255, 255, 255, 255, 255, 255, 232, 255, 240, 255, 250, 255], "want": [2, 0, 0, 0, 0, 2, 0, 206, 204, 201, 200, 200, 200]},
+    {"why": "bytes past the 13th are ignored", "saucer": {"hull": "classic", "paint": "silver", "lights": "lemon", "dome": "clear", "trim": "plain"}, "bytes": [9, 5, 5, 4, 9, 6, 7, 15, 196, 205, 100, 192, 200, 1, 2, 3], "want": [9, 5, 5, 4, 9, 6, 7, 15, 196, 205, 100, 192, 200]},
+    {"why": "64 bytes still parse", "saucer": {"hull": "classic", "paint": "silver", "lights": "lemon", "dome": "clear", "trim": "plain"}, "bytes": [9, 5, 5, 4, 9, 6, 7, 15, 196, 205, 100, 192, 200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "want": [9, 5, 5, 4, 9, 6, 7, 15, 196, 205, 100, 192, 200]},
+    {"why": "65 bytes are refused: draw the base", "saucer": {"hull": "ringed", "paint": "cherry", "lights": "cyan", "dome": "violet", "trim": "checks"}, "bytes": [9, 5, 5, 4, 9, 6, 7, 15, 196, 205, 100, 192, 200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "want": null}
+  ]
+}

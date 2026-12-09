@@ -39,19 +39,6 @@ fn direct(ep: &Endpoint) -> PeerAddr {
     }
 }
 
-async fn wait_within(
-    room: &Room,
-    within: Duration,
-    mut pred: impl FnMut(&RoomState) -> bool,
-) -> RoomState {
-    let mut rx = room.state();
-    tokio::time::timeout(within, rx.wait_for(|s| pred(s)))
-        .await
-        .expect("state never matched")
-        .unwrap()
-        .clone()
-}
-
 /// Who left, from the next `HostChanged`, skipping other events. It must be a hand-off.
 async fn host_changed(room: &Room) -> String {
     tokio::time::timeout(WAIT, async {

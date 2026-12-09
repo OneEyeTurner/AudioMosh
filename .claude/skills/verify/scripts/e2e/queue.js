@@ -455,6 +455,15 @@
         return JSON.stringify(q("laser-said")?.textContent.trim() ?? "");
       };
       const shotShown = async () => { for (let i = 0; i < 60 && !q("lasers")?.querySelector(".shot"); i++) await sleep(50); return !!q("lasers")?.querySelector(".shot"); };
+      // Where the newest beam started, and whether that is on the member's saucer. A saucer drifts while
+      // it flies, so its box grows by 30 px for the time between the launch and this read.
+      const fromSaucer = (idx) => {
+        const at = /^(-?\d+),(-?\d+)$/.exec([...(q("lasers")?.querySelectorAll(".shot") ?? [])].pop()?.dataset.from ?? "");
+        const r = document.querySelector('[data-saucer][data-alien="' + idx + '"]')?.getBoundingClientRect();
+        const p = at && { x: Number(at[1]), y: Number(at[2]) };
+        const on = !!p && !!r && inside(p, { left: r.left - 30, right: r.right + 30, top: r.top - 30, bottom: r.bottom + 30 });
+        return "saucer=" + on + " at=" + (p ? p.x + "," + p.y : "none");
+      };
       for (let i = 0; i < 600 && tiles().length < 1; i++) await sleep(100);
       const boIdx = (await invoke("current_room")).room.members.find((m) => m.name === "bo")?.idx;
       const seatAim = tiles()[0]?.dataset.aim;
@@ -471,6 +480,7 @@
       for (let i = 0; i < 100 && tiles().length < 1; i++) await sleep(50);
       const shown = await shotShown();
       await report("SEAT_SHOWN shot=" + shown);
+      await report("SEAT_FROM " + fromSaucer(boIdx));
       box = tiles()[0].getBoundingClientRect();
       const takenAt = await scorch(before);
       await report("SEAT_TAKEN aim=" + tiles()[0]?.dataset.aim + " landed=" + inside(takenAt, box) + " said=" + (await heard("on stage")));
@@ -496,6 +506,7 @@
       await sleep(800);
       await click("transfer-go-" + boIdx);
       await report("HOST_SHOWN shot=" + (await shotShown()));
+      await report("HOST_FROM " + fromSaucer((await invoke("current_room")).room.me));
       const hostAt = await scorch(before);
       let host = null;
       for (let i = 0; i < 100 && host !== boIdx; i++) { host = (await invoke("current_room")).room.host; await sleep(100); }

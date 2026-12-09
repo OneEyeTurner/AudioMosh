@@ -98,6 +98,8 @@ const BANDS = {
 } as const;
 /** The most chroma (OKLCH) a ground color keeps: rich, never loud. */
 const CHROMA_CAP = { dark: 0.11, light: 0.05 };
+/** How much white `--surface` and `--surface-2` lay over the ground's base. */
+const SHEETS = { dark: [0.05, 0.08], light: [0.55, 0.35] } as const;
 /** The default ground's colors as hue, saturation, lightness: dim violet and teal on navy. */
 const DEFAULT_GROUND: [number, number, number][] = [[262, 0.35, 0.3], [230, 0.3, 0.18], [190, 0.35, 0.22], [300, 0.3, 0.25]];
 /** Where each field floats, before it drifts. */
@@ -347,6 +349,27 @@ function cornersOf(colors: RGB[], over: number[]): Corners {
   };
 }
 
+/** The darkest and lightest the room can paint under a row, over every ground `look` can give in
+ * `theme`: every hue at the chroma cap, at both far ends of both bands, with the solid sheets, a
+ * row's white and the grain, as `cornersOf` takes them. A mark with its contrast against both holds
+ * it on any cover and on none. A member's name tag settles its color against these (`legibility.ts`). */
+function roomCornersOf(theme: Shade): { lo: string; hi: string } {
+  const dark = theme === "dark";
+  const white: RGB = [255, 255, 255];
+  const ends = [Math.min(BANDS.cover[theme][0], BANDS.default[theme][0]), Math.max(BANDS.cover[theme][1], BANDS.default[theme][1])];
+  const colors: RGB[] = [];
+  for (let h = 0; h < 360; h += 5) {
+    for (const y of ends) {
+      const c = toneTo(fromHsl(h, 1, 0.5), y, CHROMA_CAP[theme], dark);
+      colors.push(c, ...SHEETS[theme].map((a) => mix(c, white, a)));
+    }
+  }
+  const { lo, hi } = cornersOf(colors, [LAYERS[theme].row]);
+  return { lo: hex(lo), hi: hex(hi) };
+}
+
+export const ROOM_CORNERS = { dark: roomCornersOf("dark"), light: roomCornersOf("light") } as const;
+
 /** Steps the lightness from `from` by `step` until `ok` holds for the color, hue and saturation kept.
  * The far ends of the range are near black and near white, which pass every rule `look` uses once
  * the ground sits in its band, so the search ends. */
@@ -381,8 +404,7 @@ function tokensOf(ground: Ground, art: Art | null, theme: Shade) {
   const dark = theme === "dark";
   const base = ground.base;
   const white: RGB = [255, 255, 255];
-  const surface = mix(base, white, dark ? 0.05 : 0.55);
-  const surface2 = mix(base, white, dark ? 0.08 : 0.35);
+  const [surface, surface2] = SHEETS[theme].map((a) => mix(base, white, a));
   const colors = [base, ...ground.fields.map((f) => f.color), surface, surface2];
   // Text, the accent and the focus ring sit on a row (`corners`), where `--text` keeps 7:1. Text
   // also sits on a hovered control on a row (`pressed`), where it keeps AA; at 7:1 there the dark

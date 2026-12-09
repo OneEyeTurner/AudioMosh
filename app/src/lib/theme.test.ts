@@ -3,7 +3,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { contrast, contrastFails, luminance, rgb } from "./appearance.ts";
-import { AMBER_WASH, GRAIN, LAYERS, artFrom, artOf, fromHsl, look, palette } from "./theme.ts";
+import { AMBER_WASH, GRAIN, LAYERS, ROOM_CORNERS, artFrom, artOf, fromHsl, look, palette } from "./theme.ts";
+import { CLASSIC, GREY_FIRST, classics, color } from "./look.ts";
+import { tagColor } from "./legibility.ts";
 import { readFileSync, readdirSync } from "node:fs";
 import { ACCENTS, CSS, THEMES, tokens } from "./css.test-util.ts";
 
@@ -167,6 +169,25 @@ test("every generated cover holds AA on a row in both themes, and so does every 
     if (l.tokens["--accent"] && accent < 3) fails.push(`${at} --accent: ${accent.toFixed(2)} < 3`);
   }
   assert.ok(n > 400);
+  assert.deepEqual(fails.slice(0, 10), []);
+});
+
+test("every ground on screen lies between the room's corners, so each name tag holds 3:1 on a row over it", () => {
+  const skins = [...Array.from({ length: GREY_FIRST + 8 }, (_, i) => i), ...classics("skin").map((_, i) => CLASSIC + i)].map((b) => color("skin", b).hex);
+  const tags = Object.fromEntries(THEMES.map((theme) => [theme, skins.map((s) => rgb(tagColor(s, theme)))]));
+  const fails = [];
+  const lowest = { dark: Infinity, light: Infinity };
+  for (const { at, theme, l, base } of [...coverLooks(), ...defaultLooks()]) {
+    const row = stack(l, { ...base, ...l.tokens }, theme, ROW);
+    const [lo, hi] = [rgb(ROOM_CORNERS[theme].lo), rgb(ROOM_CORNERS[theme].hi)];
+    if (row.lo.some((v, i) => v < lo[i]) || row.hi.some((v, i) => v > hi[i])) fails.push(`${at}: its row's corners pass the room's`);
+    for (const [i, tag] of tags[theme].entries()) {
+      const r = worst(tag, row);
+      lowest[theme] = Math.min(lowest[theme], r);
+      if (r < 3) fails.push(`${at} skin ${skins[i]}: ${r.toFixed(2)} < 3`);
+    }
+  }
+  console.log(`name tag on screen, lowest over ${skins.length} skins and every look: ${lowest.dark.toFixed(2)}:1 dark, ${lowest.light.toFixed(2)}:1 light`);
   assert.deepEqual(fails.slice(0, 10), []);
 });
 

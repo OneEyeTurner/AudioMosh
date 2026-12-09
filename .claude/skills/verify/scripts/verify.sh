@@ -15,6 +15,8 @@
 # VERIFY_CI=1 is the proof job in CI (ci.sh): it skips the build and uses the binaries in target/debug,
 # requires the null sink as the default sink, and records each journey from the Xvfb display. Every
 # other guard runs as before. Unset, the script behaves as it always has.
+# A journey can also live in its own folder, ../journeys/<name>/. Those run after the lettered ones
+# (../journeys/README.md).
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -44,6 +46,7 @@ NULL_MODULE=
 MEDIA_SINK= # the null sink mpv plays into, once media_sink found or loaded it
 MPV_DIR= # holds mpv's IPC socket, short enough for the 108-byte limit
 PIDS=()
+PLAYERS=() # mpv and E's tone app: cleanup ends them before it unloads their null sink
 FAILS=0
 
 say() { printf '%s\n' "$*" | tee -a "$REPORT"; }
@@ -56,10 +59,39 @@ app_errors_to_job_log() { # app_errors_to_job_log <rc> <app stderr>
   grep -E 'panicked|ERROR|WARN' "$2" 2>/dev/null | tail -n 20 | sed 's/^/  app: /' >&2
 }
 
-cleanup() {
+# True while a player cleanup signalled is still alive.
+players_alive() {
   local p
+  for p in "${PLAYERS[@]:-}"; do [ -n "$p" ] && kill -0 "$p" 2>/dev/null && return 0; done
+  return 1
+}
+# Waits up to 2 s for the players to exit, kills any left with SIGKILL, and waits up to 1 s more.
+# Returns 1 if one is still alive.
+end_players() {
+  local i p
+  for ((i = 0; i < 40; i++)); do players_alive || return 0; sleep 0.05; done
+  for p in "${PLAYERS[@]:-}"; do [ -n "$p" ] && kill -KILL "$p" 2>/dev/null; done
+  for ((i = 0; i < 20; i++)); do players_alive || return 0; sleep 0.05; done
+  return 1
+}
+
+# mpv goes to volume 0 first, then every child gets SIGTERM. Unloading a null sink while a stream
+# still plays into it would let WirePlumber move that stream to the default output, so the module
+# is unloaded only once every player is gone, and stays loaded if one outlives SIGKILL.
+cleanup() {
+  local p s
+  if [ -n "$MPV_DIR" ]; then
+    for s in "$MPV_DIR"/*; do [ -S "$s" ] && mpv_quiet "$s"; done
+  fi
   for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done
-  if [ -n "$NULL_MODULE" ]; then sleep 0.3; pactl unload-module "$NULL_MODULE" 2>/dev/null; NULL_MODULE=; fi
+  if [ -n "$NULL_MODULE" ]; then
+    if end_players; then
+      pactl unload-module "$NULL_MODULE" 2>/dev/null
+    else
+      echo "a player outlived SIGKILL, so the null sink $MEDIA_SINK stays loaded" >&2
+    fi
+    NULL_MODULE=
+  fi
   if [ -n "$MPV_DIR" ]; then rm -r -f -- "$MPV_DIR"; MPV_DIR=; fi
   rm -r -f -- "$SECRET"
 }
@@ -95,9 +127,12 @@ print(sum(1 for o in d if o.get("type") == "PipeWire:Interface:Node"
 
 doctor() {
   local t
-  for t in cargo npm python3 pw-dump import identify; do
+  for t in cargo npm python3 pw-dump import identify montage node; do
     command -v "$t" >/dev/null; check "tool $t" $?
   done
+  # saucer-looks.mjs imports the app's .ts modules, which node runs by stripping their types (22.6 and later).
+  node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 6) ? 0 : 1)' 2>/dev/null
+  check "node 22.6 or later, to run the app's .ts modules" $? "$(node --version 2>/dev/null)"
   # -I as tone.py and effects_proof.py run: a numpy only in the user's site-packages does not count.
   python3 -I -c 'import numpy' 2>/dev/null; check "python numpy" $?
   if [ -n "$CI_MODE" ]; then
@@ -160,8 +195,17 @@ crop_card() { # crop_card <name> <log> [line]: cut a screenshot down to the stag
   convert "$OUT/$1.png" -crop "$((w + 16))x$((h + 16))+$((x > 8 ? x - 8 : 0))+$((y > 8 ? y - 8 : 0))" +repage "$OUT/$1.png"
 }
 
+# crop_box <name> <log> <line>: cut a screenshot down to the `box=x,y,w,h` (device pixels) of the first E2E line starting with <line>, and enlarge it 3 times.
+crop_box() {
+  local r x y w h; r=$(grep "^E2E $3" "$2" | grep -o ' box=[0-9,]*' | head -n1 | cut -d= -f2)
+  [ -n "$r" ] || return 0
+  IFS=, read -r x y w h <<<"$r"
+  convert "$OUT/$1.png" -crop "${w}x${h}+${x}+${y}" +repage -filter Lanczos -resize 300% "$OUT/$1.png"
+}
+
 shot() { # shot <name>: screenshot the app window
   local f=$OUT/$1.png colors
+  own "$1" || return 1
   env "${APP_ENV[@]}" timeout 20 import -window AudioMosh "$f" 2>"$OUT/$1.shot.err"
   colors=$(identify -format %k "$f" 2>/dev/null || echo 0)
   [ "$colors" -gt 10 ]; check "screenshot $1" $? "target/verify/$1.png, $colors colors"
@@ -169,6 +213,7 @@ shot() { # shot <name>: screenshot the app window
 
 # CI only: record the display while a journey runs, for the PR's proof gallery. A no-op locally.
 rec_start() { # rec_start <name>; also ends a recording that a journey's early return left running
+  own "$1" || return 1
   [ -n "$CI_MODE" ] || return 0
   rec_stop
   ffmpeg -nostdin -loglevel error -f x11grab -draw_mouse 0 -framerate 10 -video_size "$REC_SIZE" -i "$DISP" \
@@ -182,6 +227,7 @@ rec_stop() {
 # rec_card <name> <log> <secs> [line]: CI only, record just the stage card that card_rect places, at 20
 # frames a second, for the gallery's close-up GIF. It stops by itself after <secs>.
 rec_card() {
+  own "$1" || return 1
   [ -n "$CI_MODE" ] || return 0
   local r; r=$(card_rect "$2" "${4:-}")
   [ -n "$r" ] || return 0
@@ -201,6 +247,7 @@ rec_card() {
 # close-up GIF of a change that takes a few seconds, such as the colors changing with the song.
 CLIP_PID=
 rec_window() {
+  own "$1" || return 1
   [ -n "$CI_MODE" ] || return 0
   rec_window_stop
   ffmpeg -nostdin -loglevel error -f x11grab -draw_mouse 0 -framerate 10 -video_size "$REC_SIZE" -i "$DISP" \
@@ -213,6 +260,7 @@ rec_window_stop() {
 }
 
 clip() {
+  own "$1" || return 1
   [ -n "$CI_MODE" ] || return 0
   ffmpeg -nostdin -loglevel error -f x11grab -draw_mouse 0 -framerate 15 -video_size "$REC_SIZE" -i "$DISP" \
     -t "$2" -c:v libx264 -preset ultrafast -qp 0 -y "$OUT/$1.mkv" 2>"$OUT/$1.rec.err"
@@ -256,48 +304,59 @@ null_sink() {
   pw_objects | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
+# A removal pw-dump prints after an object, {"id": N, "info": null}, means it went away while it read.
+gone = lambda i, n: any(r.get("id") == n and "info" in r and r["info"] is None for r in d[i + 1:])
 sys.exit(0 if any(o.get("type") == "PipeWire:Interface:Node"
                   and o.get("info", {}).get("props", {}).get("node.name") == sys.argv[1]
                   and o["info"]["props"].get("factory.name") == "support.null-audio-sink"
-                  for o in d) else 1)' "$1"
+                  and not gone(i, o.get("id"))
+                  for i, o in enumerate(d)) else 1)' "$1"
 }
-# The only way to start mpv. It plays at volume 0, into the null sink $1 only, with no window;
-# loud_player alone turns it up.
+# The only way to start mpv. It plays at volume 0, into the null sink $1 only, with no window, and
+# never moves to another sink; loud_player alone turns it up.
 # launch_player <null sink> <ipc socket> <log> <files...>; sets LAUNCHED to the pid
 launch_player() {
   local sink=$1 ipc=$2 log=$3; shift 3
   null_sink "$sink" || { echo "refusing to play: $sink is not a null sink" >&2; exit 1; }
   if discord_live; then echo "refusing to play: a Discord share with audio is live, or PipeWire is unreadable" >&2; exit 1; fi
-  mpv --no-config --script="$(mpris_plugin)" --no-terminal --vid=no --force-window=no --volume=0 \
+  PIPEWIRE_PROPS='{ node.dont-reconnect = true node.dont-fallback = true }' \
+    mpv --no-config --script="$(mpris_plugin)" --no-terminal --vid=no --force-window=no --volume=0 \
     --ao=pipewire --audio-device="pipewire/$sink" --input-ipc-server="$ipc" --log-file="$log" "$@" \
     </dev/null >/dev/null 2>&1 &
-  LAUNCHED=$!; PIDS+=("$LAUNCHED")
+  LAUNCHED=$!; PIDS+=("$LAUNCHED"); PLAYERS+=("$LAUNCHED")
 }
 
-# loud_player <ipc socket> <reason file>: the only way to turn mpv up, to 100 for D's beat, still into
-# the null sink launch_player checked. A Discord share that started after mpv launched would capture
-# it, so it checks for one again first. While mpv is loud, a loop checks every 2 s and, on a share,
-# turns mpv back to 0. Either refusal writes its reason to the file. Returns 1 when it refuses.
+# mpv_quiet <ipc socket>: asks mpv for volume 0. Fails when mpv cannot be reached.
+mpv_quiet() { mpv_ipc "$1" '["set_property", "volume", 0]' 2>/dev/null; }
+
+# loud_player <mpv pid> <ipc socket> <reason file>: the only way to turn mpv up, to 100 for D's beat,
+# still into the null sink launch_player checked. A Discord share that started after mpv launched
+# would capture it, so it checks for one again first. While mpv is loud, a loop checks every 2 s and
+# stops mpv on a share or an unreadable PipeWire. A loop that ends any other way turns mpv down as it
+# goes, or stops it when mpv cannot be reached. Either refusal writes its reason to the file.
+# Returns 1 when it refuses.
 loud_player() {
-  local ipc=$1 why=$2
+  local pid=$1 ipc=$2 why=$3
   if discord_live; then
     echo "a Discord share with audio is live, or PipeWire is unreadable, so mpv stays at volume 0" >"$why"
     return 1
   fi
   mpv_ipc "$ipc" '["set_property", "volume", 100]' || return 1
   (
+    trap 'mpv_quiet "$ipc" || kill "$pid" 2>/dev/null' EXIT
     while sleep 2; do
       discord_live || continue
-      mpv_ipc "$ipc" '["set_property", "volume", 0]'
-      echo "a Discord share with audio started while mpv played at 100, so it went back to volume 0" >"$why"
+      kill "$pid" 2>/dev/null
+      echo "a Discord share with audio started, or PipeWire became unreadable, while mpv played at 100, so mpv was stopped" >"$why"
       exit
     done
   ) &
   LOUD_GUARD=$!; PIDS+=("$LOUD_GUARD")
 }
-# quiet_player <ipc socket>: mpv back to volume 0, and loud_player's loop stops.
+# quiet_player <mpv pid> <ipc socket>: mpv back to volume 0, or stopped when it cannot be reached,
+# and loud_player's loop stops.
 quiet_player() {
-  mpv_ipc "$1" '["set_property", "volume", 0]'
+  mpv_quiet "$2" || kill "$1" 2>/dev/null
   [ -n "${LOUD_GUARD:-}" ] && kill "$LOUD_GUARD" 2>/dev/null
   LOUD_GUARD=
 }
@@ -315,7 +374,7 @@ launch_tone() {
   timeout 40 pw-play --target "$sink" \
     -P '{ application.name = "mosh-level-tone" media.role = "mosh-level-tone" node.dont-reconnect = true node.dont-fallback = true }' \
     "$wav" </dev/null >"$log" 2>&1 &
-  LAUNCHED=$!; PIDS+=("$LAUNCHED")
+  LAUNCHED=$!; PIDS+=("$LAUNCHED"); PLAYERS+=("$LAUNCHED")
 }
 # The PipeWire node of E's tone app, once it plays.
 tone_node() {
@@ -329,6 +388,69 @@ has_tone_node() { TONE_ID=$(tone_node); [ -n "$TONE_ID" ]; } # sets TONE_ID
 now() { local t=$EPOCHREALTIME; echo "${t/[^0-9]/.}"; } # epoch seconds with a point, whatever the locale
 # sleep_until <epoch seconds>
 sleep_until() { sleep "$(awk -v t="$1" -v now="$(now)" 'BEGIN { d = t - now; printf "%.3f", (d > 0 ? d : 0) }')"; }
+
+. "$HERE/journeys.sh"
+JOURNEY= # the folder journey that runs now; empty while a lettered journey runs
+JDIR= # that journey's folder, for its own scripts
+
+# own <name>: true while a lettered journey runs, and in a folder journey when <name> is the journey's
+# own (owns). Otherwise it fails a check that names the journey and the name, and returns 1.
+own() {
+  [ -z "$JOURNEY" ] && return 0
+  owns "$JOURNEY" "$1" && return 0
+  check "$JOURNEY writes only files that start with its name" 1 "$1 is not $JOURNEY's"
+  return 1
+}
+
+# pipe <name> [ticket]: makes target/verify/<name>.fifo and starts `strip` on it, so a child's stdout
+# lands in <name>.log and its ticket in $SECRET/<ticket>.ticket (the journey's name when left out). Both
+# names must be the journey's own.
+pipe() {
+  local t=${2:-$JOURNEY}
+  own "$1" && own "$t" || return 1
+  mkfifo "$OUT/$1.fifo" || return 1
+  strip "$SECRET/$t.ticket" "$OUT/$1.log" <"$OUT/$1.fifo" & PIDS+=($!)
+}
+
+# run_journeys: runs each folder journey, in the order of the names. A folder that is not a journey's
+# name is one failed check. With no folder it prints nothing. Every function defined so far turns
+# read-only first, so a journey that redefines a helper is caught: bash only writes `<file>: line N:
+# <fn>: readonly function` to stderr and goes on, so that stderr is the only sign. A journey that does
+# not load is one failed check and does not run. $OUT/journeys.tsv gets a row of <name> and how many
+# checks it failed, which ci.sh reads.
+run_journeys() {
+  local names bad name reason before rc
+  names=$(journey_names 2>/dev/null)
+  bad=$(journey_names 2>&1 >/dev/null | head -n1)
+  [ -z "$bad" ] || check "journey folders are named for a journey" 1 "$bad"
+  [ -n "$names" ] || return 0
+  unset -f run
+  # shellcheck disable=SC2046 # function names never hold a blank
+  readonly -f $(compgen -A function)
+  for name in $names; do
+    JOURNEY=$name JDIR=$JOURNEYS_DIR/$name before=$FAILS reason=
+    unset -f run
+    if [ ! -f "$JDIR/run.sh" ]; then reason="journeys/$name/run.sh is missing"
+    elif [ ! -f "$JDIR/gallery" ]; then reason="journeys/$name/gallery is missing"
+    elif [ ! -f "$JDIR/README.md" ]; then reason="journeys/$name/README.md is missing"
+    else
+      reason=$(gallery_lines "$name" 2>&1 >/dev/null | head -n1)
+      if [ -z "$reason" ]; then
+        # shellcheck disable=SC1091 # the journey's own file
+        source "$JDIR/run.sh" 2>"$OUT/$name.load.err"
+        reason=$(head -n1 "$OUT/$name.load.err")
+        reason=${reason//"$JOURNEYS_DIR/"/journeys/}
+        [ -n "$reason" ] || declare -F run >/dev/null || reason="journeys/$name/run.sh defines no run()"
+      fi
+    fi
+    rc=0; [ -z "$reason" ] || rc=1
+    check "$name loads from journeys/$name" "$rc" "$reason"
+    [ "$rc" = 0 ] && run
+    rec_stop
+    printf '%s\t%s\n' "$name" "$((FAILS - before))" >>"$OUT/journeys.tsv"
+  done
+  JOURNEY= JDIR=
+}
 
 # Run A: the app hosts and shares tone:523, `mosh join` records it.
 run_app_hosts() {
@@ -702,6 +824,8 @@ PY
   check "C bo leaves its seat: bo's laser lands where the seat was, and the line says so" $? "$(grep '^E2E SEAT_LEFT' "$log")"
   grep -q '^E2E SEAT_SHOWN shot=true$' "$log" && grep -q '^E2E SEAT_TAKEN aim=seat:[0-9]*/0 landed=true said=".*bo put .* on stage' "$log"
   check "C bo takes a seat again: bo's laser lands on its seat, and the line says so" $? "$(grep '^E2E SEAT_TAKEN' "$log")"
+  grep -q '^E2E SEAT_FROM saucer=true ' "$log"
+  check "C bo's laser starts at bo's saucer, not at bo's row in Ready to play" $? "$(grep '^E2E SEAT_FROM' "$log")"
   grep -q '^E2E SEAT_LEVEL said=".*bo set their seat to 40%' "$log"
   check "C bo sets its seat's level right after taking it: the line says the level, not a second take" $? "$(grep '^E2E SEAT_LEVEL' "$log")"
   grep -Eq '^shot from "bo": seat:[0-9]+/0$' "$OUT/c-bo.err"
@@ -710,6 +834,8 @@ PY
   check "C Favorites is a menu with presence: bo hears ada at work in it, ada's alien sits on it, friends see it at Settings" $? "$(grep '^E2E FAVORITES' "$log") | $(grep -m1 'in favorites' "$OUT/c-bo.err")"
   grep -q '^E2E HOST_SHOWN shot=true$' "$log" && grep -q '^E2E HANDED host=bo landed=true ' "$log"
   check "C Make host now fires the app's laser at bo, who hosts after it" $? "$(grep '^E2E HANDED' "$log")"
+  grep -q '^E2E HOST_FROM saucer=true ' "$log"
+  check "C the app's laser starts at its own saucer, not at its avatar in Everyone here" $? "$(grep '^E2E HOST_FROM' "$log")"
   grep -Eq '^shot from "ada": member:[0-9]+$' "$OUT/c-bo.err"
   check "C bo, the new host, hears the shot at itself" $? "$(grep '^shot from "ada"' "$OUT/c-bo.err")"
   [ -d "$SECRET/c-app.key.library" ] && [ -z "$(ls -A "$SECRET/c-app.key.library")" ]
@@ -780,7 +906,7 @@ media_sink() {
 mpv_ipc() {
   python3 -I -c '
 import socket, sys
-s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
+s = socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect(sys.argv[1])
 s.sendall(b"{\"command\": " + sys.argv[2].encode() + b"}\n")' "$1" "$2"
 }
 
@@ -805,6 +931,8 @@ run_app_shows_playing() {
   local js; js=$(cat "$E2E/lib.js" "$E2E/playing.js")
   printf '%s' "${js//__TRACK__/$OUT/d-media/2/track.flac}" >"$OUT/d-script.js"
   rec_start d
+  printf '%s' '{"favorites":[{"title":"Moon 🌙 Drive","artist":"Mosh Test","atMs":1765250000000}]}' \
+    >"$SECRET/d-app.key.favorites.json"
   APP_TIMEOUT=180 launch_app none "$OUT/d-script.js" "$SECRET/d-app.key" "$OUT/d-app.fifo" "$OUT/d-app.err"
   local app=$LAUNCHED
   wait_for 60 has_line "$log" LOBBY && shot d-lobby
@@ -841,7 +969,7 @@ run_app_shows_playing() {
     if wait_for 60 has_line "$log" GLOW_READY; then
       mpv_ipc "$ipc" '["playlist-next"]'
       check "D mpv moved to the beat" $?
-      loud_player "$ipc" "$loud"
+      loud_player "$player" "$ipc" "$loud"
       check "D mpv plays the beat at 100, into the null sink, only after a second Discord check" $? "$(cat "$loud" 2>/dev/null)"
       local side secs rec xpid xjob; xpid=$(pgrep -o -x Xvfb)
       for side in on off; do
@@ -858,9 +986,10 @@ run_app_shows_playing() {
         fi
       done
       wait_for 90 has_line "$log" "GLOW still "
-      quiet_player "$ipc"
+      quiet_player "$player" "$ipc"
     fi
     wait_for 40 has_line "$log" FAVMGR && shot d-favorites
+    wait_for 20 has_line "$log" FAVMARKS && shot d-search
     wait_for 20 has_line "$log" APPEARANCE && shot d-appearance
     wait_for 40 has_line "$log" "HINT " && shot d-hint && crop_card d-hint "$log"
   fi
@@ -933,7 +1062,7 @@ run_app_shows_playing() {
   grep -q '^E2E HINT failed=0 role=note lead=No clashing with the stage items=3 held=mpv paused while your queued track plays card=' "$log"
   check "D the first time the hand-off pauses mpv, Your audio explains it in a note: a bold lead and three points" $? "$(grep '^E2E HINT ' "$log")"
   grep -q '^E2E HINT_OK gone=true$' "$log"; check "D Got it closes the hint" $? "$(grep '^E2E HINT_OK' "$log")"
-  grep -q '^E2E HEART before=off had=0 after=on pressed=true saved=Night Drive · Mosh Test$' "$log"
+  grep -q '^E2E HEART before=off had=1 after=on pressed=true saved=Night Drive · Mosh Test,Moon 🌙 Drive · Mosh Test$' "$log"
   check "D the heart favorites the song on stage" $? "$(grep '^E2E HEART ' "$log")"
   grep -q '^E2E HEART2 state=off$' "$log"; check "D the next song's heart is empty" $? "$(grep '^E2E HEART2' "$log")"
   grep -q '^E2E LOVED guest loved Night Drive$' "$log"
@@ -950,14 +1079,16 @@ run_app_shows_playing() {
   grep -qE '^E2E FANS2 me=bob guest=(cheer|dance)$' "$log"
   check "D the next song clears the app's flag, the guest's comes back for it, and the app's alien bobs along" $? "$(grep '^E2E FANS2' "$log")"
   grep -q '^fans: "ada" "guest"$' "$OUT/d-join.err"; check "D mosh join sees both members love the song" $? "$(grep '^fans:' "$OUT/d-join.err" | head -3)"
-  grep -q '^E2E FAVMGR rows=1 title=Night Drive cover=64x64 data=true focus=favorites-search summary=1 song$' "$log"
+  grep -q '^E2E FAVMGR rows=2 title=Night Drive cover=64x64 data=true focus=favorites-search summary=2 songs$' "$log"
   check "D the stage card's Favorites button opens the manager, with the song and its 64 px cover, and the search focused" $? "$(grep '^E2E FAVMGR' "$log")"
+  grep -q '^E2E FAVMARKS rows=2 marks=Drive,Drive$' "$log"
+  check "D the search marks Drive in both songs, after the emoji in Moon 🌙 Drive too" $? "$(grep '^E2E FAVMARKS' "$log")"
   grep -q '^E2E FAVNONE true$' "$log"; check "D a search with no match says so" $? "$(grep '^E2E FAVNONE' "$log")"
   grep -q '^E2E FAVUNDO removed rows=0 toast=Undo back rows=1 title=Night Drive cover=64x64 data=true$' "$log"
   check "D Delete removes the song, and Undo brings it back with its cover" $? "$(grep '^E2E FAVUNDO' "$log")"
   grep -qE '^E2E FAVCLOSE presses=[1-4] open=false focus=favorites-button$' "$log"
   check "D Esc closes the manager, and focus goes back to the Favorites button" $? "$(grep '^E2E FAVCLOSE' "$log")"
-  grep -q '^E2E FAVCOUNT 1 song on this computer. open=true$' "$log"
+  grep -q '^E2E FAVCOUNT 2 songs on this computer. open=true$' "$log"
   check "D Settings shows the count and a button to the manager" $? "$(grep '^E2E FAVCOUNT' "$log")"
   grep -qE '^[0-9a-f]{16}\.jpg [0-9]+ 64,64$' <<<"$covers" && [ "$(wc -l <<<"$covers")" -eq 1 ] \
     && awk '{ exit !($2 <= 4096) }' <<<"$covers"
@@ -966,7 +1097,8 @@ run_app_shows_playing() {
   python3 -I -c '
 import json, sys
 f = json.loads(sys.argv[1])["favorites"]
-sys.exit(not (len(f) == 1 and f[0]["title"] == "Night Drive" and f[0]["artist"] == "Mosh Test" and f[0]["atMs"] > 0))' "$favs" 2>/dev/null
+n = [x for x in f if x["title"] == "Night Drive"]
+sys.exit(not (len(f) == 2 and len(n) == 1 and n[0]["artist"] == "Mosh Test" and n[0]["atMs"] > 0))' "$favs" 2>/dev/null
   check "D favorites.json keeps the title, artist and date" $? "$favs"
   grep -q '^playing on 0:0: "Night Drive" by "Mosh Test" (art [0-9]* bytes)' "$OUT/d-join.err"
   check "D mosh join hears the song with its art" $?
@@ -1892,7 +2024,7 @@ run_app_tempers() {
 # takes the stage: it stays in the room and wears the ring. Where CI has no last stable `mosh`, this
 # build's stands in without `--mark`, and the 0.4.0 check is skipped.
 run_app_shows_marks() {
-  say "--- N: the app picks Party hat, draws a guest's moon on stage and holds it still under reduced motion, and a 0.4.0 guest wears the ring"
+  say "--- N: the app picks Party hat and sees it at three sizes, draws a guest's moon on stage and on the turn line and holds it still under reduced motion, and a 0.4.0 guest wears the ring"
   local log=$OUT/n-app.log; : >"$log"
   local old_built=1; build_last_stable && old_built=0
   if [ -z "$CI_MODE" ]; then
@@ -1902,18 +2034,21 @@ run_app_shows_marks() {
   fi
   cat "$E2E/lib.js" "$E2E/marks.js" >"$OUT/n-script.js"
   rec_start n
-  APP_TIMEOUT=150 launch_app "wav:$OUT/n-app.wav" "$OUT/n-script.js" "$SECRET/n-app.key" "$OUT/n-app.fifo" "$OUT/n-app.err"
+  APP_TIMEOUT=180 launch_app "wav:$OUT/n-app.wav" "$OUT/n-script.js" "$SECRET/n-app.key" "$OUT/n-app.fifo" "$OUT/n-app.err"
   local app=$LAUNCHED
   wait_for 60 has_line "$log" PICKER && shot n-picker
+  wait_for 30 has_line "$log" SEEN && shot n-seen
   grep -q '"stageMark": "partyHat"' "$SECRET/n-app.key.settings.json" 2>/dev/null
   check "N settings.json holds the pick" $? "$(grep -o '"stageMark": "[A-Za-z]*"' "$SECRET/n-app.key.settings.json" 2>/dev/null)"
   wait_for 60 has_file "$SECRET/n.ticket"; check "N app hosted (ticket issued)" $?
   [ -s "$SECRET/n.ticket" ] || { kill "$app" 2>/dev/null; rec_stop; return; }
   launch_mosh none "$SECRET/n.ticket" /dev/null "$OUT/n-moon.err" \
-    join - --name moon --identity "$SECRET/n-moon.key" --relays disabled --duration 100 --mark moon --publish tone:330
+    join - --name moon --identity "$SECRET/n-moon.key" --relays disabled --duration 130 --mark moon --publish tone:330
   local moon=$LAUNCHED
   wait_for 60 has_line "$log" ROOM && shot n-room
   wait_for 30 has_line "$log" CREW && shot n-crew
+  wait_for 30 has_line "$log" TURN && shot n-turn
+  wait_for 30 has_line "$log" TURN_LINE && shot n-turn-line && crop_card n-turn-line "$log" TURN_LINE
   wait_for 30 has_line "$log" STILL && shot n-still
   wait_for 30 has_line "$log" READY_OLD
   local old=
@@ -1935,6 +2070,8 @@ run_app_shows_marks() {
   check "N app exit 0" "$rc" "exit $rc"
   grep -q '^E2E PICKER first=ring cards=15 checked=partyHat focus=mark-partyHat said=Saved: Party hat\. saved=partyHat described=[1-9][0-9]* framed=true dialogScroll=0 errors=0$' "$log"
   check "N from the checked ring, card by card as the arrow keys go, Party hat is picked, keeps the focus, is said once and saved, only the pane scrolls, and the page throws nothing" $? "$(grep '^E2E PICKER' "$log")"
+  grep -q '^E2E SEEN mark=partyHat sizes=26:partyHat:26,20:partyHat:20,16:partyHat:16 where=Ready to play|Turn line|Owner line hidden=true framed=true dialogScroll=0$' "$log"
+  check "N above the cards, Party hat shows at 26, 20 and 16 px, as Ready to play, the turn line and the owner line draw it, hidden from screen readers" $? "$(grep '^E2E SEEN' "$log")"
   # The guests stay on after the app closes, so their last lines name the room without it: show the line that matched.
   grep -q '^marks: .*"ada"=partyHat' "$OUT/n-moon.err"
   check "N mosh join prints the app's mark, partyHat" $? "$(grep -m1 '^marks: .*"ada"=' "$OUT/n-moon.err")"
@@ -1942,8 +2079,14 @@ run_app_shows_marks() {
   check "N the guest's share on stage, every popover closed: its row in Ready to play and the owner line draw its moon on its orbit, hidden from screen readers, and the beat loop runs" $? "$(grep '^E2E ROOM' "$log")"
   grep -q '^E2E CREW row=moon orbit=0\.[3-9][0-9] still=false me=none owner=moon$' "$log"
   check "N Everyone here draws the guest's moon on its card, and nothing on the app's own alien off stage" $? "$(grep '^E2E CREW' "$log")"
-  grep -q '^E2E STILL motion=reduce row=moon still=true running=0 owner=0 mc=0\.732 orbit=0\.[3-9][0-9] held=true$' "$log"
-  check "N with Motion set to Reduced the moon holds its still pose and runs no animation" $? "$(grep '^E2E STILL' "$log")"
+  grep -q '^E2E TURN mode=roundRobin stage=1:0 who=moon turn=moon size=20 orbit=0\.[3-9][0-9] still=false next=none row=moon owner=moon$' "$log"
+  check "N in round robin the turn line's Now pill draws the moon of the guest whose turn is on stage, at 20 px on its orbit, and no Next pill wears a mark" $? "$(grep '^E2E TURN' "$log")"
+  grep -q '^E2E SKY hidden=true,true$' "$log"
+  check "N hides the sky and its bubbles in the room, so no saucer covers a mark its shots prove" $? "$(grep '^E2E SKY' "$log")"
+  grep -q '^E2E RING turn=ring row=ring owner=ring saved=ring back=moon$' "$log"
+  check "N Appearance's Just the ring turns the guest's moon into the ring on the turn line, its row and the owner line, and Each member's pick brings it back" $? "$(grep '^E2E RING' "$log")"
+  grep -q '^E2E STILL motion=reduce row=moon still=true running=0 owner=0 turn=0 turnStill=true mc=0\.732 orbit=0\.[3-9][0-9] held=true$' "$log"
+  check "N with Motion set to Reduced the moon holds its still pose on the row, the owner line and the turn line, and runs no animation" $? "$(grep '^E2E STILL' "$log")"
   grep -q '^E2E OLD stage=2:0 here=true row=ring owner=ring moon=none still=false errors=0$' "$log"
   check "N the last guest stays in the room, takes the stage and wears the ring, and the page threw nothing all along" $? "$(grep '^E2E OLD' "$log")"
   if [ "$old_built" = 0 ]; then
@@ -2188,12 +2331,15 @@ PY
   say "S ran in $((SECONDS - began)) s"
 }
 
-# T: the saucers. The app picks its saucer in Settings, hosts, and 15 `mosh join` guests make a room
-# of 16: dj, in a party hat, puts a beat on stage from its queue, eleven more and old, the last
-# stable release's `mosh` on audiomosh/20, love it and dance, and rex pops a headbang last. The page forces the mosh
-# pit and a showpiece through its debug-only e2e events, then parks the saucers under Motion: Reduced.
+# T: the saucers. The app picks its saucer on the maker's Saucer tab in Settings, hosts, and 15 `mosh
+# join` guests make a room of 16: dj, in a party hat, puts a beat on stage from its queue, 12 more of this build, each
+# in a different full saucer look that `saucer-looks.mjs` makes, and old, the last stable release's
+# `mosh` on audiomosh/20, which sends none, love it and dance, and rex pops a headbang last. The page
+# checks the room holds and draws every look, then draws them as a dev.124 build does, forces the mosh
+# pit and a showpiece through its debug-only e2e events, and parks the saucers under Motion: Reduced.
+# In flight, during the showpiece and parked, seat.py finds where dj's alien is drawn and its seat.
 run_app_flies_saucers() {
-  say "--- T: the app picks its saucer, then 16 saucers swarm over the room to a beat, with a guest's headbang, the mosh pit, a showpiece, reduced motion and a 0.4.0 guest"
+  say "--- T: the app picks its saucer, then 16 different saucers swarm over the room to a beat, drawn from their looks and as dev.124 draws them, with a guest's headbang, the mosh pit, a showpiece, reduced motion and a 0.4.0 guest"
   local log=$OUT/t-app.log; : >"$log"
   local old_built=1; build_last_stable && old_built=0
   if [ -z "$CI_MODE" ]; then
@@ -2203,27 +2349,37 @@ run_app_flies_saucers() {
   fi
   local beat=$OUT/t-beat.wav
   python3 "$HERE/beat.py" make "$beat"; check "T beat fixture" $?
-  cat "$E2E/lib.js" "$E2E/saucers.js" >"$OUT/t-script.js"
+  # Each guest's saucer look and its nearest #153 saucer, from the app's own saucer.ts.
+  local looks; looks=$(node --experimental-strip-types "$HERE/saucer-looks.mjs" lines); check "T the guests' saucer looks are valid, all different and wear every option" $? "$(wc -l <<<"$looks") looks"
+  local js; js=$(cat "$E2E/lib.js" "$E2E/saucers.js"); js=${js//__LOOKS__/$(node --experimental-strip-types "$HERE/saucer-looks.mjs" json)}
+  printf '%s' "$js" >"$OUT/t-script.js"
   rec_start t
   APP_TIMEOUT=240 launch_app "wav:$OUT/t-app.wav" "$OUT/t-script.js" "$SECRET/t-app.key" "$OUT/t-app.fifo" "$OUT/t-app.err"
   local app=$LAUNCHED
   wait_for 60 has_line "$log" MAKER && shot t-maker
-  grep -q '"hull": "ringed"' "$SECRET/t-app.key.settings.json" 2>/dev/null
-  check "T settings.json holds the saucer" $? "$(tr -d '\n ' <"$SECRET/t-app.key.settings.json" 2>/dev/null | grep -o '"saucer":{[^}]*}')"
+  # The maker saves the nearest #153 saucer and the saucer look together: ringed, cherry paint (206) and rainbow lights (205).
+  jq -e '.saucer.hull == "ringed" and .saucer.paint == "cherry" and .saucer.lights == "rainbow"
+    and (.saucerLook | length == 13 and .[0] == 2 and .[7] == 206 and .[9] == 205)' "$SECRET/t-app.key.settings.json" >/dev/null 2>&1
+  check "T settings.json holds the saucer and the saucer look" $? "$(tr -d '\n ' <"$SECRET/t-app.key.settings.json" 2>/dev/null | grep -o '"saucer":{[^}]*}\|"saucerLook":\[[^]]*\]' | paste -sd ' ' -)"
   wait_for 60 has_file "$SECRET/t.ticket"; check "T app hosted (ticket issued)" $?
   [ -s "$SECRET/t.ticket" ] || { kill "$app" 2>/dev/null; rec_stop; return; }
   local guests=() g
+  # The saucer a guest flies: its look in bytes 25 to 37, and its nearest #153 saucer in bytes 1 to 5.
+  saucer_of() { awk -v n="$1" '$1 == n { printf "--saucer-look=%s --saucer=%s", $2, $3 }' <<<"$looks"; }
+  # shellcheck disable=SC2046 # saucer_of prints two words
   launch_mosh none "$SECRET/t.ticket" /dev/null "$OUT/t-dj.err" \
-    join - --name dj --identity "$SECRET/t-dj.key" --relays disabled --duration 200 --listen solo:0:0 --love --mark partyHat --queue "$beat" --play-queue
+    join - --name dj --identity "$SECRET/t-dj.key" --relays disabled --duration 200 --listen solo:0:0 --love --queue "$beat" --play-queue --mark partyHat $(saucer_of dj)
   guests+=("$LAUNCHED")
   for g in bo cy di ed fe gu hu io ju ko lu; do
+    # shellcheck disable=SC2046
     launch_mosh none "$SECRET/t.ticket" /dev/null "$OUT/t-$g.err" \
-      join - --name "$g" --identity "$SECRET/t-$g.key" --relays disabled --duration 200 --listen solo:0:0 --love
+      join - --name "$g" --identity "$SECRET/t-$g.key" --relays disabled --duration 200 --listen solo:0:0 --love $(saucer_of "$g")
     guests+=("$LAUNCHED")
   done
   # mo works in Settings the whole time, so a member's alien is out of its saucer at every step.
+  # shellcheck disable=SC2046
   launch_mosh none "$SECRET/t.ticket" /dev/null "$OUT/t-mo.err" \
-    join - --name mo --identity "$SECRET/t-mo.key" --relays disabled --duration 200 --listen solo:0:0 --love --menu settings
+    join - --name mo --identity "$SECRET/t-mo.key" --relays disabled --duration 200 --listen solo:0:0 --love --menu settings $(saucer_of mo)
   guests+=("$LAUNCHED")
   local old=
   if [ "$old_built" = 0 ]; then
@@ -2238,12 +2394,17 @@ run_app_flies_saucers() {
   wait_for 120 has_line "$log" SWARM && rec_window t-dance
   wait_for 30 has_line "$log" READY_REX
   rec_window_stop; rec_window t-react
+  # shellcheck disable=SC2046
   launch_mosh none "$SECRET/t.ticket" /dev/null "$OUT/t-rex.err" \
-    join - --name rex --identity "$SECRET/t-rex.key" --relays disabled --duration 200 --listen solo:0:0 --love --react headbang
+    join - --name rex --identity "$SECRET/t-rex.key" --relays disabled --duration 200 --listen solo:0:0 --love --react headbang $(saucer_of rex)
   guests+=("$LAUNCHED")
   wait_for 60 has_line "$log" REACT && shot t-react
   sleep 3; rec_window_stop
-  wait_for 60 has_line "$log" CROWD && shot t-swarm
+  # The settle waits up to 60 s and the count up to 20 s of real time on a slow runner (e2e/saucers.js).
+  wait_for 100 has_line "$log" CROWD && shot t-swarm
+  wait_for 30 has_line "$log" ROOM16 && shot t-room-16
+  wait_for 30 has_line "$log" MARKED && { shot t-marked; crop_box t-marked "$log" MARKED; }
+  wait_for 30 has_line "$log" "OLDVIEW " && shot t-old-view
   wait_for 30 has_line "$log" MOSHING && rec_window t-mosh
   wait_for 30 has_line "$log" "MOSH " && { rec_window_stop; shot t-mosh; }
   wait_for 30 has_line "$log" "SEATSHOT phase=flight" && shot t-seat-flight
@@ -2258,22 +2419,47 @@ run_app_flies_saucers() {
   kill -INT "${guests[@]}" "$old" 2>/dev/null; wait "${guests[@]}" "$old" 2>/dev/null
   sleep 0.5
   check "T app exit 0" "$rc" "exit $rc"
-  grep -q '^E2E MAKER saved=ringed/cherry/rainbow focus=true said="Saved: [^"]*" randomize=true errors=0$' "$log"
-  check "T the saucer maker saves each pick at once, keeps the focus on it and says it, and the page throws nothing" $? "$(grep '^E2E MAKER' "$log")"
+  grep -qE '^E2E MAKER saved=ringed/cherry/rainbow bytes=([0-9]+,){12}[0-9]+ focus=true said=[^ ]+ preview=true randomize=true errors=0$' "$log"
+  check "T the maker's Saucer tab saves each pick at once, keeps the focus on it and says it, the preview and Randomize follow, and the page throws nothing" $? "$(grep '^E2E MAKER' "$log")"
   grep -q '^E2E SWARM saucers=15 dancing=1[0-9] pattern=[a-z]* hidden=true pointer=none mine=true errors=0$' "$log"
   check "T 15 saucers fly, the guests' aliens dance, the sky takes no pointer and is hidden from screen readers" $? "$(grep '^E2E SWARM' "$log")"
+  grep -qE '^E2E LOOKS members=16 guests=14 exact=14 nearest=14 ada=true old=true distinct=16 errors=0$' "$log"
+  check "T the app holds every look byte for byte: the 14 guests' saucer looks and nearest #153 saucers, ada's as the maker saved them, old's plain, 16 different" $? "$(grep '^E2E LOOKS' "$log")"
+  # The guests print each member's saucer look on a `saucers:` line: ada's bytes as the maker saved them, and every guest's as it sent them.
+  local ada_bytes; ada_bytes=$(sed -n 's/^E2E MAKER .* bytes=\([0-9,]*\) focus=.*/\1/p' "$log")
+  local line; line=$(grep '^saucers:' "$OUT/t-lu.err" 2>/dev/null | grep -F '"ada"=' | grep -F '"rex"=' | tail -n1)
+  local missing=() name bytes
+  [ -n "$ada_bytes" ] && grep -qF "\"ada\"=$ada_bytes" <<<"$line" || missing+=(ada)
+  while read -r name bytes _; do grep -qF "\"$name\"=$bytes" <<<"$line" || missing+=("$name"); done <<<"$looks"
+  [ -n "$line" ] && [ ${#missing[@]} = 0 ]
+  check "T a guest's saucers: line shows ada's bytes as the maker saved them and each other guest's as it sent them" $? "${missing[*]:+missing: ${missing[*]}}${line:+ ($(grep -o '"[a-z]*"=' <<<"$line" | wc -l) members)}"
+  grep -qE '^E2E DRAWN saucers=16 hulls=16 distinct=10 trails=16 worn=1[0-9] errors=0$' "$log"
+  check "T each of the 16 saucers draws the hull its look names (all 10 hulls), and a trail where its look has one" $? "$(grep '^E2E DRAWN' "$log")"
+  grep -qE '^E2E TRAILS worn=1[0-9] svgIsArt=true size=120x100 outside=1[0-9] crowded=[0-9.]+% withTrails=[0-9.]+% running=[1-9][0-9]* errors=0$' "$log"
+  check "T a trail is not crowding: each saucer's art is its 120 by 100 box, and the trails lie outside it and run" $? "$(grep '^E2E TRAILS' "$log")"
+  grep -qE '^E2E MARKED member=dj mark=partyHat seen=true hull=jelly trail=true ' "$log"
+  check "T dj, on stage in a jelly saucer with the cage dome, a pattern, a decal and a trail, wears its party hat on its rider" $? "$(grep '^E2E MARKED' "$log" | sed 's/ box=.*//')"
+  # A script reads boxes, and WebKit can paint a marked rider (a `foreignObject`) apart from its saucer while its box
+  # sits in the dome: the known bug. So the shot shows it, and this line points at it. It is reported, not failed.
+  say "T note: dj's marked rider: box at $(grep -o 'dx=[-0-9.]* dy=[-0-9.]*' <<<"$(grep '^E2E MARKED' "$log")") of the saucer's art; where it is painted is in t-marked.png"
+  grep -q '^E2E ROOM16 saucers=16 tags=16 pattern=wave$' "$log"
+  check "T the 16 different saucers fly in the wave, each with its name tag" $? "$(grep '^E2E ROOM16' "$log")"
+  grep -q '^E2E OLDVIEW saucers=16 trails=0 hulls=16 four=true errors=0$' "$log" && grep -qE '^E2E OLDVIEW_OFF trails=1[0-9] hulls=16 errors=0$' "$log"
+  check "T with mosh-e2e:old-saucers on, every saucer draws from bytes 1 to 5 as dev.124 does: no trail and one of #153's four hulls, and the trails and hulls come back when it is off" $? "$(grep '^E2E OLDVIEW' "$log" | paste -sd '|' -)"
   grep -qE '^E2E MENU member=[0-9]+ out=true opacity=0 presence=true others-out=0$' "$log"
   check "T mo, at work in Settings, flies out: its saucer's dome is empty and its alien hovers by Settings" $? "$(grep '^E2E MENU' "$log")"
   grep -q '^E2E REACT member=rex react=headbang seen=true saucers=16 errors=0$' "$log"
   check "T rex, the 16th, pops a headbang and its saucer plays it" $? "$(grep '^E2E REACT' "$log")"
-  grep -qE '^E2E CROWD saucers=16 pattern=wave settled=true waited=[0-9]+ms frames=[0-9]+ crowded=([0-4]\.[0-9])%$' "$log"
-  check "T with 16 saucers settled in the wave, under 5% of them cover another's art by a tenth" $? "$(grep '^E2E CROWD' "$log")"
+  # A pair that passes by crowds for a moment; one parked on another crowds for the whole 3 s of
+  # sky time. So the wave fails on one pair crowded for 2 s of sky time, or on two pairs at all.
+  grep -qE '^E2E CROWD saucers=16 pattern=wave settled=true sky=[0-9.]+s real=[0-9.]+s fps=[0-9.]+ pairs=[01] brushes=[0-9]+ longest=[01]\.[0-9]s samples=[1-9][0-9]+( crowding=[^ ]+)?$' "$log"
+  check "T with 16 saucers settled in the wave in 10 s of the sky's own time, no pair covers another's art by a tenth for 2 s of it in a row, and at most one pair does for 0.2 s in a row" $? "$(grep '^E2E CROWD' "$log")"
   grep -qE '^E2E MOSH pattern=mosh rushed=[1-9][0-9]* crashed=[0-9]+ errors=0$' "$log"
   check "T in the mosh pit saucers rush" $? "$(grep '^E2E MOSH ' "$log")"
   grep -q '^E2E MOVE member=dj move=cow seen=true errors=0$' "$log"
   check "T dj's saucer plays Cow Lift" $? "$(grep '^E2E MOVE' "$log")"
-  grep -qE '^E2E STILL motion=reduce still=true saucers=16 held=true running=0 crowded=0\.0% errors=0$' "$log"
-  check "T with Motion set to Reduced all 16 saucers park apart, hold still and run no animation" $? "$(grep '^E2E STILL' "$log")"
+  grep -qE '^E2E STILL motion=reduce still=true saucers=16 held=true running=0 trails=1[0-9] trailRunning=0 crowded=0\.0% errors=0$' "$log"
+  check "T with Motion set to Reduced all 16 saucers park apart and hold still, their trails stay and run no animation" $? "$(grep '^E2E STILL' "$log")"
   # The page pinned dj's alien and its seat in each shot (e2e/saucers.js); seat.py finds both. Out
   # at work in a menu, the rider's alien hides with its mark, and no dot shows in the whole window.
   local p pinned px seated=0 says=()
@@ -2294,21 +2480,119 @@ run_app_flies_saucers() {
   done
   check "T dj's alien, in its party hat, is drawn in its dome, within 3 px, tilted in flight, during Cow Lift and parked, and hides when it is out at work in a menu" "$seated" "${says[*]}"
   grep -qE '^E2E OLD here=true saucer=true hull=[a-z]+ errors=0$' "$log"
-  check "T old is still in the room, in a saucer drawn from its alien" $? "$(grep '^E2E OLD' "$log")"
+  check "T old is still in the room, in a saucer drawn from its alien" $? "$(grep '^E2E OLD here' "$log")"
   if [ "$old_built" = 0 ]; then
     [ "$old_alive" = 0 ] && ! grep -qiE 'protocol|refused|error' "$OUT/t-old.err"
     check "T the guest on 0.4.0 stays in the room through the headbang it is never sent" $? "$(grep -iE 'protocol|refused|error|left' "$OUT/t-old.err" | head -n1)"
   fi
 }
 
+# U: the maker's Saucer tab. The app opens it in Settings, under Profile, shows each of the seven parts
+# (`u-part-<slot>`, stitched into `u-parts`, the wall of parts), picks an option on every part and a hue
+# and a tone on one, keeps the hull on Randomize through six Randomizes, unlocks all, reads the contrast
+# badges and the help line, saves the look in use as saved look 1, randomizes and wears it back, and
+# renames it to 13 emoji. Then it hosts, a `mosh join` guest of this build joins and sees the saucer
+# travel, and the app shows the saved look worn. The checks of the files the app wrote come last.
+run_app_makes_saucer() {
+  say "--- U: the app makes a saucer on the maker's Saucer tab, keeps a part on Randomize, saves the look and wears it back, and a guest sees it fly"
+  local log=$OUT/u-app.log; : >"$log"
+  local looks; looks=$(node --experimental-strip-types "$HERE/saucer-looks.mjs" lines)
+  local js; js=$(cat "$E2E/lib.js" "$E2E/saucer-maker.js"); js=${js//__LOOKS__/$(node --experimental-strip-types "$HERE/saucer-looks.mjs" json)}
+  printf '%s' "$js" >"$OUT/u-script.js"
+  local slots=(hull dome rim lights trail pattern decal) slot
+  rec_start u
+  APP_TIMEOUT=240 launch_app none "$OUT/u-script.js" "$SECRET/u-app.key" "$OUT/u-app.fifo" "$OUT/u-app.err"
+  local app=$LAUNCHED
+  wait_for 60 has_line "$log" TAB && shot u-saucer-tab
+  for slot in "${slots[@]}"; do wait_for 30 has_line "$log" "PART $slot " && shot "u-part-$slot"; done
+  # The wall of parts: each part's tabs and panel, cut from its shot by the box the page reported, side by side.
+  local crops=() box x y w h
+  for slot in "${slots[@]}"; do
+    box=$(sed -n "s/^E2E PART $slot .* box=\([0-9,]*\)\$/\1/p" "$log")
+    [ -n "$box" ] || continue
+    IFS=, read -r x y w h <<<"$box"
+    convert "$OUT/u-part-$slot.png" -crop "$((w + 8))x$((h + 8))+$((x > 4 ? x - 4 : 0))+$((y > 4 ? y - 4 : 0))" +repage "$OUT/u-part-$slot.crop.png" && crops+=("$OUT/u-part-$slot.crop.png")
+  done
+  [ ${#crops[@]} = 7 ] && montage "${crops[@]}" -tile 4x2 -geometry +8+8 -background '#0b0d12' "$OUT/u-parts.png"
+  check "U the wall of parts: seven parts' tiles stitched into u-parts" $? "$(identify -format '%wx%h %k colors' "$OUT/u-parts.png" 2>/dev/null)"
+  rm -f "$OUT"/u-part-*.crop.png
+  wait_for 120 has_file "$SECRET/u.ticket"; check "U app hosted (ticket issued)" $?
+  [ -s "$SECRET/u.ticket" ] || { kill "$app" 2>/dev/null; rec_stop; return; }
+  # dj plays a beat from its queue, so it is on stage, in a mark and its own full saucer look.
+  local beat=$OUT/u-beat.wav
+  python3 "$HERE/beat.py" make "$beat"; check "U beat fixture" $?
+  # shellcheck disable=SC2046
+  launch_mosh none "$SECRET/u.ticket" /dev/null "$OUT/u-dj.err" \
+    join - --name dj --identity "$SECRET/u-dj.key" --relays disabled --duration 150 --listen solo:0:0 --love --queue "$beat" --play-queue --mark moon \
+    $(awk '$1 == "dj" { printf "--saucer-look=%s --saucer=%s", $2, $3 }' <<<"$looks")
+  local dj=$LAUNCHED
+  wait_for 60 has_line "$log" ROOM && shot u-room
+  wait_for 90 has_line "$log" MARKED && { shot u-marked; crop_box u-marked "$log" MARKED; }
+  wait_for 90 has_line "$log" WORN && shot u-saved-look
+  wait "$app"; local rc=$?
+  rec_stop
+  kill -INT "$dj" 2>/dev/null; wait "$dj" 2>/dev/null
+  sleep 0.5
+  check "U app exit 0" "$rc" "exit $rc"
+  app_errors_to_job_log "$rc" "$OUT/u-app.err"
+  grep -qE '^E2E TAB selected=true parts=7 preview=13 randomize="Randomize saucer" alien-tab=true errors=0$' "$log"
+  check "U the maker has an Alien tab and a Saucer tab, the Saucer tab open with its seven parts, the preview's 13 bytes and Randomize saucer" $? "$(grep '^E2E TAB' "$log")"
+  local bad=()
+  for slot in "${slots[@]}"; do grep -qE "^E2E PART $slot tiles=([0-9]+)/\1 swatches=true box=" "$log" || bad+=("$slot"); done
+  [ ${#bad[@]} = 0 ]; check "U each part shows a tile for every option (10, 6, 6, 6, 10, 7 and 8) and its colors' classics and greys" $? "${bad[*]:+bad: ${bad[*]}}$(grep -c '^E2E PART' "$log") parts"
+  grep -qE '^E2E PICKS parts=7 saved=7 focus=true said=true hue=true hueQuiet=true tintName="[^"]+" swatch=true bytes=([0-9]+,){12}[0-9]+ errors=0$' "$log"
+  check "U an option on every part, a hue and a tone on the hull's paint and a classic on the lights: each saves at once and keeps the focus, a tile or swatch is announced, and a slider step speaks only through its value text" $? "$(grep '^E2E PICKS' "$log")"
+  grep -q '^E2E KEEP pressed=true said=true tab=true unlock="Unlock all (1)" randomized=6 held=6 changed=6 alien=6 announced=6 errors=0$' "$log"
+  check "U with the hull kept, six Randomizes keep its shape and paint, change other parts, leave the alien alone and say the new saucer" $? "$(grep '^E2E KEEP' "$log")"
+  grep -q '^E2E UNLOCK pressed=false button=false tab=false said="Every saucer part changes on Randomize again" errors=0$' "$log"
+  check "U Unlock all frees the hull and says so" $? "$(grep '^E2E UNLOCK' "$log")"
+  grep -qE '^E2E BADGES n=2 marked=true ratioed=true list=.* output=0 settingsOutput=0 errors=0$' "$log"
+  check "U the paint picker shows its two contrast badges, each with a check or a cross and a ratio, and the maker has no <output> element" $? "$(grep '^E2E BADGES' "$log")"
+  grep -q '^E2E HELP seconds=true bytes=true errors=0$' "$log"
+  check "U the help line says a change reaches the room within a few seconds and that only 32 bytes travel" $? "$(grep '^E2E HELP' "$log")"
+  grep -q '^E2E SAVE name="Look 1" same=true bytes=.* said="Saved as Look 1" label="Wear saved look 1, Look 1, wearing now" errors=0$' "$log"
+  check "U the look in use is saved to saved look 1 with its saucer's 13 bytes" $? "$(grep '^E2E SAVE' "$log")"
+  grep -q '^E2E WEAR randomized=true bytes=.* same=true saucer=.* said="Wearing Look 1" wearing=true errors=0$' "$log"
+  check "U after a Randomize, wearing saved look 1 brings the saucer's bytes back" $? "$(grep '^E2E WEAR' "$log")"
+  local emoji=🛸👽🚀🌙🪐🌟🔥💫🎧🎵🌈🍕🐙
+  grep -q '^E2E RENAME same=true graphemes=13 points=13 units=26 capped=24 said="Renamed to .*" focus=true errors=0$' "$log"
+  check "U saved look 1 renamed to 13 emoji keeps all 13 (26 UTF-16 units), and a longer name stops at 24" $? "$(grep '^E2E RENAME' "$log")"
+  grep -qE '^E2E ROOM saucers=2 ada=true dj=true adaHull=teacup/teacup djHull=jelly/jelly errors=0$' "$log"
+  check "U hosted, the room holds both saucer looks and the sky draws the app's worn teacup and dj's jelly" $? "$(grep '^E2E ROOM' "$log")"
+  grep -qE '^E2E MARKED member=dj mark=moon seen=true hull=jelly trail=true ' "$log"
+  check "U dj, on stage in its jelly saucer, wears its moon on its rider" $? "$(grep '^E2E MARKED' "$log" | sed 's/ box=.*//')"
+  # A script reads boxes, and WebKit can paint a marked rider (a `foreignObject`) apart from its saucer while its box
+  # sits in the dome: the known bug. So the shot shows it, and this line points at it. It is reported, not failed.
+  say "U note: dj's marked rider: box at $(grep -o 'dx=[-0-9.]* dy=[-0-9.]*' <<<"$(grep '^E2E MARKED' "$log")") of the saucer's art; where it is painted is in u-marked.png"
+  grep -qE '^E2E TRAVEL bytes=([0-9]+,){12}[0-9]+ errors=0$' "$log" && grep -qE '^E2E WORN bytes=([0-9]+,){12}[0-9]+ preview=true wearing=true errors=0$' "$log"
+  check "U back in Settings, a Randomize and then wearing saved look 1 again show the saucer worn in the preview" $? "$(grep -E '^E2E (TRAVEL|WORN)' "$log" | paste -sd '|' -)"
+  # What the files and the guest hold. The app's settings file keeps the worn look and its name; the
+  # guest's `saucers:` lines show ada's bytes at join, after the Randomize and after wearing it back.
+  local f=$SECRET/u-app.key.settings.json worn away at_join after_random after_wear nearest
+  worn=$(jq -r '.saucerLook | join(",")' "$f" 2>/dev/null)
+  nearest=$(node --experimental-strip-types "$HERE/saucer-looks.mjs" nearest "$worn" 2>&1)
+  jq -e --arg n "$emoji" '.savedLooks[0].name == $n and (.savedLooks[0].name | length) == 13 and (.savedLooks[0].saucerLook == .saucerLook)
+    and ([.saucer.hull, .saucer.paint, .saucer.lights, .saucer.dome, .saucer.trim] | join(",")) == $s' --arg s "$nearest" "$f" >/dev/null 2>&1
+  check "U settings.json keeps saved look 1's 13 emoji and its saucer, the saucer look worn, and its nearest #153 saucer" $? "$nearest (worn $worn)"
+  away=$(sed -n 's/^E2E TRAVEL bytes=\([0-9,]*\) .*/\1/p' "$log")
+  at_join=$(grep -n "\"ada\"=$worn" "$OUT/u-dj.err" | head -n1 | cut -d: -f1)
+  after_random=$(grep -n "\"ada\"=$away" "$OUT/u-dj.err" | head -n1 | cut -d: -f1)
+  after_wear=$(grep -n "\"ada\"=$worn" "$OUT/u-dj.err" | tail -n1 | cut -d: -f1)
+  [ -n "$worn" ] && [ -n "$at_join" ] && [ -n "$after_random" ] && [ -n "$after_wear" ] && [ "$at_join" -lt "$after_random" ] && [ "$after_random" -lt "$after_wear" ]
+  check "U the guest's saucers: lines show ada's worn saucer at join, the randomized one, then the worn one again" $? "lines ${at_join:-none}, ${after_random:-none}, ${after_wear:-none}"
+}
+
 mode=${1:-run}
 case $mode in doctor | run) ;; *) echo "usage: verify.sh [doctor|run]" >&2; exit 2 ;; esac
+# Sourced, it stops here, before any journey runs.
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 mkdir -p "$OUT"; chmod 700 "$OUT"
 if [ "$mode" = run ]; then
   # Clear the last run's own files, nothing else. Doctor never does.
   rm -r -f -- "$SECRET" "$OUT/xdg" "$OUT/tools" "$OUT/d-media" "$OUT/fx" "$REPORT"
   rm -f -- "$OUT"/*.png "$OUT"/*.wav "$OUT"/*.log "$OUT"/*.err "$OUT"/*.js "$OUT"/*.fifo "$OUT"/*.mkv "$OUT"/*.sock
   umask 077; mkdir -p -m 700 "$SECRET" "$OUT/xdg"
+  : >"$OUT/journeys.tsv"
 else
   REPORT=$OUT/doctor.txt; : >"$REPORT"
 fi
@@ -2322,7 +2606,7 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app m-app m-join n-app o-app p-app q-app r-app s-app t-app; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app m-app m-join n-app o-app p-app q-app r-app s-app t-app u-app; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
@@ -2347,6 +2631,7 @@ strip "$SECRET/q.ticket" "$OUT/q-app.log" <"$OUT/q-app.fifo" & PIDS+=($!)
 strip "$SECRET/r.ticket" "$OUT/r-app.log" <"$OUT/r-app.fifo" & PIDS+=($!)
 strip "$SECRET/s.ticket" "$OUT/s-app.log" <"$OUT/s-app.fifo" & PIDS+=($!)
 strip "$SECRET/t.ticket" "$OUT/t-app.log" <"$OUT/t-app.fifo" & PIDS+=($!)
+strip "$SECRET/u.ticket" "$OUT/u-app.log" <"$OUT/u-app.fifo" & PIDS+=($!)
 
 run_app_hosts
 run_app_joins
@@ -2368,7 +2653,9 @@ run_app_meets_old
 run_multi_stage
 run_turns
 run_app_flies_saucers
+run_app_makes_saucer
 rec_stop
+run_journeys
 
 cleanup
 rm -f -- "$OUT"/*.fifo "$OUT"/*.shot.err

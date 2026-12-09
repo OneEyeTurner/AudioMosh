@@ -71,7 +71,11 @@
     ["Night", "nig igh", ["*Nigh", "t"]],
     ["Night", "", ["Night"]],
     ["Night", "zzz", ["Night"]],
-    ["Zoe\u0301 Hums", "zoe", ["*Zoe\u0301", " Hums"]]
+    ["Zoe\u0301 Hums", "zoe", ["*Zoe\u0301", " Hums"]],
+    ["Night \ud83c\udf19 Drive", "drive", ["Night \ud83c\udf19 ", "*Drive"]],
+    ["\ud83c\udfb5\ud83c\udfb5 Se\u00f1or", "senor", ["\ud83c\udfb5\ud83c\udfb5 ", "*Se\u00f1or"]],
+    ["Night \ud83c\udf19 Drive", "\ud83c\udf19", ["Night ", "*\ud83c\udf19", " Drive"]],
+    ["\u00c7a \ud834\udd1e va", "ca va", ["*\u00c7a", " \ud834\udd1e ", "*va"]]
   ],
   "sortAbout": "Favorites [title, artist, atMs], then each sort with the titles it gives, in order.",
   "sortList": [

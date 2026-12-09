@@ -1088,12 +1088,11 @@ fn with_links(mut view: RoomView, session: &Session) -> RoomView {
         // Not `queued_download`: it reads the room state, which `enter` and `resumed` borrow here.
         q.keep_key = session
             .entry_origin(q.id)
-            .and_then(|link| MediaUrl::parse(&link).ok())
-            .map(|u| crate::favorites::link_id(&u.library_key()));
+            .map(|link| crate::favorites::link_key(&link));
     }
     view.stage_link = my_queued_entry(&view)
         .and_then(|id| session.entry_origin(id))
-        .map(|url| crate::favorites::link_id(&url));
+        .map(|url| crate::favorites::link_key(&url));
     view
 }
 
@@ -2762,7 +2761,7 @@ mod tests {
         .expect("the queue maps the download");
         assert!(session.queued_download(local).is_none(), "a local file");
         assert!(session.queued_download(id + 100).is_none(), "a gone entry");
-        let key = crate::favorites::link_id(&MediaUrl::parse(&link).unwrap().library_key());
+        let key = crate::favorites::link_key(&link);
         let room = with_links(
             room_view(
                 &host.state().borrow(),
