@@ -5,9 +5,11 @@
 
 mod args;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use args::{Cli, Cmd, Command, Common, QueueItem, VoteFor, parse_command};
@@ -15,8 +17,9 @@ use mosh_audio::control::Target;
 use mosh_audio::{capture, playback};
 use mosh_core::avatar::Avatar;
 use mosh_core::chatter::{Cue, Feeling, Say, TYPED_EVERY_MS, Words};
-use mosh_core::ids::{SourceId, StreamKey};
+use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::invite::InvitePolicy;
+use mosh_core::latency::{Heard, Level};
 use mosh_core::looks::Looks;
 use mosh_core::love::{self, Play};
 use mosh_core::progress::Progress;
@@ -112,9 +115,13 @@ async fn cli() -> Result<()> {
             if let Some(rule) = turns {
                 room.set_turns(rule);
             }
-            run(room, common, says).await?;
+            run(room, common, says, Duration::ZERO).await?;
         }
-        Cmd::Join { mut ticket, common } => {
+        Cmd::Join {
+            mut ticket,
+            hold_ms,
+            common,
+        } => {
             let says = args::parse_says(&common.say)?;
             args::parse_feel(common.feel.as_deref())?;
             if ticket == "-" {
@@ -133,7 +140,7 @@ async fn cli() -> Result<()> {
                 }
             });
             let room = Room::join_knocking(endpoint, &ticket, me(&common), Some(knocking)).await?;
-            run(room, common, says).await?;
+            run(room, common, says, Duration::from_millis(hold_ms)).await?;
         }
     }
     Ok(())
@@ -330,7 +337,7 @@ fn host_name(s: &RoomState) -> String {
         .map_or_else(String::new, |m| m.name.clone())
 }
 
-async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
+async fn run(room: Room, c: Common, says: Vec<Words>, hold: Duration) -> Result<()> {
     if matches!(c.output, args::OutputSpec::Device(_)) && capture::discord_share_active() {
         eprintln!(
             "warning: a Discord screen share with audio may be capturing every output stream, \
@@ -345,6 +352,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
     }
     let session = Session::start(room, c.output.clone().into()).await?;
     session.listen(c.listen.clone());
+    session.set_hold(hold);
     for (i, p) in c.publish.iter().enumerate() {
         let input = match (p.target(), p) {
             (Some(t), _) => SourceInput::Capture(t),
@@ -455,6 +463,9 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
     let mut table = session.room().looks();
     let mut shots = session.room().shots();
     let mut at_work = session.room().at_work();
+    let mut delays = session.room().delays();
+    // The level each member's latency line last said.
+    let mut said_latency = HashMap::new();
     session.room().set_busy(c.menu);
     // What the progress lines last said, per share.
     let mut told = mosh_engine::Progresses::new();
@@ -636,6 +647,17 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                     let line = describe_at_work(&state.borrow(), &at_work.borrow_and_update());
                     eprintln!("{line}");
                 }
+                r = delays.changed() => {
+                    if r.is_err() { break }
+                    let lines = latency_lines(
+                        &state.borrow(),
+                        &delays.borrow_and_update(),
+                        &mut said_latency,
+                    );
+                    for line in lines {
+                        eprintln!("{line}");
+                    }
+                }
             }
         }
         outcome
@@ -799,6 +821,33 @@ fn describe_at_work(s: &RoomState, at_work: &mosh_engine::AtWork) -> String {
     format!("at work: {}", each.join(", "))
 }
 
+/// A line for each member whose latency to the host first shows or changes its level or kind
+/// since `said` last had it, and none for the rest, so a figure that wobbles inside its level
+/// stays quiet. `said` forgets a member the table drops.
+fn latency_lines(
+    s: &RoomState,
+    table: &mosh_engine::Delays,
+    said: &mut HashMap<MemberIdx, (Level, bool)>,
+) -> Vec<String> {
+    said.retain(|m, _| table.iter().any(|(t, _)| t == m));
+    let mut lines = Vec::new();
+    for (m, delay) in table {
+        let heard = delay.heard();
+        let shown = (heard.level(), matches!(heard, Heard::Network(_)));
+        if said.insert(*m, shown) == Some(shown) {
+            continue;
+        }
+        let name = s.members.get(m).map_or("?", |m| m.name.as_str());
+        let network = if shown.1 { " network" } else { "" };
+        lines.push(format!(
+            "latency {name:?} {} {} ms{network}",
+            shown.0.name(),
+            heard.ms()
+        ));
+    }
+    lines
+}
+
 /// What each share in the room plays, one line each. Titles are quoted and escaped like names.
 fn describe_songs(shown: &mosh_core::playing::Shown) -> String {
     if shown.is_empty() {
@@ -920,6 +969,69 @@ mod tests {
         assert_eq!(
             mosh_core::looks::alien(Some(&looks_of(&plain)), avatar),
             mosh_core::look::Look::from_old(avatar)
+        );
+    }
+
+    #[test]
+    fn a_latency_line_goes_out_when_a_level_shows_or_changes() {
+        use mosh_core::latency::Delay;
+        let member = |name: &str| Member {
+            peer: PeerId([0; 32]),
+            name: name.into(),
+            sources: Default::default(),
+            vote: None,
+            joined: 0,
+            addr: Default::default(),
+            away_until: None,
+            avatar: Default::default(),
+            loves_current: false,
+            legacy_queue: false,
+        };
+        let s = RoomState {
+            members: [
+                (MemberIdx(1), member("ann")),
+                (MemberIdx(2), member("bo\x1b")),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let row = |m, rtt_ms, own_ms| (MemberIdx(m), Delay { rtt_ms, own_ms });
+        let mut said = HashMap::new();
+        let lines = latency_lines(
+            &s,
+            &vec![row(1, 40, Some(260)), row(2, 40, None)],
+            &mut said,
+        );
+        assert_eq!(
+            lines,
+            [
+                "latency \"ann\" good 280 ms",
+                "latency \"bo\\u{1b}\" good 20 ms network"
+            ]
+        );
+        // Inside the level: quiet, though the figure moved.
+        let same = vec![row(1, 60, Some(300)), row(2, 40, None)];
+        assert_eq!(latency_lines(&s, &same, &mut said), Vec::<String>::new());
+        // Past the floor by more than 100 ms: fair.
+        let slow = vec![row(1, 60, Some(550)), row(2, 40, None)];
+        assert_eq!(
+            latency_lines(&s, &slow, &mut said),
+            ["latency \"ann\" fair 580 ms"]
+        );
+        // A member that left and came back says its level again.
+        assert_eq!(
+            latency_lines(&s, &vec![row(2, 40, None)], &mut said).len(),
+            0
+        );
+        assert_eq!(
+            latency_lines(&s, &slow, &mut said),
+            ["latency \"ann\" fair 580 ms"]
+        );
+        // A member that reports its own delay after being network only changes kind.
+        let own = vec![row(1, 60, Some(550)), row(2, 40, Some(200))];
+        assert_eq!(
+            latency_lines(&s, &own, &mut said),
+            ["latency \"bo\\u{1b}\" good 220 ms"]
         );
     }
 

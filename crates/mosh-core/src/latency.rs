@@ -47,6 +47,17 @@ pub enum Level {
     Poor,
 }
 
+impl Level {
+    /// The app's and the CLI's name for it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Level::Good => "good",
+            Level::Fair => "fair",
+            Level::Poor => "poor",
+        }
+    }
+}
+
 impl Delay {
     /// The way out: half the round trip, rounded up.
     pub fn one_way_ms(self) -> u16 {
@@ -173,6 +184,12 @@ mod tests {
         assert_eq!(net(GOOD_MS + 1), Level::Fair);
         assert_eq!(net(FAIR_MS), Level::Fair);
         assert_eq!(net(FAIR_MS + 1), Level::Poor);
+    }
+
+    #[test]
+    fn a_level_has_its_name() {
+        let names = [Level::Good, Level::Fair, Level::Poor].map(Level::name);
+        assert_eq!(names, ["good", "fair", "poor"]);
     }
 
     #[test]

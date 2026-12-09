@@ -77,6 +77,10 @@ pub enum Cmd {
         /// A `mosh2...` ticket or an invite link, or `-` to read it from stdin. Other users can
         /// read the arguments of a running process, and the ticket holds the invite.
         ticket: String,
+        /// Hold each packet this many ms, 0 to 2000, before it plays, as a slow network would. A
+        /// test lever: the room's latency to the host shows it.
+        #[arg(long, value_name = "MS", default_value_t = 0, value_parser = clap::value_parser!(u64).range(0..=2_000))]
+        hold_ms: u64,
         #[command(flatten)]
         common: Common,
     },
@@ -679,6 +683,24 @@ mod tests {
     }
 
     #[test]
+    fn join_holds_packets_for_up_to_two_seconds() {
+        let hold = |extra: &[&str]| {
+            let mut argv = vec!["mosh", "join", "-"];
+            argv.extend(extra);
+            match Cli::try_parse_from(argv).map(|c| c.cmd) {
+                Ok(Cmd::Join { hold_ms, .. }) => Some(hold_ms),
+                _ => None,
+            }
+        };
+        assert_eq!(hold(&[]), Some(0));
+        assert_eq!(hold(&["--hold-ms", "600"]), Some(600));
+        assert_eq!(hold(&["--hold-ms=2000"]), Some(2_000));
+        assert_eq!(hold(&["--hold-ms", "2001"]), None);
+        assert_eq!(hold(&["--hold-ms", "-1"]), None);
+        assert!(Cli::try_parse_from(["mosh", "host", "--hold-ms", "5"]).is_err());
+    }
+
+    #[test]
     fn a_menu_by_its_name() {
         assert_eq!(parse_menu("library").unwrap(), Menu::Library);
         let e = parse_menu("Library").unwrap_err().to_string();
@@ -1074,7 +1096,7 @@ mod tests {
             "--play-queue needs a --queue track"
         );
         let c = Cli::try_parse_from(["mosh", "join", "mosh2abc", "--listen", "mix"]).unwrap();
-        let Cmd::Join { ticket, common } = c.cmd else {
+        let Cmd::Join { ticket, common, .. } = c.cmd else {
             panic!()
         };
         assert_eq!(ticket, "mosh2abc");
