@@ -71,9 +71,10 @@
       // A run starts on a first run, so the alien is random: pick a head tile it is not wearing.
       await click("lobby-alien");
       await wait("avatar-maker", 10000);
-      // A tile's test id names its option; its place in the group is the look's byte.
+      // A tile's test id names its option; its place in the group is the look's byte. The last
+      // one it is not wearing is a head 0.4.0 lacks, so the room's drawing differs from 0.4.0's.
       const heads = [...document.querySelectorAll('[data-testid^="look-tile-head-"]')];
-      const headByte = heads.findIndex((r) => !r.checked);
+      const headByte = heads.findLastIndex((r) => !r.checked);
       const head = heads[headByte];
       await click(head.dataset.testid);
       // The skin's hue slider moves 5 hues on, and the skin becomes hue × 8 + tone.

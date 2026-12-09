@@ -1434,9 +1434,10 @@ run_app_meets_old() {
   check "N the app wears a head, hat, glasses, neck piece and sky that 0.4.0 lacks" $? "$(grep '^E2E LOOK' "$log")"
   local alien; alien=$(sed -n 's/^E2E ALIEN //p' "$log" | tail -n1)
   [ -n "$alien" ] && grep -qF "\"ada\"=$alien" "$OUT/n-old.err"; check "N mosh $OLD_TAG sees the app's nearest $OLD_TAG alien" $? "$alien"
-  # 0.4.0 joins with the default alien: round, two googly eyes, smile, antennae, lime on night.
-  grep -q '^E2E ROOM old=true guest=#a3e635/#1e1b4b guestLook=0,1,1,0,1,0,0,0,0,0,0,200,' "$log"
-  check "N the app draws the $OLD_TAG guest's alien from its avatar" $? "$(grep '^E2E ROOM' "$log")"
+  # The app draws its own whole look, while 0.4.0 sees the nearest it can draw. 0.4.0 joins with
+  # the default alien and sends no looks: round, two googly eyes, smile, antennae, lime on night.
+  grep -q '^E2E ROOM mine=true old=false guest=#a3e635/#1e1b4b guestLook=0,1,1,0,1,0,0,0,0,0,0,200,' "$log"
+  check "N the app draws its own whole look, and the $OLD_TAG guest's alien from its avatar" $? "$(grep '^E2E ROOM' "$log")"
 }
 
 mode=${1:-run}

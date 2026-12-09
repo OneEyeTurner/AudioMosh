@@ -27,6 +27,7 @@
     for (let i = 0; i < 50 && !done(s); i++) { await sleep(100); s = await settingsNow(); }
     const norm = (svg) => svg.innerHTML.replace(/<!--.*?-->/g, "").replace(/ id="[^"]*"/g, "").replace(/url\(#[^)]*\)/g, "");
     const oldAlien = norm(q("avatar-maker").querySelector(".old svg"));
+    const myAlien = norm(q("avatar-preview").querySelector("svg"));
     await report("LOOK " + s.look.join(","));
     await report("ALIEN " + ["head", "eyes", "look", "mouth", "top", "extra", "skin", "backdrop"].map((f) => s.avatar[f]).join("/"));
     q("avatar-maker").querySelector(".old").scrollIntoView({ block: "center" });
@@ -42,7 +43,8 @@
     const drawn = (idx) => q("member-" + idx).querySelector(".avatar svg");
     const colours = (svg) => svg.querySelector("path.head").getAttribute("fill") + "/" + svg.querySelector("g > circle").getAttribute("fill");
     const guest = (await invoke("current_room")).room.members.find((m) => m.idx === 1);
-    await report("ROOM old=" + (norm(drawn(0)) === oldAlien) + " guest=" + colours(drawn(1)) + " guestLook=" + guest?.look.join(","));
+    for (let i = 0; i < 50 && norm(drawn(0)) !== myAlien; i++) await sleep(100);
+    await report("ROOM mine=" + (norm(drawn(0)) === myAlien) + " old=" + (norm(drawn(0)) === oldAlien) + " guest=" + colours(drawn(1)) + " guestLook=" + guest?.look.join(","));
     await report("READY");
     await sleep(2500);
     // Stay until the guest's run ends.
