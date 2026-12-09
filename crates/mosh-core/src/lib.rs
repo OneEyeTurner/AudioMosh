@@ -7,6 +7,7 @@ pub mod controls;
 pub mod handoff;
 pub mod ids;
 pub mod invite;
+pub mod look;
 pub mod love;
 pub mod migrate;
 pub mod playing;
