@@ -9,6 +9,9 @@ use mosh_core::remote::{MediaAction, MediaResult};
 use mosh_core::room::{
     Effects, Mode, ModeKind, Reject, Repeat, RoomState, SourceKind, move_target,
 };
+use mosh_core::turns::{
+    self, Block, Phase, Played, Preset, Roster, Sequence, Slot, TurnRule, Turns,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,6 +302,241 @@ pub struct RoomView {
     /// When the stage plays my queued download: its link's id (`favorites::link_id`), so the
     /// stage card's heart tells two links with one title apart. Never the link itself.
     pub stage_link: Option<String>,
+    /// `Some` exactly while the room's round robin plays turns (an `audiomosh/21` host).
+    pub turns: Option<TurnsView>,
+}
+
+/// What happened to one slot, as `turns::Mark`.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum MarkView {
+    Ended,
+    Skipped,
+    Absent,
+    Paused,
+    Cut,
+    Limit,
+    Passed,
+    Stopped,
+    Dropped,
+    Left,
+}
+
+impl From<turns::Mark> for MarkView {
+    fn from(m: turns::Mark) -> Self {
+        match m {
+            turns::Mark::Ended => MarkView::Ended,
+            turns::Mark::Skipped => MarkView::Skipped,
+            turns::Mark::Absent => MarkView::Absent,
+            turns::Mark::Paused => MarkView::Paused,
+            turns::Mark::Cut => MarkView::Cut,
+            turns::Mark::Limit => MarkView::Limit,
+            turns::Mark::Passed => MarkView::Passed,
+            turns::Mark::Stopped => MarkView::Stopped,
+            turns::Mark::Dropped => MarkView::Dropped,
+            turns::Mark::Left => MarkView::Left,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BlockView {
+    pub member: u8,
+    pub slots: u8,
+}
+
+/// What a slot is: `{"kind":"song"}` or `{"kind":"time","ms":30000,"cut":false}`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum SlotView {
+    Song,
+    Time { ms: u64, cut: bool },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum FollowsView {
+    InTurn,
+    Snake,
+}
+
+/// How the room plays its turns. The UI sends the same shape back in `setTurns`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleView {
+    pub blocks: Vec<BlockView>,
+    /// `Some` while the row follows the room as a preset fills it.
+    pub follows: Option<FollowsView>,
+    pub each: u8,
+    pub shuffle: bool,
+    pub slot: SlotView,
+    pub long_song_ms: u32,
+}
+
+impl From<&TurnRule> for RuleView {
+    fn from(r: &TurnRule) -> Self {
+        RuleView {
+            blocks: r
+                .sequence
+                .blocks
+                .iter()
+                .map(|b| BlockView {
+                    member: b.member.0,
+                    slots: b.slots,
+                })
+                .collect(),
+            follows: r.sequence.follows.map(|p| match p {
+                Preset::InTurn => FollowsView::InTurn,
+                Preset::Snake => FollowsView::Snake,
+            }),
+            each: r.sequence.each,
+            shuffle: r.sequence.shuffle,
+            slot: match r.slot {
+                Slot::Song => SlotView::Song,
+                Slot::Time { ms, cut } => SlotView::Time { ms, cut },
+            },
+            long_song_ms: r.long_song_ms,
+        }
+    }
+}
+
+impl From<RuleView> for TurnRule {
+    fn from(r: RuleView) -> Self {
+        TurnRule {
+            sequence: Sequence {
+                blocks: r
+                    .blocks
+                    .into_iter()
+                    .map(|b| Block {
+                        member: MemberIdx(b.member),
+                        slots: b.slots,
+                    })
+                    .collect(),
+                follows: r.follows.map(|f| match f {
+                    FollowsView::InTurn => Preset::InTurn,
+                    FollowsView::Snake => Preset::Snake,
+                }),
+                each: r.each,
+                shuffle: r.shuffle,
+            },
+            slot: match r.slot {
+                SlotView::Song => Slot::Song,
+                SlotView::Time { ms, cut } => Slot::Time { ms, cut },
+            },
+            long_song_ms: r.long_song_ms,
+        }
+    }
+}
+
+/// One block as it plays: `member` is None once its member left.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PlayedView {
+    pub member: Option<u8>,
+    pub slots: u8,
+    pub marks: Vec<MarkView>,
+}
+
+impl From<&Played> for PlayedView {
+    fn from(p: &Played) -> Self {
+        PlayedView {
+            member: p.member.map(|m| m.0),
+            slots: p.slots,
+            marks: p.marks.iter().copied().map(Into::into).collect(),
+        }
+    }
+}
+
+fn played(round: &[Played]) -> Vec<PlayedView> {
+    round.iter().map(Into::into).collect()
+}
+
+/// Round robin's turns for the UI. See `app/src/lib/api.ts`.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnsView {
+    /// The rule this round plays.
+    pub rule: RuleView,
+    /// A saved change, which plays from the next round.
+    pub next: Option<RuleView>,
+    pub round: u32,
+    /// This round in play order.
+    pub now: Vec<PlayedView>,
+    /// The block on stage, or about to be.
+    pub at: u8,
+    /// Up to 3 rounds before this one, oldest first.
+    pub past: Vec<Vec<PlayedView>>,
+    /// The room's members in join order: the first is "A", the second "B".
+    pub order: Vec<u8>,
+    pub on_stage: Option<u8>,
+    pub next_up: Option<u8>,
+    pub songs_done: u8,
+    pub slots_left: u8,
+    /// Nobody in the sequence is ready.
+    pub idle: bool,
+    /// Time slots: the time is up and the turn waits for the song.
+    pub finishing: bool,
+    /// Time slots: the turn's whole length, for the time bar.
+    pub turn_ms: Option<u64>,
+    /// Time slots: the deadline less `now_ms`, on the clock the turns live on.
+    pub time_left_ms: Option<u64>,
+}
+
+/// The room as turns need it, as `room.rs` builds it: members in join order, each ready when
+/// connected with a queued song or a live share.
+fn roster(s: &RoomState) -> Vec<(MemberIdx, bool)> {
+    let mut order: Vec<_> = s.members.iter().collect();
+    order.sort_by_key(|&(&i, m)| (m.joined, i));
+    order
+        .into_iter()
+        .map(|(&i, m)| {
+            let share = m.sources.keys().any(|id| *id != SourceId::QUEUE);
+            (i, !m.is_away() && (s.has_queued(i) || share))
+        })
+        .collect()
+}
+
+/// `turns` as the UI sees them. `now_ms` is the clock they live on: the host's own on the host
+/// (`RoomState::clock`), `mosh_engine::turns_clock_ms()` on a guest.
+fn turns_view(s: &RoomState, turns: &Turns, now_ms: u64) -> TurnsView {
+    let roster: Vec<(MemberIdx, bool)> = roster(s);
+    let roster: &Roster = &roster;
+    let idle = matches!(turns.phase, Phase::Idle);
+    let timed = match (turns.phase, turns.rule.slot) {
+        (Phase::Timed { .. } | Phase::Finishing { .. }, Slot::Time { ms, .. }) => {
+            let slots = turns
+                .now
+                .get(usize::from(turns.at))
+                .map_or(0, |p| u64::from(p.slots));
+            Some(slots * ms)
+        }
+        _ => None,
+    };
+    let time_left_ms = match turns.phase {
+        Phase::Timed { .. } => turns.deadline_ms().map(|d| d.saturating_sub(now_ms)),
+        Phase::Finishing { .. } => Some(0),
+        _ => None,
+    };
+    TurnsView {
+        rule: (&turns.rule).into(),
+        next: turns.next.as_ref().map(Into::into),
+        round: turns.round,
+        now: played(&turns.now),
+        at: turns.at,
+        past: turns.past.iter().map(|r| played(r)).collect(),
+        order: roster.iter().map(|&(m, _)| m.0).collect(),
+        on_stage: turns.on_stage().map(|m| m.0),
+        next_up: turns.next_up(roster).map(|m| m.0),
+        songs_done: turns.songs_done(),
+        slots_left: turns.slots_left(),
+        idle,
+        finishing: matches!(turns.phase, Phase::Finishing { .. }),
+        turn_ms: timed,
+        time_left_ms,
+    }
 }
 
 fn short_id(p: &PeerId) -> String {
@@ -401,6 +639,14 @@ pub fn room_view(s: &RoomState, me: MemberIdx) -> RoomView {
             .collect(),
         now_playing: now_playing(s, me),
         stage_link: None,
+        turns: s.turns.as_ref().map(|t| {
+            let now_ms = if me == s.host {
+                s.clock.0
+            } else {
+                mosh_engine::turns_clock_ms()
+            };
+            turns_view(s, t, now_ms)
+        }),
     }
 }
 
@@ -844,6 +1090,179 @@ mod tests {
         let v = room_view(&s, b);
         assert_eq!((v.host, v.next_host, v.term), (a.0, Some(b.0), 1));
         assert!(v.members.iter().all(|m| m.idx != 0), "the old host is gone");
+    }
+
+    /// A host and two guests: the host shares nothing, guest 1 shares source 3, guest 2 nothing.
+    fn turns_room(rule: TurnRule) -> (RoomState, MemberIdx, MemberIdx) {
+        let mut s = RoomState::default();
+        let host = join(&mut s, PeerId([0xab; 32]), "h".into(), PeerAddr::default()).unwrap();
+        let a = join(&mut s, PeerId([1; 32]), "a".into(), PeerAddr::default()).unwrap();
+        let info = SourceInfo {
+            label: "tone".into(),
+            kind: SourceKind::Device,
+            remote: Default::default(),
+        };
+        apply(&mut s, a, Intent::Publish(SourceId(3), info), 0).unwrap();
+        apply(&mut s, host, Intent::SetTurns { rule, seed: 7 }, 1_000).unwrap();
+        (s, host, a)
+    }
+
+    fn rule(slot: Slot) -> TurnRule {
+        TurnRule {
+            sequence: Sequence::preset(Preset::InTurn, &[MemberIdx(0), MemberIdx(1)], 2, false),
+            slot,
+            long_song_ms: 600_000,
+        }
+    }
+
+    #[test]
+    fn round_robin_carries_its_turns_in_the_documented_shape() {
+        let (s, host, a) = turns_room(rule(Slot::Song));
+        let v = serde_json::to_value(room_view(&s, host)).unwrap();
+        let t = &v["turns"];
+        assert_eq!(
+            t["rule"],
+            serde_json::json!({
+                "blocks": [{"member": 0, "slots": 2}, {"member": 1, "slots": 2}],
+                "follows": "inTurn",
+                "each": 2,
+                "shuffle": false,
+                "slot": {"kind": "song"},
+                "longSongMs": 600_000,
+            })
+        );
+        assert_eq!(t["next"], serde_json::Value::Null);
+        assert_eq!((t["round"].as_u64(), t["at"].as_u64()), (Some(1), Some(1)));
+        assert_eq!(t["order"], serde_json::json!([0, 1]));
+        assert_eq!(
+            t["now"][0],
+            serde_json::json!({"member": 0, "slots": 2, "marks": ["absent", "absent"]})
+        );
+        assert_eq!(
+            t["now"][1],
+            serde_json::json!({"member": 1, "slots": 2, "marks": []})
+        );
+        assert_eq!(
+            (t["onStage"].as_u64(), t["nextUp"].as_u64()),
+            (Some(1), Some(1))
+        );
+        assert_eq!(
+            (t["songsDone"].as_u64(), t["slotsLeft"].as_u64()),
+            (Some(0), Some(2))
+        );
+        assert_eq!(
+            (t["idle"].as_bool(), t["finishing"].as_bool()),
+            (Some(false), Some(false))
+        );
+        assert_eq!(
+            (&t["turnMs"], &t["timeLeftMs"]),
+            (&serde_json::Value::Null, &serde_json::Value::Null)
+        );
+        assert_eq!(room_view(&s, a).turns, room_view(&s, host).turns);
+    }
+
+    #[test]
+    fn a_mode_without_turns_has_none() {
+        let mut s = RoomState::default();
+        join(&mut s, PeerId([9; 32]), "h".into(), PeerAddr::default()).unwrap();
+        assert_eq!(room_view(&s, MemberIdx(0)).turns, None);
+        let v = serde_json::to_value(room_view(&s, MemberIdx(0))).unwrap();
+        assert_eq!(v["turns"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn time_slots_give_the_turn_length_and_the_time_left() {
+        let (mut s, host, _) = turns_room(rule(Slot::Time {
+            ms: 30_000,
+            cut: false,
+        }));
+        let t = room_view(&s, host).turns.unwrap();
+        assert_eq!((t.turn_ms, t.time_left_ms), (Some(60_000), Some(60_000)));
+        mosh_core::room::tick(&mut s, 21_000);
+        let t = room_view(&s, host).turns.unwrap();
+        assert_eq!(
+            (t.turn_ms, t.time_left_ms, t.finishing),
+            (Some(60_000), Some(40_000), false)
+        );
+        mosh_core::room::tick(&mut s, 70_000);
+        let t = room_view(&s, host).turns.unwrap();
+        assert_eq!(
+            (t.finishing, t.time_left_ms),
+            (true, Some(0)),
+            "the time is up, the song finishes"
+        );
+    }
+
+    #[test]
+    fn a_guest_counts_the_time_left_on_the_clock_the_turns_landed_on() {
+        let (host_state, _, a) = turns_room(rule(Slot::Time {
+            ms: 30_000,
+            cut: false,
+        }));
+        let sent = host_state.turns_at(11_000).unwrap();
+        assert_eq!(sent.ran_ms, 10_000);
+        let mut guest = host_state.clone();
+        guest.turns = None;
+        mosh_core::room::accept_turns(&mut guest, Some(sent), mosh_engine::turns_clock_ms());
+        let left = room_view(&guest, a).turns.unwrap().time_left_ms.unwrap();
+        assert!((49_000..=50_000).contains(&left), "{left}");
+    }
+
+    #[test]
+    fn a_rule_goes_to_the_room_and_back() {
+        let r = rule(Slot::Time {
+            ms: 45_000,
+            cut: true,
+        });
+        let view = RuleView::from(&r);
+        assert_eq!(TurnRule::from(view.clone()), r);
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(serde_json::from_value::<RuleView>(json).unwrap(), view);
+        let custom = TurnRule {
+            sequence: Sequence {
+                blocks: vec![Block {
+                    member: MemberIdx(1),
+                    slots: 3,
+                }],
+                follows: None,
+                each: 1,
+                shuffle: true,
+            },
+            slot: Slot::Song,
+            long_song_ms: 300_000,
+        };
+        assert_eq!(TurnRule::from(RuleView::from(&custom)), custom);
+        assert_eq!(RuleView::from(&custom).follows, None);
+    }
+
+    #[test]
+    fn marks_are_named_in_camel_case() {
+        let all = [
+            (turns::Mark::Ended, "ended"),
+            (turns::Mark::Skipped, "skipped"),
+            (turns::Mark::Absent, "absent"),
+            (turns::Mark::Paused, "paused"),
+            (turns::Mark::Cut, "cut"),
+            (turns::Mark::Limit, "limit"),
+            (turns::Mark::Passed, "passed"),
+            (turns::Mark::Stopped, "stopped"),
+            (turns::Mark::Dropped, "dropped"),
+            (turns::Mark::Left, "left"),
+        ];
+        for (m, name) in all {
+            assert_eq!(serde_json::to_value(MarkView::from(m)).unwrap(), name);
+        }
+    }
+
+    #[test]
+    fn a_rule_that_does_not_fit_the_room_says_so() {
+        let mut bad = RuleView::from(&rule(Slot::Song));
+        bad.each = 10;
+        assert!(TurnRule::from(bad).check(&[MemberIdx(0)]).is_err());
+        assert_eq!(
+            reject_text(&Reject::BadTurns),
+            "Those turns do not fit the room."
+        );
     }
 
     #[test]

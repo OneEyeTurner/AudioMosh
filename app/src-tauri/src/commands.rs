@@ -17,6 +17,7 @@ use mosh_core::remote::Remote;
 use mosh_core::room::{
     Effects, Intent, Profile, Reject, Repeat, RoomState, SourceInfo, SourceKind, may_enqueue,
 };
+use mosh_core::turns::TurnRule;
 use mosh_core::wire::{MAX_NAME_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, valid_label, valid_name};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, Progress, Route, fetch};
 use mosh_engine::handoff::Handoff;
@@ -34,8 +35,8 @@ use crate::handoff::{self, HandoffView, PolicyName, SupportByKind};
 use crate::library::{Kept, Library};
 use crate::recent::{self, Recent, Visit};
 use crate::view::{
-    ActionName, EffectsView, KeyView, ModeName, RepeatView, RoleView, RoomView, StageKindView,
-    pressed_view, reject_text, room_view,
+    ActionName, EffectsView, KeyView, ModeName, RepeatView, RoleView, RoomView, RuleView,
+    StageKindView, pressed_view, reject_text, room_view,
 };
 
 pub(crate) const MAX_TEXT: usize = 256;
@@ -1778,6 +1779,28 @@ pub enum IntentSpec {
         id: u32,
         effects: EffectsView,
     },
+    /// Host only: round robin plays `rule`, from the next round when it already does.
+    SetTurns {
+        rule: RuleView,
+    },
+    /// The member on turn, or the host, ends the turn.
+    PassTurn,
+}
+
+/// `rule` as the room would check it, or the text the app shows when it does not fit.
+fn turn_rule(rule: RuleView, session: &Session) -> Res<TurnRule> {
+    let rule = TurnRule::from(rule);
+    let members: Vec<MemberIdx> = session
+        .room()
+        .state()
+        .borrow()
+        .members
+        .keys()
+        .copied()
+        .collect();
+    rule.check(&members)
+        .map_err(|_| reject_text(&Reject::BadTurns))?;
+    Ok(rule)
 }
 
 #[tauri::command]
@@ -1805,6 +1828,15 @@ pub async fn room_intent(state: State<'_, AppState>, intent: IntentSpec) -> Res<
             }
             Intent::SetEffects { id, effects }
         }
+        IntentSpec::SetTurns { rule } => {
+            let rule = turn_rule(rule, &current(&state).await?.0)?;
+            // The host draws the random value Shuffle needs once, here.
+            Intent::SetTurns {
+                rule,
+                seed: rand::random(),
+            }
+        }
+        IntentSpec::PassTurn => Intent::PassTurn,
     };
     let (session, _) = current(&state).await?;
     session.room().intent(intent);

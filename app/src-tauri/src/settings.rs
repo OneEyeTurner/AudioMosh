@@ -9,6 +9,7 @@ use std::sync::Mutex;
 
 use mosh_core::avatar::{AVATAR_BYTES, Avatar};
 use mosh_core::chatter::Chatter;
+use mosh_core::turns::MAX_BLOCK_SLOTS;
 use mosh_core::wire::{MAX_TURN_MS, MIN_TURN_MS, valid_name};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -75,6 +76,29 @@ pub enum BarStyle {
     Wave,
 }
 
+/// The sequence a round robin room you host starts with. The sequencer's Custom rows belong to
+/// one room, so Settings keeps only the presets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RrPreset {
+    #[default]
+    InTurn,
+    Snake,
+    Shuffle,
+}
+
+/// What one slot of a round robin turn is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RrSlot {
+    #[default]
+    Song,
+    Time,
+}
+
+/// The "A long song ends after" choices, in minutes.
+pub const LONG_SONG_MINUTES: [u8; 6] = [5, 8, 10, 15, 20, 30];
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -88,6 +112,17 @@ pub struct Settings {
     pub host_mode: ModeName,
     /// The round robin turn, in seconds, when you host in that mode or switch to it.
     pub turn_sec: u64,
+    /// The sequence a round robin room you host starts with.
+    pub rr_preset: RrPreset,
+    /// The preset's count of slots a block plays, 1 to 9.
+    pub rr_each: u8,
+    /// Whether a slot is a song or a stretch of `turn_sec`. A file from a build without turns
+    /// that follow the song reads as song slots.
+    pub rr_slot: RrSlot,
+    /// "A long song ends after", in minutes: one of [`LONG_SONG_MINUTES`].
+    pub rr_long_song_min: u8,
+    /// With time slots: cut the song when the time is up.
+    pub rr_cut: bool,
     /// Whether the share sheet ticks the apps you shared last time.
     pub remember_share: bool,
     /// The apps you shared last time, by name. Empty when `remember_share` is off.
@@ -139,6 +174,11 @@ impl Default for Settings {
             volume: 100,
             host_mode: ModeName::Open,
             turn_sec: 60,
+            rr_preset: RrPreset::default(),
+            rr_each: 1,
+            rr_slot: RrSlot::default(),
+            rr_long_song_min: 10,
+            rr_cut: false,
             remember_share: true,
             last_apps: Vec::new(),
             theme: Theme::default(),
@@ -171,6 +211,14 @@ fn output_ok(output: &Option<String>) -> bool {
 
 fn turn_ok(sec: u64) -> bool {
     (MIN_TURN_SEC..=MAX_TURN_SEC).contains(&sec)
+}
+
+fn each_ok(each: u8) -> bool {
+    (1..=MAX_BLOCK_SLOTS).contains(&each)
+}
+
+fn long_song_ok(min: u8) -> bool {
+    LONG_SONG_MINUTES.contains(&min)
 }
 
 fn cap_ok(cap: &Option<u32>) -> bool {
@@ -211,6 +259,12 @@ impl Settings {
             return Err(format!(
                 "The turn length must be {MIN_TURN_SEC} to {MAX_TURN_SEC} seconds."
             ));
+        }
+        if !each_ok(self.rr_each) {
+            return Err(format!("Songs in a turn must be 1 to {MAX_BLOCK_SLOTS}."));
+        }
+        if !long_song_ok(self.rr_long_song_min) {
+            return Err("A long song must end after 5, 8, 10, 15, 20 or 30 minutes.".into());
         }
         if self.last_apps.len() > MAX_APPS || !self.last_apps.iter().all(|a| text_ok(a)) {
             return Err("The list of apps you shared last is not valid.".into());
@@ -282,6 +336,12 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         volume: field(&obj, "volume", |v: &u32| *v <= MAX_VOLUME).unwrap_or(d.volume),
         host_mode: field(&obj, "hostMode", |_: &ModeName| true).unwrap_or(d.host_mode),
         turn_sec: field(&obj, "turnSec", |s: &u64| turn_ok(*s)).unwrap_or(d.turn_sec),
+        rr_preset: field(&obj, "rrPreset", |_: &RrPreset| true).unwrap_or(d.rr_preset),
+        rr_each: field(&obj, "rrEach", |e: &u8| each_ok(*e)).unwrap_or(d.rr_each),
+        rr_slot: field(&obj, "rrSlot", |_: &RrSlot| true).unwrap_or(d.rr_slot),
+        rr_long_song_min: field(&obj, "rrLongSongMin", |m: &u8| long_song_ok(*m))
+            .unwrap_or(d.rr_long_song_min),
+        rr_cut: field(&obj, "rrCut", |_: &bool| true).unwrap_or(d.rr_cut),
         remember_share,
         last_apps,
         theme: field(&obj, "theme", |_: &Theme| true).unwrap_or(d.theme),
@@ -555,6 +615,11 @@ mod tests {
             volume: 80,
             host_mode: ModeName::RoundRobin,
             turn_sec: 90,
+            rr_preset: RrPreset::Snake,
+            rr_each: 3,
+            rr_slot: RrSlot::Time,
+            rr_long_song_min: 15,
+            rr_cut: true,
             remember_share: true,
             last_apps: vec!["Spotify".into(), "Firefox".into()],
             theme: Theme::Light,
@@ -636,6 +701,81 @@ mod tests {
     fn a_saved_file_reads_back_the_same() {
         let text = serde_json::to_string(&full()).unwrap();
         assert_eq!(parse(&text), Some(full()));
+    }
+
+    #[test]
+    fn round_robin_turns_follow_the_song_until_chosen() {
+        let d = Settings::default();
+        assert_eq!(
+            (
+                d.rr_preset,
+                d.rr_each,
+                d.rr_slot,
+                d.rr_long_song_min,
+                d.rr_cut
+            ),
+            (RrPreset::InTurn, 1, RrSlot::Song, 10, false)
+        );
+        // A file from a build before turns follow the song has no rr fields: song slots.
+        let old = parse(r#"{"hostMode":"roundRobin","turnSec":90}"#).unwrap();
+        assert_eq!((old.host_mode, old.turn_sec), (ModeName::RoundRobin, 90));
+        assert_eq!(
+            (old.rr_slot, old.rr_preset, old.rr_each),
+            (RrSlot::Song, RrPreset::InTurn, 1)
+        );
+        let s = parse(
+            r#"{"rrPreset":"shuffle","rrEach":9,"rrSlot":"time","rrLongSongMin":30,"rrCut":true}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                s.rr_preset,
+                s.rr_each,
+                s.rr_slot,
+                s.rr_long_song_min,
+                s.rr_cut
+            ),
+            (RrPreset::Shuffle, 9, RrSlot::Time, 30, true)
+        );
+        for bad in [0, 10] {
+            let text = format!(r#"{{"rrEach":{bad},"rrPreset":"snake"}}"#);
+            let s = parse(&text).unwrap();
+            assert_eq!((s.rr_each, s.rr_preset), (1, RrPreset::Snake), "{bad}");
+        }
+        for ok in LONG_SONG_MINUTES {
+            let s = parse(&format!(r#"{{"rrLongSongMin":{ok}}}"#)).unwrap();
+            assert_eq!(s.rr_long_song_min, ok);
+        }
+    }
+
+    #[test]
+    fn checked_refuses_turn_settings_out_of_range() {
+        for each in [0, 10] {
+            assert!(
+                Settings {
+                    rr_each: each,
+                    ..full()
+                }
+                .checked()
+                .is_err()
+            );
+        }
+        assert!(
+            Settings {
+                rr_long_song_min: 7,
+                ..full()
+            }
+            .checked()
+            .is_err()
+        );
+        assert!(
+            Settings {
+                rr_long_song_min: 30,
+                ..full()
+            }
+            .checked()
+            .is_ok()
+        );
     }
 
     #[test]
@@ -757,7 +897,12 @@ mod tests {
             "keepDownloads": null,
             "libraryCapGb": 4,
             "chatter": "chatty",
-            "bubbles": "no"
+            "bubbles": "no",
+            "rrPreset": "zigzag",
+            "rrEach": 10,
+            "rrSlot": "minute",
+            "rrLongSongMin": 7,
+            "rrCut": "yes"
         }"#;
         let mut s = parse(bad).unwrap();
         // rememberShare fell back to true, so lastApps is read, and it is missing.
