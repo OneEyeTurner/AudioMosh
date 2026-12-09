@@ -2,7 +2,8 @@
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
 #   run     doctor, build, then journeys A to D, G, H and J against a `mosh` peer, E and F between
-#           two `mosh` peers, I between the app and two `mosh` peers, and K with the app alone. Default.
+#           two `mosh` peers, I between the app and two `mosh` peers, K with the app alone, and L as the app
+#           hands the room to a `mosh` peer. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
 # Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`,
 # launch_player plays mpv at volume 0 into a null sink only, and launch_tone plays into a null sink only.
@@ -1123,6 +1124,71 @@ run_app_closes_reminder() {
   check "K the closed reminder stays closed after a restart, and Settings still offers it" $? "$(grep '^E2E RESTART' "$log2")"
 }
 
+# cut_wav <wav> <out> <bytes>: the part of a recording after its first <bytes> bytes, which is where the
+# file stood when something happened. A WAV is real time and its writer syncs every 100 ms.
+cut_wav() {
+  python3 - "$@" <<'PY'
+import sys, wave
+src, dst, size = sys.argv[1], sys.argv[2], int(sys.argv[3])
+with wave.open(src, "rb") as r:
+    p = r.getparams()
+    r.setpos(min(max(0, size - 44) // (p.nchannels * p.sampwidth), r.getnframes()))
+    rest = r.readframes(r.getnframes())
+with wave.open(dst, "wb") as w:
+    w.setparams(p); w.writeframes(rest)
+PY
+}
+
+# Run L: the app hosts and shares tone:523, `mosh join --publish tone:330` joins and records it, and the app
+# listens solo to the guest. The host menu hands the room to the guest, and the app stays as a guest. Each
+# side's recording is cut at the hand-over, so the tone checks cover only what it heard after.
+run_app_hands_over() {
+  say "--- L: the app hands the room to a mosh peer and stays in it as a guest"
+  local log=$OUT/l-app.log peer_err=$OUT/l-join.err; : >"$log"
+  cat "$E2E/lib.js" "$E2E/transfer.js" >"$OUT/l-script.js"
+  rec_start l
+  launch_app "wav:$OUT/l-app.wav" "$OUT/l-script.js" "$SECRET/l-app.key" "$OUT/l-app.fifo" "$OUT/l-app.err"
+  local app=$LAUNCHED
+  wait_for 60 has_file "$SECRET/l.ticket"; check "L app hosted (ticket issued)" $?
+  [ -s "$SECRET/l.ticket" ] || { kill "$app" 2>/dev/null; return; }
+  # The guest's stdout holds the invite it makes when it takes over, which `strip` files away.
+  launch_mosh "wav:$OUT/l-join.wav" "$SECRET/l.ticket" "$OUT/l-join.fifo" "$peer_err" \
+    join - --name guest --identity "$SECRET/l-guest.key" --listen solo:0:0 --publish tone:330 --relays disabled --duration 90
+  local peer=$LAUNCHED
+  wait_for 60 has_line "$log" MENU && shot l-menu
+  wait_for 30 has_line "$log" CONFIRM && shot l-confirm
+  # Both sides now know the guest hosts. The bytes each WAV holds by then are where the measure starts.
+  wait_for 60 has_line "$log" HANDED
+  wait_for 30 grep -q 'handed the room to' "$peer_err"
+  local app_at peer_at
+  app_at=$(stat -c %s "$OUT/l-app.wav" 2>/dev/null || echo 0); peer_at=$(stat -c %s "$OUT/l-join.wav" 2>/dev/null || echo 0)
+  shot l-after
+  wait "$app"; local rc=$?
+  rec_stop
+  kill -INT "$peer" 2>/dev/null; wait "$peer"; local prc=$?
+  sleep 0.5
+  check "L app exit 0" "$rc" "exit $rc"
+  check "L mosh join exit 0" "$prc" "exit $prc"
+  grep -q '^E2E BEFORE host=ada me=0:ada share=live copyInvite=true modesDisabled=0/4 why=none hostMenu=true solo="You hear only guest / tone 330 Hz\. Pick Stage to hear the room again\."$' "$log"
+  check "L before the hand-over the app hosts: Copy invite link, the mode buttons and the guest's host menu, solo on the guest's tone" $? "$(grep '^E2E BEFORE' "$log")"
+  grep -q '^E2E MENU expanded=true label="Make host now" sub="guest hosts\. You stay in the room\." disabled=false next=false$' "$log"
+  check "L the guest's host menu offers Make host now, and no Make next host, since the only guest is the next host already" $? "$(grep '^E2E MENU' "$log")"
+  grep -q '^E2E CONFIRM lines=\[.*"guest gets the host.s controls.*You stay in the room with your shares and songs\."\] go="Make guest host" focus=transfer-go-1$' "$log"
+  check "L Make host now opens the confirm, and the focus moves to Make guest host" $? "$(grep '^E2E CONFIRM' "$log")"
+  grep -q '^"ada" handed the room to "guest"\.$' "$peer_err"; check "L the guest prints that ada handed the room to it" $? "$(grep 'handed the room' "$peer_err")"
+  [ -s "$SECRET/l-new.ticket" ]; check "L the new host makes an invite of its own" $?
+  local want='host=guest me=0:ada share=live copyInvite=false modesDisabled=4/4 why="The host sets the mode" hostMenu=false'
+  [ "$(sed -n 's/^E2E HANDED \(.*\) solo=.*/\1/p' "$log")" = "$want" ] && [ "$(sed -n 's/^E2E STILL \(.*\) solo=.*/\1/p' "$log")" = "$want" ]
+  check "L the app's view names the guest as host, itself at index 0, its 523 Hz share live, with no Copy invite link, no host menus and the mode buttons disabled" $? "$(grep -E '^E2E (HANDED|STILL)' "$log" | cut -c1-200)"
+  grep -q '^E2E HANDED .* confirm=false toasts=\["guest is the host now\. You are still in the room\."\]$' "$log"
+  check "L the toast reads: guest is the host now. You are still in the room." $? "$(grep '^E2E HANDED' "$log" | sed 's/.* toasts=/toasts=/')"
+  grep -q '^E2E STILL .* rx=true tx=true$' "$log"; check "L the app still sent and received packets" $? "$(grep '^E2E STILL' "$log" | sed 's/.* rx=/rx=/')"
+  cut_wav "$OUT/l-app.wav" "$OUT/l-heard.wav" "$app_at"
+  cut_wav "$OUT/l-join.wav" "$OUT/l-join-after.wav" "$peer_at"
+  tone "L the app heard the guest after the hand-over" "$OUT/l-heard.wav" 330
+  tone "L the guest heard the app after the hand-over" "$OUT/l-join-after.wav" 523
+}
+
 # Run G: `mosh host --mode queue` plays a beat from its queue, and the app joins and records what it
 # hears. The page samples its stage bars for 10 s, and beat.py lines them up with the recording:
 # each bar must rise and fall with its band of the input, which a canned animation cannot.
@@ -1257,7 +1323,7 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app l-join; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
@@ -1272,6 +1338,8 @@ strip "$SECRET/i.ticket" "$OUT/i-app.log" <"$OUT/i-app.fifo" & PIDS+=($!)
 strip "$SECRET/j.ticket" "$OUT/j-app.log" <"$OUT/j-app.fifo" & PIDS+=($!)
 strip "$SECRET/k.ticket" "$OUT/k-app.log" <"$OUT/k-app.fifo" & PIDS+=($!)
 strip "$SECRET/k.ticket" "$OUT/k-restart.log" <"$OUT/k-restart.fifo" & PIDS+=($!)
+strip "$SECRET/l.ticket" "$OUT/l-app.log" <"$OUT/l-app.fifo" & PIDS+=($!)
+strip "$SECRET/l-new.ticket" "$OUT/l-join.log" <"$OUT/l-join.fifo" & PIDS+=($!)
 
 run_app_hosts
 run_app_joins
@@ -1284,6 +1352,7 @@ run_personal_queue
 run_app_chatters
 run_app_offers_keys
 run_app_closes_reminder
+run_app_hands_over
 rec_stop
 
 cleanup
