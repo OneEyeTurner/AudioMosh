@@ -1,0 +1,263 @@
+// Run with `npm test` (node --test). Node strips the types, so this file uses no TypeScript-only
+// syntax and imports with the .ts extension. The app's tsconfig leaves it out.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  CALM_OF, PAD, PATTERNS, RUSH, assign, crashes, footprint, newCraft, newWorld, openSky, orderFor, parking, part,
+  patternById, rushes, scaleFor, sizeWorld, step, touching,
+} from "./flight.ts";
+import { makeRoll } from "./roll.ts";
+
+const roll = makeRoll("party-7f3a|Tone Loop 122 · play 1");
+
+/** A room as the page measures it: the window, three cards over its body, a header and a status bar, and n saucers. */
+function room({ n, w = 1280, h = 860, pattern = "drift", name = (i) => 70 + (i % 5) * 14, lovers = [], keep = [] }) {
+  const bounds = { x: 0, y: 0, w, h };
+  const world = newWorld(roll, bounds);
+  const narrow = w < 900;
+  const cards = narrow ? [{ x: 12, y: 120, w: w - 24, h: 260 }, { x: 12, y: 396, w: w - 24, h: 200 }] : [
+    { x: 16, y: 80, w: 280, h: 420 }, { x: 312, y: 80, w: w - 312 - 326, h: 300 }, { x: w - 310, y: 80, w: 294, h: 240 },
+  ];
+  world.panels = [{ x: 0, y: 0, w, h: 56 }, ...cards, { x: 0, y: h - 36, w, h: 36 }];
+  world.body = { x: 0, y: 56, w, h: h - 92 };
+  world.keep = keep;
+  const crafts = Array.from({ length: n }, (_, i) => newCraft(i, w / 2 + (i - n / 2) * 25, -40 - (i % 3) * 20));
+  sizeWorld(world, crafts, (c) => name(c.idx));
+  world.sky = openSky(bounds, world.panels, 50 * scaleFor(n));
+  world.form.pattern = patternById(pattern);
+  world.form.lovers = new Set(lovers);
+  return { world, crafts };
+}
+
+/** Flies the room for `seconds` at 60 frames a second with a 120 BPM beat, calling `each(now)` after every frame. */
+function fly({ world, crafts }, seconds, each, { mood = "loud", from = 0 } = {}) {
+  const dt = 1 / 60;
+  let lastBeat = -1;
+  for (let f = 0; f < seconds * 60; f++) {
+    const now = from + f * dt * 1000, bt = now / 500;
+    Object.assign(world.form, { bt, bar: Math.floor(bt / 4), section: Math.floor(bt / 32), energy: mood === "quiet" ? 0.1 : 0.3, kick: Math.max(0, 1 - (bt % 1) * 4), beatMs: 500 });
+    if (Math.floor(bt) !== lastBeat) {
+      lastBeat = Math.floor(bt);
+      world.form.pattern.beat?.({ n: lastBeat, key: lastBeat, now, crafts, mood, roll });
+    }
+    step(crafts, dt, now, world);
+    crashes(crafts, now);
+    each?.(now);
+  }
+}
+
+const together = (a, c, now) =>
+  (a.rush && a.rush.to === c) || (c.rush && c.rush.to === a) ||
+  (now - a.crashAt < 340 && a.crashWith === c) || (now - c.crashAt < 340 && c.crashWith === a);
+
+/** How many frames had two saucers' art and tags (padding aside, and a pixel of slack) touching, outside a rush and a crash. */
+function overlaps(r, seconds, opts) {
+  let frames = 0, worst = 0;
+  fly(r, 8, null, opts);
+  fly(r, seconds, (now) => {
+    let bad = false;
+    for (let i = 0; i < r.crafts.length; i++) for (let j = i + 1; j < r.crafts.length; j++) {
+      const a = r.crafts[i], c = r.crafts[j];
+      if (!touching(a, c, 2 * PAD + 1) || together(a, c, now)) continue;
+      bad = true;
+      worst = Math.max(worst, Math.min(a.foot.hw + c.foot.hw - Math.abs(c.x - a.x), a.foot.hh + c.foot.hh - Math.abs(c.y - a.y)));
+    }
+    if (bad) frames++;
+  }, { ...opts, from: 8000 });
+  return { frames, worst };
+}
+
+test("a footprint holds the art and the name tag with 5 px of padding", () => {
+  const f = footprint(0.58, 0);
+  assert.equal(f.hw, 54 * 0.58 + PAD);
+  assert.equal(f.top, -20 - 26 * 0.58);
+  assert.equal(f.bottom, 22 + 50 * 0.58);
+  assert.equal(f.hh, (f.bottom - f.top) / 2 + PAD);
+  assert.equal(footprint(0.58, 200).hw, 100 + PAD, "a long name makes it wider");
+  assert.deepEqual([6, 7, 10, 11, 16].map(scaleFor), [0.8, 0.68, 0.68, 0.58, 0.58]);
+});
+
+test("there are seven swarm patterns, each with an id, a name, an emote and odds", () => {
+  assert.deepEqual(PATTERNS.map((p) => p.id), ["drift", "wave", "fans", "mosh", "orbit", "conga", "flock"]);
+  for (const p of PATTERNS) {
+    assert.ok(p.name && p.emote && p.what, p.id);
+    for (const mood of ["calm", "loud"]) for (const love of [0, 0.4, 1]) assert.ok(p.odds(mood, love) >= 0);
+  }
+  assert.equal(patternById("fans").odds("calm", 0), 0, "never picked when nobody loves the song");
+  assert.equal(patternById("nope"), undefined);
+  assert.deepEqual(PATTERNS.filter((p) => p.beat).map((p) => p.id), ["mosh"]);
+  assert.deepEqual(["quiet", "loud", "drop"].map((m) => CALM_OF[m]), ["calm", "loud", "loud"]);
+});
+
+test("each pattern lays every saucer out inside the room, at any count", () => {
+  for (const p of PATTERNS) for (const n of [1, 2, 5, 8, 16]) for (const w of [1280, 420]) {
+    const { world, crafts } = room({ n, w, lovers: [1, 3] });
+    const f = { b: world.bounds, cx: w / 2, cy: 430, gx: world.gx, gy: world.gy, t: 12.5, bt: 7.3, bar: 1, energy: 0.2, kick: 0.4, lovers: world.form.lovers };
+    const at = p.layout(orderFor(crafts, 0, f.lovers, roll), f);
+    assert.equal(at.length, n, `${p.id} ${n}`);
+    for (const s of at) {
+      assert.ok(Number.isFinite(s.x) && Number.isFinite(s.y), `${p.id} ${n}: ${s.x}, ${s.y}`);
+      assert.ok(s.x >= -1 && s.x <= w + 1 && s.y >= -1 && s.y <= 860 + 1, `${p.id} ${n} at ${w}: ${s.x}, ${s.y}`);
+    }
+  }
+});
+
+test("a saucer takes the nearest free slot, and a slot with a role goes to a member that has it", () => {
+  const crafts = [newCraft(0, 10, 10), newCraft(1, 500, 10), newCraft(2, 250, 400)];
+  const at = [{ x: 480, y: 20 }, { x: 260, y: 390 }, { x: 0, y: 0 }];
+  assign(crafts, at);
+  assert.deepEqual(crafts.map((c) => c.slot), [2, 0, 1]);
+  assert.equal(new Set(crafts.map((c) => c.slot)).size, 3, "every slot once");
+  // A hub slot goes only to the member the pattern named, wherever the others are.
+  const [a, b] = [newCraft(0, 0, 0), newCraft(1, 900, 900)];
+  assign([a, b], [{ x: 0, y: 0, g: "edge" }, { x: 900, y: 900, g: "hub" }]);
+  assert.deepEqual([a.slot, b.slot], [0, 1], "each in its own group, though b sits on a's slot far away");
+  const [c, d] = [newCraft(0, 900, 900), newCraft(1, 0, 0)];
+  assign([c, d], [{ x: 0, y: 0, g: "edge" }, { x: 900, y: 900, g: "hub" }]);
+  assert.deepEqual([c.slot, d.slot], [0, 1], "the groups are the slots' own: list order gave c the edge slot");
+});
+
+test("the order of a section puts lovers first and is the same on every screen", () => {
+  const crafts = Array.from({ length: 10 }, (_, i) => newCraft(i));
+  const lovers = new Set([7, 2]);
+  const one = orderFor(crafts, 3, lovers, makeRoll("r")).map((c) => c.idx);
+  const two = orderFor([...crafts].reverse(), 3, lovers, makeRoll("r")).map((c) => c.idx);
+  assert.deepEqual(one, two);
+  assert.deepEqual(new Set(one.slice(0, 2)), lovers);
+  assert.notDeepEqual(one, orderFor(crafts, 4, lovers, makeRoll("r")).map((c) => c.idx), "another section shuffles again");
+});
+
+test("two saucers that overlap are parted, and a performer makes the others move", () => {
+  const a = newCraft(0, 400, 300), c = newCraft(1, 420, 300);
+  part([a, c], 1 / 60, 0);
+  assert.ok(!touching(a, c, 2 * PAD), "parted past the padding in one step");
+  assert.ok(a.x < 400 && c.x > 420, "each gives way");
+  const p = newCraft(0, 400, 300), q = newCraft(1, 440, 300);
+  p.role = "perform";
+  part([p, q], 1 / 60, 0);
+  assert.ok(Math.abs(p.x - 400) < 0.2 * Math.abs(q.x - 440), "the performer is ten times as heavy");
+  // A rush may reach its mark, and a crashed pair may touch for 300 ms.
+  const r = newCraft(0, 400, 300), s = newCraft(1, 420, 300);
+  r.rush = { to: s, until: 1000 };
+  part([r, s], 1 / 60, 0);
+  assert.deepEqual([r.x, s.x], [400, 420]);
+  const x = newCraft(0, 400, 300), y = newCraft(1, 420, 300);
+  x.crashAt = y.crashAt = 100; x.crashWith = y; y.crashWith = x;
+  part([x, y], 1 / 60, 399);
+  assert.deepEqual([x.x, y.x], [400, 420]);
+  part([x, y], 1 / 60, 400);
+  assert.ok(!touching(x, y, 2 * PAD));
+});
+
+test("a rush that reaches its mark is a crash: both bounce off and the rush is over", () => {
+  const a = newCraft(0, 400, 300), c = newCraft(1, 430, 300);
+  a.rush = { to: c, until: 1000 };
+  assert.deepEqual(crashes([a, c], 10).map((p) => p.map((q) => q.idx)), [[0, 1]]);
+  assert.equal(a.rush, null);
+  assert.ok(a.vx < 0 && c.vx > 0, "they bounce apart");
+  assert.equal(a.crashAt, 10);
+  assert.equal(c.crashWith, a);
+  // A rush still on its way is no crash; one that ran out is dropped.
+  const far = newCraft(2, 900, 300), e = newCraft(3, 100, 300);
+  e.rush = { to: far, until: 1000 };
+  assert.deepEqual(crashes([e, far], 10), []);
+  assert.ok(e.rush);
+  assert.deepEqual(crashes([e, far], 1001), []);
+  assert.equal(e.rush, null);
+});
+
+for (const [name, opts] of [
+  ["16 saucers in a wide window", { n: 16, w: 1280, h: 860, lovers: [1, 3, 6, 10, 13] }],
+  ["16 saucers in a narrow window", { n: 16, w: 420, h: 860, lovers: [1, 3, 6, 10, 13] }],
+  ["8 saucers with a control kept clear", { n: 8, w: 1280, h: 860, lovers: [1, 3], keep: [{ x: 500, y: 760, w: 300, h: 40 }] }],
+]) {
+  for (const p of PATTERNS) {
+    test(`no two footprints overlap through a minute of ${p.name}: ${name}`, () => {
+      const r = room({ ...opts, pattern: p.id });
+      const { frames, worst } = overlaps(r, 60);
+      assert.equal(frames, 0, `${frames} frames with a pair overlapping, by up to ${worst.toFixed(1)} px`);
+    });
+  }
+}
+
+test("a calm bar of a mosh pit flies without a rush on most beats and still parts every pair", () => {
+  const r = room({ n: 16, pattern: "mosh", lovers: [1, 3, 6] });
+  const { frames } = overlaps(r, 40, { mood: "quiet" });
+  assert.equal(frames, 0);
+});
+
+test("the mosh pit's rush shares come out at 5%, 12% and 30% of beats", () => {
+  for (const mood of ["quiet", "loud", "drop"]) {
+    const crafts = Array.from({ length: 8 }, (_, i) => newCraft(i));
+    let rushed = 0;
+    const BEATS = 20_000;
+    for (let n = 0; n < BEATS; n++) {
+      const before = crafts.map((c) => c.rushBeat);
+      rushes({ n, key: n, now: n * 500, crafts, mood, roll });
+      crafts.forEach((c, i) => { if (c.rushBeat !== before[i]) rushed++; });
+    }
+    const share = rushed / (BEATS * crafts.length);
+    assert.ok(Math.abs(share - RUSH[mood]) < 0.004, `${mood}: ${(share * 100).toFixed(2)}% of beats, wanted ${RUSH[mood] * 100}%`);
+  }
+  assert.deepEqual(RUSH, { quiet: 0.05, loud: 0.12, drop: 0.3 });
+});
+
+test("a saucer that just rushed sits out the next beat, and who rushes whom is the same on every screen", () => {
+  const one = Array.from({ length: 6 }, (_, i) => newCraft(i)), two = Array.from({ length: 6 }, (_, i) => newCraft(i));
+  const last = new Map();
+  for (let n = 0; n < 3000; n++) {
+    rushes({ n, key: n, now: n * 500, crafts: one, mood: "drop", roll });
+    rushes({ n, key: n, now: n * 500 + 37, crafts: two, mood: "drop", roll: makeRoll("party-7f3a|Tone Loop 122 · play 1") });
+    one.forEach((c, i) => {
+      assert.equal(c.rush?.to.idx, two[i].rush?.to.idx);
+      assert.equal(c.rushBeat, two[i].rushBeat);
+      if (c.rushBeat === n) {
+        assert.ok(!(last.get(i) === n - 1), "rushed on two beats running");
+        last.set(i, n);
+      }
+    });
+  }
+  assert.ok(last.size === 6);
+  // The away, the performer and the crew do not rush, and nobody rushes alone.
+  const crowd = [newCraft(0), newCraft(1), newCraft(2), newCraft(3)];
+  crowd[0].away = true; crowd[1].role = "perform"; crowd[2].dockTo = crowd[1];
+  for (let n = 0; n < 200; n++) rushes({ n, key: n, now: 0, crafts: crowd, mood: "drop", roll });
+  assert.ok(crowd.every((c) => !c.rush), "one free saucer has no one to rush");
+});
+
+test("reduced-motion parking never overlaps while there is room", () => {
+  for (const [w, h] of [[1280, 860], [1100, 720], [860, 720], [420, 860], [1920, 1080]]) {
+    for (let n = 1; n <= 16; n++) {
+      const { world, crafts } = room({ n, w, h });
+      const spots = parking(crafts.map((c) => c.foot), world);
+      assert.equal(spots.length, n);
+      // The room has space when the saucers' footprints fit in the body at all, with a margin.
+      const area = crafts.reduce((s, c) => s + 4 * c.foot.hw * c.foot.hh, 0), roomy = area < 0.6 * world.body.w * world.body.h;
+      let clash = 0;
+      for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+        const a = { ...crafts[i], x: spots[i].x, y: spots[i].y }, c = { ...crafts[j], x: spots[j].x, y: spots[j].y };
+        if (touching(a, c)) clash++;
+      }
+      if (roomy) assert.equal(clash, 0, `${n} saucers in ${w} x ${h}: ${clash} pairs overlap`);
+      for (const [i, s] of spots.entries()) assert.ok(s.x - crafts[i].foot.hw + PAD >= 0 && s.x + crafts[i].foot.hw - PAD <= w, `${n} in ${w}: ${s.x} leaves the room`);
+    }
+  }
+});
+
+test("parking puts saucers in open sky first, lowest first", () => {
+  const { world, crafts } = room({ n: 3, w: 1920, h: 1080 });
+  assert.ok(world.sky.length > 0);
+  const spots = parking(crafts.map((c) => c.foot), world);
+  const lowest = Math.max(...world.sky.map((p) => p.y));
+  assert.equal(spots[0].y, lowest);
+  assert.ok(spots.every((s) => world.sky.some((p) => p.x === s.x && p.y === s.y)), "all three found a place in the open");
+});
+
+test("open sky is the room's grid minus what the panels cover", () => {
+  const b = { x: 0, y: 0, w: 400, h: 300 };
+  const all = openSky(b, [], 30, 24);
+  assert.ok(all.length > 100 && all.every((p) => p.x >= 30 && p.x <= 370 && p.y >= 30 && p.y <= 270));
+  const panel = { x: 100, y: 0, w: 200, h: 300 };
+  const some = openSky(b, [panel], 30, 24);
+  assert.ok(some.length < all.length && some.every((p) => p.x < 100 || p.x > 300));
+});
