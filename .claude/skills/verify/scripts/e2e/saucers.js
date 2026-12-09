@@ -1,4 +1,4 @@
-// S: saucers. The app picks a ringed, cherry saucer with rainbow lights in Settings, Profile, then
+// T: saucers. The app picks a ringed, cherry saucer with rainbow lights in Settings, Profile, then
 // hosts. A `mosh join` guest, dj, puts a beat on stage from its queue, eleven more guests and the
 // last stable release's `mosh` (old, on `audiomosh/20`) join, and every guest loves the song, so
 // their aliens dance in their saucers over the room. Then rex joins, the 16th member, and pops a
@@ -71,7 +71,7 @@
     maker.scrollIntoView({ block: "center" });
     await report("MAKER saved=" + [s.saucer?.hull, s.saucer?.paint, s.saucer?.lights].join("/") + " focus=" + focus.every(Boolean) +
       " said=" + JSON.stringify(q("saucer-said")?.textContent.trim() ?? "") + " randomize=" + !!q("saucer-randomize") + " errors=" + thrown());
-    await sleep(2500); // verify.sh screenshots s-maker
+    await sleep(2500); // verify.sh screenshots t-maker
     await click("settings-close");
 
     // 2. Host. dj's beat takes the stage from its queue, and the guests join and love it.
@@ -85,9 +85,9 @@
     const mine = saucerOf(0);
     await report("SWARM saucers=" + saucers().length + " dancing=" + saucers().filter((el) => el.dataset.dancing === "true").length +
       " pattern=" + sky()?.dataset.pattern + " hidden=" + (sky()?.getAttribute("aria-hidden") === "true") +
-      " pointer=" + getComputedStyle(sky()).pointerEvents + " listed=" + (q("sky-list")?.querySelectorAll("li").length ?? 0) +
+      " pointer=" + getComputedStyle(sky()).pointerEvents +
       " mine=" + !!mine + " errors=" + thrown());
-    await sleep(5000); // verify.sh records s-dance
+    await sleep(5000); // verify.sh records t-dance
 
     // 3. rex, the 16th, pops a headbang.
     await report("READY_REX");
@@ -95,10 +95,10 @@
     const rex = await idxOf("rex");
     const banged = await until(() => saucerOf(rex)?.dataset.react === "headbang", 30000);
     await report("REACT member=rex react=" + saucerOf(rex)?.dataset.react + " seen=" + banged + " saucers=" + saucers().length + " errors=" + thrown());
-    await sleep(600); // verify.sh screenshots s-react mid-headbang
+    await sleep(600); // verify.sh screenshots t-react mid-headbang
     await sleep(3000);
     await report("CROWD saucers=" + saucers().length + " pattern=" + sky()?.dataset.pattern + " crowded=" + (await crowding(3000)) + "%");
-    await sleep(300); // verify.sh screenshots s-swarm
+    await sleep(300); // verify.sh screenshots t-swarm
 
     // 4. The mosh pit, forced, then Auto again.
     window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: "mosh" }));
@@ -112,7 +112,7 @@
       }
     }
     await report("MOSH pattern=" + sky()?.dataset.pattern + " rushed=" + rushed.size + " crashed=" + crashed.size + " errors=" + thrown());
-    await sleep(2500); // verify.sh screenshots s-mosh
+    await sleep(2500); // verify.sh screenshots t-mosh
     window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: null }));
     await sleep(500);
 
@@ -121,7 +121,7 @@
     window.dispatchEvent(new CustomEvent("mosh-e2e:move", { detail: { member: dj, move: "cow" } }));
     const moved = await until(() => !!saucerOf(dj)?.dataset.move, 5000);
     await report("MOVE member=dj move=" + saucerOf(dj)?.dataset.move + " seen=" + moved + " errors=" + thrown());
-    await sleep(400); // verify.sh screenshots s-move
+    await sleep(400); // verify.sh screenshots t-move
 
     // 6. Motion: Reduced parks every saucer and runs no animation.
     await click("settings-button");
@@ -135,7 +135,7 @@
     const running = document.getAnimations().filter((a) => a.playState === "running" && sky()?.contains(a.effect?.target)).length;
     await report("STILL motion=" + root.dataset.motion + " still=" + sky()?.dataset.still + " saucers=" + saucers().length +
       " held=" + (p1 === places()) + " running=" + running + " crowded=" + (await crowding(500)) + "% errors=" + thrown());
-    await sleep(2500); // verify.sh screenshots s-still
+    await sleep(2500); // verify.sh screenshots t-still
     await click("settings-button");
     await click("settings-tab-appearance");
     await click("settings-motion-full");
