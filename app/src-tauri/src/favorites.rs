@@ -1184,7 +1184,7 @@ mod tests {
         let text = r#"{"favorites":[{"title":"Good","atMs":1,"url":"https://a.test/t.mp3?token=x"},{"title":""}]}"#;
         std::fs::write(&path, text).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        Favorites::load(Some(path.clone()), 9);
+        Favorites::load(Some(path.clone()), None, 9);
         let backup = d.0.join("favorites.bad-9.json");
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), text);
         let mode = std::fs::metadata(&backup).unwrap().permissions().mode();
