@@ -28,7 +28,7 @@ export interface ReactionInfo {
   scene: boolean;
 }
 
-/** `mosh_core::chatter::Reaction::ALL`, in wire order: the three that came with `audiomosh/25` go
+/** `mosh_core::chatter::Reaction::ALL`, in wire order: the three that came with `audiomosh/28` go
  * after the first ten, so every byte an older build knows keeps its place. The picker shows them
  * in `PICKER_ORDER`. */
 export const REACTIONS: readonly ReactionInfo[] = [

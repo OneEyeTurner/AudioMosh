@@ -26,7 +26,7 @@ test("the limits are mosh-core's", () => {
 test("the reactions are mosh-core's, in order, each with its own label", () => {
   const body = RUST.match(/impl Reaction \{[\s\S]*?pub fn name\(self\)[\s\S]*?\[([\s\S]*?)\]\[self as usize\]/)[1];
   const names = [...body.matchAll(/"([a-zA-Z]+)"/g)].map((m) => m[1]);
-  // The three that came with audiomosh/25 go after the first ten; this tree's mosh-core may not have them yet.
+  // The three that came with audiomosh/28 go after the first ten; this tree's mosh-core may not have them yet.
   assert.deepEqual(REACTIONS.map((r) => r.name).slice(0, names.length), names);
   assert.deepEqual(REACTIONS.slice(10).map((r) => r.name), ["headbang", "dizzy", "hype"]);
   assert.equal(new Set(REACTIONS.map((r) => r.label)).size, REACTIONS.length);
