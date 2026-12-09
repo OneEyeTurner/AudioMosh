@@ -30,6 +30,9 @@ use crate::playing::Shown;
 use crate::room::RoomState;
 use crate::wire::{MAX_COUNT, breaks_text, is_ignorable};
 
+mod lines;
+pub use lines::{QUIPS, REPLIES};
+
 /// The most a member may type for one bubble, in grapheme clusters (what a reader counts as one
 /// character, so an emoji with skin tone or a family is one).
 pub const MAX_WORDS_GRAPHEMES: usize = 40;
@@ -147,7 +150,8 @@ pub enum Cue {
 }
 
 impl Cue {
-    pub const ALL: [Cue; 6] = [
+    pub const COUNT: usize = 6;
+    pub const ALL: [Cue; Cue::COUNT] = [
         Cue::SongChange,
         Cue::StageEmpty,
         Cue::Quiet,
@@ -156,8 +160,8 @@ impl Cue {
         Cue::Slow,
     ];
 
-    /// This cue's canned lines.
-    pub fn lines(self) -> &'static [&'static str] {
+    /// This cue's canned lines, each with its feeling.
+    pub fn lines(self) -> &'static [(Feeling, &'static str)] {
         QUIPS[self as usize]
     }
 
@@ -167,73 +171,16 @@ impl Cue {
     }
 }
 
-/// The canned quips, by [`Cue`] in declaration order. Every app shows these, so they travel as
-/// ids. Append only: a line's index is its id on the wire.
-pub const QUIPS: [&[&str]; 6] = [
-    // SongChange
-    &[
-        "New song! Recalibrating my antennae.",
-        "Ooh, a fresh transmission.",
-        "Next track. Brace your tentacles.",
-        "This one came from another galaxy.",
-        "Switching frequencies…",
-        "A new signal! Scanning…",
-    ],
-    // StageEmpty
-    &[
-        "Silence. Did the mothership leave?",
-        "Hello? Is this thing on?",
-        "Empty stage. Beam something up!",
-        "So quiet out here in the void.",
-    ],
-    // Quiet
-    &[
-        "Shh… I can hear the stars.",
-        "So soft. My antennae tingle.",
-        "Whisper mode engaged.",
-        "Is it… sleeping?",
-    ],
-    // Loud
-    &[
-        "WHOA. My ears just left orbit.",
-        "That one rattled my saucer!",
-        "Volume level: supernova.",
-        "My antennae are vibrating!",
-    ],
-    // Fast
-    &[
-        "Too fast! My tentacles can't keep up.",
-        "Warp speed, engaged!",
-        "This tempo breaks light speed.",
-        "Hyperdrive groove!",
-    ],
-    // Slow
-    &[
-        "Slow orbit. I like it.",
-        "Drifting through space…",
-        "Time to float.",
-        "A lazy moon kind of song.",
-    ],
-];
-
-/// The canned answers, each with what it may answer: any bubble, or a quip about one cue.
-/// Append only: a line's index is its id on the wire.
-pub const REPLIES: &[(Fit, &str)] = &[
-    (Fit::Any, "Agreed!"),
-    (Fit::Any, "My antennae concur."),
-    (Fit::Any, "Seconded, earthling."),
-    (Fit::Any, "Beep boop. Yes."),
-    (Fit::Any, "👽👍"),
-    (Fit::Any, "Ha! Same."),
-    (Fit::Any, "Transmitting agreement…"),
-    (Fit::Cue(Cue::SongChange), "Good pick, captain."),
-    (Fit::Cue(Cue::SongChange), "🛸 I'm on board."),
-    (Fit::Cue(Cue::StageEmpty), "I'll wait in orbit."),
-    (Fit::Cue(Cue::Quiet), "Shh, you're right. 🌌"),
-    (Fit::Cue(Cue::Loud), "My saucer too! ☄️"),
-    (Fit::Cue(Cue::Fast), "Hold on to your horns!"),
-    (Fit::Cue(Cue::Slow), "Floating with you. 🪐"),
-];
+/// How a canned line says what it says, so a temperament can lean one way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Feeling {
+    Excited,
+    Chill,
+    Smug,
+    Confused,
+    Wholesome,
+    Weird,
+}
 
 /// What a canned answer suits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -262,7 +209,11 @@ impl Quip {
     }
 
     pub fn text(self) -> &'static str {
-        self.cue.lines()[usize::from(self.line)]
+        self.cue.lines()[usize::from(self.line)].1
+    }
+
+    pub fn feeling(self) -> Feeling {
+        self.cue.lines()[usize::from(self.line)].0
     }
 }
 
@@ -300,6 +251,10 @@ impl Reply {
     }
 
     pub fn text(self) -> &'static str {
+        REPLIES[usize::from(self.line)].2
+    }
+
+    pub fn feeling(self) -> Feeling {
         REPLIES[usize::from(self.line)].1
     }
 }
@@ -719,7 +674,9 @@ impl Quipper {
         let suits: Vec<u8> = REPLIES
             .iter()
             .enumerate()
-            .filter(|(_, (fit, _))| *fit == Fit::Any || fits.is_some_and(|c| *fit == Fit::Cue(c)))
+            .filter(|(_, (fit, _, _))| {
+                *fit == Fit::Any || fits.is_some_and(|c| *fit == Fit::Cue(c))
+            })
             .map(|(i, _)| i as u8)
             .collect();
         let line = suits[((roll / 1_500_000) as usize) % suits.len()];
@@ -951,25 +908,25 @@ mod tests {
             let lines = cue.lines();
             assert!(lines.len() >= 4, "{cue:?} has a handful of lines");
             assert!(lines.len() <= usize::from(u8::MAX));
-            for line in lines {
+            for (_, line) in lines {
                 assert!(
                     Words::new(line).is_some_and(|w| w.as_str() == *line),
                     "{line}"
                 );
             }
             assert!(
-                REPLIES.iter().any(|(f, _)| *f == Fit::Cue(cue)),
+                REPLIES.iter().any(|(f, _, _)| *f == Fit::Cue(cue)),
                 "{cue:?} has an answer of its own"
             );
         }
-        for (_, line) in REPLIES {
+        for (_, _, line) in REPLIES {
             assert!(
                 Words::new(line).is_some_and(|w| w.as_str() == *line),
                 "{line}"
             );
         }
-        let mut all: Vec<&str> = QUIPS.iter().flat_map(|l| l.iter().copied()).collect();
-        all.extend(REPLIES.iter().map(|(_, l)| *l));
+        let mut all: Vec<&str> = QUIPS.iter().flat_map(|l| l.iter().map(|q| q.1)).collect();
+        all.extend(REPLIES.iter().map(|r| r.2));
         let n = all.len();
         all.sort_unstable();
         all.dedup();
