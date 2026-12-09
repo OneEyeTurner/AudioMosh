@@ -30,7 +30,8 @@
     const members = async () => (await invoke("current_room")).room.members;
     const idxOf = async (name) => (await members()).find((m) => m.name === name)?.idx;
     const art = (el) => (el.querySelector("svg") ?? el).getBoundingClientRect();
-    const bankOf = (el) => {
+    // How far the hull leans, in degrees: its bank in flight with any dance tilt.
+    const tiltOf = (el) => {
       const deg = Number(/rotate\((-?[\d.]+)deg\)/.exec(el.querySelector("svg.ship")?.style.transform ?? "")?.[1] ?? 0);
       return Math.abs((((deg % 360) + 540) % 360) - 180);
     };
@@ -47,7 +48,7 @@
       await until(() => !!saucerOf(who) && ready(saucerOf(who)), 10000);
       const el = saucerOf(who), a = el?.querySelector("svg.alien"), g = el?.querySelector(".rider")?.firstElementChild;
       if (!a || !g) return report(`SEATSHOT phase=${phase} found=false`);
-      const bank = bankOf(el); // as the pose was when pinned: it eases on while the shot is taken
+      const tilt = tiltOf(el); // as the pose was when pinned: it eases on while the shot is taken
       const rect = (parent, attrs) => {
         const r = parent.appendChild(document.createElementNS("http://www.w3.org/2000/svg", "rect"));
         for (const [k, v] of Object.entries(attrs)) r.setAttribute(k, String(v));
@@ -61,8 +62,9 @@
       Object.assign(el.style, { opacity: "1", zIndex: "1" });
       if (talk) talk.style.visibility = "hidden";
       await sleep(300);
+      if (out) await until(() => getComputedStyle(rider).opacity === "0", 2000); // its fade ends
       const b = out ? { left: 0, top: 0, width: innerWidth, height: innerHeight } : art(el), pad = out ? 0 : 80;
-      await report(`SEATSHOT phase=${phase} marked=${marked(el)} move=${el.dataset.move || "-"} bank=${bank.toFixed(0)} rider=${getComputedStyle(rider).opacity}` +
+      await report(`SEATSHOT phase=${phase} marked=${marked(el)} move=${el.dataset.move || "-"} tilt=${tilt.toFixed(0)} rider=${getComputedStyle(rider).opacity}` +
         ` view=${innerWidth}x${innerHeight}@${devicePixelRatio} near=${[b.left - pad, b.top - pad, b.width + 2 * pad, b.height + 2 * pad].map(Math.round).join(",")}`);
       await sleep(2500);
       dot.remove();
@@ -179,7 +181,7 @@
     await sleep(2500); // verify.sh screenshots t-mosh
     window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: null }));
     const dj = await idxOf("dj");
-    await pin(dj, "flight", (el) => bankOf(el) >= 6 && !el.dataset.move);
+    await pin(dj, "flight", (el) => tiltOf(el) >= 6 && !el.dataset.move);
     await pin(dj, "out", (el) => !el.dataset.move, true);
 
     // 5. dj, on stage, plays a showpiece. Its party hat, a head mark, stays on while it plays.

@@ -2031,11 +2031,11 @@ run_app_flies_saucers() {
       *) grep -q ' rider=1 ' <<<"$pinned" && grep -qE ' off=[0-2]\.[0-9]$' <<<"$px" || seated=1 ;;
     esac
     case $p in
-      flight) grep -qE 'move=- bank=([6-9]|[1-9][0-9]+) ' <<<"$pinned" || seated=1 ;;
+      flight) grep -qE 'move=- tilt=([6-9]|[1-9][0-9]+) ' <<<"$pinned" || seated=1 ;;
       move) grep -q 'move=cow ' <<<"$pinned" || seated=1 ;;
     esac
   done
-  check "T dj's alien, in its party hat, is drawn in its dome, within 3 px, banking in flight, during Cow Lift and parked, and hides when it is out at work in a menu" "$seated" "${says[*]}"
+  check "T dj's alien, in its party hat, is drawn in its dome, within 3 px, tilted in flight, during Cow Lift and parked, and hides when it is out at work in a menu" "$seated" "${says[*]}"
   grep -qE '^E2E OLD here=true saucer=true hull=[a-z]+ errors=0$' "$log"
   check "T old is still in the room, in a saucer drawn from its alien" $? "$(grep '^E2E OLD' "$log")"
   if [ "$old_built" = 0 ]; then
