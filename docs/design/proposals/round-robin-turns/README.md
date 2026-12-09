@@ -2,46 +2,50 @@
 
 The owner asked on 2026-12-08: "can you add a feature to the round robin that switches after the song playing (queue or open) finishes and then it swaps to a differnt person. Include differerent swap patterns and cadences that we can set in the settings (ABBA AAABBB, stuff like that)".
 
-Today a round robin turn is a timer. Every `turn_ms` the stage moves to the next member in `MemberIdx` order, even mid-song. This design ends a turn when its songs end, adds three orders and two kinds of turn length, and shows everyone the order of turns. The prototype is `index.html` in this folder, one self-contained page. Every member, song and artist in it is made up.
+On 2026-12-09, after the first prototype, they asked for a sequencer: "Could we make it so that the user is basically given the option to 'sequence' the round robin, This opens a menu to let the user drag the tiles like this into a sequence like a beatmachine. they can then set multipliers for how many slots that portion of the sequence is taking up. have it generate the sequence letters so the user can know what scheme they're making. I really like the symbols for showing how the last pattern played out, could we include those as the sequence is going?"
+
+Today a round robin turn is a timer. Every `turn_ms` the stage moves to the next member in `MemberIdx` order, even mid-song. In this design the host builds a sequence of member tiles, each tile plays a number of songs, and the stage moves when those songs end. Everyone sees the sequence as letters, and each slot gets a mark as it plays.
 
 This folder is a proposal. Nothing here is built yet.
 
-**The prototype.** Open `index.html` in a browser. Its dashed top bar sets 2 to 6 members, who views the room (the host, a member, or a member on 0.4.0), layout A or B for the host's controls, the theme and the motion. Its event buttons end, skip or pause a song, stop a share, empty a queue, add or remove a member, drop a connection, pass a turn, and move the clock. The room, the mode chip's menu, Settings (the gear) and the timeline of turns follow the rules below. `shots/` holds its screenshots and a 22-second tour.
+**The prototype.** Open `index.html` in a browser. Its dashed top bar sets 2 to 6 members, who views the room (the host, a member, or a member on 0.4.0), the theme and the motion. Its event buttons end, skip or pause a song, stop a share, empty a queue, add or remove a member, drop a connection, pass a turn, and move the clock. The room, the mode chip's menu, the sequencer, Settings (the gear) and the timeline follow the rules below. `shots/` holds its screenshots and a tour. Every member, song and artist in it is made up.
 
 ## Words
 
-- A **turn** is one member's time on stage.
-- A **round** gives every member with something to play one turn.
-- The **order** decides who goes when within a round. The host picks it.
-- The **turn length** decides when a turn ends: after a number of songs, or after a time. The host picks it.
+- A **slot** is one song, or one stretch of time when the host picks time slots.
+- A **block** is one member's tile in the sequence, with a count of slots, ×1 to ×9. A **turn** is one block playing.
+- The **sequence** is the row of blocks the host builds. Its **letters** spell it: A×3, B×1, C×2 is "AAA B CC".
+- A **round** is one pass through the sequence. Then the sequence starts again.
 - A member is **ready** when they have a song in their queue or a live share, and their connection is up.
 
-Members are lettered by join order in the examples: A joined first, then B, then C.
+Members are lettered by join order: A joined first, then B, then C.
 
-## Orders
+## The sequence
 
-| Order | 1 song a turn, 3 members | 2 members | What it is for |
+The host drags member tiles into a row, as on a step sequencer, and sets each tile's count. A member can have several blocks: "AA B A C" gives A two turns a round. The row holds at most 64 slots in all, and the letters show beside it as the host edits.
+
+**Presets** fill the row. The host can then edit it.
+
+| Preset | Fills the row with | 3 members, ×1 | 3 members, ×2 |
 |---|---|---|---|
-| **In turn** (ABAB) | A B C · A B C | A B · A B | The same order every round. Today's order. |
-| **Snake** (ABBA) | A B C · C B A | A B · B A | The order reverses each round. The last member of a round goes first in the next, so nobody waits a full round twice. Over two rounds every member gets the same number of turns and the same average place. |
-| **Shuffle** | B C A · A C B | B A · B A | A new random order each round. A member never goes twice in a row across a round's end, so with 2 members the first round's order repeats. |
+| **In turn** (ABAB) | each member once, in join order | A B C | AA BB CC |
+| **Snake** (ABBA) | join order, then the same reversed | A B C C B A | AA BB CC CC BB AA |
+| **Shuffle** | In turn, with "Shuffle each round" on | A B C, in a new order each round | AA BB CC, in a new order each round |
 
-Snake runs the members in join order and reverses it every other round, counted from the round the host picked Snake. A switch to Snake can therefore put the member who just went last first again, as every Snake round's end does.
+A preset **follows the room** until the host edits a tile. While it follows, the row is rebuilt from the members in the room at the start of each round, so a friend who joins gets their place in both halves of a Snake. The preset's count, "each ×2", keeps it following. Any edit to a tile makes the sequence **Custom**, which stays as the host made it. The editor names which one it is: "Snake · follows the room" or "Custom".
 
-The next round shows as a plan. A join, a leave or a skip at a round's end can change it, and for Shuffle it is drawn again from the member who went last.
+**Shuffle each round** is a switch, not a sequence. A fixed row cannot say "a new order every round", so the switch plays the row's blocks in a new random order each round, each keeping its count. It works on any sequence, Custom included. The block that ended the last round never starts the next one when another member's block could. The order is drawn from a seed the host draws once and the round number, so a new host continues the same rounds. The editor shows the row as the host wrote it, and the live lanes show the order each round drew.
 
-**Songs a turn** multiplies each letter. In turn with 3 songs a turn is AAA BBB CCC, the owner's AAABBB. Snake with 2 songs a turn is AA BB CC · CC BB AA.
+Not proposed: **Fewest songs first**, where the member who has played the fewest songs goes next. A Custom sequence can already give a late friend more slots. And that order changes whenever a song is skipped, so nobody could tell who is next.
 
-Not proposed: **Fewest songs first**, where the member who has played the fewest songs goes next. It mostly helps a friend who joins late, and the join rule below already gives them a turn in the round they join. Its order also changes whenever a song is skipped, so nobody could tell who is next.
+## Slots
 
-## Turn length
+- **Songs** (the default): a block of ×3 plays 3 songs.
+- **Time**: each slot is a stretch of 10 seconds to 60 minutes. A block of ×3 with 1-minute slots plays 3 minutes. When the time is up, the song that plays finishes first, then the stage moves. "Cut the song when time is up" turns that off. In turn, ×1, 30-second slots and the cut give exactly today's turns. A queued song that a cut stops stays first in its owner's queue and starts over on their next turn.
 
-- **Songs** (the default): 1 to 9 songs a turn, 1 by default.
-- **Time**: 10 seconds to 60 minutes, as today. When the time is up, the song that plays finishes first, then the stage moves. "Cut the song when time is up" turns that off and gives exactly today's turns. A queued song that a cut stops stays first in its owner's queue and starts over on their next turn.
+**The long-song limit.** A song that has played for **10 minutes** ends the block there, so a 40-minute mix gives up the stage after 10 minutes. It does not count the mix as several songs. The limit is a setting, "A long song ends after": 5, 8, 10, 15, 20 or 30 minutes. It applies to song slots, and to time slots while the cut is off, where it bounds the song that finishes after the time is up.
 
-**The long-song limit.** A song that has played for **10 minutes** ends the turn there, so a 40-minute mix gives up the stage after 10 minutes. It does not count the mix as several songs. The limit is a setting, "A long song ends after": 5, 8, 10, 15, 20 or 30 minutes. It applies to Songs, and to Time while the cut is off, where it bounds the song that finishes after the time is up. A Songs turn therefore lasts at most songs × the limit, and Settings shows that product.
-
-A share that tells the room no song, such as "Everything", a device, or a player that reports nothing, counts one song every **4 minutes**. Time turns treat it as today: the stage moves when the time is up.
+A share that tells the room no song, such as "Everything", a device, or a player that reports nothing, counts one song every **4 minutes**. Time slots treat it as today: the stage moves when the time is up.
 
 ## When a song is over
 
@@ -58,53 +62,78 @@ Pressing Next on the player, from the player itself or from the room's media key
 
 ## When a turn ends
 
-A turn ends at the first of these:
+A turn, one block playing, ends at the first of these:
 
-1. Its songs are over: the songs-a-turn count with Songs, or the time and then the song that plays with Time.
+1. Its slots are over: its songs, or its time and then the song that plays.
 2. A song has played for the long-song limit, or the time is up and the cut is on.
 3. The stage's player has been paused for **30 seconds**. The stage hand-off plays a member's player when their turn starts, so a pause that lasts is the member's own.
-4. The member has nothing left to play. When their queue runs out, their live share plays the rest of the turn on the same count, and a member with neither passes the turn at once.
+4. The member has nothing left to play. When their queue runs out, their live share plays the rest of the block, and a member with neither passes the turn at once.
 5. The member stops their share, leaves, or their connection drops.
 6. The member on turn, or the host, presses **Pass**. A queued song that Pass stops stays first in its owner's queue and starts over on their next turn, as with the cut.
 
-A turn plays the member's queue first while it has songs, then their first live share. A member who queues during their own turn gets the new song in the same turn, if the turn has songs left.
+A turn plays the member's queue first while it has songs, then their first live share. A member who queues during their own turn gets the new song in the same turn, if the block has slots left.
+
+## Marks
+
+Each slot gets a mark when it ends. The marks are the symbols of the first prototype's timeline, which the owner liked:
+
+| Mark | Means |
+|---|---|
+| ✓ | The song ended. |
+| ⏭ | The song was skipped. |
+| ⦸ | The member was skipped: nothing to play, or away. |
+| ⏸ | The player stayed paused 30 s. |
+| ✂ | Cut when the time was up. |
+| ⌛ | Cut at the long-song limit. |
+| ⇥ | Passed. |
+| ⏹ | The share stopped. |
+| ⚡ | The connection dropped. |
+| ⏏ | The member left. |
+
+When a turn ends early, its remaining slots take the mark of what ended it: A×3 with one song and then Pass reads ✓ ⇥ ⇥. The slot that plays shows **Now** and pulses, with a still outline under reduced motion. The slots still to come are blank. The round before keeps its marks in a lane of its own, so the room sees how the last pattern played out.
 
 ## Who goes next
 
-- The next ready member in this round's order. A member who is not ready is skipped for this round and keeps their place in the next.
-- When the round runs out, the next round starts, in the order the pattern gives the members who are in the room then.
-- When nobody is ready, the stage stays empty. The first member to share or queue starts a turn.
+- The next block in this round's order. When its member is not ready, the block is marked ⦸ and skipped, and the member keeps their blocks for the next round.
+- When the round runs out, the next round starts: the row again, rebuilt if a preset follows the room, and shuffled if the switch is on.
+- When nobody in the sequence is ready, the stage stays empty. The first of them to share or queue starts a turn.
 
-## Members who join, leave or drop
+## Members who join, leave, drop or sit out
 
-- **Joining mid-round.** The new member goes last in this round, so they play before the round ends. From the next round they take the place the order gives them.
-- **Leaving.** The member leaves the order. When it was their turn, the next turn starts at once.
-- **A dropped connection.** The member is away, as today, and is skipped while away. If they come back before their place in the round, they play.
-- **A new host.** The new host keeps the round, the order, the turn and its song count. The turn's clock restarts, as `promote` restarts it today, because the old deadline was on the old host's clock.
+- **Joining.** While a preset follows the room, the new member gets a block at the end of this round with the preset's count, and their places from the next round's rebuild. In a Custom sequence, a block ×1 goes at the end of the sequence, so they play before this round ends and in every round after. The host can move it, change it or remove it. When the sequence is full at 64 slots, the new member waits outside it, and the host's editor says so.
+- **Sitting out.** A member the host takes out of the sequence gets no turns until the host adds them back. Their rows in Ready to play say "Not in the sequence". The editor's tray lists them first.
+- **Leaving.** The member's blocks leave the sequence at once, because the room gives a member's index to the next friend who joins. In this round and the last, their slots stay as grey tiles marked ⏏, with no name. When it was their turn, the next block starts at once.
+- **A dropped connection.** The member is away, as today. Their blocks are marked ⦸ while away, and they keep them. If they come back before their block, they play.
+- **An empty sequence.** The editor does not save an empty row: Save stays off with "Add at least one member." When every member in the sequence leaves, the sequence goes back to In turn with the members in the room, and the host gets a toast.
+- **A new host.** The new host keeps the sequence, the round, its order, the turn, and the marks of both rounds. The turn's clock restarts, as `promote` restarts it today, because the old deadline was on the old host's clock.
 
-## Changing the rules in a room
+## The sequencer
 
-The host changes the order or the turn length from the room's mode chip. A new turn length applies from the next turn, and a new order from the next round, so the turn on stage and the order everyone sees do not jump. Pass ends a turn now when the host wants it sooner.
+The host opens it with **Sequence** in the mode chip's menu. It edits this room's sequence. A saved change plays from the next round, so the round on stage keeps its order and marks, and Pass ends a turn now when the host wants it sooner.
+
+From the top:
+
+1. The letters, large and live: "AAA B CC D · 7 of 64 slots".
+2. The presets (In turn, Snake, Shuffle), "each ×2" while a preset follows the room, and the "Shuffle each round" switch.
+3. The tray: one tile per member, avatar and letter, with members outside the sequence first. A click or Enter adds a block ×1 at the end. A tile can also be dragged into the row at any place.
+4. The row, drawn as a step sequencer: bars of 16 slots, at most 4 bars. Each block spans its slots and carries a grip, the avatar and letter, its count with − and +, and a remove button.
+5. Two lanes under the row, read-only: **This round**, in the order it plays, with its marks and Now, and **Last round** with its marks.
+6. "Changes play from the next round.", Cancel and Save.
+
+**Keyboard and screen readers.** Every block is a button in a list named "Sequence". Space picks a block up, the arrow keys move it, Space drops it, and Escape puts it back. + and − change its count, and Delete removes it. Each move is announced: "Picked up Cy, 2 songs, place 3 of 5.", "Cy, place 4 of 5.", "Dropped Cy at place 4 of 5." Each slot in the lanes reads its member, place and state: "Slot 5 of 9, Cy, passed." The editor is a modal dialog that keeps focus inside, closes on Escape and gives focus back to the Sequence button.
 
 ## Where the host sets it
 
-- **Settings, Rooms, Hosting** (#148, layout A) holds the defaults for rooms the member hosts: the mode, and under Round robin the order, the turn length, "Cut the song when time is up" for Time, the long-song limit, and a preview of the letters for 4 members.
-- **The room's mode chip** (#147) opens the mode menu, 300 px wide. In the sub-row under Round robin the host gets the same controls, a preview with the room's own members, and a Pass button. A change here is for this room only. Settings keeps its defaults.
-- **Everyone else** gets the chip as a label, "Round robin · ABBA · 2 songs", and its menu shows the rule in one sentence, read-only.
-
-The prototype shows two layouts for the host's controls behind its switcher:
-
-- **A, letter chips.** One row of chips labelled with letters: ABAB, ABBA, AABB, Shuffle, Timer. AABB opens a songs-a-turn stepper.
-- **B, two choices (my pick).** Order: ABAB (in turn), ABBA (snake), Shuffle, each button showing its letters over its name. Turn length: Songs with a stepper, or Time with a field. A strip of letters under them shows the order the choice gives, with the room's avatars.
-
-B wins because order and turn length are separate choices. A gives Snake with 3 songs a turn no chip of its own, and B shows the owner's letters in the strip anyway.
+- **Settings, Rooms, Hosting** (#148, layout A) holds the defaults for rooms the member hosts. It holds the mode, and under Round robin: the preset a room starts with, its count, slots by song or by time, "Cut the song when time is up", the long-song limit, and the letters the preset gives 4 members. A Custom sequence belongs to one room, because it names that room's members, so Settings keeps only the preset.
+- **The room's mode chip** (#147) opens the mode menu, 300 px wide. In the sub-row under Round robin the host gets the letters, this round's lane with its marks, **Sequence**, which opens the sequencer, and Pass.
+- **Everyone else** gets the chip as a label and the same sub-row, read-only, without Sequence and Pass.
 
 ## What everyone sees
 
-- **The mode chip:** "Round robin · ABAB · 1 song", "Round robin · ABBA · 2 songs", "Round robin · Shuffle · 1 song" or "Round robin · ABAB · 30 s". The letters are the owner's, agreed with #147.
-- **Ready to play** (#147's list, one source per row since 2026-12-09): its header reads "Round 3 · Cy's turn, song 2 of 3 · Next: Eli", then the turn strip. Each row's mark column shows the member's place in this round, "Turn 3", not their place in the member list, so the rows stay in member order and the marks show the pattern. Both rows of a member with a queue and a share carry the same turn. The state column on the right says "song 2 of 3" on the row on stage, and "Next · after this song" or "Next · in 2 songs" on the row that plays first on the next turn: the queue if it has songs, else the first share. A member skipped this round shows "Skipped · nothing to play" on a row they still have, and in the strip. The prototype draws #147's earlier cards, which carry the same marks.
-- **The turn strip** under the row's header: this round's turns as small avatars, the one on stage marked, the past ones dimmed, then the next round, faded. In Snake and Shuffle the strip is how members see the order change.
-- **The stage card:** "Cy's turn · song 2 of 3". With Time, the time left in the turn, then "Next · after this song" once the time is up and the song finishes.
+- **The mode chip:** "Round robin · ABAB · 1 song", "Round robin · ABBA · 2 songs", "Round robin · Shuffle · 1 song", "Round robin · ABAB · 30 s", or "Round robin · Custom" with the letters in its menu. The letters are the owner's, agreed with #147.
+- **Ready to play** (#147's list, one source per row): its header reads "Round 3 · Cy's turn, song 2 of 3 · Next: Eli", then the turn strip. Each row's mark column shows when the member plays this round, "Turn 3", or "Turns 2, 5" for a member with two blocks. The rows stay in member order, and the marks show the pattern. Both rows of a member with a queue and a share carry the same turns. The state column says "song 2 of 3" on the row on stage, and "Next · after this song" or "Next · in 2 songs" on the row that plays first on the next turn: the queue if it has songs, else the first share. "Not in the sequence" marks a member who sits out.
+- **The turn strip** in the list's header: this round's slots in play order, one cell per slot with the member's avatar on the first cell of each block, the marks so far, and Now. The last round sits before it, smaller and faded, with its marks. It is an `ol` named "Turn order", and every mark has words for screen readers.
+- **The stage card:** "Cy's turn · song 2 of 3". With time slots, the time left in the turn, then "Next · after this song" once the time is up and the song finishes.
 - **A toast** to the member whose turn starts: "Your turn: your queue plays now." or "Your turn: Spotify is on stage."
 
 ## In `mosh-core`
@@ -112,69 +141,77 @@ B wins because order and turn length are separate choices. A gives Snake with 3 
 A new module, `turns.rs`, holds the rules as a small state machine. `room.rs` calls it where it calls `rr_next` today. Time is `now_ms`, and the random value is an argument.
 
 ```rust
-pub struct TurnRule { pub order: Order, pub length: TurnLength, pub long_song_ms: u32 }   // 5 to 30 minutes
-pub enum Order { InTurn, Snake, Shuffle }
-pub enum TurnLength {
-	Songs { per_turn: u8 },                       // 1 to 9
-	Time { turn_ms: u64, cut: bool },             // MIN_TURN_MS to MAX_TURN_MS
+pub struct Block { pub member: MemberIdx, pub slots: u8 }   // 1 to MAX_BLOCK_SLOTS
+pub enum Preset { InTurn, Snake }
+pub struct Sequence {
+	pub blocks: Vec<Block>,          // at most MAX_SEQUENCE_SLOTS slots in all
+	pub follows: Option<Preset>,     // Some while unedited: rebuilt from the room at each round's start
+	pub each: u8,                    // the preset's count, 1 to MAX_BLOCK_SLOTS
+	pub shuffle: bool,               // play the blocks in a new order each round
 }
+pub enum Slot { Song, Time { ms: u64, cut: bool } }   // MIN_TURN_MS to MAX_TURN_MS
+pub struct TurnRule { pub sequence: Sequence, pub slot: Slot, pub long_song_ms: u32 }   // 5 to 30 minutes
+pub enum Mark { Ended, Skipped, Absent, Paused, Cut, Limit, Passed, Stopped, Dropped, Left }
+pub struct Played { pub member: Option<MemberIdx>, pub slots: u8, pub marks: Vec<Mark> }   // a block as it plays; None once its member left
 pub struct Turns {
 	pub rule: TurnRule,
-	pub seed: u64,              // the host's random value for Shuffle, drawn when it sets the rule
-	pub round: u32,             // rounds since round robin started, shown as "Round 3"
-	pub since: u32,             // the round the order was picked; Snake reverses when round - since is odd
-	pub order: Vec<MemberIdx>,  // this round's turns; a member who joins goes at the end
-	pub at: u8,                 // the turn in `order` that holds the stage
-	pub songs: u8,              // songs over in this turn
+	pub seed: u64,          // the host's random value for Shuffle, drawn when it sets the rule
+	pub round: u32,         // rounds since round robin started, shown as "Round 3"
+	pub now: Vec<Played>,   // this round's blocks in play order, with their marks so far
+	pub at: u8,             // the block in `now` on stage
+	pub last: Vec<Played>,  // the round before, with its marks
 }
 pub enum Mode { Open, Elected, RoundRobin { turn_ms: u64, next_at_ms: u64, turns: Turns }, Queue }
 
-pub fn round_order(rule: &TurnRule, members: &[MemberIdx], round: u32, seed: u64, last: Option<MemberIdx>) -> Vec<MemberIdx>;
+pub fn fill(preset: Preset, members: &[MemberIdx], each: u8) -> Vec<Block>;
+pub fn round_blocks(sequence: &Sequence, members: &[MemberIdx], round: u32, seed: u64, last: Option<MemberIdx>) -> Vec<Block>;
 pub fn song_over(state: &mut RoomState, key: StreamKey, now_ms: u64) -> bool;   // the host saw a song end on stage
 pub fn stalled(state: &mut RoomState, key: StreamKey, now_ms: u64) -> bool;     // the stage's player stayed paused
 pub struct SongWatch;   // the host's view of the song on stage: progress, title, pauses; says when a song is over
 ```
 
-- `turn_ms` stays the turn's time limit and `next_at_ms` its deadline on the host's clock. With Songs the limit is songs a turn × the long-song limit, at most 60 minutes. `tick` passes the turn at the deadline, as today.
+- `turn_ms` stays the turn's time limit and `next_at_ms` its deadline on the host's clock: the block's slots × the long-song limit for song slots, or × the slot's time, at most 60 minutes. `tick` passes the turn at the deadline, as today.
 - `apply` counts `TrackEnded`, `Skip` and `RemoveQueued` for the queue song on stage. `current_track` returns the stage owner's first entry for a queue on stage in round robin, as in Open, so `Skip` works there instead of answering `WrongMode`.
 - `SongWatch` is pure. The host's engine feeds it the stage share's `Playing` and #144's `Progress` with `now_ms`, and calls `song_over` or `stalled` when it says so. It reuses #144's progress board and builds no second reader.
-- Shuffle orders round `r` from `seed` and `r`, so a new host continues the same rounds and every member can show the next round.
-- `Intent::SetTurns { rule, seed }` sets the rule and enters round robin. Only the host may send it, and its engine draws `seed`. `Intent::PassTurn` ends the turn, from the member on turn or the host, else `NotYours`. `SetMode(RoundRobin { turn_ms })` stays and means Time turns, In turn, as today.
+- `Intent::SetTurns { rule, seed }` sets the rule, Sequence and all, and enters round robin. Only the host may send it, and its engine draws `seed`. A sequence that the room no longer fits, such as a block for a member who left while the host edited, is trimmed when the next round starts. `Intent::PassTurn` ends the turn, from the member on turn or the host, else `NotYours`. `SetMode(RoundRobin { turn_ms })` stays and means In turn, ×1, time slots of `turn_ms`, cut on: today's turns.
+- The app spells the letters (`letters(blocks)`) and runs the editor's drag. Saving sends one `SetTurns`.
 
 Tests:
 
-- Unit tests for each row of the song table, each way a turn ends, the join, leave and away rules, and a change of rule mid-round.
-- A property test: in any room, every member who stays ready gets a turn within one round of becoming ready.
-- A property test: with Snake and a fixed room, every member plays the same number of songs over any two whole rounds.
-- A property test: every Shuffle round is an order of the ready members, with no member twice in a row across a round's end.
-- A property test: a turn never holds more songs than its count, nor runs past its deadline by more than one host tick.
+- Unit tests for each row of the song table, each way a turn ends and its marks, the join, leave, sit-out and away rules, an empty sequence, and a saved change mid-round.
+- A property test: every member in the sequence who stays ready plays all their blocks within one round.
+- A property test: a Snake preset in a fixed room gives every member the same number of slots each round.
+- A property test: every Shuffle round plays exactly the row's blocks, and no member plays both the last block of a round and the first of the next when another member could start.
+- A property test: a turn never holds more songs than its slots, every played slot has one mark, and no turn runs past its deadline by more than one host tick.
 
-## Wire and 0.4.0
+## Wire, limits and 0.4.0
 
-The change lands in the shared `audiomosh/21` step (#144 adds the two-ALPN handshake, #151 the `/20` shapes of `RoomState`).
+The change lands in the shared `audiomosh/21` step: #144 adds the two-ALPN handshake, and #151 the `/20` shapes of `RoomState`.
 
-- On `/21`, `Mode::RoundRobin` carries `turns`, and `Intent` gains `SetTurns` and `PassTurn` at its end. Parse limits: `order` holds at most 16 members, each in the room, none twice; `at` is at most its length; `songs` and `per_turn` are at most 9; the times keep today's ranges.
-- On `/20`, the host sends 0.4.0's `Mode::RoundRobin { turn_ms, next_at_ms }`, with `turn_ms` the current turn's time limit. A 0.4.0 member sees round robin and the member on stage, and its room card says "Every 10 min the stage moves to the next member down this list." Its stage follows the host, so only that sentence is off.
-- A 0.4.0 member who becomes host runs its own reducer: time turns in member order, with the last `turn_ms`, until a newer host takes over. The newer host starts the rule from its own settings again.
-- A new member who joins a 0.4.0 host reads that host's time turns and shows them as Time, In turn.
+- On `/21`, `Mode::RoundRobin` carries `turns`, and `Intent` gains `SetTurns` and `PassTurn` at its end.
+- Limits, checked when a frame is parsed and added to ARCHITECTURE.md's limits in the build: `MAX_SEQUENCE_SLOTS` is 64 slots in a sequence and in each round; `MAX_BLOCK_SLOTS` is 9 slots a block, and every block holds at least 1; `each` is 1 to 9; a block's member is in the room; a `Played` member is in the room or `None`, and its marks are at most its slots; `at` is at most the length of `now`; the slot time and the long-song limit keep their ranges. Anything else refuses the frame.
+- 64 and not 32: Snake for 8 members at ×2 needs 32 slots, and In turn for a full room of 16 at ×4 needs 64. 64 slots of postcard are under 200 bytes per round.
+- On `/20`, the host sends 0.4.0's `Mode::RoundRobin { turn_ms, next_at_ms }`, with `turn_ms` the current turn's time limit. A 0.4.0 member sees a plain round robin and the member on stage. Its room card says "Every 10 min the stage moves to the next member down this list." Its stage follows the host, so only that sentence is off.
+- A 0.4.0 member who becomes host runs its own reducer: time turns in member order, with the last `turn_ms`, until a newer host takes over. The newer host starts again from its own Settings.
+- A new member who joins a 0.4.0 host reads that host's time turns and shows them as In turn with time slots.
 
 ## `settings.json`
 
-New fields only, each with a default, so v0.4.0 reads the file and ignores them. `hostMode` and `turnSec` keep their meaning: `turnSec` is the Time turn length.
+New fields only, each with a default, so v0.4.0 reads the file and ignores them. `hostMode` and `turnSec` keep their meaning: `turnSec` is the length of a time slot.
 
 | Field | Values | Default |
 |---|---|---|
-| `rrOrder` | `"inTurn"`, `"snake"`, `"shuffle"` | `"inTurn"` |
-| `rrBy` | `"songs"`, `"time"` | `"songs"` |
-| `rrSongs` | 1 to 9 | 1 |
+| `rrPreset` | `"inTurn"`, `"snake"`, `"shuffle"` | `"inTurn"` |
+| `rrEach` | 1 to 9 | 1 |
+| `rrSlot` | `"song"`, `"time"` | `"song"` |
 | `rrLongSongMin` | 5, 8, 10, 15, 20, 30 | 10 |
 | `rrCut` | `true`, `false` | `false` |
 
-A file without `rrBy`, which every older build writes, gets Songs. So a host who saved round robin before gets song turns.
+A file without `rrSlot`, which every older build writes, gets song slots. So a host who saved round robin before gets song turns.
 
 ## Coordination
 
-- **#147** keeps the cards, the row and the mode chip. This design gives it the round robin parts: the controls under Round robin in the chip's menu, each card's place number, Next and Skipped, the row's header line and the turn strip. The rule "a turn plays the member's queue" moved here from #147.
+- **#147** keeps the list, the header and the mode chip. This design gives it the round robin parts: the sub-row under Round robin in the chip's menu, each row's turn marks, Next and "Not in the sequence", the list's header line and `TurnStrip.svelte`. The rule "a turn plays the member's queue" moved here from #147. The sequencer is a dialog of its own, opened from the sub-row.
 - **#144** adds `/21` and its handshake first, and its progress board is the song data `SongWatch` reads.
 - **#148** owns Settings' layout. The round robin defaults go in its Rooms category, in `HostSettings.svelte`.
 - **#151** may add Multi. Round robin's rules stay in `turns.rs`, apart from Multi's.
@@ -182,15 +219,18 @@ A file without `rrBy`, which every older build writes, gets Songs. So a host who
 
 ## For the owner to decide
 
-Each question has my pick.
+The sequencer replaces the first round's question 1, letter chips against two choices. The owner left the rest to my picks, so those stand, except where the sequencer changed them: the join rule and time turns, marked below.
 
-1. **The host's controls:** A, letter chips, or B, order and turn length as two choices with a letter preview? Pick: B.
-2. **The default:** Songs, 1 song a turn, In turn? Pick: yes.
-3. **A long song or a mix:** is it over after 10 minutes, with 5 to 30 minutes in Settings? Pick: 10 minutes.
-4. **A share that shows no song,** such as Everything: does it count a song every 4 minutes? Pick: yes.
-5. **A paused player:** does the turn pass after 30 seconds paused? Pick: 30 seconds.
-6. **A friend who joins mid-round:** do they go last in this round? Pick: yes.
-7. **Time turns:** does the song finish first, with "Cut the song when time is up" for today's turns? Pick: yes.
-8. **Pass:** do the member on turn and the host get a Pass button? Pick: yes.
-9. **Fewest songs first** as a fourth order? Pick: leave it out.
-10. **A host who saved round robin before:** do they get song turns? Pick: yes, it is what the owner asked for.
+1. **Joining:** does a new friend get a block at the end of the sequence on their own, or wait until the host adds them? Pick: on their own, ×1 at the end of a Custom sequence. Before the sequencer, they went last in the round only.
+2. **Presets follow the room** until the host edits a tile, so a Snake stays a Snake when friends come and go? Pick: yes.
+3. **Shuffle** is a switch that works on any sequence, Custom included? Pick: yes.
+4. **The cap:** 64 slots, ×9 at most per block? Pick: 64, not 32, so a full room of 16 fits In turn at ×4.
+5. **A saved change** plays from the next round? Pick: yes, with Pass for now.
+6. **Time turns** become time slots: a block of ×3 with 1-minute slots plays 3 minutes, and the song finishes unless "Cut the song when time is up" is on? Pick: yes. Before the sequencer, time was a turn length beside the order.
+7. **The default:** In turn, ×1, song slots. Pick: yes, unchanged.
+8. **A long song or a mix** ends the turn after 10 minutes, 5 to 30 in Settings. Pick: 10 minutes, unchanged.
+9. **A share with no song** counts a song every 4 minutes. Pick: unchanged.
+10. **A paused player** passes the turn after 30 seconds. Pick: unchanged.
+11. **Pass** for the member on turn and the host. Pick: unchanged.
+12. **Fewest songs first.** Pick: leave it out, unchanged.
+13. **A host who saved round robin before** gets song turns. Pick: unchanged.
