@@ -2,6 +2,7 @@
   import { store } from "./store.svelte";
   import Icon from "./Icon.svelte";
   import TalkingAlien from "./TalkingAlien.svelte";
+  import LatencyBars from "./LatencyBars.svelte";
   import { AIM, MENU_LABEL } from "./lasers";
   import { findMember } from "./util";
   import { tick } from "svelte";
@@ -15,6 +16,7 @@
   let handingOver = $state(false);
   const hosting = $derived(v.me === v.host);
   const busy = $derived(new Map(store.busy.filter((b) => b.member !== v.me).map((b) => [b.member, b.menu])));
+  const latency = $derived(new Map(store.latency.map((l) => [l.member, l])));
 
   const find = (testid: string) => document.querySelector<HTMLElement>(`[data-testid="${testid}"]`);
   const focusTo = async (testid: string) => { await tick(); find(testid)?.focus(); };
@@ -95,6 +97,7 @@
         <div class="head">
           <TalkingAlien member={m} />
           <span class="name trunc"><bdi>{m.name}</bdi>{#if m.lovesCurrent}<span class="sr-only">, loves the song on stage</span>{/if}{#if busy.has(m.idx)}{@const menu = busy.get(m.idx)!}<span class="sr-only">, {menu === "other" ? "in a menu" : `in ${MENU_LABEL[menu]}`}</span>{/if}</span>
+          {#if latency.has(m.idx) && !m.away}<LatencyBars latency={latency.get(m.idx)!} name={m.name} you={m.idx === v.me} idx={m.idx} />{/if}
           {#if m.idx === v.host}<span class="chip chip-host"><Icon name="crown" size={11} />Host</span>{/if}
           {#if m.idx === v.me}<span class="chip chip-you">You</span>{/if}
           {#if m.away}<span class="chip" data-testid={`away-${m.idx}`} title="Their connection dropped. The room keeps their place for a short while.">Reconnecting…</span>{/if}
@@ -150,7 +153,7 @@
 <style>
   .list { display: flex; flex-direction: column; gap: 6px; }
   .poph { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px 2px; }
-  .members { display: flex; flex-direction: column; gap: 6px; }
+  .members { display: flex; flex-direction: column; gap: 6px; container: crew / inline-size; }
   .member { padding: 8px; border-radius: var(--radius-sm); background: var(--row); }
   .head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .name { font-weight: 600; flex: 1; }

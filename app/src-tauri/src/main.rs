@@ -11,6 +11,7 @@ mod handoff;
 mod invite_link;
 mod invites;
 mod lasers;
+mod latency;
 mod levels;
 mod library;
 mod links;

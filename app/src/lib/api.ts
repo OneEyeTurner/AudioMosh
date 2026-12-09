@@ -321,6 +321,22 @@ export const onShot = (f: (raw: unknown) => void) => listen<unknown>("room://sho
 /** `room://busy`: every member at work in a menu, `[{ member, menu }]`, each time it changes. Raw:
  * `lasers.ts` parses it. */
 export const onBusy = (f: (raw: unknown) => void) => listen<unknown>("room://busy", (e) => f(e.payload));
+/** How far behind the host a member is: three bars, fewer as it falls. */
+export type Level = "good" | "fair" | "poor";
+/** One member's delay to the host. */
+export interface LatencyView {
+  member: number;
+  /** How long after the host sends audio the member hears it, in ms: `networkMs` plus `ownMs`, or `networkMs` alone. */
+  heardMs: number;
+  level: Level;
+  /** The way out: half the round trip the host measured. */
+  networkMs: number;
+  /** The member's own buffer and output, or null from a build that reports none. */
+  ownMs: number | null;
+}
+/** `room://latency`: each guest's delay to the host, `[LatencyView]`, each time the host's table
+ * changes, about every 2 s. The host has no row. Raw: `latency.ts` parses it. */
+export const onLatency = (f: (raw: unknown) => void) => listen<unknown>("room://latency", (e) => f(e.payload));
 /** The menu that covers the room on this screen, or null. Rust sends none while "Show the room
  * when I'm in a menu" is off. */
 export const setMenu = (menu: MenuName | null) => call<void>("set_menu", { menu });
