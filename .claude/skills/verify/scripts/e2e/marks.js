@@ -1,11 +1,13 @@
 // N: on-stage marks. The app picks Party hat in Settings, Profile, the way the keyboard does: the
 // focus on the checked card, then each next card focused and checked in turn, which is what an
-// arrow key does in a radio group (a script cannot send a trusted key). Then it hosts. A
-// `mosh join --mark moon` guest shares a tone and the app puts it on stage: its row in Ready to play
-// and the stage card's owner line draw the moon around the guest's alien, and the beat loop runs.
-// Everyone here, a popover that opens one at a time, draws it too, and nothing on the app's own
-// alien. With Motion set to Reduced the mark holds its still pose and runs nothing. Last, a 0.4.0
-// guest, the last stable release's `mosh`, joins and takes the stage: it stays and wears the ring.
+// arrow key does in a radio group (a script cannot send a trusted key). The strip above the cards
+// shows Party hat at the sizes friends see it. Then it hosts. A `mosh join --mark moon` guest shares
+// a tone and the app puts it on stage: its row in Ready to play and the stage card's owner line draw
+// the moon around the guest's alien, and the beat loop runs. Everyone here, a popover that opens
+// one at a time, draws it too, and nothing on the app's own alien. In round robin the turn line's
+// Now pill draws it, and Appearance's "Just the ring" turns it into the ring there. With Motion set
+// to Reduced the marks hold their still pose and run nothing. Last, back in Open, a 0.4.0 guest,
+// the last stable release's `mosh`, joins and takes the stage: it stays and wears the ring.
 // The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
 (async () => {
   // Every error the page throws, from the start: an effect that loops without end throws here, and
@@ -53,6 +55,17 @@
       " said=" + q("mark-said")?.textContent + " saved=" + s.stageMark + " described=" + document.getElementById(picked.getAttribute("aria-describedby"))?.textContent.length +
       " framed=" + framed + " dialogScroll=" + dialog.scrollTop + " errors=" + thrown());
     await sleep(2500); // verify.sh screenshots n-picker
+
+    // The strip above the cards: Party hat at 26, 20 and 16 px, where friends see it.
+    const seen = q("mark-seen");
+    seen.scrollIntoView({ block: "center" });
+    const seenMarks = [...seen.querySelectorAll("figure")].map((f) => {
+      const mark = f.querySelector('[data-testid="stage-mark"]');
+      return f.dataset.size + ":" + mark?.dataset.mark + ":" + Math.round(mark?.querySelector(".alien")?.getBoundingClientRect().width ?? 0);
+    });
+    await report("SEEN mark=" + seen.dataset.mark + " sizes=" + seenMarks.join(",") + " where=" + [...seen.querySelectorAll("figcaption")].map((c) => c.textContent).join("|") +
+      " hidden=" + seen.getAttribute("aria-hidden") + " framed=" + inFrame(seen) + " dialogScroll=" + dialog.scrollTop);
+    await sleep(2500); // verify.sh screenshots n-seen
     await click("settings-close");
 
     // 2. Host; the moon guest's tone goes on stage.
@@ -102,7 +115,35 @@
     await sleep(2500); // verify.sh screenshots n-crew
     await closeIn("crew-button");
 
-    // 3. Motion: Reduced. The mark holds its still pose and runs no animation.
+    // Round robin: the turn line's Now pill wears the mark of the member whose turn is on stage,
+    // and the Next pill none. The guest is the only one with a source, so every turn is the moon's.
+    const turnMark = (pill = "now") => q("rr-status")?.querySelector(`.${pill} [data-testid="stage-mark"]`);
+    await clickIn("mode-chip", "mode-roundRobin");
+    for (let i = 0; i < 150 && turnMark()?.dataset.mark !== "moon"; i++) await sleep(100);
+    const turn = turnMark();
+    await report("TURN mode=" + q("room-mode")?.dataset.mode + " stage=" + (await stageOf()) + " who=" + q("rr-status")?.querySelector(".now .nm")?.textContent +
+      " turn=" + turn?.dataset.mark + " size=" + Math.round(turn?.querySelector(".alien")?.getBoundingClientRect().width ?? 0) + " orbit=" + orbit(turn) +
+      " still=" + (turn?.dataset.still !== undefined) + " next=" + (turnMark("next") ? turnMark("next").dataset.mark : "none") + " row=" + rowMark(1)?.dataset.mark + " owner=" + ownerMark()?.dataset.mark);
+    q("stage-card")?.closest(".body")?.scrollTo(0, 0);
+    await sleep(2500); // verify.sh screenshots n-turn
+
+    // Appearance, On-stage marks: Just the ring. Every other member's mark is the ring, the turn
+    // line's too; then back to each member's pick.
+    const othersMarks = async (value) => {
+      await click("settings-button");
+      await click("settings-tab-appearance");
+      await click(`settings-othersMarks-${value}`);
+      await click("settings-close");
+    };
+    await othersMarks("ring");
+    for (let i = 0; i < 50 && turnMark()?.dataset.mark !== "ring"; i++) await sleep(100);
+    const rings = "RING turn=" + turnMark()?.dataset.mark + " row=" + rowMark(1)?.dataset.mark + " owner=" + ownerMark()?.dataset.mark + " saved=" + (await saved()).othersMarks;
+    await othersMarks("theirs");
+    for (let i = 0; i < 50 && turnMark()?.dataset.mark !== "moon"; i++) await sleep(100);
+    await report(rings + " back=" + turnMark()?.dataset.mark);
+
+    // 3. Motion: Reduced. The marks on the row, the owner line and the turn line hold their still
+    // pose and run no animation.
     await click("settings-button");
     await click("settings-tab-appearance");
     await click("settings-motion-reduce");
@@ -115,6 +156,7 @@
     const still = rowMark(1);
     await report("STILL motion=" + root.dataset.motion + " row=" + still?.dataset.mark + " still=" + (still?.dataset.still !== undefined) +
       " running=" + (still ? running(still) : -1) + " owner=" + (ownerMark() ? running(ownerMark()) : -1) +
+      " turn=" + (turnMark() ? running(turnMark()) : -1) + " turnStill=" + (turnMark()?.dataset.still !== undefined) +
       " mc=" + mc1 + " orbit=" + orbit(still) + " held=" + (mc1 === beatValue("mc") && sp3 === beatValue("sp")));
     await sleep(2500); // verify.sh screenshots n-still
     await click("settings-button");
@@ -123,7 +165,9 @@
     await click("settings-close");
     for (let i = 0; i < 50 && root.dataset.motion !== "full"; i++) await sleep(100);
 
-    // 4. A 0.4.0 guest joins and takes the stage.
+    // 4. Back in Open, a 0.4.0 guest joins and takes the stage.
+    await clickIn("mode-chip", "mode-open");
+    for (let i = 0; i < 50 && q("room-mode")?.dataset.mode !== "open"; i++) await sleep(100);
     await report("READY_OLD");
     await wait("stage-2-0", 60000);
     await click("stage-2-0");

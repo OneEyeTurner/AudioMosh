@@ -81,10 +81,14 @@ export function contrastFails(at: string, t: Tokens, extra: Record<string, RGB> 
   for (const k of ["--surface", "--bg"]) need(`--amber-text on --amber-bg over ${k}`, c("--amber-text"), rgb(t["--amber-bg"], c(k)), 4.5);
   need("--accent border on --surface", c("--accent"), c("--surface"), 3);
   // The on-stage marks that say who is on stage must read at 16 to 24 px where they sit, on the
-  // stage and on a member's row. The ring and the Mini EQ's edge are `--accent-text`, which the
-  // text rules above hold on every ground. The EQ's white bars sit on its strong accent, and the
+  // stage, on a member's row and on the turn line. The ring and the Mini EQ's edge are
+  // `--accent-text`, which the text rules above hold on every ground. The EQ's white bars sit on its strong accent, and the
   // star is gold outlined in ink, whichever reads more.
-  for (const [name, bg] of Object.entries(grounds)) {
+  // The turn line's Now pill tints the surface with 10% of the member's skin, which may be any
+  // color, so the pill's lightest and darkest grounds bound every skin.
+  const pill = { "turn line, lightest": rgb("rgba(255, 255, 255, 0.1)", c("--surface")), "turn line, darkest": rgb("rgba(0, 0, 0, 0.1)", c("--surface")) };
+  for (const [name, bg] of Object.entries(pill)) need(`mark ring --accent-text on ${name}`, c("--accent-text"), bg, 3);
+  for (const [name, bg] of Object.entries({ ...grounds, ...pill })) {
     const star = [rgb(GOLD), rgb(INK)].reduce((a, b) => (contrast(a, bg) >= contrast(b, bg) ? a : b));
     need(`mark star on ${name}`, star, bg, 3);
   }

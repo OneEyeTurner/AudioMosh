@@ -1688,7 +1688,7 @@ run_app_tempers() {
 # takes the stage: it stays in the room and wears the ring. Where CI has no last stable `mosh`, this
 # build's stands in without `--mark`, and the 0.4.0 check is skipped.
 run_app_shows_marks() {
-  say "--- N: the app picks Party hat, draws a guest's moon on stage and holds it still under reduced motion, and a 0.4.0 guest wears the ring"
+  say "--- N: the app picks Party hat and sees it at three sizes, draws a guest's moon on stage and on the turn line and holds it still under reduced motion, and a 0.4.0 guest wears the ring"
   local log=$OUT/n-app.log; : >"$log"
   local old_built=1; build_last_stable && old_built=0
   if [ -z "$CI_MODE" ]; then
@@ -1698,18 +1698,20 @@ run_app_shows_marks() {
   fi
   cat "$E2E/lib.js" "$E2E/marks.js" >"$OUT/n-script.js"
   rec_start n
-  APP_TIMEOUT=150 launch_app "wav:$OUT/n-app.wav" "$OUT/n-script.js" "$SECRET/n-app.key" "$OUT/n-app.fifo" "$OUT/n-app.err"
+  APP_TIMEOUT=180 launch_app "wav:$OUT/n-app.wav" "$OUT/n-script.js" "$SECRET/n-app.key" "$OUT/n-app.fifo" "$OUT/n-app.err"
   local app=$LAUNCHED
   wait_for 60 has_line "$log" PICKER && shot n-picker
+  wait_for 30 has_line "$log" SEEN && shot n-seen
   grep -q '"stageMark": "partyHat"' "$SECRET/n-app.key.settings.json" 2>/dev/null
   check "N settings.json holds the pick" $? "$(grep -o '"stageMark": "[A-Za-z]*"' "$SECRET/n-app.key.settings.json" 2>/dev/null)"
   wait_for 60 has_file "$SECRET/n.ticket"; check "N app hosted (ticket issued)" $?
   [ -s "$SECRET/n.ticket" ] || { kill "$app" 2>/dev/null; rec_stop; return; }
   launch_mosh none "$SECRET/n.ticket" /dev/null "$OUT/n-moon.err" \
-    join - --name moon --identity "$SECRET/n-moon.key" --relays disabled --duration 100 --mark moon --publish tone:330
+    join - --name moon --identity "$SECRET/n-moon.key" --relays disabled --duration 130 --mark moon --publish tone:330
   local moon=$LAUNCHED
   wait_for 60 has_line "$log" ROOM && shot n-room
   wait_for 30 has_line "$log" CREW && shot n-crew
+  wait_for 30 has_line "$log" TURN && shot n-turn
   wait_for 30 has_line "$log" STILL && shot n-still
   wait_for 30 has_line "$log" READY_OLD
   local old=
@@ -1731,6 +1733,8 @@ run_app_shows_marks() {
   check "N app exit 0" "$rc" "exit $rc"
   grep -q '^E2E PICKER first=ring cards=15 checked=partyHat focus=mark-partyHat said=Saved: Party hat\. saved=partyHat described=[1-9][0-9]* framed=true dialogScroll=0 errors=0$' "$log"
   check "N from the checked ring, card by card as the arrow keys go, Party hat is picked, keeps the focus, is said once and saved, only the pane scrolls, and the page throws nothing" $? "$(grep '^E2E PICKER' "$log")"
+  grep -q '^E2E SEEN mark=partyHat sizes=26:partyHat:26,20:partyHat:20,16:partyHat:16 where=Ready to play|Turn line|Owner line hidden=true framed=true dialogScroll=0$' "$log"
+  check "N above the cards, Party hat shows at 26, 20 and 16 px, as Ready to play, the turn line and the owner line draw it, hidden from screen readers" $? "$(grep '^E2E SEEN' "$log")"
   # The guests stay on after the app closes, so their last lines name the room without it: show the line that matched.
   grep -q '^marks: .*"ada"=partyHat' "$OUT/n-moon.err"
   check "N mosh join prints the app's mark, partyHat" $? "$(grep -m1 '^marks: .*"ada"=' "$OUT/n-moon.err")"
@@ -1738,8 +1742,12 @@ run_app_shows_marks() {
   check "N the guest's share on stage, every popover closed: its row in Ready to play and the owner line draw its moon on its orbit, hidden from screen readers, and the beat loop runs" $? "$(grep '^E2E ROOM' "$log")"
   grep -q '^E2E CREW row=moon orbit=0\.[3-9][0-9] still=false me=none owner=moon$' "$log"
   check "N Everyone here draws the guest's moon on its card, and nothing on the app's own alien off stage" $? "$(grep '^E2E CREW' "$log")"
-  grep -q '^E2E STILL motion=reduce row=moon still=true running=0 owner=0 mc=0\.732 orbit=0\.[3-9][0-9] held=true$' "$log"
-  check "N with Motion set to Reduced the moon holds its still pose and runs no animation" $? "$(grep '^E2E STILL' "$log")"
+  grep -q '^E2E TURN mode=roundRobin stage=1:0 who=moon turn=moon size=20 orbit=0\.[3-9][0-9] still=false next=none row=moon owner=moon$' "$log"
+  check "N in round robin the turn line's Now pill draws the moon of the guest whose turn is on stage, at 20 px on its orbit, and no Next pill wears a mark" $? "$(grep '^E2E TURN' "$log")"
+  grep -q '^E2E RING turn=ring row=ring owner=ring saved=ring back=moon$' "$log"
+  check "N Appearance's Just the ring turns the guest's moon into the ring on the turn line, its row and the owner line, and Each member's pick brings it back" $? "$(grep '^E2E RING' "$log")"
+  grep -q '^E2E STILL motion=reduce row=moon still=true running=0 owner=0 turn=0 turnStill=true mc=0\.732 orbit=0\.[3-9][0-9] held=true$' "$log"
+  check "N with Motion set to Reduced the moon holds its still pose on the row, the owner line and the turn line, and runs no animation" $? "$(grep '^E2E STILL' "$log")"
   grep -q '^E2E OLD stage=2:0 here=true row=ring owner=ring moon=none still=false errors=0$' "$log"
   check "N the last guest stays in the room, takes the stage and wears the ring, and the page threw nothing all along" $? "$(grep '^E2E OLD' "$log")"
   if [ "$old_built" = 0 ]; then
