@@ -2,7 +2,10 @@
 // Each function returns new slots and leaves the old ones alone. This module has no Svelte or Tauri
 // imports, so `node --test` runs `savedLooks.test.ts`.
 
-import { SAVED_LOOK_COUNT, plausibleText, type SavedLook, type SavedLooks } from "./settings.ts";
+import { DEFAULT_AVATAR } from "./avatar.ts";
+import { decode, encode, nearestOld } from "./look.ts";
+import { fromAlien, nearestOldSaucer, parse as parseSaucer, encode as encodeSaucer } from "./saucer.ts";
+import { SAVED_LOOK_COUNT, plausibleText, type Settings, type SavedLook, type SavedLooks } from "./settings.ts";
 
 /** The longest name a saved look takes. `mosh-core`'s `look_name` counts code points, so a name
  * is at most this many characters as a reader counts them (graphemes) and never more code points. */
@@ -37,11 +40,34 @@ export function cleanName(raw: string): string | null {
 /** The name a look gets when it is saved to an empty place. */
 export const defaultName = (i: number): string => `Look ${i + 1}`;
 
-/** Whether two looks are the same 19 bytes. */
+/** Whether two looks are the same bytes. */
 export const sameBytes = (a: readonly number[], b: readonly number[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
 
-/** Whether a place holds the look being worn. */
-export const isWorn = (slot: SavedLook | null, worn: readonly number[]): boolean => slot !== null && sameBytes(slot.look, worn);
+/** What a member wears: the alien's 19 bytes, and the saucer's 13, or none while the saucer is the
+ * one drawn from the alien (`settings.saucer` is null). */
+export interface Worn {
+  look: readonly number[];
+  saucerLook: readonly number[] | null;
+}
+
+/** Whether a place holds what is being worn: the same alien, and the same saucer or none. */
+export const isWorn = (slot: SavedLook | null, worn: Worn): boolean =>
+  slot !== null && sameBytes(slot.look, worn.look) && (slot.saucerLook ? worn.saucerLook !== null && sameBytes(slot.saucerLook, worn.saucerLook) : worn.saucerLook === null);
+
+/** What wearing `slot` saves: its alien and the nearest 0.4.0 alien to it, and its saucer and the
+ * nearest saucer an older build draws, or no saucer at all for a place saved without one, which
+ * flies the saucer drawn from the alien. */
+export function wearPatch(slot: SavedLook): Pick<Settings, "avatar" | "look" | "saucer" | "saucerLook"> {
+  const look = decode(slot.look, DEFAULT_AVATAR);
+  const avatar = nearestOld(look);
+  const saucer = slot.saucerLook ? parseSaucer(slot.saucerLook, fromAlien(avatar)) : null;
+  return {
+    avatar,
+    look: encode(look),
+    saucer: saucer && nearestOldSaucer(saucer),
+    saucerLook: saucer && encodeSaucer(saucer),
+  };
+}
 
 function set(slots: SavedLooks, i: number, next: SavedLook | null): SavedLooks {
   if (!Number.isInteger(i) || i < 0 || i >= SAVED_LOOK_COUNT) return slots;
@@ -50,9 +76,10 @@ function set(slots: SavedLooks, i: number, next: SavedLook | null): SavedLooks {
   return out;
 }
 
-/** The look `bytes` kept in place `i`: under the name already there, else "Look 3". */
-export function keep(slots: SavedLooks, i: number, bytes: readonly number[]): SavedLooks {
-  return set(slots, i, { name: slots[i]?.name ?? defaultName(i), look: [...bytes] });
+/** What is worn, kept in place `i`: under the name already there, else "Look 3". */
+export function keep(slots: SavedLooks, i: number, worn: Worn): SavedLooks {
+  const { look, saucerLook } = worn;
+  return set(slots, i, { name: slots[i]?.name ?? defaultName(i), look: [...look], ...(saucerLook ? { saucerLook: [...saucerLook] } : {}) });
 }
 
 /** Place `i` under a new name, or null when `raw` is not a name or nothing is kept there. */
