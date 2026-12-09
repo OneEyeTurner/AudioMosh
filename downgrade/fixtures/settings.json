@@ -44,5 +44,7 @@
   },
   "bubbles": false,
   "roomControl": true,
-  "discordShareReminder": false
+  "discordShareReminder": false,
+  "stageMark": "partyHat",
+  "othersMarks": "ring"
 }

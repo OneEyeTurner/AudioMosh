@@ -9,6 +9,7 @@ use std::sync::Mutex;
 
 use mosh_core::avatar::{AVATAR_BYTES, Avatar};
 use mosh_core::chatter::Chatter;
+use mosh_core::mark::StageMark;
 use mosh_core::temper::{Finish, Step, Temperament, Tint, TintColor};
 use mosh_core::wire::{MAX_TURN_MS, MIN_TURN_MS, valid_name};
 use serde::de::DeserializeOwned;
@@ -76,6 +77,17 @@ pub enum BarStyle {
     Wave,
 }
 
+/// Whose pick the other members' aliens wear on stage here. This device's choice only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OthersMarks {
+    /// Each member's own pick.
+    #[default]
+    Theirs,
+    /// The ring for everyone else, for a quieter room. Your own mark always shows.
+    Ring,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -138,6 +150,11 @@ pub struct Settings {
     /// broadcast AudioMosh's playback. AudioMosh cannot tell on macOS whether one is live.
     /// Closing the reminder turns this off. On by default.
     pub discord_share_reminder: bool,
+    /// The mark your alien wears while it is on stage, for everyone in the room. A field of its
+    /// own beside `avatar`, which refuses unknown keys. The ring until you pick another.
+    pub stage_mark: StageMark,
+    /// Whether the other members' aliens wear their own marks here, or just the ring.
+    pub others_marks: OthersMarks,
 }
 
 impl Default for Settings {
@@ -168,6 +185,8 @@ impl Default for Settings {
             bubbles: true,
             room_control: false,
             discord_share_reminder: true,
+            stage_mark: StageMark::default(),
+            others_marks: OthersMarks::default(),
         }
     }
 }
@@ -357,6 +376,9 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         temperament,
         bubble_tint: read_tint(&obj),
         bubbles: field(&obj, "bubbles", |_: &bool| true).unwrap_or(d.bubbles),
+        // A mark this build does not know reads as the ring, and never touches the avatar.
+        stage_mark: field(&obj, "stageMark", |_: &StageMark| true).unwrap_or(d.stage_mark),
+        others_marks: field(&obj, "othersMarks", |_: &OthersMarks| true).unwrap_or(d.others_marks),
     };
     Some(Loaded {
         settings,
@@ -637,6 +659,8 @@ mod tests {
             bubbles: false,
             room_control: true,
             discord_share_reminder: false,
+            stage_mark: StageMark::PartyHat,
+            others_marks: OthersMarks::Ring,
         }
     }
 
@@ -670,6 +694,42 @@ mod tests {
             .checked()
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_stage_mark_reads_by_name_and_anything_else_is_the_ring() {
+        let d = Settings::default();
+        assert_eq!(
+            (d.stage_mark, d.others_marks),
+            (StageMark::Ring, OthersMarks::Theirs)
+        );
+        let s = parse(r#"{"stageMark":"partyHat","othersMarks":"ring"}"#).unwrap();
+        assert_eq!(
+            (s.stage_mark, s.others_marks),
+            (StageMark::PartyHat, OthersMarks::Ring)
+        );
+        // A newer build's mark, a wrong type or a missing field: the defaults, and the avatar and
+        // the rest of the file still load.
+        let avatar = serde_json::to_string(&full().avatar).unwrap();
+        for bad in [r#""fez""#, "3", "null", r#""PartyHat""#] {
+            let text = format!(
+                r#"{{"stageMark":{bad},"othersMarks":{bad},"avatar":{avatar},"name":"Ada"}}"#
+            );
+            let loaded = super::parse(&text, Avatar::default()).unwrap();
+            assert!(!loaded.drawn, "{bad}");
+            assert_eq!(loaded.settings.avatar, full().avatar, "{bad}");
+            assert_eq!(loaded.settings.name, "Ada", "{bad}");
+            assert_eq!(loaded.settings.stage_mark, StageMark::Ring, "{bad}");
+            assert_eq!(loaded.settings.others_marks, OthersMarks::Theirs, "{bad}");
+        }
+        let missing = parse("{}").unwrap();
+        assert_eq!(
+            (missing.stage_mark, missing.others_marks),
+            (StageMark::Ring, OthersMarks::Theirs)
+        );
+        let json = serde_json::to_value(full()).unwrap();
+        assert_eq!(json["stageMark"], "partyHat");
+        assert_eq!(json["othersMarks"], "ring");
     }
 
     #[test]
