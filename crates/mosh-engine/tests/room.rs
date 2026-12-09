@@ -208,6 +208,52 @@ async fn refused_intent_comes_back_as_event() {
 }
 
 #[tokio::test]
+async fn in_multi_a_guest_sets_its_own_seat_level_and_not_another_members() {
+    let (host, ticket) = host().await;
+    let g = guest(&ticket, "ann").await;
+    host.intent(Intent::SetMode(ModeKind::Multi));
+    host.intent(info());
+    g.intent(info());
+    let (mine, theirs) = (key(g.me(), 1), key(host.me(), 1));
+    let seated = wait_state(&g, |s| s.on_stage(mine) && s.on_stage(theirs)).await;
+    assert_eq!(
+        seated.stage.len(),
+        2,
+        "both shares took a seat on their own"
+    );
+
+    g.intent(Intent::SetSeatLevel {
+        key: theirs,
+        level: 5,
+    });
+    let ev = tokio::time::timeout(WAIT, g.next_event())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ev, RoomEvent::Rejected(Reject::NotYours));
+    g.intent(Intent::SetSeatLevel {
+        key: mine,
+        level: 30,
+    });
+    let s = wait_state(&g, |s| s.seat(mine).is_some_and(|t| t.level == 30)).await;
+    assert_eq!(
+        s.seat(theirs).unwrap().level,
+        100,
+        "the host's seat is untouched"
+    );
+    assert_eq!(s.seat(mine).unwrap().set_by, None);
+
+    // The host sets a guest's seat, and every member sees whose word it is.
+    host.intent(Intent::SetSeatLevel {
+        key: mine,
+        level: 10,
+    });
+    let s = wait_state(&g, |s| s.seat(mine).is_some_and(|t| t.level == 10)).await;
+    assert_eq!(s.seat(mine).unwrap().set_by, Some(host.me()));
+    assert_eq!(wait_state(&host, |h| h.epoch == s.epoch).await, s);
+}
+
+#[tokio::test]
 async fn kick_removes_and_notifies() {
     let (host, ticket) = host().await;
     let g = guest(&ticket, "ann").await;

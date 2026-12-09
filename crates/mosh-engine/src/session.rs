@@ -121,6 +121,7 @@ pub fn subscription_set(listen: &Listen, state: &RoomState, me: MemberIdx) -> Ve
             .collect(),
     };
     keys.retain(|k| k.audible_to(me) && state.is_published(*k));
+    keys.sort_unstable();
     keys.truncate(MAX_SUBSCRIPTIONS);
     keys
 }
@@ -1179,6 +1180,66 @@ mod tests {
         apply(&mut s, MemberIdx(0), Intent::SetMode(ModeKind::Queue), 0).unwrap();
         s.stage = Vec::new();
         assert!(subscription_set(&Listen::Stage, &s, ME).is_empty());
+    }
+
+    #[test]
+    fn in_multi_the_stage_is_every_seat_i_can_hear() {
+        let mut s = room();
+        apply(&mut s, ME, Intent::SetMode(ModeKind::Multi), 0).unwrap();
+        assert_eq!(subscription_set(&Listen::Stage, &s, ME), [key(1, 3)]);
+        apply(&mut s, MemberIdx(2), Intent::TakeStage(key(2, 1)), 0).unwrap();
+        apply(&mut s, ME, Intent::TakeStage(key(0, 0)), 0).unwrap();
+        assert_eq!(
+            s.stage.iter().map(|t| t.key).collect::<Vec<_>>(),
+            [key(1, 3), key(2, 1), key(0, 0)]
+        );
+        assert_eq!(
+            subscription_set(&Listen::Stage, &s, ME),
+            [key(1, 3), key(2, 1)],
+            "not my own share"
+        );
+        assert_eq!(
+            subscription_set(&Listen::Stage, &s, MemberIdx(1)),
+            [key(0, 0), key(2, 1)]
+        );
+        assert_eq!(
+            subscription_set(&Listen::Solo(key(1, 0)), &s, ME),
+            [key(1, 0)],
+            "Solo stays a test lever"
+        );
+        let mut one = s.clone();
+        apply(&mut one, ME, Intent::SetMode(ModeKind::Open), 0).unwrap();
+        assert_eq!(subscription_set(&Listen::Stage, &one, ME), [key(1, 3)]);
+    }
+
+    #[test]
+    fn a_seated_stream_in_multi_plays_at_its_seat_level_times_my_stage_gain() {
+        let mut s = room();
+        apply(&mut s, ME, Intent::SetMode(ModeKind::Multi), 0).unwrap();
+        apply(
+            &mut s,
+            MemberIdx(1),
+            Intent::SetSeatLevel {
+                key: key(1, 3),
+                level: 40,
+            },
+            0,
+        )
+        .unwrap();
+        let seated = key(1, 3);
+        let off_stage = key(2, 1);
+        // Its own gain and the default do not apply to a seated stream in Multi.
+        let gain = |s: &RoomState, k, own, stage| gain_for(s, k, own, 0.7, stage);
+        assert!((gain(&s, seated, Some(0.1), 1.0) - 0.4).abs() < 1e-6);
+        assert!((gain(&s, seated, None, 1.5) - 0.6).abs() < 1e-6);
+        assert_eq!(gain(&s, seated, None, 0.0), 0.0);
+        // A stream with no seat plays as before, and the stage gain does not reach it.
+        assert_eq!(gain(&s, off_stage, Some(0.1), 2.0), 0.1);
+        assert_eq!(gain(&s, off_stage, None, 2.0), 0.7);
+        // Outside Multi nothing changes: the seat's level is full there and the gains rule.
+        apply(&mut s, ME, Intent::SetMode(ModeKind::Open), 0).unwrap();
+        assert_eq!(gain(&s, seated, Some(0.1), 2.0), 0.1);
+        assert_eq!(gain(&s, seated, None, 2.0), 0.7);
     }
 
     #[test]
