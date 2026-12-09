@@ -18,6 +18,7 @@ use mosh_audio::file::FileSource;
 use mosh_audio::receive::TARGET_FRAMES;
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId};
+use mosh_core::progress::{self, Progress};
 use mosh_core::room::{
     Effects, Intent, Repeat, RoomState, SourceInfo, SourceKind, apply, may_enqueue,
 };
@@ -42,6 +43,8 @@ const END_RETRY: Duration = Duration::from_secs(1);
 /// A play of a repeating entry lasts at least this long, so looping a click sends the host at
 /// most one `TrackEnded` a second.
 const MIN_REPEAT_PLAY: Duration = Duration::from_secs(1);
+/// The seek cell when no seek waits.
+const NO_SEEK: u64 = u64::MAX;
 
 /// `Session::enqueue` waited for the host to list the entry and gave up. The host may be gone, so
 /// a caller with more files to queue stops instead of waiting again for each.
@@ -328,6 +331,9 @@ impl Playing {
 
 pub(super) struct Queue {
     files: Arc<Files>,
+    /// Where my playing track should go on from, in the room's time, or [`NO_SEEK`]. The playback
+    /// thread takes it before its next frame.
+    seek: Arc<AtomicU64>,
     /// One `enqueue` at a time, so the oldest pending path is always the one being listed.
     one_at_a_time: tokio::sync::Mutex<()>,
     stop: Arc<Notify>,
@@ -338,9 +344,11 @@ impl Queue {
     pub(super) fn start(room: Arc<Room>, sent: Arc<AtomicU64>) -> Self {
         let files = Arc::new(Files::default());
         let stop = Arc::new(Notify::new());
-        let task = tokio::spawn(run(room, files.clone(), sent, stop.clone()));
+        let seek = Arc::new(AtomicU64::new(NO_SEEK));
+        let task = tokio::spawn(run(room, files.clone(), sent, seek.clone(), stop.clone()));
         Self {
             files,
+            seek,
             one_at_a_time: Default::default(),
             stop,
             task: AbortOnDrop(task),
@@ -361,6 +369,11 @@ impl Queue {
 
     pub(super) fn download(&self, id: u32) -> Option<Arc<TrackFile>> {
         self.files.download(id)
+    }
+
+    /// Asks my playing track to go on from `at_ms`, in the room's time.
+    pub(super) fn seek(&self, at_ms: u32) {
+        self.seek.store(at_ms.into(), Ordering::Relaxed);
     }
 
     /// Returns the title the entry was queued under.
@@ -417,7 +430,13 @@ impl Queue {
 
 /// The queue source stays published from one of my tracks to the next, so the stage never leaves
 /// it between them.
-async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc<Notify>) {
+async fn run(
+    room: Arc<Room>,
+    files: Arc<Files>,
+    sent: Arc<AtomicU64>,
+    seek: Arc<AtomicU64>,
+    stop: Arc<Notify>,
+) {
     let peer = room.peer();
     let mut me = room.me();
     let mut state = room.state();
@@ -528,8 +547,15 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
                 let (r, sender, sent) = (room.clone(), sender.clone(), sent.clone());
                 let unplayable = Arc::new(AtomicBool::new(false));
                 let (id, n, file, bad) = (t.id, t.play, t.file.clone(), unplayable.clone());
+                let seek = seek.clone();
                 match Worker::spawn("mosh-queue", move |stop| {
-                    play(&r, (id, n), &file, &sender, &sent, &bad, stop)
+                    let cells = Cells {
+                        sent: &sent,
+                        unplayable: &bad,
+                        seek: &seek,
+                        stop,
+                    };
+                    play(&r, (id, n), &file, &sender, cells)
                 }) {
                     Ok(worker) => {
                         playing = Some(Playing {
@@ -582,20 +608,82 @@ fn next_due(due: Instant, now: Instant) -> Instant {
     if now > next + MAX_LAG { now } else { next }
 }
 
+/// What the playback thread shares with the rest of the session.
+struct Cells<'a> {
+    /// Frames sent.
+    sent: &'a AtomicU64,
+    /// Set when the file does not open.
+    unplayable: &'a AtomicBool,
+    /// See [`Queue::seek`].
+    seek: &'a AtomicU64,
+    stop: &'a AtomicBool,
+}
+
+/// What the room heard last of where my track stands, and when.
+#[derive(Default)]
+struct Told(Option<(Option<Progress>, Instant)>);
+
+impl Told {
+    /// Tells the room where the track stands when that is news: at the start, after a seek or a
+    /// change of speed, and `None` at the end. A busy room hears it at a later frame.
+    fn tell(&mut self, room: &Room, now: Option<Progress>) {
+        let news = match self.0 {
+            None => true,
+            Some((told, at)) => progress::news(told, ms(at.elapsed()), now),
+        };
+        if news && room.set_progress(SourceId::QUEUE, now).is_ok() {
+            self.0 = Some((now, Instant::now()));
+        }
+    }
+}
+
+fn ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Where a play stands `frames` into a track of `length_ms` at `speed` percent, in the room's
+/// time. `None` for a track of no known length.
+fn standing(frames: u64, length_ms: Option<u32>, speed: u16) -> Option<Progress> {
+    let at_ms = frames as f64 * 1000.0 / f64::from(SAMPLE_RATE);
+    progress::at_rate(
+        at_ms,
+        f64::from(length_ms?),
+        f64::from(speed) / 100.0,
+        false,
+    )
+}
+
+/// Where in the track `room_ms` of the room's time falls at `speed` percent: a minute in at
+/// 200 % is two into the track. Short of the end of a track of known length, so the seek lands.
+fn into_track(room_ms: u64, speed: u16, length_ms: Option<u32>) -> u32 {
+    let mut to = room_ms.saturating_mul(speed.into()) / 100;
+    if let Some(len) = length_ms {
+        to = to.min(u64::from(len).saturating_sub(1));
+    }
+    u32::try_from(to).unwrap_or(u32::MAX)
+}
+
 /// Plays one file, the play `n` of entry `id`, in 20 ms frames on the monotonic clock, then ends
 /// it with `TrackEnded`. A stop sends nothing: a mode change, or in Open mode anyone taking the
 /// stage, stops the track but leaves its entry in the queue, to play again from the
 /// start when it is the current track again. A file that does not open leaves the queue,
-/// and `unplayable` tells the task so, which sends the same again if that intent is lost.
+/// and `unplayable` tells the task so, which sends the same again if that intent is lost. The
+/// room hears where the track stands from its start to its end or stop, and a seek moves it.
 fn play(
     room: &Room,
     (id, n): (u32, u32),
     track: &TrackFile,
     sender: &Mutex<Sender>,
-    sent: &AtomicU64,
-    unplayable: &AtomicBool,
-    stop: &AtomicBool,
+    cells: Cells<'_>,
 ) {
+    let Cells {
+        sent,
+        unplayable,
+        seek,
+        stop,
+    } = cells;
+    // A seek asked for before this play is not for it.
+    seek.store(NO_SEEK, Ordering::Relaxed);
     let mut file = match track.open() {
         Ok(f) => f,
         Err(e) => {
@@ -617,10 +705,20 @@ fn play(
     // this thread at once, and the frames until then must not jump to normal speed.
     let effects_of = |s: &RoomState| s.queue.iter().find(|e| e.id == id).map(|e| e.effects);
     let mut chain = Chain::new(effects_of(&state.borrow_and_update()).unwrap_or(Effects::NONE));
-    let mut read = |buf: &mut Vec<f32>| file.read(buf);
+    let length_ms = state
+        .borrow()
+        .queue
+        .iter()
+        .find(|e| e.id == id)
+        .and_then(|e| e.duration_ms)
+        .or(file.duration_ms());
+    let mut told = Told::default();
+    // The track's frame where the chain began: a seek starts a new chain there.
+    let mut from = 0;
     let (mut due, mut frame) = (Instant::now(), vec![0.0; FRAME_LEN]);
     loop {
         if stopped_before(due, stop) {
+            told.tell(room, None);
             return;
         }
         if state.has_changed().unwrap_or(false)
@@ -628,9 +726,25 @@ fn play(
         {
             chain.set(fx);
         }
+        let asked = seek.swap(NO_SEEK, Ordering::Relaxed);
+        if asked != NO_SEEK {
+            let fx = chain.effects();
+            let to = into_track(asked, fx.speed, length_ms);
+            match file.seek(to) {
+                Ok(()) => {
+                    chain = Chain::new(fx);
+                    from = u64::from(to) * u64::from(SAMPLE_RATE) / 1000;
+                }
+                Err(e) => eprintln!("mosh: cannot seek in {}: {e}", track.path.display()),
+            }
+        }
+        told.tell(
+            room,
+            standing(from + chain.position(), length_ms, chain.effects().speed),
+        );
         // shortcut: an open or read that never returns (a FIFO, a dead network share) holds a
         // skip and `close` until it returns, read on a thread they can abandon if users hit that.
-        if !chain.frame(&mut read, &mut frame) {
+        if !chain.frame(&mut |buf| file.read(buf), &mut frame) {
             break;
         }
         sender
@@ -639,6 +753,7 @@ fn play(
             .push(&frame, &mut emit);
         due = next_due(due, Instant::now());
     }
+    told.tell(room, None);
     let end = Intent::TrackEnded { id, play: n };
     let (next_is_mine, repeats) = after_end(&room.state().borrow(), room.me(), &end);
     // Listeners play out their buffers before the stage moves to someone else.
@@ -1023,5 +1138,48 @@ mod tests {
         );
         let stalled = t + FRAME + MAX_LAG + Duration::from_millis(1);
         assert_eq!(next_due(t, stalled), stalled, "a stall plays on from now");
+    }
+
+    #[test]
+    fn the_rooms_time_runs_at_the_tracks_speed() {
+        let p = standing(60 * 48_000, Some(200_000), 200).unwrap();
+        assert_eq!((p.at_ms, p.length_ms, p.paused), (30_000, 100_000, false));
+        let p = standing(60 * 48_000, Some(200_000), 50).unwrap();
+        assert_eq!((p.at_ms, p.length_ms), (120_000, 400_000));
+        assert_eq!(standing(48_000, None, 100), None, "no length, no progress");
+        assert_eq!(into_track(30_000, 200, Some(200_000)), 60_000);
+        assert_eq!(into_track(30_000, 50, None), 15_000);
+        assert_eq!(
+            into_track(500_000, 100, Some(200_000)),
+            199_999,
+            "short of the end"
+        );
+    }
+
+    #[test]
+    fn every_member_sees_a_track_in_the_time_it_takes_at_its_speed() {
+        // A 1:48 track, a minute in.
+        let (frames, length) = (60 * 48_000, Some(108_000));
+        let heard = |speed| standing(frames, length, speed).map(|p| (p.at_ms, p.length_ms));
+        assert_eq!(heard(100), Some((60_000, 108_000)));
+        assert_eq!(
+            heard(85),
+            Some((70_588, 127_059)),
+            "1:48 at 85 % takes 2:07"
+        );
+        assert_eq!(heard(105), Some((57_143, 102_857)), "and 1:43 at 105 %");
+        // A speed change mid-song keeps the place in the track, so the line does not move, and
+        // the rest of the song takes its new time: 48 s left at 100 %, 56.5 s at 85 %.
+        let (at, len) = heard(85).unwrap();
+        let place = f64::from(at) / f64::from(len) - 60_000.0 / 108_000.0;
+        assert!(
+            place.abs() < 1e-5,
+            "the line stays put, to the rounding of a millisecond"
+        );
+        assert_eq!(len - at, 56_471);
+        // The scrubber's time maps back to the same place, to the millisecond.
+        assert_eq!(into_track(70_588, 85, length), 59_999);
+        assert_eq!(into_track(57_143, 105, length), 60_000);
+        assert_eq!(into_track(60_000, 100, length), 60_000);
     }
 }

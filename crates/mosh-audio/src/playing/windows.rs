@@ -10,12 +10,13 @@
 //! no longer, so the next read finds out whether it answers again. The plain getters, such as a
 //! session's playback state, have no timeout of their own: they read what the broker holds.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as Session,
     GlobalSystemMediaTransportControlsSessionManager as Manager,
     GlobalSystemMediaTransportControlsSessionMediaProperties as Properties,
+    GlobalSystemMediaTransportControlsSessionPlaybackInfo as PlaybackInfo,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
 use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
@@ -23,8 +24,8 @@ use windows::core::HSTRING;
 
 use super::aumid::{self, Ident};
 use super::{
-    Answer, ArtRef, Found, MAX_ART_SOURCE, Meta, PlayingError, Target, first_playing, found,
-    shows_paused,
+    Answer, ArtRef, Found, MAX_ART_SOURCE, Meta, Now, PlayingError, Target, Timeline,
+    first_playing, found, shows_paused, smtc_timeline, winrt_ticks,
 };
 use crate::control::windows::{ident, idents, own_binary};
 use crate::winrt::{Mta, wait};
@@ -47,7 +48,7 @@ fn late(what: &str) -> PlayingError {
     PlayingError::Backend(format!("media controls: {what} did not answer in time"))
 }
 
-pub fn read(target: &Target) -> Result<Option<Found>, PlayingError> {
+pub fn read(target: &Target) -> Result<Option<Now>, PlayingError> {
     let procs = match target {
         Target::Apps(ms) => idents(ms),
         // AudioMosh's own sessions are never a share's.
@@ -93,7 +94,7 @@ fn sessions() -> Result<impl Iterator<Item = (Session, String)>, PlayingError> {
     }))
 }
 
-fn read_on_mta(target: &Target, procs: &[Ident]) -> Result<Option<Found>, PlayingError> {
+fn read_on_mta(target: &Target, procs: &[Ident]) -> Result<Option<Now>, PlayingError> {
     let _mta = Mta::init().map_err(backend)?;
     let paused_shows = shows_paused(target);
     let deadline = Instant::now() + BUDGET;
@@ -132,16 +133,17 @@ fn ask(session: &Session, app: String, paused_shows: bool, deadline: Instant) ->
     }
 }
 
-/// The session's song while it plays, or holds it paused when `paused_shows`. A stopped,
-/// closed, opening or changing session shows nothing, and so does a paused one that does not
-/// show, unasked for its properties.
+/// The session's song and timeline while it plays, or holds it paused when `paused_shows`. A
+/// stopped, closed, opening or changing session shows nothing, and so does a paused one that
+/// does not show, unasked for its properties.
 fn song(
     session: &Session,
     app: String,
     paused_shows: bool,
     timeout: Duration,
-) -> Result<Option<Found>, NoSong> {
-    let paused = match session.GetPlaybackInfo()?.PlaybackStatus()? {
+) -> Result<Option<Now>, NoSong> {
+    let info = session.GetPlaybackInfo()?;
+    let paused = match info.PlaybackStatus()? {
         Status::Playing => false,
         Status::Paused if paused_shows => true,
         _ => return Ok(None),
@@ -158,7 +160,26 @@ fn song(
             artist: song.artist.clone(),
         });
     }
-    Ok(Some(song))
+    let timeline = timeline(session, &info, !paused);
+    Ok(Some(Now { song, timeline }))
+}
+
+/// Where the session stands in its track, from its timeline properties and playback rate, plain
+/// getters that read what the broker holds. A rate the session does not name is 1. `None` when
+/// the session does not say.
+fn timeline(session: &Session, info: &PlaybackInfo, playing: bool) -> Option<Timeline> {
+    let t = session.GetTimelineProperties().ok()?;
+    let ticks = [
+        t.StartTime().ok()?.Duration,
+        t.EndTime().ok()?.Duration,
+        t.Position().ok()?.Duration,
+    ];
+    let updated = t.LastUpdatedTime().ok()?.UniversalTime;
+    let rate = info.PlaybackRate().and_then(|r| r.Value()).unwrap_or(1.0);
+    let since_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    smtc_timeline(ticks, updated, winrt_ticks(since_unix), playing, rate)
 }
 
 /// The song the properties name, without its art.

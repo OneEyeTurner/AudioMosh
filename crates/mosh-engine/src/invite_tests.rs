@@ -499,7 +499,9 @@ async fn against_a_fake_host(msgs: Vec<mosh_core::wire::HostMsg>, code: u32) -> 
             matches!(hello, Some(GuestMsg::Hello { invite, .. }) if invite == InviteToken([1; 16]))
         );
         for m in &msgs {
-            write_msg(&mut send, m).await.unwrap();
+            write_msg(&mut send, m, mosh_core::wire::Version::NEWEST)
+                .await
+                .unwrap();
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
         conn.close(code.into(), b"bye");
