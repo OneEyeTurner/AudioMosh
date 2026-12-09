@@ -1874,6 +1874,12 @@ pub enum IntentSpec {
     RemoveQueued {
         id: u32,
     },
+    /// The host, or the entry's owner onto one of their own entries, on a host from
+    /// `audiomosh/29`: entry `id` takes the place entry `to` holds.
+    MoveQueued {
+        id: u32,
+        to: u32,
+    },
     /// The entry's owner or the host: whether it plays again.
     SetRepeat {
         id: u32,
@@ -1928,6 +1934,7 @@ pub async fn room_intent(state: State<'_, AppState>, intent: IntentSpec) -> Res<
         IntentSpec::Vote { key } => Intent::Vote(key.map(Into::into)),
         IntentSpec::Skip { id } => Intent::Skip(id),
         IntentSpec::RemoveQueued { id } => Intent::RemoveQueued(id),
+        IntentSpec::MoveQueued { id, to } => Intent::MoveQueued { id, to },
         IntentSpec::SetHeir { member } => Intent::SetHeir(member.map(MemberIdx)),
         IntentSpec::SetRepeat { id, repeat } => {
             let repeat = Repeat::from(repeat);
