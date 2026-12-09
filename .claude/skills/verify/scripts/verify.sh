@@ -1007,7 +1007,7 @@ run_elected_queue() {
   launch_mosh none "$SECRET/p.ticket" /dev/null "$OUT/p-bo.err" \
     join - --name bo --identity "$SECRET/p-bo.key" --listen stage --relays disabled --duration 30 \
     --publish tone:330 --vote 0:0
-  local dj=$LAUNCHED
+  local bo=$LAUNCHED
   wait_for 60 has_line "$log" WON && shot p-won
   wait_for 60 has_line "$log" FELL && shot p-fell
   wait "$app"; local rc=$?
@@ -1492,7 +1492,7 @@ PY
   launch_mosh none "$SECRET/i.ticket" /dev/null "$OUT/i-bo.err" \
     join - --name bo --identity "$SECRET/i-bo.key" --relays disabled --duration 170 --chatter lively --chatter-roll 400 \
     --react ufo --react planet --react comet --react invader
-  local dj=$LAUNCHED
+  local bo=$LAUNCHED
   wait_for 30 grep -q '^joined as member' "$OUT/i-bo.err"
   launch_mosh none "$SECRET/i.ticket" /dev/null "$OUT/i-cy.err" \
     join - --name cy --identity "$SECRET/i-cy.key" --relays disabled --duration 170 --chatter lively --chatter-roll 400 --react flyby
@@ -1653,7 +1653,7 @@ run_app_tempers() {
   wait_for 30 grep -q '^joined as member' "$OUT/o-cy.err"
   launch_mosh none "$SECRET/o.ticket" /dev/null "$OUT/o-bo.err" \
     join - --name bo --identity "$SECRET/o-bo.key" --relays disabled --duration 120 "--say=no way, which planet is this from?" --feel=confused
-  local dj=$LAUNCHED
+  local bo=$LAUNCHED
   wait_for 60 has_line "$log" THEIRS && shot o-feeling
   wait_for 30 has_line "$log" TINT && shot o-tint
   wait_for 30 has_line "$log" EVERYONE && shot o-everyone
@@ -1806,7 +1806,7 @@ run_multi_stage() {
   [ -s "$SECRET/r.ticket" ] || { kill "$app" 2>/dev/null; return; }
   launch_mosh "wav:$OUT/r-bo.wav" "$SECRET/r.ticket" /dev/null "$OUT/r-bo.err" \
     join - --name bo --identity "$SECRET/r-bo.key" --publish tone:440 --listen stage --relays disabled --duration 100
-  local dj=$LAUNCHED cy=
+  local bo=$LAUNCHED cy=
   wait_for 60 has_line "$log" BO_SEAT
   launch_mosh "wav:$OUT/r-cy.wav" "$SECRET/r.ticket" /dev/null "$OUT/r-cy.err" \
     join - --name cy --identity "$SECRET/r-cy.key" --publish tone:660 --listen stage --relays disabled --duration 100
@@ -1869,7 +1869,7 @@ PY
   launch_mosh none "$SECRET/s.ticket" /dev/null "$OUT/s-bo.err" \
     join - --name bo --identity "$SECRET/s-bo.key" --listen stage --relays disabled --duration 120 \
     --queue "$OUT/s-bo.wav" --queue "$OUT/s-bo.wav" --queue "$OUT/s-bo.wav"
-  local dj=$LAUNCHED
+  local bo=$LAUNCHED
   wait_for 30 grep -q '^joined as member 1' "$OUT/s-bo.err"
   launch_mosh none "$SECRET/s.ticket" /dev/null "$OUT/s-cy.err" \
     join - --name cy --identity "$SECRET/s-cy.key" --listen stage --relays disabled --duration 120 \
