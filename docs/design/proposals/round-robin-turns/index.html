@@ -214,8 +214,8 @@ select.small { min-height: 28px; width: auto; font-size: 12.5px; }
 .brow > :first-child { border-top-left-radius: 6px; border-bottom-left-radius: 6px; }
 .brow > :last-child { border-top-right-radius: 6px; border-bottom-right-radius: 6px; }
 
-/* Lines: a hairline between every slot */
-.t-lines .bs-seg + .bs-seg { box-shadow: inset 1px 0 0 var(--surface); }
+/* Lines, the owner's pick: every slot a tile, and a 1 px gap the card shows through */
+.t-lines .brow { gap: 1px; }
 .t-lines .bs-seg.now { box-shadow: 0 0 0 2px var(--text); }
 /* Gaps: every slot its own tile */
 .t-gaps .brow { gap: 2px; } .t-gaps .bs-seg { border-radius: 3px; }
@@ -224,8 +224,9 @@ select.small { min-height: 28px; width: auto; font-size: 12.5px; }
 .t-blocks .bs-seg.bs { box-shadow: none; border-top-left-radius: 6px; border-bottom-left-radius: 6px; }
 .t-blocks .bs-seg.bs:not(:first-child) { margin-left: 3px; }
 .t-blocks .bs-seg.be { border-top-right-radius: 6px; border-bottom-right-radius: 6px; }
-.t-blocks .bs-seg.wrapin { border-radius: 0; box-shadow: inset 2px 0 0 color-mix(in srgb, var(--c) 40%, var(--text)); }
-.t-blocks .bs-seg.wrapout { border-radius: 0; box-shadow: inset -2px 0 0 color-mix(in srgb, var(--c) 40%, var(--text)); }
+.t-blocks .bs-seg.wrapin { border-top-left-radius: 0; border-bottom-left-radius: 0; box-shadow: inset 2px 0 0 color-mix(in srgb, var(--c) 40%, var(--text)); }
+.t-blocks .bs-seg.wrapout { border-top-right-radius: 0; border-bottom-right-radius: 0; box-shadow: inset -2px 0 0 color-mix(in srgb, var(--c) 40%, var(--text)), inset 1px 0 0 color-mix(in srgb, var(--surface) 55%, transparent); }
+.t-blocks .bs-seg.bs.wrapout { box-shadow: inset -2px 0 0 color-mix(in srgb, var(--c) 40%, var(--text)); }
 .t-blocks .bs-seg.now { box-shadow: 0 0 0 2px var(--text); }
 /* Dots: each block one solid run, a dot under every slot and a larger one where a block starts */
 .t-dots .brow { margin-bottom: 9px; }
@@ -241,7 +242,16 @@ select.small { min-height: 28px; width: auto; font-size: 12.5px; }
 
 /* ---------- The status line ---------- */
 .rowhead .rule { display: flex; align-items: center; min-width: 0; }
-.rstat { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 0; font-size: 13px; color: var(--muted); }
+/* The header is a grid, so its rows never depend on how long this turn's words are. Below 900 px the status line takes a row of its own. */
+.rowhead.rrhead { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; grid-template-areas: "t n s c" "b b b b"; grid-template-rows: minmax(34px, auto) auto; align-items: center; gap: 0 10px; }
+.rrhead > h2 { grid-area: t; } .rrhead > .chip { grid-area: n; } .rrhead > .rule { grid-area: s; } .rrhead > .rrctl { grid-area: c; margin-left: 0; } .rrhead > .rbar { grid-area: b; }
+@container room (max-width: 899px) { .rowhead.rrhead { grid-template-areas: "t n . c" "s s s s" "b b b b"; grid-template-rows: minmax(34px, auto) minmax(34px, auto) auto; } }
+/* One line at every width: a name past 8em ends in an ellipsis, and when the line is still too long the note, then Next's name, give way first. */
+.rstat { display: flex; align-items: center; flex-wrap: nowrap; gap: 6px 10px; min-width: 0; margin: 0; font-size: 13px; color: var(--muted); }
+.rstat > * { flex: none; } .rstat > .nx, .rstat > .nxs, .rstat > .pill.next { flex: 0 1 auto; min-width: 0; } .rstat > .rrnote { flex: 0 10 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.rstat .nx .who, .rstat .pill.next b, .rstat .nxs .who { min-width: 0; }
+.rstat .nm { display: inline-block; max-width: 8em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.rstat .who > b, .rstat .pill.next > b { display: flex; min-width: 0; } .rstat .who > b .nm, .rstat .pill.next > b .nm { min-width: 0; }
 .rstat b { color: var(--text); font-weight: 650; }
 .rbadge { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11.5px; font-weight: 700; color: var(--accent-text); background: color-mix(in srgb, var(--accent) 16%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }
 .rstat .alien { border-radius: 50%; flex: none; }
@@ -262,7 +272,7 @@ select.small { min-height: 28px; width: auto; font-size: 12.5px; }
 .s-d .stack { display: inline-flex; flex-direction: column; line-height: 1.2; } .s-d .stack small { font-size: 11.5px; }
 .s-d .nxs small { font-size: 9.5px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
 .s-d .arrow { font-size: 15px; opacity: .6; }
-.rstat b, .rstat [data-txt="left"], .rstat .stack, .rstat .nx, .s-c .who > span { white-space: nowrap; }
+.rstat b, .rstat [data-txt="left"], .rstat .stack, .rstat .nx, .rstat .rrnote, .s-c .who > span { white-space: nowrap; }
 
 /* ---------- The stage card ---------- */
 .stagecard { padding: 14px 18px 16px; display: flex; flex-direction: column; gap: 10px; }
@@ -483,7 +493,7 @@ select.small { min-height: 28px; width: auto; font-size: 12.5px; }
     <div id="tlbody"></div>
     <ol class="log" id="log" aria-label="Earlier events"></ol>
     <details class="about"><summary>About this prototype</summary>
-      <p>A throwaway page for the owner to review. It plays the rules in README.md with a virtual clock (the Clock group in the bar above: Off, x1, x30). Every member, song and artist is made up. The room starts on In turn with 1 song a turn, the README's default. The host opens the sequencer with Sequence in Ready to play. The switches for the bar's ticks, its rows and the status line try the options in README questions 14 to 16. Dee shares "Everything", which shows no song, so it counts a song every 4 minutes. Fen's share is a 41-minute mix, so it meets the long-song limit.</p>
+      <p>A throwaway page for the owner to review. It plays the rules in README.md with a virtual clock (the Clock group in the bar above: Off, x1, x30). Every member, song and artist is made up. The room starts on In turn with 1 song a turn, the README's default. The host opens the sequencer with Sequence in Ready to play. The bar and the status line show the owner's picks: Lines ticks, 1 row and status line B. Dee shares "Everything", which shows no song, so it counts a song every 4 minutes. Fen's share is a 41-minute mix, so it meets the long-song limit.</p>
     </details>
   </section>
 </div>
@@ -635,7 +645,7 @@ function setup() {
   if (q.has("blocks")) { seq.follows = null; seq.shuffle = q.get("shuffle") === "1"; seq.blocks = [...q.get("blocks").matchAll(/([A-J])(\d)/g)].map((x) => ({ m: LETTERS.indexOf(x[1]), n: +x[2] })); }
   Object.assign(S, {
     n: S.n ?? num("n", 4), viewer: S.viewer ?? (q.get("viewer") || "host"), theme: S.theme ?? (q.get("theme") || "dark"), motion: S.motion ?? (q.get("motion") || "full"),
-    clock: S.clock ?? num("clock", 1), tick: S.tick ?? (q.get("tick") || "blocks"), rows: S.rows ?? (q.get("rows") || "1"), status: S.status ?? (q.get("status") || "a"), rig: S.rig ?? q.get("rig") !== "0", w: S.w ?? num("w", 1100), target: "stage", pop: null, settings: S.settings ?? false, tab: S.tab ?? "rooms",
+    clock: S.clock ?? num("clock", 1), tick: S.tick ?? (q.get("tick") || "lines"), rows: S.rows ?? (q.get("rows") || "1"), status: S.status ?? (q.get("status") || "b"), rig: S.rig ?? q.get("rig") !== "0", w: S.w ?? num("w", 1100), target: "stage", pop: null, settings: S.settings ?? false, tab: S.tab ?? "rooms",
     def, rule: { seq, slot: def.slot, timeSec: def.timeSec, cut: def.cut, longMin: def.longMin }, act: { slot: def.slot, timeSec: def.timeSec, cut: def.cut, longMin: def.longMin },
     seed: 7, round: 0, now: [], hist: [], at: -1, turn: null, idle: false, endedBy: null, pending: false, ed: null,
     all: {}, present: [], nextSeq: 0, say: "", log: [], dirty: true,
@@ -919,9 +929,6 @@ function rigHTML() {
     ${seg("theme", [["dark", "Dark"], ["light", "Light"]], S.theme, "Theme")}
     ${seg("motion", [["full", "Full"], ["reduce", "Reduced"]], S.motion, "Motion")}
     ${seg("clock", [[0, "Off"], [1, "×1"], [30, "×30"]], S.clock, "Clock")}
-    ${seg("tick", [["lines", "Lines"], ["gaps", "Gaps"], ["blocks", "Blocks"], ["dots", "Dots"], ["beats", "Beats of 4"]], S.tick, "Bar ticks")}
-    ${seg("rows", [["1", "1"], ["2", "2"], ["4", "4"]], S.rows, "Bar rows")}
-    ${seg("status", [["a", "A"], ["b", "B"], ["c", "C"], ["d", "D"]], S.status, "Status line")}
     <button class="rbtn" data-act="reset">Reset</button><span class="sp"></span>
     <span class="grp ev"><span>Events</span>${b("songEnds", "Song ends", none)}${b("skip", "Skip song", none)}${b("pause", "Pause 30 s", none)}${b("stopShare", "Stop share", none)}${b("queueOut", "Queue runs out", none)}${b("join", "Join", !!S.all[6] && !!S.all[7])}${b("leave", "Leave", t == null)}${b("drop", away ? "Come back" : "Drop connection", t == null)}${b("pass", "Pass", none)}${b("plus1", "+1 min", false)}${b("plus10", "+10 min", false)}</span>
     <label class="grp"><span>on</span><select data-set="rig:target" aria-label="Who Leave and Drop act on">${tg.map(([v, n]) => `<option value="${v}" ${String(S.target) === String(v) ? "selected" : ""}>${n}</option>`).join("")}</select></label>
@@ -1051,22 +1058,23 @@ function statusHTML() {
   const badge = `<span class="rbadge num">Round ${S.round}</span>`;
   if (!T) return `<p class="rstat s-${v}">${badge}<span class="muted">The stage is empty. The first member in the sequence to share or queue starts a turn.</span></p>`;
   const M = mem(T.m), B = blk(), A = S.act, song = A.slot === "song", done = Math.min(T.done, B.n);
-  const who = (m, sz) => `<span class="who" style="--c:${mem(m).col}">${alien(mem(m).av, sz)}<b>${esc(nm(m))}</b></span>`;
+  const name = (t) => `<span class="nm" title="${esc(t)}">${esc(t)}</span>`;
+  const who = (m, sz) => `<span class="who" style="--c:${mem(m).col}">${alien(mem(m).av, sz)}<b>${name(nm(m))}</b></span>`;
   const pips = song ? `<span class="pips" aria-hidden="true">${Array.from({ length: B.n }, (_, i) => `<i class="${i < done ? "on" : i === done ? "cur" : ""}"></i>`).join("")}</span>` : `<span class="tbar" aria-hidden="true"><i data-turn style="width:${prog().turnPct}%"></i></span>`;
   const left = `<span data-txt="left">${turnLabel(T)}</span>`;
   const next = nx != null ? `<span class="nx">Next: ${who(nx, 16)}</span>` : "";
-  const pending = S.pending ? `<span class="rrnote">The saved sequence plays from the next round.</span>` : "";
-  if (v === "a") return `<p class="rstat s-a">${badge}<span class="turn" style="--c:${M.col}">${alien(M.av, 20)}<b>${esc(M.name)}'s turn</b><span class="sep">·</span>${left}${pips}</span>${next}${pending}</p>`;
-  if (v === "b") return `<p class="rstat s-b">${badge}<span class="pill now" style="--c:${M.col}"><small>Now</small>${alien(M.av, 20)}<b>${esc(M.name)}'s turn</b>${left}${pips}</span>${nx != null ? `<span class="pill next" style="--c:${mem(nx).col}"><small>Next<span class="sr-only">:</span></small>${alien(mem(nx).av, 18)}<b>${esc(nm(nx))}</b></span>` : ""}${pending}</p>`;
-  if (v === "c") return `<p class="rstat s-c">${badge}<span class="who" style="--c:${M.col}">${alien(M.av, 18)}<span><b>${esc(M.name)}</b>'s turn, ${left}</span></span>${pips}${nx != null ? `<span class="sep">·</span>${next}` : ""}${pending}</p>`;
+  const pending = S.pending ? `<span class="rrnote" title="The saved sequence plays from the next round.">The saved sequence plays from the next round.</span>` : "";
+  if (v === "a") return `<p class="rstat s-a">${badge}<span class="turn" style="--c:${M.col}">${alien(M.av, 20)}<b>${name(M.name)}'s turn</b><span class="sep">·</span>${left}${pips}</span>${next}${pending}</p>`;
+  if (v === "b") return `<p class="rstat s-b">${badge}<span class="pill now" style="--c:${M.col}"><small>Now</small>${alien(M.av, 20)}<b>${name(M.name)}'s turn</b>${left}${pips}</span>${nx != null ? `<span class="pill next" style="--c:${mem(nx).col}"><small>Next<span class="sr-only">:</span></small>${alien(mem(nx).av, 18)}<b>${name(nm(nx))}</b></span>` : ""}${pending}</p>`;
+  if (v === "c") return `<p class="rstat s-c">${badge}<span class="who" style="--c:${M.col}">${alien(M.av, 18)}<span><b>${name(M.name)}</b>'s turn, ${left}</span></span>${pips}${nx != null ? `<span class="sep">·</span>${next}` : ""}${pending}</p>`;
   const ring = song ? (done / B.n) * 100 : prog().turnPct;
-  return `<p class="rstat s-d">${badge}<span class="ring" style="--c:${M.col};--p:${ring}">${alien(M.av, 26)}</span><span class="stack"><b>${esc(M.name)}'s turn</b><small>${left}</small></span>${nx != null ? `<span class="arrow" aria-hidden="true">→</span><span class="stack nxs"><small>Next<span class="sr-only">:</span></small>${who(nx, 16)}</span>` : ""}${pending}</p>`;
+  return `<p class="rstat s-d">${badge}<span class="ring" style="--c:${M.col};--p:${ring}">${alien(M.av, 26)}</span><span class="stack"><b>${name(M.name)}'s turn</b><small>${left}</small></span>${nx != null ? `<span class="arrow" aria-hidden="true">→</span><span class="stack nxs"><small>Next<span class="sr-only">:</span></small>${who(nx, 16)}</span>` : ""}${pending}</p>`;
 }
 function readyHTML() {
   const old = S.viewer === "old", rows = cardList(), T = S.turn, nx = nextM();
   const line = `Every <b class="num">${secLabel(Math.round(oldTurnMs() / 1000))}</b> the stage moves to the next member down this list.`;
   return `<section class="card ready" aria-labelledby="ready-title">
-    <div class="rowhead"><h2 class="card-title" id="ready-title">Ready to play</h2><span class="chip num">${rows.length}</span>${old ? `<p class="rule">${line}</p>` : `<div class="rule"><span class="sr-only">Round robin mode. </span>${statusHTML()}</div>`}${old ? "" : `<span class="rrctl">${seqBtnHTML()}${passHTML()}</span>${barHTML()}`}</div>
+    <div class="rowhead${old ? "" : " rrhead"}"><h2 class="card-title" id="ready-title">Ready to play</h2><span class="chip num">${rows.length}</span>${old ? `<p class="rule">${line}</p>` : `<div class="rule"><span class="sr-only">Round robin mode. </span>${statusHTML()}</div>`}${old ? "" : `<span class="rrctl">${seqBtnHTML()}${passHTML()}</span>${barHTML()}`}</div>
     ${rows.length ? `<ul class="rows" aria-label="Sources">${rows.map((c) => rowHTML(c, nx)).join("")}</ul>` : `<p class="empty-sources">Nobody shares or queues yet.</p>`}</section>`;
 }
 
