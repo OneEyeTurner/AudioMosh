@@ -2098,7 +2098,7 @@ async fn write_turns(
     version: Version,
     keys: Vec<StreamKey>,
     state_rx: &mut watch::Receiver<RoomState>,
-    sent_turns: &mut TurnsSent,
+    rr_sent: &mut RoundRobinSent,
     mut turn: impl FnMut(
         StreamKey,
         &mut watch::Receiver<RoomState>,
@@ -2107,7 +2107,7 @@ async fn write_turns(
     for k in keys {
         let (state, msg) = turn(k, state_rx);
         for msg in state.iter().chain(&msg) {
-            if !write_with_turns(send, version, msg, sent_turns).await {
+            if !write_with_round_robin(send, version, msg, rr_sent).await {
                 return false;
             }
         }
@@ -2115,12 +2115,12 @@ async fn write_turns(
     true
 }
 
-/// The turns a guest's writer last sent, to send them again only when they change.
-struct TurnsSent {
+/// The round robin turns a guest's writer last sent, to send them again only when they change.
+struct RoundRobinSent {
     last: Option<Box<Turns>>,
 }
 
-impl TurnsSent {
+impl RoundRobinSent {
     /// The message that brings the guest's turns to those `msg` carries, if `msg` is a state and
     /// they differ from what the guest was sent. `Turns(None)` once when the room leaves round
     /// robin. The time the turn on stage has run is not a change: the guest counts it itself.
@@ -2136,17 +2136,17 @@ impl TurnsSent {
     }
 }
 
-/// Writes `msg`, then the turns it brings. False once a write fails.
-async fn write_with_turns(
+/// Writes `msg`, then the round robin turns it brings. False once a write fails.
+async fn write_with_round_robin(
     send: &mut SendStream,
     version: Version,
     msg: &HostMsg,
-    turns: &mut TurnsSent,
+    rr_sent: &mut RoundRobinSent,
 ) -> bool {
     if write_msg(send, msg, version).await.is_err() {
         return false;
     }
-    match turns.after(msg) {
+    match rr_sent.after(msg) {
         Some(t) => write_msg(send, &t, version).await.is_ok(),
         None => true,
     }
@@ -2181,8 +2181,8 @@ async fn control_writer(
         you,
         state: state_rx.borrow_and_update().clone(),
     };
-    let mut turns_sent = TurnsSent { last: None };
-    if !write_with_turns(send, version, &welcome, &mut turns_sent).await {
+    let mut rr_sent = RoundRobinSent { last: None };
+    if !write_with_round_robin(send, version, &welcome, &mut rr_sent).await {
         return;
     }
     // Every song that shows now follows the welcome, before anything the actor queued for this
@@ -2190,7 +2190,7 @@ async fn control_writer(
     let mut sent = Sent::new();
     let keys = songs_to_send(&sent, &playing_rx.borrow_and_update());
     let songs = |k, s: &mut _| song_turn(k, s, &playing_rx, &mut sent);
-    if !write_turns(send, version, keys, &mut state_rx, &mut turns_sent, songs).await {
+    if !write_turns(send, version, keys, &mut state_rx, &mut rr_sent, songs).await {
         return;
     }
     // Then how far each share has played, aged to now. `write_msg` drops it for a guest on
@@ -2198,7 +2198,7 @@ async fn control_writer(
     let mut told = Told::new();
     let keys = progress_to_send(&told, &progress_rx.borrow_and_update());
     let turns = |k, s: &mut _| progress_turn(k, s, &progress_rx, &mut told);
-    if !write_turns(send, version, keys, &mut state_rx, &mut turns_sent, turns).await {
+    if !write_turns(send, version, keys, &mut state_rx, &mut rr_sent, turns).await {
         return;
     }
     loop {
@@ -2234,14 +2234,14 @@ async fn control_writer(
             Next::Msg(msg) => msg,
             Next::Songs(keys) => {
                 let songs = |k, s: &mut _| song_turn(k, s, &playing_rx, &mut sent);
-                if !write_turns(send, version, keys, &mut state_rx, &mut turns_sent, songs).await {
+                if !write_turns(send, version, keys, &mut state_rx, &mut rr_sent, songs).await {
                     return;
                 }
                 continue;
             }
             Next::Progress(keys) => {
                 let turns = |k, s: &mut _| progress_turn(k, s, &progress_rx, &mut told);
-                if !write_turns(send, version, keys, &mut state_rx, &mut turns_sent, turns).await {
+                if !write_turns(send, version, keys, &mut state_rx, &mut rr_sent, turns).await {
                     return;
                 }
                 continue;
@@ -2252,7 +2252,7 @@ async fn control_writer(
             HostMsg::Ended => Some((CLOSE_ROOM_ENDED, &b"room ended"[..])),
             _ => None,
         };
-        if !write_with_turns(send, version, &msg, &mut turns_sent).await {
+        if !write_with_round_robin(send, version, &msg, &mut rr_sent).await {
             return;
         }
         if let Some((code, reason)) = last {
