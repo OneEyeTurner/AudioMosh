@@ -2,7 +2,7 @@
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
 #   run     doctor, build, then journeys A to D, G, H and J against a `mosh` peer, E and F between
-#           two `mosh` peers, I between the app and two `mosh` peers, and K with the app alone. Default.
+#           two `mosh` peers, I, L and N between the app and two `mosh` peers, and K with the app alone. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
 # Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`,
 # launch_player plays mpv at volume 0 into a null sink only, and launch_tone plays into a null sink only.
@@ -1288,7 +1288,7 @@ PY
 }
 
 # AudioMosh's last stable `mosh`, built once from the tag in downgrade/LAST_STABLE into its own target
-# folder, for L's 0.4.0 guest. CI's proof job takes a prebuilt one if build-app uploaded it.
+# folder, for L's and N's 0.4.0 guests. CI's proof job takes a prebuilt one if build-app uploaded it.
 MOSH_OLD=${VERIFY_MOSH_OLD:-$ROOT/target/last-stable/debug/mosh}
 build_last_stable() {
   [ -x "$MOSH_OLD" ] && return 0
@@ -1380,6 +1380,69 @@ run_app_tempers() {
   fi
 }
 
+# Run N: on-stage marks. The app picks Party hat in Settings, then hosts. A `mosh join --mark moon`
+# guest shares a tone, and once the app puts it on stage the room draws the moon around its alien,
+# which holds still under reduced motion. The last stable release's `mosh`, on audiomosh/20, then
+# takes the stage: it stays in the room and wears the ring. Where CI has no last stable `mosh`, this
+# build's stands in without `--mark`, and the 0.4.0 check is skipped.
+run_app_shows_marks() {
+  say "--- N: the app picks Party hat, draws a guest's moon on stage and holds it still under reduced motion, and a 0.4.0 guest wears the ring"
+  local log=$OUT/n-app.log; : >"$log"
+  local old_built=1; build_last_stable && old_built=0
+  if [ -z "$CI_MODE" ]; then
+    check "N the last stable release's mosh is built" "$old_built" "$MOSH_OLD (build log: $OUT/last-stable.log)"
+  elif [ "$old_built" != 0 ]; then
+    say "N CI has no last stable mosh: the last guest runs this build, and the 0.4.0 check is skipped"
+  fi
+  cat "$E2E/lib.js" "$E2E/marks.js" >"$OUT/n-script.js"
+  rec_start n
+  APP_TIMEOUT=150 launch_app "wav:$OUT/n-app.wav" "$OUT/n-script.js" "$SECRET/n-app.key" "$OUT/n-app.fifo" "$OUT/n-app.err"
+  local app=$LAUNCHED
+  wait_for 60 has_line "$log" PICKER && shot n-picker
+  grep -q '"stageMark": "partyHat"' "$SECRET/n-app.key.settings.json" 2>/dev/null
+  check "N settings.json holds the pick" $? "$(grep -o '"stageMark": "[A-Za-z]*"' "$SECRET/n-app.key.settings.json" 2>/dev/null)"
+  wait_for 60 has_file "$SECRET/n.ticket"; check "N app hosted (ticket issued)" $?
+  [ -s "$SECRET/n.ticket" ] || { kill "$app" 2>/dev/null; rec_stop; return; }
+  launch_mosh none "$SECRET/n.ticket" /dev/null "$OUT/n-moon.err" \
+    join - --name moon --identity "$SECRET/n-moon.key" --relays disabled --duration 100 --mark moon --publish tone:330
+  local moon=$LAUNCHED
+  wait_for 60 has_line "$log" ROOM && shot n-room
+  wait_for 30 has_line "$log" STILL && shot n-still
+  wait_for 30 has_line "$log" READY_OLD
+  local old=
+  if [ "$old_built" = 0 ]; then
+    "$MOSH_OLD" join - --name old --identity "$SECRET/n-old.key" --relays disabled --duration 60 --output none \
+      --publish tone:392 <"$SECRET/n.ticket" >/dev/null 2>"$OUT/n-old.err" &
+    old=$!; PIDS+=("$old")
+  else
+    launch_mosh none "$SECRET/n.ticket" /dev/null "$OUT/n-old.err" \
+      join - --name old --identity "$SECRET/n-old.key" --relays disabled --duration 60 --publish tone:392
+    old=$LAUNCHED
+  fi
+  wait_for 60 has_line "$log" OLD && shot n-old
+  wait "$app"; local rc=$?
+  rec_stop
+  local old_alive=1; kill -0 "$old" 2>/dev/null && old_alive=0
+  kill -INT "$moon" "$old" 2>/dev/null; wait "$moon" "$old" 2>/dev/null
+  sleep 0.5
+  check "N app exit 0" "$rc" "exit $rc"
+  grep -q '^E2E PICKER first=ring cards=15 checked=partyHat focus=mark-partyHat said=Saved: Party hat\. saved=partyHat described=[1-9][0-9]* errors=0$' "$log"
+  check "N from the checked ring, card by card as the arrow keys go, Party hat is picked, keeps the focus, is said once and saved, and the page throws nothing" $? "$(grep '^E2E PICKER' "$log")"
+  # The guests stay on after the app closes, so their last lines name the room without it: show the line that matched.
+  grep -q '^marks: .*"ada"=partyHat' "$OUT/n-moon.err"
+  check "N mosh join prints the app's mark, partyHat" $? "$(grep -m1 '^marks: .*"ada"=' "$OUT/n-moon.err")"
+  grep -q '^E2E ROOM stage=1:0 state=playing row=moon owner=moon layers=2 moons=2 orbit=0\.[3-9][0-9] hidden=true still=false loop=true me=none$' "$log"
+  check "N the guest's share on stage: In the room and the owner line draw its moon on its orbit, hidden from screen readers, and the beat loop runs" $? "$(grep '^E2E ROOM' "$log")"
+  grep -q '^E2E STILL motion=reduce row=moon still=true running=0 owner=0 mc=0\.732 orbit=0\.[3-9][0-9] held=true$' "$log"
+  check "N with Motion set to Reduced the moon holds its still pose and runs no animation" $? "$(grep '^E2E STILL' "$log")"
+  grep -q '^E2E OLD stage=2:0 here=true row=ring owner=ring moon=none still=false errors=0$' "$log"
+  check "N the last guest stays in the room, takes the stage and wears the ring, and the page threw nothing all along" $? "$(grep '^E2E OLD' "$log")"
+  if [ "$old_built" = 0 ]; then
+    [ "$old_alive" = 0 ] && ! grep -qiE 'protocol|refused|error' "$OUT/n-old.err"
+    check "N the guest on 0.4.0 stays in the room to the end" $? "$(grep -iE 'protocol|refused|error|left' "$OUT/n-old.err" | head -n1)"
+  fi
+}
+
 mode=${1:-run}
 case $mode in doctor | run) ;; *) echo "usage: verify.sh [doctor|run]" >&2; exit 2 ;; esac
 mkdir -p "$OUT"; chmod 700 "$OUT"
@@ -1401,7 +1464,7 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app n-app; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
@@ -1417,6 +1480,7 @@ strip "$SECRET/j.ticket" "$OUT/j-app.log" <"$OUT/j-app.fifo" & PIDS+=($!)
 strip "$SECRET/k.ticket" "$OUT/k-app.log" <"$OUT/k-app.fifo" & PIDS+=($!)
 strip "$SECRET/k.ticket" "$OUT/k-restart.log" <"$OUT/k-restart.fifo" & PIDS+=($!)
 strip "$SECRET/l.ticket" "$OUT/l-app.log" <"$OUT/l-app.fifo" & PIDS+=($!)
+strip "$SECRET/n.ticket" "$OUT/n-app.log" <"$OUT/n-app.fifo" & PIDS+=($!)
 
 run_app_hosts
 run_app_joins
@@ -1430,6 +1494,7 @@ run_app_chatters
 run_app_offers_keys
 run_app_closes_reminder
 run_app_tempers
+run_app_shows_marks
 rec_stop
 
 cleanup

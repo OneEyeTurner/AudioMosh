@@ -1,0 +1,122 @@
+// N: on-stage marks. The app picks Party hat in Settings, Profile, the way the keyboard does: the
+// focus on the checked card, then each next card focused and checked in turn, which is what an
+// arrow key does in a radio group (a script cannot send a trusted key). Then it hosts. A
+// `mosh join --mark moon` guest shares a tone and the app puts it on stage: "In the room" and the
+// stage card's owner line draw the moon around the guest's alien, and the beat loop runs. With
+// Motion set to Reduced the mark holds its still pose and runs nothing. Last, a 0.4.0 guest, the
+// last stable release's `mosh`, joins and takes the stage: it stays and wears the ring.
+// The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
+(async () => {
+  // Every error the page throws, from the start: an effect that loops without end throws here, and
+  // the page may stop updating after it, so the journey counts them.
+  const errors = [];
+  window.addEventListener("error", (e) => errors.push(String(e.message)));
+  window.addEventListener("unhandledrejection", (e) => errors.push(String(e.reason?.message ?? e.reason)));
+  const thrown = () => errors.length + (errors.length ? ` (${errors[0].slice(0, 120)})` : "");
+  try {
+    await wait("name-input");
+    if (await refuseDuringDiscordShare()) return;
+    await report("LOBBY");
+    const root = document.documentElement;
+    const beatValue = (k) => root.style.getPropertyValue(`--mk-${k}`).trim();
+    const stageOf = async () => {
+      const r = (await invoke("current_room")).room;
+      return r.stage ? r.stage.member + ":" + r.stage.source : "none";
+    };
+    const saved = async () => (await invoke("get_settings")).settings;
+    // The animations running inside an element, CSS ones included.
+    const running = (el) => document.getAnimations().filter((a) => a.playState === "running" && el.contains(a.effect?.target)).length;
+
+    // 1. Settings, Profile: from the checked card to Party hat, one card at a time.
+    await click("settings-button");
+    await click("settings-tab-profile");
+    const picker = await wait("mark-picker");
+    const radios = [...picker.querySelectorAll('input[type="radio"]')];
+    const first = radios.find((r) => r.checked);
+    first.focus();
+    const goal = radios.findIndex((r) => r.value === "partyHat");
+    for (let i = radios.indexOf(first) + 1; i <= goal; i++) {
+      radios[i].focus();
+      radios[i].click();
+      await sleep(150);
+    }
+    let s = await saved();
+    for (let i = 0; i < 50 && s.stageMark !== "partyHat"; i++) { await sleep(100); s = await saved(); }
+    for (let i = 0; i < 30 && q("mark-said")?.textContent !== "Saved: Party hat."; i++) await sleep(100);
+    const picked = radios.find((r) => r.checked);
+    picked.closest("label").scrollIntoView({ block: "center" });
+    await report("PICKER first=" + first.value + " cards=" + radios.length + " checked=" + picked.value + " focus=" + document.activeElement?.dataset.testid +
+      " said=" + q("mark-said")?.textContent + " saved=" + s.stageMark + " described=" + document.getElementById(picked.getAttribute("aria-describedby"))?.textContent.length + " errors=" + thrown());
+    await sleep(2500); // verify.sh screenshots n-picker
+    await click("settings-close");
+
+    // 2. Host; the moon guest's tone goes on stage.
+    await type("name-input", "ada");
+    await click("host-button");
+    await wait("copy-invite", 30000);
+    await report("TICKET " + (await invoke("e2e_invite_link", { approval: false })));
+    await wait("stage-1-0", 60000);
+    await click("stage-1-0");
+    for (let i = 0; i < 100 && (await stageOf()) !== "1:0"; i++) await sleep(100);
+    for (let i = 0; i < 100 && q("stage-card")?.dataset.state !== "playing"; i++) await sleep(100);
+    const rowMark = (m) => q(`member-${m}`)?.querySelector('[data-testid="stage-mark"]');
+    const ownerMark = () => q("stage-owner")?.querySelector('[data-testid="stage-mark"]');
+    // How far the moon sits from the alien's centre, in alien widths: about 0.5 on its orbit, 0 when
+    // its place never reached the page and it covers the alien's face.
+    const orbit = (mark) => {
+      const body = mark?.querySelector('svg.layer [data-css*="--mk-mc"] circle')?.getBoundingClientRect();
+      const alien = mark?.querySelector(".alien")?.getBoundingClientRect();
+      if (!body || !alien) return "none";
+      const dx = body.x + body.width / 2 - (alien.x + alien.width / 2);
+      const dy = body.y + body.height / 2 - (alien.y + alien.height / 2);
+      return (Math.hypot(dx, dy) / alien.width).toFixed(2);
+    };
+    for (let i = 0; i < 100 && rowMark(1)?.dataset.mark !== "moon"; i++) await sleep(100);
+    // The loop turns the plasma's spin every frame, whatever the song: two reads apart differ.
+    const sp1 = beatValue("sp");
+    await sleep(400);
+    const sp2 = beatValue("sp");
+    const moon = rowMark(1);
+    await report("ROOM stage=" + (await stageOf()) + " state=" + q("stage-card")?.dataset.state + " row=" + moon?.dataset.mark + " owner=" + ownerMark()?.dataset.mark +
+      " layers=" + moon?.querySelectorAll("svg.layer").length + " moons=" + moon?.querySelectorAll('svg.layer g[data-css*="--mk-mc"]').length + " orbit=" + orbit(moon) +
+      " hidden=" + [...(moon?.querySelectorAll("svg.layer") ?? [])].every((l) => l.getAttribute("aria-hidden") === "true") +
+      " still=" + (moon?.dataset.still !== undefined) + " loop=" + (sp1 !== "" && sp1 !== sp2) + " me=" + (rowMark(0) ? rowMark(0).dataset.mark : "none"));
+    q("stage-card")?.closest(".body")?.scrollTo(0, 0);
+    await sleep(2500); // verify.sh screenshots n-room
+
+    // 3. Motion: Reduced. The mark holds its still pose and runs no animation.
+    await click("settings-button");
+    await click("settings-tab-appearance");
+    await click("settings-motion-reduce");
+    await click("settings-close");
+    for (let i = 0; i < 50 && root.dataset.motion !== "reduce"; i++) await sleep(100);
+    await sleep(300);
+    const mc1 = beatValue("mc");
+    const sp3 = beatValue("sp");
+    await sleep(500);
+    const still = rowMark(1);
+    await report("STILL motion=" + root.dataset.motion + " row=" + still?.dataset.mark + " still=" + (still?.dataset.still !== undefined) +
+      " running=" + (still ? running(still) : -1) + " owner=" + (ownerMark() ? running(ownerMark()) : -1) +
+      " mc=" + mc1 + " orbit=" + orbit(still) + " held=" + (mc1 === beatValue("mc") && sp3 === beatValue("sp")));
+    await sleep(2500); // verify.sh screenshots n-still
+    await click("settings-button");
+    await click("settings-tab-appearance");
+    await click("settings-motion-full");
+    await click("settings-close");
+    for (let i = 0; i < 50 && root.dataset.motion !== "full"; i++) await sleep(100);
+
+    // 4. A 0.4.0 guest joins and takes the stage.
+    await report("READY_OLD");
+    await wait("stage-2-0", 60000);
+    await click("stage-2-0");
+    for (let i = 0; i < 100 && (await stageOf()) !== "2:0"; i++) await sleep(100);
+    for (let i = 0; i < 100 && rowMark(2)?.dataset.mark !== "ring"; i++) await sleep(100);
+    await sleep(3000);
+    const ring = rowMark(2);
+    await report("OLD stage=" + (await stageOf()) + " here=" + !!q("member-2") + " row=" + ring?.dataset.mark + " owner=" + ownerMark()?.dataset.mark +
+      " moon=" + (rowMark(1) ? rowMark(1).dataset.mark : "none") + " still=" + (ring?.dataset.still !== undefined) + " errors=" + thrown());
+    q("stage-card")?.closest(".body")?.scrollTo(0, 0);
+    await sleep(2500); // verify.sh screenshots n-old
+    await report("EXIT 0");
+  } catch (e) { await report("FAIL " + e.message); await report("EXIT 1"); }
+})();

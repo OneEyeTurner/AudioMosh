@@ -108,7 +108,8 @@
     await wait("member-1", 30000);
     await report("GUEST_JOINED");
     // The member list draws the app's alien as the maker did, and the CLI guest's default alien.
-    const drawn = (idx) => q("member-" + idx).querySelector(".avatar svg");
+    // The app's share is on stage, so its alien wears a mark: read the alien, not the mark's layers.
+    const drawn = (idx) => q("member-" + idx).querySelector(".avatar svg:not(.layer)");
     const colours = (svg) => svg.querySelector("path.head").getAttribute("fill") + "/" + svg.querySelector("g > circle").getAttribute("fill");
     try {
       await report("ROOM_ALIENS mine=" + (norm(drawn(0)) === myAlien) + " guest=" + colours(drawn(1)));

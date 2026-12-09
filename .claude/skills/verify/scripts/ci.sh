@@ -71,7 +71,7 @@ gif() {
 # about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-). E and F
 # run two `mosh` peers and no app, so their proof is their checks and charts: no screenshot (-) and no
 # recording. G plays a beat, not a tone: its chart and its room screenshot are in SHOTS, its close-up
-# GIF in CLIPS. H and K run the app and are recorded, but their moments are their SHOTS, so they have
+# GIF in CLIPS. H, K and N run the app and are recorded, but their moments are their SHOTS, so they have
 # no room screenshot (-) either.
 JOURNEYS=(
   "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
@@ -86,6 +86,7 @@ JOURNEYS=(
   "J 0 - j-keys app shares mpv and offers its keys on the stage bar, presses Next on it, and mosh join presses Previous once the app lets the room"
   "K 0 - - the app shows what macOS shows: it closes the Discord reminder by click and by keyboard, turns it on again in Settings, and a closed reminder stays closed in the next room and after a restart"
   "L 0 - l-feeling the app's temperament from Settings and the status bar, a guest's words in a feeling, the bubble tint, reduced motion, and a 0.4.0 guest that sees plain words"
+  "N 0 - - the app picks Party hat as its on-stage mark, draws a mosh guest's moon while its share is on stage, holds it still under reduced motion, and draws the ring on a 0.4.0 guest"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -162,6 +163,10 @@ SHOTS=(
   "L l-everyone the sheet's Everyone tab: each member's title and five traits"
   "L l-mine the app's words, excited as the say box guessed, inside its pink glow"
   "L l-still with reduced motion, a confused bubble holds its still look"
+  "N n-picker Settings, Profile: When you're on stage, 15 marks in four groups on your own alien, Party hat picked"
+  "N n-room the guest's tone on stage: its alien wears its Little moon in In the room and on the stage card's owner line"
+  "N n-still the same with Motion set to Reduced: the moon holds its still pose"
+  "N n-old a 0.4.0 guest on stage: it stays in the room and wears the Spotlight ring"
 )
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
