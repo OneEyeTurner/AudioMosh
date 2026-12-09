@@ -26,8 +26,6 @@
   let cheering = $state(false);
   let cheerTimer: ReturnType<typeof setTimeout> | undefined;
   const mood: Mood = $derived(dancing ? "dance" : cheering ? "cheer" : "idle");
-  /** The hue and tone each color's sliders last showed, for a color that is not on the ladder. */
-  let resting = $state<Partial<Record<ColorSlot, [number, number]>>>({});
   let tabs: HTMLButtonElement[] = [];
 
   /** What changed, said once by screen readers. A tile or a swatch keeps quiet itself, so
@@ -74,18 +72,17 @@
     tabs[to]?.focus();
   }
 
-  /** Where the sliders rest for `role`: the color's own hue and tone, else where they last were,
-   * else the nearest to it. */
+  /** Where the sliders rest for `role`: the color's own hue and tone, else the nearest to it, so a
+   * classic or a grey shows where it sits among the hues. */
   function restAt(role: ColorSlot): [number, number] {
     const c = color(role, look[role]);
     if (c.kind === "hue") return [c.hue, c.tone];
-    return resting[role] ?? (c.hex ? nearestTone(role, c.hex) : [12, 2]);
+    return c.hex ? nearestTone(role, c.hex) : [12, 2];
   }
 
   function slide(role: ColorSlot, which: "hue" | "tone", value: number) {
     const [h, t] = restAt(role);
     const next: [number, number] = which === "hue" ? [value, t] : [h, value];
-    resting[role] = next;
     const byte = hueByte(next[0], next[1]);
     void save({ ...look, [role]: byte }, color(role, byte).name);
   }
