@@ -8,12 +8,15 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use mosh_core::ids::{MemberIdx, PeerId};
+use iroh::Endpoint;
+use iroh::endpoint::{Connection, RecvStream, SendStream};
+use mosh_core::ids::{MemberIdx, PeerAddr, PeerId};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::looks::{Laser, Looks, MAX_LOOKS};
 use mosh_core::mark::StageMark;
+use mosh_core::room::{Intent, Member, join, leave};
 use mosh_core::temper::{Finish, Step, Temperament, Tint, TintColor};
-use mosh_core::wire::{ALPN_20, ALPN_22, GuestMsg, HostMsg};
+use mosh_core::wire::{ALPN_20, ALPN_22, FrameDecoder, GuestMsg, HostMsg, encode_frame};
 use mosh_engine::{LooksTable, Room};
 
 /// Looks that also wear a mark, the `chatty`th, so every table these tests compare carries the
@@ -269,6 +272,80 @@ async fn a_new_member_at_a_reused_index_shows_nothing_until_it_sends_looks() {
     for r in [&a, &b, &h] {
         assert_eq!(wait_looks(r, |t| *t == want).await, want);
     }
+}
+
+/// Takes the next dial on `ep` as a host does, up to the guest's `Hello`. The caller answers it.
+async fn next_hello(ep: &Endpoint) -> (Connection, SendStream, RecvStream) {
+    let conn = ep.accept().await.unwrap().accept().unwrap().await.unwrap();
+    let (send, mut recv) = conn.accept_bi().await.unwrap();
+    let mut dec = FrameDecoder::<GuestMsg>::new();
+    let mut buf = [0u8; 4096];
+    while !matches!(dec.next_msg(), Ok(Some(GuestMsg::Hello { .. }))) {
+        let n = recv.read(&mut buf).await.unwrap().expect("no Hello");
+        dec.push(&buf[..n]);
+    }
+    (conn, send, recv)
+}
+
+/// Under a new host that sends no table, as a host built before hosts seeded theirs may, a guest
+/// drops a carried entry once the host's state drops its member, so a newcomer at the freed index
+/// never shows the leaver's looks.
+#[tokio::test]
+async fn a_carried_entry_goes_when_a_host_that_does_not_seed_drops_its_member() {
+    let (h, ticket) = host().await;
+    let a = guest(&ticket, "ann").await;
+    let mut cy = RawGuest::join(&ticket, "cy").await;
+    let bo_ep = endpoint().await;
+    let addr = PeerAddr {
+        relay: None,
+        direct: bo_ep.addr().ip_addrs().copied().collect(),
+    };
+    let bo = RawGuest::join_with(bo_ep.clone(), &ticket, "bo", addr).await;
+    let (ai, left) = (a.me(), cy.me);
+    a.set_looks(looks(4, Finish::Glow));
+    cy.send_msg(&GuestMsg::Looks(looks(2, Finish::None))).await;
+    let mut want: LooksTable =
+        [(ai, looks(4, Finish::Glow)), (left, looks(2, Finish::None))].into();
+    wait_looks(&a, |t| *t == want).await;
+
+    // The host hands the room to bo, whose endpoint answers ann's dial with the room and never a
+    // table. Cy does not follow, so bo holds its place while it is away.
+    h.intent(Intent::SetHeir(Some(bo.me)));
+    wait_state(&a, |s| s.heir == Some(bo.me)).await;
+    let dial = tokio::spawn(async move { next_hello(&bo_ep).await });
+    h.leave().await;
+    let mut state = wait_state(&a, |s| s.host == bo.me).await;
+    let (_conn, mut send, _recv) = tokio::time::timeout(WAIT, dial)
+        .await
+        .expect("ann never dialed bo")
+        .unwrap();
+    state.members.get_mut(&left).unwrap().away_until = Some(20_000);
+    let welcome = HostMsg::Welcome {
+        you: ai,
+        state: state.clone(),
+    };
+    send.write_all(&encode_frame(&welcome)).await.unwrap();
+    wait_state(&a, |s| s.members.get(&left).is_some_and(Member::is_away)).await;
+    assert_eq!(*a.looks().borrow(), want, "the looks carried over show");
+
+    // Cy's place lapses: its carried entry goes with it.
+    leave(&mut state, left);
+    send.write_all(&encode_frame(&HostMsg::State(state.clone())))
+        .await
+        .unwrap();
+    want.remove(&left);
+    assert_eq!(wait_looks(&a, |t| *t == want).await, want);
+
+    // The old host's index is the lowest free, so a second newcomer takes cy's.
+    let none = PeerAddr::default();
+    join(&mut state, PeerId([0x70; 32]), "dee".into(), none.clone()).unwrap();
+    let new = PeerId([0x71; 32]);
+    assert_eq!(join(&mut state, new, "eve".into(), none), Ok(left));
+    send.write_all(&encode_frame(&HostMsg::State(state)))
+        .await
+        .unwrap();
+    wait_state(&a, |s| s.members.get(&left).is_some_and(|m| m.peer == new)).await;
+    assert_eq!(*a.looks().borrow(), want, "the newcomer shows nothing");
 }
 
 #[tokio::test]
