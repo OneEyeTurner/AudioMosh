@@ -39,7 +39,8 @@ if (parts[3] === "pulls" && parts.length === 4) {
   if ((state.fail || []).includes(n)) { console.error("gh: Server Error (HTTP 502)"); process.exit(1); }
   const pr = state.pulls[n];
   if (!pr) { console.error("gh: Not Found (HTTP 404)"); process.exit(1); }
-  out = { number: +n, body: pr.body, head: { sha: pr.head }, state: pr.state || "closed" };
+  const st = pr.state || "closed";
+  out = { number: +n, body: pr.body, head: { sha: pr.head }, state: st, closed_at: st === "closed" ? pr.closed_at || "2026-01-01T00:00:00Z" : null };
 } else if (parts[3] === "commits") out = { sha: state.main };
 else if (parts[3] === "issues" && method === "GET") out = [];
 else if (parts[3] === "issues") out = { html_url: "https://example.invalid/comment" };
@@ -156,5 +157,28 @@ test("a stale open list or an unread body prunes nothing; a gone PR links nothin
   const left = new Set(branch().map((x) => x.split("/")[0]));
   assert.ok(!left.has("pr-90") && !left.has("pr-91") && left.has("pr-92") && left.has("pr-93"));
   assert.match(log(), /pulls\/91/);
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("a PR merged before its gallery published keeps it whole for 48 hours, then what its body links", { skip: !has("jq") || !has("git") }, () => {
+  const { tmp, state, publish, branch } = rig();
+  const A = sha("a"), M = sha("c"), M2 = sha("d");
+  const ago = (h) => new Date(Date.now() - h * 3600 * 1000).toISOString().replace(/\.[0-9]{3}Z$/, "Z");
+  const gallery = (files) => files.filter((p) => p.startsWith("pr-85/aaaaaaa/"));
+
+  // #85 merged 5 minutes ago with no images in its body. Its gallery publishes after the merge.
+  state({ open: {}, pulls: { 85: { head: A, body: "", closed_at: ago(5 / 60) } }, main: M });
+  publish(A, "85");
+  assert.equal(gallery(branch()).length, 5);
+  // main's next publish keeps it whole, and writes no KEPT, so the body is read again next time.
+  publish(M, "");
+  assert.equal(gallery(branch()).length, 5);
+  assert.ok(!branch().includes("pr-85/KEPT"));
+
+  // Its author links one image. Past 48 hours, the publish reads the body once into KEPT.
+  const linked = `<img src="${RAW}/pr-85/aaaaaaa/b-bars.png" width="400">`;
+  state({ open: {}, pulls: { 85: { head: A, body: linked, closed_at: ago(49) } }, main: M2 });
+  publish(M2, "");
+  assert.deepEqual(branch().filter((p) => p.startsWith("pr-85/")), ["pr-85/KEPT", "pr-85/aaaaaaa/b-bars.png"]);
   fs.rmSync(tmp, { recursive: true, force: true });
 });

@@ -6,17 +6,20 @@
 //     dest         the gallery being published: pr-<N>/<sha> or main/<sha>
 //     repo         owner/name, whose raw and blob URLs count as links
 //     open.json    {"<N>": "<body>"} for every open PR
-//     closed.json  {"<N>": "<body>"} for each closed PR whose folder has no KEPT yet
+//     closed.json  {"<N>": {"body": "<body>", "closed_at": "<ISO 8601 UTC>"}} for each closed PR whose
+//                  folder has no KEPT yet; closed_at is null for a PR that is gone
 //     failed       numbers, one per line, of PR folders whose state or body could not be read
 //
 // Kept whole: <dest>, main's galleries that main/HISTORY and main/LATEST name, each main gallery an
 // open PR shows as its before, and every folder of an open PR other than the one publishing, which its
 // own next publish prunes. Every other folder keeps only the files PR bodies link (links() of
 // show-and-tell.cjs), up to the caps below per body, and loses the rest. Every open PR's body counts,
-// with a folder or without, such as a fork's. A closed PR's links are read once, from its body, into
-// pr-<N>/KEPT, which later publishes read instead of asking GitHub again; a closed PR that never had a
-// folder is never read. A closed PR that links nothing and holds nothing linked is deleted. While any
-// PR folder's body is unread, nothing is pruned at all, since that body may link files anywhere.
+// with a folder or without, such as a fork's. A PR closed less than GRACE_MS ago counts as open, so
+// its author can still link its images after a merge that came before them, or before its gallery
+// published. After that, a closed PR's links are read once, from its body, into pr-<N>/KEPT, which
+// later publishes read instead of asking GitHub again; a closed PR that never had a folder is never
+// read. A closed PR that links nothing and holds nothing linked is deleted. While any PR folder's body
+// is unread, nothing is pruned at all, since that body may link files anywhere.
 // Bodies are untrusted: only links() reads them, and only paths that match its strict pattern and
 // exist in the tree are kept.
 //
@@ -32,6 +35,10 @@ const { links, PROOF_PATH } = require("./show-and-tell.cjs");
 const MAX_FILES = 24; // linked files kept per PR body
 const MAX_BYTES = 16 << 20; // bytes of linked files kept per PR body: three GIFs of up to 5 MB, plus stills
 const MAX_JSON = 32 << 20; // bytes read from open.json or closed.json
+// How long a closed PR counts as open. A PR may merge before its gallery publishes, since the gallery
+// is not a required check and waits for a runner, and its author links the images after that.
+const GRACE_MS = 48 * 60 * 60 * 1000;
+const CLOSED_AT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/;
 const PR_DIR = /^pr-([1-9][0-9]{0,5})$/;
 const SHA = /^[0-9a-f]{7}$/;
 
@@ -49,6 +56,16 @@ const readJson = (file) => {
   if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error(`${path.basename(file)} is not an object`);
   return v;
 };
+
+// A closed.json entry as {body, closedAt}: closedAt in epoch ms, or null for a PR that is gone. Null
+// for an entry of any other shape.
+function closedEntry(v) {
+  if (!v || typeof v !== "object" || typeof v.body !== "string") return null;
+  if (v.closed_at === null) return { body: v.body, closedAt: null };
+  if (typeof v.closed_at !== "string" || !CLOSED_AT.test(v.closed_at)) return null;
+  const closedAt = Date.parse(v.closed_at);
+  return Number.isNaN(closedAt) ? null : { body: v.body, closedAt };
+}
 
 // The first of `paths` that exist, within the caps. Returns [kept, dropped].
 function capped(tree, paths, maxFiles, maxBytes) {
@@ -87,31 +104,38 @@ function pruneFolder(tree, rel, keep) {
   return removed;
 }
 
-// prune({tree, dest, repo, open, closed, failed}): see the top of the file. Returns a report of lines
-// that hold only numbers and counts.
-function prune({ tree, dest, repo, open = {}, closed = {}, failed = [], maxFiles = MAX_FILES, maxBytes = MAX_BYTES }) {
+// prune({tree, dest, repo, open, closed, failed, now}): see the top of the file. now is the time in
+// epoch ms. Returns a report of lines that hold only numbers and counts.
+function prune({ tree, dest, repo, open = {}, closed = {}, failed = [], now = Date.now(), maxFiles = MAX_FILES, maxBytes = MAX_BYTES }) {
   const report = [];
   const destMatch = /^(?:pr-([1-9][0-9]{0,5})|main)\/([0-9a-f]{7})$/.exec(dest);
   if (!destMatch) throw new Error("bad dest");
   const current = destMatch[1] || null;
   const failedSet = new Set(failed.map(String));
 
-  // Each body's links: every open PR's, and each PR folder's: a closed PR's from its body once, then
-  // from KEPT.
+  // Each body's links: every open PR's, and each PR folder's: a closed PR's from its body until the
+  // grace ends, then once more into KEPT, and after that from KEPT.
   const prs = list(tree).map((d) => PR_DIR.exec(d)).filter(Boolean).map((m) => m[1]);
   const keep = new Set();
   const kept = {}; // closed PR -> its links, to write to KEPT
   const skip = new Set(); // PR folders whose body could not be read
+  const live = new Set(); // open PRs, and those closed less than GRACE_MS ago
   for (const n of new Set([...prs, ...Object.keys(open).filter((k) => /^[1-9][0-9]{0,5}$/.test(k))])) {
     let paths;
     const keptFile = path.join(tree, `pr-${n}`, "KEPT");
-    if (Object.hasOwn(open, n)) paths = links(open[n], repo);
-    else if (Object.hasOwn(closed, n)) paths = links(closed[n], repo);
-    else if (isFile(keptFile)) paths = fs.readFileSync(keptFile, "utf8").split("\n").filter((p) => PROOF_PATH.test(p));
+    if (Object.hasOwn(open, n)) {
+      paths = links(open[n], repo);
+      live.add(n);
+    } else if (Object.hasOwn(closed, n)) {
+      const c = closedEntry(closed[n]);
+      if (!c) { skip.add(n); continue; }
+      paths = links(c.body, repo);
+      if (c.closedAt !== null && now - c.closedAt < GRACE_MS) live.add(n);
+    } else if (isFile(keptFile)) paths = fs.readFileSync(keptFile, "utf8").split("\n").filter((p) => PROOF_PATH.test(p));
     else { skip.add(n); continue; }
     const [mine, dropped] = capped(tree, paths, maxFiles, maxBytes);
     mine.forEach((p) => keep.add(p));
-    if (!Object.hasOwn(open, n)) kept[n] = mine;
+    if (!live.has(n)) kept[n] = mine;
     if (mine.length || dropped) report.push(`pr-${n}: keeps ${mine.length} linked files${dropped ? `, drops ${dropped} past the cap` : ""}`);
   }
   for (const n of failedSet) skip.add(n);
@@ -123,7 +147,10 @@ function prune({ tree, dest, repo, open = {}, closed = {}, failed = [], maxFiles
   // PR folders.
   for (const n of prs) {
     const rel = `pr-${n}`;
-    if (Object.hasOwn(open, n) && n !== current) continue;
+    if (live.has(n) && n !== current) {
+      if (!Object.hasOwn(open, n)) report.push(`${rel}: closed less than ${GRACE_MS / 3600000} h ago, kept whole`);
+      continue;
+    }
     if (n === current) {
       // The publishing PR: its new gallery whole, its older ones down to their linked files.
       const own = new Set(keep);
@@ -142,7 +169,7 @@ function prune({ tree, dest, repo, open = {}, closed = {}, failed = [], maxFiles
     }
   }
 
-  // main/: whole galleries that main or an open PR shows, linked files of the rest.
+  // main/: whole galleries that main or a live PR shows, linked files of the rest.
   const whole = new Set();
   for (const f of ["HISTORY", "LATEST"]) {
     const p = path.join(tree, "main", f);
@@ -150,7 +177,7 @@ function prune({ tree, dest, repo, open = {}, closed = {}, failed = [], maxFiles
   }
   if (!current) whole.add(destMatch[2]);
   for (const n of prs) {
-    if (!Object.hasOwn(open, n)) continue;
+    if (!live.has(n)) continue;
     for (const sha of list(path.join(tree, `pr-${n}`))) {
       const j = path.join(tree, `pr-${n}`, sha, "proof.json");
       if (!isFile(j)) continue;
