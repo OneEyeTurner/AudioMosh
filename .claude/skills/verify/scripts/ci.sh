@@ -71,7 +71,7 @@ gif() {
 # about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-). E and F
 # run two `mosh` peers and no app, so their proof is their checks and charts: no screenshot (-) and no
 # recording. G plays a beat, not a tone: its chart and its room screenshot are in SHOTS, its close-up
-# GIF in CLIPS. H, K and L run the app and are recorded, but their moments are their SHOTS, so they
+# GIF in CLIPS. H, K, L and M run the app and are recorded, but their moments are their SHOTS, so they
 # have no room screenshot (-) either.
 JOURNEYS=(
   "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
@@ -86,6 +86,7 @@ JOURNEYS=(
   "J 0 - j-keys app shares mpv and offers its keys on the stage bar, presses Next on it, and mosh join presses Previous once the app lets the room"
   "K 0 - - the app shows what macOS shows: it closes the Discord reminder by click and by keyboard, turns it on again in Settings, and a closed reminder stays closed in the next room and after a restart"
   "L 0 - - in Elected mode mosh join's queue of two tones wins the vote, plays, then the stage falls to the app's share, the next most voted"
+  "M 0 - - the app builds a custom sequence, the round plays it with a skip and a pass, a member joins and leaves, and the round bar and the rows follow the songs"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -160,6 +161,11 @@ SHOTS=(
   "L l-won the app voted for the guest's queue: two votes, so it took the stage and the guest's app plays it"
   "L l-fell the queue ran out: the stage fell to the app's share, the next most voted, and the empty queue's row is gone"
   "L l-stages who held the stage and what the guest heard over time: ada's share, the guest's queue, then ada's share at once"
+  "M m-sequence the sequencer before Save: ada's block moved with the keyboard and bo's raised, the letters A A BBB C and 6 of 64 slots, Custom"
+  "M m-ready after Save: the chip reads the saved sequence, the status line says it plays from the next round, and round 1 plays on in order"
+  "M m-marks round 2: a song that ended, Skip on one and Pass on another, in the round bar, with each member's Turn on its row"
+  "M m-join dee joined mid-round: a block at the end of the round, and a Turn mark on its row"
+  "M m-leave dee left before its block: its slot is grey with the eject mark, its row is gone, and cy's turn plays on"
 )
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
