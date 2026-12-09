@@ -199,6 +199,8 @@ class RoomStore {
   });
   /** Some seat on stage sounds. */
   stagePlaying = $derived(!!this.view?.seats.some((s) => this.seatPlaying(s.key)));
+  /** Some seat sounds: it sends audio and its share is not paused. Outside Multi there is one. */
+  stageSounding = $derived(!!this.view?.seats.some((s) => this.seatSounding(s.key)));
   /** The first seat shows a song its player holds paused. Audio may still flow (a capture sends
    * silence), so the stage card says Paused, not Playing, and the stage bars can read this. */
   stagePaused = $derived(!!this.view?.stage && this.seatPaused(this.view.stage));
@@ -209,6 +211,10 @@ class RoomStore {
     if (!v) return false;
     if (k.member === v.me) return this.outPps > 0;
     return (this.streamPps[keyOf(k.member, k.source)] ?? 0) > 0;
+  }
+  /** The seat's stream sends audio and its share is not paused. */
+  seatSounding(k: KeyView): boolean {
+    return this.seatPlaying(k) && !this.seatPaused(k);
   }
   /** The seat's live share plays a song its player holds paused. */
   seatPaused(k: KeyView): boolean {
