@@ -1562,7 +1562,19 @@ pub async fn enqueue_url(
     library: State<'_, Library>,
     url: String,
 ) -> Res<String> {
-    let page = MediaUrl::parse(&url).is_ok_and(|u| u.route() == Route::Site);
+    queue_link(&app, &state, &tools, &library, &url).await
+}
+
+/// What `enqueue_url` does, for a link the paste box or a favorite names: progress goes out as
+/// `queue://fetch`.
+pub(crate) async fn queue_link(
+    app: &AppHandle,
+    state: &AppState,
+    tools: &crate::tools::ManagedTools,
+    library: &Library,
+    url: &str,
+) -> Res<String> {
+    let page = MediaUrl::parse(url).is_ok_and(|u| u.route() == Route::Site);
     let emitter = app.clone();
     let report = move |p: FetchProgressView| {
         let _ = emitter.emit("queue://fetch", p);
@@ -1572,19 +1584,19 @@ pub async fn enqueue_url(
         .get()
         .keep_downloads;
     let links = Links {
-        library: Some(library.inner()),
+        library: Some(library),
         keep,
     };
-    let queued = enqueue_link(&state, &url, &tools.fetch_options(), links, report).await;
+    let queued = enqueue_link(state, url, &tools.fetch_options(), links, report).await;
     if queued.is_ok() {
         // The room view that listed the entry went out before the queue mapped it: send its key.
-        if let Ok(session) = current_session(&state).await {
-            emit_room(&app, &session);
+        if let Ok(session) = current_session(state).await {
+            emit_room(app, &session);
         }
     }
     // A link to a page used yt-dlp, maybe AudioMosh's: check for a newer one while nothing runs.
     if page {
-        tools.check_for_updates(&app);
+        tools.check_for_updates(app);
     }
     queued
 }
