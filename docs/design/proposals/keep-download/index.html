@@ -102,6 +102,10 @@ button:disabled, button[aria-disabled="true"] { cursor: not-allowed; opacity: 0.
 .keep-pill[data-state="error"] { color: var(--red-text); border-color: var(--red); }
 .keep-pill { min-width: 76px; }
 /* The reason a keep failed, under its row. */
+/* Proposed with Keep: a narrow row keeps 12 characters of its title and wraps its buttons under it,
+   right-aligned, instead of squeezing the title to one letter. */
+.queue li.wrap .text { min-width: min(12ch, 100%); }
+.queue li.wrap .tools { margin-left: auto; }
 .keep-error { flex-basis: 100%; margin: -2px 0 0 calc(2ch + 10px); font-size: 12px; color: var(--red-text); overflow-wrap: anywhere; }
 
 /* The page around the prototype. */
@@ -221,6 +225,7 @@ table.who th { color: var(--muted); font-weight: 600; font-size: 12px; }
       <li><b>Keep in the stage bar?</b> <span class="muted">Pick yes, for the song's owner only. #144 owns the stage bar, so it lands after #144 merges, as its own small PR if this one is done first.</span></li>
       <li><b>Past the library limit?</b> <span class="muted">Pick: Keep still keeps, and the toast you already get when saved downloads pass the limit says so once. The limit never refuses or deletes today. Only the hard caps (5000 songs, or an index past 8 MiB) refuse, with the reason under the row.</span></li>
       <li><b>Where does an error show?</b> <span class="muted">Pick: the button turns red and a one-line reason sits under the row until the next try, rather than a toast that can scroll away. Pressing the button again retries.</span></li>
+      <li><b>Narrow windows?</b> <span class="muted">A sixth button squeezes the title further in a narrow column, where main already cuts it to a few letters. Pick: the title keeps at least 12 characters and the row's buttons wrap under it, right-aligned, as the narrow shot shows. It changes only rows that would squeeze, and #147's new row can drop it.</span></li>
       <li><b>Kept, then removed from the library?</b> <span class="muted">Pick: the row offers Keep again while the song is still queued, because the row reads the library as it is now.</span></li>
     </ol>
   </section>
@@ -308,7 +313,7 @@ const FX = `<div class="fx" role="group" aria-label="Effects for Velvet Static">
 
 function rowHtml(r, n) {
   const t = esc(r.title);
-  return `<li class="${r.current ? "current" : ""}" data-row="${r.id}" ${r.current ? 'aria-current="true"' : ""}>
+  return `<li class="wrap${r.current ? " current" : ""}" data-row="${r.id}" ${r.current ? 'aria-current="true"' : ""}>
     <span class="n num" aria-hidden="true">${n}</span>
     <span class="text"><span class="title trunc"><bdi>${t}</bdi></span><span class="owner muted trunc"><bdi>${esc(r.who)}</bdi>${r.mine ? " (you)" : ""}</span></span>
     ${r.current ? '<span class="chip chip-you">On stage</span>' : ""}
@@ -344,7 +349,7 @@ function statesHtml() {
   const cases = [
     ["Keep", "keep", "Outline bookmark. Shown on your own temporary download, queued or playing."],
     ["Saving", "saving", "A spinner while the song copies into the library; it stays focusable. A second press says it is still saving."],
-    ["Kept", "kept", "Filled bookmark, accent colour, unavailable (aria-disabled), tooltip \"In your library\". A toast says it once."],
+    ["Kept", "kept", "Filled bookmark, accent color, unavailable (aria-disabled), tooltip \"In your library\". A toast says it once."],
     ["Error", "error", "Red warning; the reason sits under the row. Pressing again retries."],
   ];
   return cases.map(([name, state, note]) => {
