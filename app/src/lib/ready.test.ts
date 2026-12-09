@@ -1,11 +1,8 @@
-// Run with `npm test` (node --test). Node strips the types, so this file uses no TypeScript-only
-// syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readyRows } from "./ready.ts";
 
 const Q = 255;
-// Me (0), Bo (1) with a share and a queue, Cy (2) with a share, Di (3) with a queue only.
 const view = (over = {}) => ({
   me: 0,
   mode: { kind: "open" },

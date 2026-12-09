@@ -47,8 +47,7 @@ check() { # check <name> <0|1 pass> [detail]
   if [ "$2" = 0 ]; then say "PASS $1${3:+: $3}"; else say "FAIL $1${3:+: $3}"; FAILS=$((FAILS + 1)); fi
 }
 
-app_errors() { # app_errors <rc> <app stderr>: after an app that failed or timed out, its panics and errors
-  # go to the job's log only. The report is published, and an app log line may hold a local path.
+app_errors_to_job_log() { # app_errors_to_job_log <rc> <app stderr>
   [ "$1" = 0 ] && return 0
   grep -E 'panicked|ERROR|WARN' "$2" 2>/dev/null | tail -n 20 | sed 's/^/  app: /' >&2
 }
@@ -206,9 +205,6 @@ rec_window_stop() {
   kill -INT "$CLIP_PID" 2>/dev/null; wait "$CLIP_PID" 2>/dev/null; CLIP_PID=
 }
 
-# CI only: a few seconds of the whole window, for the proof gallery, which makes it a GIF. The
-# aliens that dance are on the share's row and in the "Everyone here" popover, so no crop holds
-# them all. A no-op locally. clip <name> <seconds>
 clip() {
   [ -n "$CI_MODE" ] || return 0
   ffmpeg -nostdin -loglevel error -f x11grab -draw_mouse 0 -framerate 15 -video_size "$REC_SIZE" -i "$DISP" \
@@ -909,7 +905,7 @@ run_personal_queue() {
   wait "$peer"; local prc=$?
   sleep 0.5
   check "H app exit 0" "$rc" "exit $rc"
-  app_errors "$rc" "$OUT/h-app.err"
+  app_errors_to_job_log "$rc" "$OUT/h-app.err"
   check "H mosh join exit 0" "$prc" "exit $prc"
   grep -q "^E2E PICK label=Put guest's queue on stage disabled=false$" "$log"
   check "H the guest's queue row has a stage button named for the guest" $? "$(grep '^E2E PICK' "$log")"
@@ -931,7 +927,6 @@ run_personal_queue() {
   fi
 }
 
-# Run M: Elected mode. A queue that wins the vote plays, then the stage falls to the next most voted.
 run_elected_queue() {
   say "--- M: in Elected mode mosh join's queue wins the vote, then the stage falls to the next most voted"
   local log=$OUT/m-app.log; : >"$log"
@@ -943,8 +938,6 @@ run_elected_queue() {
   local app=$LAUNCHED
   wait_for 60 has_file "$SECRET/m.ticket"; check "M app hosted (ticket issued)" $?
   [ -s "$SECRET/m.ticket" ] || { kill "$app" 2>/dev/null; return; }
-  # The guest joins first, so it is member 1. bo joins once the app has shot the tie, so the tie is
-  # the guest's vote against the app's own, and bo is member 2.
   launch_mosh "wav:$OUT/m-join.wav" "$SECRET/m.ticket" /dev/null "$OUT/m-join.err" \
     join - --name guest --identity "$SECRET/m-guest.key" --listen stage --relays disabled --duration 30 \
     --publish tone:392 --queue "$OUT/h-one.wav" --queue "$OUT/h-two.wav" --vote queue
@@ -963,7 +956,7 @@ run_elected_queue() {
   wait "$bo"; local brc=$?
   sleep 0.5
   check "M app exit 0" "$rc" "exit $rc"
-  app_errors "$rc" "$OUT/m-app.err"
+  app_errors_to_job_log "$rc" "$OUT/m-app.err"
   check "M mosh join guest exit 0" "$prc" "exit $prc"
   check "M mosh join bo exit 0" "$brc" "exit $brc"
   grep -q '^E2E ELECTED mode=elected stage=0:0 rule=elected$' "$log"

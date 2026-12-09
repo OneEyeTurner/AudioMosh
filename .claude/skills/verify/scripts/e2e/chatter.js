@@ -36,9 +36,6 @@
     // This link lets the guests straight in.
     await report("TICKET " + (await invoke("e2e_invite_link", { approval: false })));
 
-    // What the room shows, every 100 ms. Bubbles and reactions carry the room's id. A member who
-    // shares and queues nothing, as bo and cy do, has no row, so its alien speaks only in the
-    // "Everyone here" popover: the script keeps that open while it watches them.
     const seen = new Set();
     const look = () => {
       for (const b of document.querySelectorAll('[data-testid^="bubble-"][data-id]')) {
@@ -85,7 +82,6 @@
     const reply = await until(() => shown('[data-testid^="bubble-"][data-kind="reply"]'), 20000);
     await report("REPLY from=" + reply.dataset.testid.slice(7));
     await sleep(2500);
-    // Words from the say box in the status bar. They show on the app's own row.
     await type("say-input", "hello from ada 👋");
     await click("say-send");
     const words = await until(() => shown('[data-testid="bubble-0"][data-kind="words"]'), 5000);

@@ -32,7 +32,6 @@ export function fmtTurn(ms: number): string {
 
 export const KIND_LABEL = { apps: "Apps", system: "Everything", device: "Device", file: "File" } as const;
 export const MODE_LABEL = { open: "Open", elected: "Elected", roundRobin: "Round robin", queue: "Queue" } as const;
-/** The mode in one line, for the top bar's menu and a guest's tooltip. */
 export const MODE_RULE = {
   open: "Anyone puts a share on stage",
   elected: "The most votes hold the stage",

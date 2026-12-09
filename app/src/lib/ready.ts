@@ -1,5 +1,3 @@
-// The "Ready to play" rows as pure rules over the room view: which sources get a row, the mode's
-// mark on each, its state and its play button.
 import type { KeyView, TurnsView } from "./api";
 import { savedRule, slotOf, songs } from "./turns.ts";
 import { QUEUE_SOURCE, sameKey } from "./util.ts";
@@ -15,15 +13,11 @@ export interface ReadyView {
 }
 
 export type RowMark = { kind: "votes"; n: number } | { kind: "turn"; turns: number[] } | { kind: "place"; n: number } | null;
-/** A share is Live unless it holds the stage or is next. A paused song is shown from the song itself. */
 export type State = "stage" | "next" | "live" | null;
-/** The row's one mode button. `name` is its accessible name and `title` its tooltip. */
 export type Play =
   | { kind: "take"; disabled: boolean; name: string; title: string }
   | { kind: "vote"; pressed: boolean; disabled: boolean; name: string; title: string }
   | null;
-/** A queue's song, by queue entry id. Its place is its turn in the room's queue in Queue mode, and in
- * its owner's queue otherwise. */
 export interface Track { id: number; place: number }
 export interface Row {
   member: number;
@@ -32,9 +26,7 @@ export interface Row {
   mark: RowMark;
   state: State;
   play: Play;
-  /** Solo is offered: a source of someone else's that is published, so there is a stream to hear. */
   solo: boolean;
-  /** A queue row's songs in order. Empty for a share. */
   tracks: Track[];
   note: string | null;
   notInSequence: boolean;
@@ -112,16 +104,13 @@ export function readyRows(v: ReadyView): Row[] {
     for (const s of entries) {
       const queue = s.queue;
       const onStage = sameKey(v.stage, m.idx, s.id);
-      // Nobody can start a queue whose owner is away, so the host refuses it (`queue_ready`).
       const away = queue && m.away;
       const what = !queue ? s.label : mine ? "your queue" : `${m.name}'s queue`;
       let play: Play = null;
       if (mode === "open") {
-        // `Intent::TakeStage` in Open mode.
         const name = !queue ? `Put ${what} on stage` : mine ? "Put your queue on stage" : `Put ${what} on stage`;
         play = { kind: "take", disabled: onStage || away, name, title: away ? `${m.name} is away` : "Put on stage" };
       } else if (mode === "elected") {
-        // `Intent::Vote`: a share, or a queue that can win.
         const voted = sameKey(v.members.find((x) => x.idx === v.me)?.vote, m.idx, s.id);
         play = {
           kind: "vote",

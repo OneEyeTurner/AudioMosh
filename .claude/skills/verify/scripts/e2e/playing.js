@@ -29,8 +29,6 @@
     }
     throw new Error(`timeout waiting for a ${kind} toast`);
   }
-  // "Your audio" is the audio bar's popover, and the guest's alien is in "Everyone here". Open the
-  // popover that holds what a read needs, read, and shut it, so no shot shows one by chance.
   const mineRead = async (read) => {
     await openIn("audio-toggle", "my-share-0");
     const seen = read();
@@ -124,14 +122,13 @@
       return false;
     })();
     heart.click();
-    await crewOpen(); // the click shut the popover that shows the guest's alien
+    await crewOpen();
     for (let i = 0; i < 50 && q("stage-favorite")?.dataset.state !== "on"; i++) await sleep(100);
     const saved = (await invoke("favorites")).favorites.map((f) => `${f.title} · ${f.artist}`).join(",");
     await report(`HEART before=${before} had=${had} after=${q("stage-favorite").dataset.state} pressed=${q("stage-favorite").getAttribute("aria-pressed")} saved=${saved}`);
     await report("CHEER me=" + ((await cheered) ? "cheer" : mood(0)));
     // mosh join loves the song, and the host tells this app, its owner. verify.sh shoots the toast.
     await report("LOVED " + (await waitToast("love", 20000)));
-    // The guest's alien is only in "Everyone here", so each read opens it again if it shut.
     const both = async () => { await crewOpen(); return `me=${mood(0)} guest=${mood(1)}`; };
     for (let i = 0; i < 150; i++) {
       await crewOpen();
@@ -197,7 +194,6 @@
     policy.dispatchEvent(new Event("change", { bubbles: true }));
     const unqueued = await invoke("enqueue_files", { paths: ["__TRACK__"] });
     await click("stage-0-255");
-    // The first hand-off opens the audio popover by itself, and the note is in it.
     const hint = await openIn("audio-toggle", "handoff-explain", 20000);
     for (let i = 0; i < 50 && !q("handoff-note-0"); i++) await sleep(100);
     const card = q("share-button").closest("section").getBoundingClientRect();

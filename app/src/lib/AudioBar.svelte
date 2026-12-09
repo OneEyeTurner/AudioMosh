@@ -8,8 +8,6 @@
   import HeldNote from "./HeldNote.svelte";
   import YourAudio from "./YourAudio.svelte";
 
-  // My share as one bar in the top bar: what it is, the song it plays, what the hand-off holds,
-  // and Stop. Its chevron opens `YourAudio`. Not sharing, the bar is the Share button.
   const live = $derived(store.shares.filter((s) => s.state === "live").sort((a, b) => a.id - b.id));
   const share = $derived(live[0]);
   const held = $derived(share ? store.handoff[share.id] : undefined);
@@ -18,7 +16,6 @@
   const stopped = $derived(store.shares.find((s) => s.state !== "live"));
   const open = $derived(pop.open === "audio");
 
-  // The first hand-off tells the user once what it does, and the popover that holds the note opens itself.
   $effect(() => {
     if (store.handoffExplain) pop.show("audio");
   });

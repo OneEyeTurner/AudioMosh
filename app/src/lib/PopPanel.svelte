@@ -1,7 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
 
-  // The panel of a top bar popover, under its button.
   let { id, label, align = "left", width, role = "region", children }: { id: string; label: string; align?: "left" | "right"; width: number; role?: string; children: Snippet } = $props();
 </script>
 

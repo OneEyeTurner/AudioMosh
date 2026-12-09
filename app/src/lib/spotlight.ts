@@ -1,5 +1,3 @@
-// Personal queues in Open, Elected and Round robin and Open's free stage, as pure rules over the
-// room view. The only imports are a type and `util.ts`, so `node --test` runs it as is.
 import type { KeyView } from "./api";
 import { QUEUE_SOURCE } from "./util.ts";
 

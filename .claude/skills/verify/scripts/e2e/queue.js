@@ -21,8 +21,6 @@
     await report("BAD_FILES " + bad.length);
     const failed = await invoke("enqueue_files", { paths: ["__TRACK__", "__TRACK__", "__TRACK__"] });
     await report("QUEUED failed=" + failed.length);
-    // Skip is enabled only while a track plays: nothing is on stage until Queue mode starts. The
-    // queue's list drops down from its bar, so each read of it opens the list first.
     await wait("queue-count");
     const skipOutside = (await openIn("queue-toggle", "queue-skip")).disabled;
     await clickIn("mode-chip", "mode-queue");
@@ -246,7 +244,6 @@
     if (playing) (await openIn("queue-toggle", "queue-remove-" + playing.id)).click();
     await settle("0:0", (n) => n !== "none");
     await report("SHARE_BACK stage=" + (await stageOf()) + " note=" + noteOf());
-    // A stopped share leaves the audio bar, which goes back to its Share button.
     const before = noteOf();
     await clickIn("audio-toggle", "stop-share-0");
     const live = () => !!q("audio-toggle");
@@ -255,7 +252,6 @@
     await report("SHARE_STOPPED live=" + live() + " stage=" + (await stageOf()) + " note=" + noteOf());
     // verify.sh screenshots the window after each YT_ line, so each one waits for that.
     const shown = async (line) => { await report(line); await sleep(2500); };
-    // The offer shows while the link box is in use, as when the user is about to paste.
     q("queue-link-input").focus();
     const optin = await wait("youtube-enable");
     optin.scrollIntoView({ block: "center" });
@@ -292,7 +288,6 @@
     await click("queue-link-add");
     for (let i = 0; i < 300 && (await queueSize()) === 0; i++) await sleep(100);
     const mine = (await queueNow())[0];
-    // The queue's list drops down from its bar: read its Keep, and shut it before the stage's Keep.
     const keepFirst = (await openIn("queue-toggle", "queue-keep-" + mine.id, 10000)).dataset.state;
     await closeIn("queue-toggle");
     const stageFirst = (await wait("stage-keep", 10000)).dataset.state;

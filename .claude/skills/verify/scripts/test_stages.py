@@ -23,7 +23,6 @@ STAGES = os.path.join(HERE, "stages.py")
 RATE = 48000
 # ada's share from 0 s, the guest's queue from 4 s, free from 10.3 s, ada again from 14 s, to 18 s.
 GOOD = [[0, "none"], [40, "0:0"], [4000, "1:255"], [10300, "none"], [14000, "0:0"], [18000, "end"]]
-# L: ada's share from 0 s, the guest's queue from 4 s once it wins the vote, ada's share from 10.3 s.
 ELECTED = [[0, "none"], [40, "0:0"], [4000, "1:255"], [10300, "0:0"], [14000, "end"]]
 
 

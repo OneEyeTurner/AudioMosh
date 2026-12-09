@@ -2,7 +2,7 @@
 """stages.py [elected] <timeline.json> <join.wav> <chart.png>: journey H's stage timeline, or with
 `elected` journey M's, and its chart.
 stages.py fixture <dir>: H's two queued tracks, h-one.wav (440 Hz) and h-two.wav (660 Hz), TRACK_S
-seconds each at amplitude 0.5, 48 kHz stereo float. L queues the same two.
+seconds each at amplitude 0.5, 48 kHz stereo float.
 
 In H the app (ada) shares a 523 Hz tone and holds the stage. A `mosh join` peer (guest) queues the
 two tracks, and ada puts the guest's queue on stage in Open mode. `timeline.json` is the app's view
@@ -16,11 +16,6 @@ back to ada; the guest heard both tracks in order and in full, at most GAP_MAX_S
 silence, then ada. The guest takes the stage within its first 200 ms of jitter buffer, so ada
 before its turn is drawn when heard and not required. Writes a two-lane chart of both. Exit 0 when ok, 1 when not or a file cannot be
 read. Reads WAV the way tone.py does.
-
-In L the room is in Elected mode. The guest's queue wins the vote over ada's share, so ada's share
-gives the stage to it. When the queue runs out, the stage falls straight back to ada's share, the
-next most voted: the timeline goes 0:0,1:255,0:0, and the guest hears ada at most FALL_MAX_S after
-its second track.
 """
 import json
 import os
@@ -43,9 +38,8 @@ GAP = 4  # windows of another label a run may bridge, 0.2 s, such as a codec tra
 TRACK_TOL_S = 0.3  # a track heard in full: within this of TRACK_S
 GAP_MAX_S = 0.5  # the most silence between the guest's two tracks
 FREE_MIN_S = 1.0  # the least time the stage stayed free with ada's share live
-FALL_MAX_S = 1.5  # in L, the most silence between the guest's last track and ada's share
+SILENCE_BEFORE_FALL_MAX_S = 1.5
 
-# What each journey's stage must do. H leaves the stage free after the queue; L falls to the next vote.
 JOURNEYS = {
     "open": {
         "want": ["0:0", "1:255", "none", "0:0"],
@@ -145,7 +139,7 @@ def measure(segs, h, journey="open"):
         and all(abs(m[k] - TRACK_S) <= TRACK_TOL_S for k in ("track1", "track2"))
         and m["gap"] <= GAP_MAX_S
         and (
-            m["silent"] <= FALL_MAX_S
+            m["silent"] <= SILENCE_BEFORE_FALL_MAX_S
             if journey == "elected"
             else m["free"] >= FREE_MIN_S and m["silent"] >= FREE_MIN_S
         )

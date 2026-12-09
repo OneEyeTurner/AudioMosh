@@ -466,7 +466,6 @@ mod tests {
             Some(Play::Queued { entry: dusk })
         );
 
-        // In Elected mode a queue that won plays its owner's first track, as in Open.
         let mut elected = queued();
         go(&mut elected, 0, Intent::SetMode(ModeKind::Elected));
         assert_eq!(elected.stage, Some(key(1, SourceId::QUEUE.0)));

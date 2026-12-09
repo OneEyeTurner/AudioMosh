@@ -1,12 +1,10 @@
 <script lang="ts">
-  import { store, type MyShare } from "./store.svelte";
+  import { store } from "./store.svelte";
+  import type { MyShare } from "./shares";
   import { QUEUE_SOURCE, findMember } from "./util";
 
-  // What the hand-off holds of one of my shares, and for whom: "Cider paused while Bo is on stage".
-  // The caller checks that something is held.
   let { share }: { share: MyShare } = $props();
 
-  /** Who holds the stage: a member's name, or my own queue. */
   const holder = $derived.by<{ name: string } | "queue" | null>(() => {
     const v = store.view;
     if (!v?.stage) return null;

@@ -149,7 +149,7 @@ pub fn start(
 ) -> (Arc<Handoff>, mpsc::UnboundedReceiver<HandoffEvent>) {
     let journal = app.state::<Journaled>().0.clone();
     let (handoff, events) = Handoff::start(
-        session.room().me(),
+        session.handoff_me(),
         session.room().state(),
         Arc::new(System),
         journal,

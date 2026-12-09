@@ -10,7 +10,6 @@
   let url = $state("");
   let input: HTMLInputElement;
   const busy = $derived(store.fetching !== null);
-  // The bar stays one line: the offer shows while the box is in use, holds a link, or answered one.
   let using = $state(false);
   let box: HTMLElement;
   const wanted = $derived(using || !!url.trim() || !!store.linkError || youtube.installing);

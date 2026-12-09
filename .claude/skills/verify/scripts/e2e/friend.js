@@ -18,8 +18,6 @@
     await wait("copy-invite", 30000);
     // No knock: this journey is about the line, and A covers the door.
     await report("TICKET " + (await invoke("e2e_invite_link", { approval: false })));
-    // This app's member is 0, dee's and eve's are 1 and 2. The members sit in the crew popover:
-    // shut it again, so it covers nothing in the card's screenshot.
     await openIn("crew-button", "member-2", 30000);
     await closeIn("crew-button");
     await report("GUESTS_JOINED");

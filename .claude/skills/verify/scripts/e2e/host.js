@@ -117,7 +117,6 @@
     const st = await invoke("stats");
     await report("STATS " + JSON.stringify({ rx: st.packetsReceived, tx: st.packetsSent, underruns: st.underruns }));
     const text = (id) => q(id)?.textContent.trim() ?? "none";
-    // The app's queue drops down from its bar, so open it for the count and the note, then shut it.
     const queueSeen = async () => {
       await openIn("queue-toggle", "queue-panel");
       const seen = "row=" + (q("source-1-255")?.querySelector(".via")?.textContent.trim() ?? "none") + " next=" + text("source-next-1-255") +
@@ -125,7 +124,6 @@
       await closeIn("queue-toggle");
       return seen;
     };
-    // The same for a line of "Your audio", which sits in the audio bar's popover.
     const mineIn = async (id) => {
       await openIn("audio-toggle", "my-share-0");
       const seen = text(id);
@@ -148,9 +146,6 @@
     // A zoom narrows the page into the 2-column and 1-column layouts, whatever the window's width.
     const zoom = async (value) => { await invoke("plugin:webview|set_webview_zoom", { label: "main", value }); await sleep(500); };
     const full = innerWidth;
-    // The narrow layouts squeeze the top bar's popovers and the list under the stage. With a `toggle`,
-    // open the popover that holds the element given. Without one, scroll the page to the card that
-    // holds it. Then report whether that element is drawn there whole.
     const panel = async (id, toggle) => {
       if (toggle) await openIn(toggle, id);
       const aside = q(id).closest("section");
