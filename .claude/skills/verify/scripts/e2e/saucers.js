@@ -1,10 +1,12 @@
-// T: saucers. The app picks a ringed, cherry saucer with rainbow lights in Settings, Profile, then
-// hosts. A `mosh join` guest, dj, puts a beat on stage from its queue, eleven more guests and the
-// last stable release's `mosh` (old, on `audiomosh/20`) join, and every guest loves the song, so
-// their aliens dance in their saucers over the room. Then rex joins, the 16th member, and pops a
-// headbang: its saucer plays it, while old is never sent it and stays. The swarm goes to the mosh
-// pit and back to Auto, dj's saucer plays a showpiece, and Motion goes to Reduced, which parks
-// every saucer, and back.
+// T: saucers. The app picks a ringed, cherry saucer with rainbow lights in Settings, Profile, on the
+// maker's Saucer tab, then hosts. 14 `mosh join` guests each fly a different full saucer look that
+// verify.sh sends (`__LOOKS__`, from saucer-looks.mjs), the last release's `mosh` (old, on
+// `audiomosh/20`) sends none, and every guest loves the song, so their aliens dance in their saucers
+// over the room. dj puts a beat on stage from its queue. rex joins last, the 16th member, and pops a
+// headbang: its saucer plays it, while old is never sent it and stays. The page checks that the app
+// holds and draws every look byte for byte, draws it as a build before the saucer look does while
+// `mosh-e2e:old-saucers` is on, sends the swarm to the mosh pit and back to Auto, has dj's saucer
+// play a showpiece, and sets Motion to Reduced, which parks every saucer and stops every trail.
 // The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
 (async () => {
   // Every error the page throws, from the start: the journey counts them.
@@ -28,13 +30,31 @@
     };
     const members = async () => (await invoke("current_room")).room.members;
     const idxOf = async (name) => (await members()).find((m) => m.name === name)?.idx;
+    // What each guest sends: its saucer look's 13 bytes and its nearest #153 saucer, from saucer-looks.mjs.
+    const LOOKS = __LOOKS__;
+    // A saucer's art is its first svg, the 120 x 100 box (`svg.ship`): the trail draws inside it, as
+    // markup that leaves the box on the side the saucer flies from, so it adds no box of its own.
     const art = (el) => (el.querySelector("svg") ?? el).getBoundingClientRect();
+    const trailBox = (el) => el.querySelector('svg.ship g[transform="translate(-82 10)"]');
+    const trailWorn = () => saucers().filter((el) => trailBox(el)?.childElementCount > 0);
+    // The art box and the trail's together, to show what counting a trail as crowding would cost.
+    const withTrail = (el) => {
+      const a = art(el), t = trailBox(el)?.childElementCount ? trailBox(el).getBoundingClientRect() : a;
+      return { left: Math.min(a.left, t.left), right: Math.max(a.right, t.right), top: Math.min(a.top, t.top), bottom: Math.max(a.bottom, t.bottom),
+        get width() { return this.right - this.left; }, get height() { return this.bottom - this.top; } };
+    };
+    // The hull a saucer draws, read from the rim's clip ellipse, whose width is the hull's own (`RIM` in saucerArt.ts).
+    const HULLS = { 54: "classic", 58: "flat", 36: "ringed", 40: "pod", 46: "bell", 50: "stacked", 52: "wedge", 30: "teacup", 48: "jelly", 42: "orb" };
+    const OLD_HULLS = ["classic", "flat", "ringed", "pod"];
+    const HULL_IDS = ["classic", "flat", "ringed", "pod", "bell", "stacked", "wedge", "teacup", "jelly", "orb"];
+    const hullOf = (el) => HULLS[Number(el.querySelector("clipPath ellipse")?.getAttribute("rx"))];
+    const trailRunning = () => document.getAnimations().filter((a) => a.playState === "running" && trailWorn().some((el) => trailBox(el).contains(a.effect?.target))).length;
     // The share of saucers whose art another saucer covers by more than a tenth of the smaller of
     // the two, sampled every 100 ms for `ms`; a pair that is crashing is left out.
-    const crowding = async (ms) => {
+    const crowding = async (ms, boxOf = art) => {
       let crowded = 0, seen = 0;
       for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
-        const all = saucers().map((el) => ({ box: art(el), crash: el.dataset.crash === "true" }));
+        const all = saucers().map((el) => ({ box: boxOf(el), crash: el.dataset.crash === "true" }));
         for (const a of all) {
           seen++;
           const hit = all.some((b) => {
@@ -52,25 +72,43 @@
     // Each saucer's place, to see whether they move.
     const places = () => saucers().map((el) => { const b = art(el); return `${Math.round(b.x)},${Math.round(b.y)}`; }).join(" ");
 
-    // 1. Settings, Profile: the saucer maker. Each pick is a radio focused and checked, as an
-    // arrow key does in a radio group (a script cannot send a trusted key).
+    // 1. Settings, Profile, the maker's Saucer tab. Each pick is a radio focused and checked, as an
+    // arrow key does in a radio group (a script cannot send a trusted key). The app saves it at
+    // once, keeps the focus on the pick and announces it in `avatar-said`.
     await click("settings-button");
     await click("settings-tab-profile");
-    const maker = await wait("saucer-maker");
-    const pick = async (part, value) => {
-      const r = maker.querySelector(`[data-testid="saucer-${part}"] input[value="${value}"]`);
-      if (!r) throw new Error(`no ${part} ${value} in the saucer maker`);
+    await wait("avatar-maker");
+    await click("maker-tab-saucer");
+    const picks = [];
+    const pick = async (id, said) => {
+      const r = await wait(id);
+      const label = (r.getAttribute("aria-label") ?? "").replace(/, \d+ of \d+$/, "").replace(/, classic$/, "");
+      // A pick that is already checked changes nothing and says nothing, and the alien a new install
+      // starts from is random: go to another option first.
+      if (r.checked) {
+        const other = [...document.querySelectorAll(`input[name="${r.name}"]`)].find((x) => x !== r);
+        other.click();
+        await sleep(500);
+      }
       r.focus();
       r.click();
       await sleep(250);
-      return document.activeElement === r;
+      for (let i = 0; i < 20 && q("avatar-said")?.textContent.trim() !== label; i++) await sleep(100);
+      picks.push(document.activeElement === r && r.checked && q("avatar-said")?.textContent.trim() === label);
+      return label;
     };
-    const focus = [await pick("hull", "ringed"), await pick("paint", "cherry"), await pick("lights", "rainbow")];
+    const hullName = await pick("saucer-tile-hull-ringed");
+    await pick("saucer-swatch-206"); // Hull's paint: the classic cherry
+    await click("saucer-part-lights");
+    const lightsName = await pick("saucer-swatch-205"); // Lights' color: the classic rainbow
     let s = await saved();
     for (let i = 0; i < 50 && s.saucer?.lights !== "rainbow"; i++) { await sleep(100); s = await saved(); }
-    maker.scrollIntoView({ block: "center" });
-    await report("MAKER saved=" + [s.saucer?.hull, s.saucer?.paint, s.saucer?.lights].join("/") + " focus=" + focus.every(Boolean) +
-      " said=" + JSON.stringify(q("saucer-said")?.textContent.trim() ?? "") + " randomize=" + !!q("saucer-randomize") + " errors=" + thrown());
+    q("maker-tab-saucer").scrollIntoView({ block: "start" });
+    const makerBytes = s.saucerLook ?? [];
+    await report("MAKER saved=" + [s.saucer?.hull, s.saucer?.paint, s.saucer?.lights].join("/") + " bytes=" + makerBytes.join(",") +
+      " focus=" + (picks.length === 3 && picks.every(Boolean)) + " said=" + [hullName, lightsName].join("+") +
+      " preview=" + (q("avatar-preview")?.dataset.saucerLook === makerBytes.join(",")) +
+      " randomize=" + (q("avatar-randomize")?.textContent.trim() === "Randomize saucer") + " errors=" + thrown());
     await sleep(2500); // verify.sh screenshots t-maker
     await click("settings-close");
 
@@ -118,8 +156,77 @@
       const then = trail[0];
       return now - then.now >= 900 && then.xs.length === xs.length && xs.every((x, i) => Math.abs(x - then.xs[i]) <= 10);
     }, 10000);
-    await report("CROWD saucers=" + saucers().length + " pattern=" + sky()?.dataset.pattern + " settled=" + settled + " crowded=" + (await crowding(3000)) + "%");
+    // Who still moved sideways in the last second, so an unsettled wave names the saucers that kept drifting.
+    const drifting = settled ? "" : " drifting=" + saucers().map((el, i) => (trail[0].xs[i] !== undefined && Math.abs(art(el).left + art(el).width / 2 - trail[0].xs[i]) > 10 ? `m${el.dataset.member}/${el.dataset.move || "-"}/${el.dataset.react || "-"}` : null)).filter(Boolean).join(",");
+    await report("CROWD saucers=" + saucers().length + " pattern=" + sky()?.dataset.pattern + " settled=" + settled + " crowded=" + (await crowding(3000)) + "%" + drifting);
     await sleep(300); // verify.sh screenshots t-swarm
+
+    // The room holds every look as it was sent, and draws it. `current_room` carries each member's
+    // 13 saucer look bytes and its nearest #153 saucer.
+    const room = await members();
+    const of = (name) => room.find((m) => m.name === name);
+    const bytesOf = (m) => (m?.saucerLook ?? []).join(",");
+    const guests = Object.entries(LOOKS);
+    const exact = guests.filter(([n, g]) => bytesOf(of(n)) === g.look.join(",")).length;
+    const nearest = guests.filter(([n, g]) => {
+      const sc = of(n)?.saucer;
+      return [sc?.hull, sc?.paint, sc?.lights, sc?.dome, sc?.trim].join(",") === g.saucer;
+    }).length;
+    const adaBytes = (await saved()).saucerLook ?? [];
+    const oldLook = of("old")?.saucerLook ?? [];
+    // old sends no saucer look: the room flies the saucer its alien draws, which wears nothing new.
+    const oldPlain = oldLook.length === 13 && [1, 2, 3, 4].every((i) => oldLook[i] === 0) && [10, 11, 12].every((i) => oldLook[i] === 200);
+    await report("LOOKS members=" + room.length + " guests=" + guests.length + " exact=" + exact + " nearest=" + nearest +
+      " ada=" + (bytesOf(of("ada")) === adaBytes.join(",") && adaBytes.length === 13) + " old=" + oldPlain +
+      " distinct=" + new Set(room.map(bytesOf)).size + " errors=" + thrown());
+    // Every saucer draws the hull its member's look names, and a trail exactly where its look has one.
+    const drawn = saucers().map((el) => {
+      const m = room.find((x) => String(x.idx) === el.dataset.member);
+      return { hull: hullOf(el), want: HULL_IDS[m?.saucerLook?.[0]], trail: trailBox(el)?.childElementCount > 0, wants: (m?.saucerLook?.[4] ?? 0) > 0 };
+    });
+    await report("DRAWN saucers=" + drawn.length + " hulls=" + drawn.filter((d) => d.hull === d.want).length + " distinct=" + new Set(drawn.map((d) => d.hull)).size +
+      " trails=" + drawn.filter((d) => d.trail === d.wants).length + " worn=" + drawn.filter((d) => d.trail).length + " errors=" + thrown());
+    // A trail leaves the art box and is not crowding: the art is the 120 x 100 box, the trail lies
+    // outside it, and counting the trail as part of a saucer would crowd most of the room.
+    const worn = trailWorn();
+    const px = (el) => { const c = getComputedStyle(el.querySelector("svg")); return Math.round(parseFloat(c.width)) + "x" + Math.round(parseFloat(c.height)); };
+    await report("TRAILS worn=" + worn.length + " svgIsArt=" + saucers().every((el) => el.querySelector("svg") === el.querySelector("svg.ship")) +
+      " size=" + [...new Set(saucers().map(px))].join("|") +
+      " outside=" + worn.filter((el) => { const a = art(el), t = trailBox(el).getBoundingClientRect(); return t.left < a.left - 10 || t.right > a.right + 10; }).length +
+      " crowded=" + (await crowding(2000)) + "% withTrails=" + (await crowding(2000, withTrail)) + "% running=" + trailRunning() + " errors=" + thrown());
+    // The room with its 16 saucers and name tags in the wave.
+    const tags = saucers().map((el) => el.querySelector(".nm")?.textContent ?? "");
+    await report("ROOM16 saucers=" + saucers().length + " tags=" + new Set(tags.filter(Boolean)).size + " pattern=" + sky()?.dataset.pattern);
+    await sleep(2500); // verify.sh screenshots t-room-16
+
+    // dj is on stage and wears a mark, in the jelly saucer with the cage dome, a pattern, a decal and a trail: the
+    // mark draws on its rider, inside the saucer's dome. `box` is the saucer, its trail and its name tag, for the close-up.
+    const djEl = saucerOf(await idxOf("dj"));
+    const markEl = djEl?.querySelector('[data-testid="stage-mark"]');
+    const artBox = djEl && art(djEl), markBox = (markEl?.querySelector(".alien") ?? markEl)?.getBoundingClientRect();
+    const parts = [artBox, markBox, djEl?.querySelector(".tag")?.getBoundingClientRect(), djEl && trailBox(djEl)?.getBoundingClientRect()].filter(Boolean);
+    const lo = (k) => Math.min(...parts.map((r) => r[k])), hi = (k) => Math.max(...parts.map((r) => r[k]));
+    const x0 = Math.max(0, Math.floor(lo("left") - 30)), y0 = Math.max(0, Math.floor(lo("top") - 30));
+    const x1 = Math.min(innerWidth, Math.ceil(hi("right") + 30)), y1 = Math.min(innerHeight, Math.ceil(hi("bottom") + 30));
+    const off = artBox && markBox ? [(markBox.left + markBox.width / 2 - artBox.left - artBox.width / 2) / artBox.width, (markBox.top + markBox.height / 2 - artBox.top) / artBox.height] : [NaN, NaN];
+    await report("MARKED member=dj mark=" + markEl?.dataset.mark + " seen=" + !!markEl + " hull=" + (djEl && hullOf(djEl)) + " trail=" + (djEl ? trailBox(djEl)?.childElementCount > 0 : false) +
+      " dx=" + off[0].toFixed(2) + " dy=" + off[1].toFixed(2) +
+      " errors=" + thrown() + " box=" + [x0, y0, x1 - x0, y1 - y0].join(","));
+    await sleep(2500); // verify.sh screenshots t-marked
+
+    // A build before the saucer look draws every saucer from bytes 1 to 5: no trail, and one of
+    // #153's four hulls, the one its member's nearest saucer names.
+    window.dispatchEvent(new CustomEvent("mosh-e2e:old-saucers", { detail: true }));
+    await until(() => trailWorn().length === 0, 5000);
+    await sleep(800);
+    const older = saucers().map((el) => ({ hull: hullOf(el), want: room.find((x) => String(x.idx) === el.dataset.member)?.saucer?.hull }));
+    await report("OLDVIEW saucers=" + older.length + " trails=" + trailWorn().length + " hulls=" + older.filter((d) => d.hull === d.want).length +
+      " four=" + older.every((d) => OLD_HULLS.includes(d.hull)) + " errors=" + thrown());
+    await sleep(2500); // verify.sh screenshots t-old-view
+    window.dispatchEvent(new CustomEvent("mosh-e2e:old-saucers", { detail: false }));
+    await until(() => trailWorn().length === worn.length, 5000);
+    await sleep(500);
+    await report("OLDVIEW_OFF trails=" + trailWorn().length + " hulls=" + saucers().filter((el, i) => hullOf(el) === drawn[i].hull).length + " errors=" + thrown());
     window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: null }));
 
     // 4. The mosh pit, forced, then Auto again.
@@ -163,7 +270,7 @@
     const shifted = held ? "" : " moved=" + b1.map((b, i) => (b === b2[i] ? null : b + ">" + b2[i])).filter(Boolean).slice(0, 4).join(";");
     const running = document.getAnimations().filter((a) => a.playState === "running" && sky()?.contains(a.effect?.target)).length;
     await report("STILL motion=" + root.dataset.motion + " still=" + sky()?.dataset.still + " saucers=" + saucers().length +
-      " held=" + held + " running=" + running + " crowded=" + (await crowding(500)) + "% errors=" + thrown() + shifted);
+      " held=" + held + " running=" + running + " trails=" + trailWorn().length + " trailRunning=" + trailRunning() + " crowded=" + (await crowding(500)) + "% errors=" + thrown() + shifted);
     await sleep(2500); // verify.sh screenshots t-still
     await click("settings-button");
     await click("settings-tab-appearance");
