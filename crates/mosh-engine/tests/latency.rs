@@ -150,3 +150,20 @@ async fn a_flood_of_own_delays_sends_the_table_once_per_read() {
     assert!(flood.conn.close_reason().is_none());
     h.leave().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_guest_whose_link_drops_loses_its_row() {
+    let (h, ticket) = host().await;
+    let ep = endpoint().await;
+    let gone = RawGuest::join_on(ep.clone(), &ticket, "gone").await;
+    let stays = RawGuest::join(&ticket, "stays").await;
+    let (g, s) = (gone.me, stays.me);
+    wait_delays(&h, |d| row(d, g).is_some() && row(d, s).is_some()).await;
+
+    gone.conn.close(0u32.into(), b"wifi");
+    drop(gone);
+    wait_state(&h, |st| st.members.get(&g).is_some_and(|m| m.is_away())).await;
+    let table = wait_delays(&h, |d| row(d, g).is_none()).await;
+    assert!(row(&table, s).is_some(), "{table:?}");
+    h.leave().await;
+}
