@@ -1,7 +1,5 @@
-// Sparks: every beat throws a burst of sparks off the cover's edge, sized by how hard it hits, and
-// they drift right across the card. Between beats a few embers rise with the volume, and the
-// treble makes them twinkle. The glow behind the cover breathes with the bass. Ported from the
-// prototype's `sparks`; the sparks live in a pool of 400 that is never reallocated.
+// Sparks: every beat throws a burst off the cover's edge, and embers rise between beats. The sparks
+// live in a pool that is never reallocated.
 
 import { TAU, WHITE, clipAbove, glowAt, lighter, mixInto, rgba, rng, squircleR } from "./paint.ts";
 import type { Painter, Rgb, Scene } from "./paint.ts";

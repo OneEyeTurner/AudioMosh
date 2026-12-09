@@ -1,6 +1,4 @@
-// The stage bars' four styles as pure functions: where the peak caps ride, the wave's path, and the
-// calm frame each style holds under reduced motion. `StageBars.svelte` draws them from the heights
-// `levels.ts` works out. `visuals.ts` joins them with the canvas visuals into the looks a member picks.
+// The stage bars' four styles as pure functions.
 
 import { BARS, CALM } from "./levels.ts";
 

@@ -1,7 +1,4 @@
-// What the page knows of the stage's sound as pure functions: how a `stage://levels` payload is
-// read, when it holds a beat, how tall each bar stands, and when the page asks the backend for
-// levels. `levels.svelte.ts` owns the one subscription and applies them; `StageBars.svelte` and
-// `StageVisual.svelte` read what it holds.
+// The stage's sound as pure functions. `levels.svelte.ts` owns the one subscription and applies them.
 
 export const BARS = 7;
 /** The height of an idle bar, as a share of the full height. `StageBars.svelte` styles idle bars to match. */

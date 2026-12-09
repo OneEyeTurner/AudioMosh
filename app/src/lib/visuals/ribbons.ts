@@ -1,6 +1,5 @@
-// Ribbons: four sine ribbons flow out from behind the cover and across the card. The thick low
-// one follows the bass, the thin fast one the treble, and their speed follows how loud the song is.
-// Each beat sends a swell down them. Ported from the prototype's `ribbons`.
+// Ribbons: four sine ribbons flow out from behind the cover, the thick low one on the bass and the
+// thin fast one on the treble.
 
 import { TAU, clipAbove, copyRgb, lighter, mixInto, rgba, smoothstep } from "./paint.ts";
 import type { Painter, Rgb } from "./paint.ts";

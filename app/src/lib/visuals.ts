@@ -1,7 +1,5 @@
-// The stage card's looks as pure data: the four bar styles and the seven canvas visuals, how
-// they join the two settings that save them, and what room each visual needs on the card.
-// `StageBars.svelte` draws the bar styles, `StageVisual.svelte` the visuals, and `StageCard.svelte`
-// lays the card out from `SHAPE`.
+// The stage card's looks as pure data: the four bar styles and the seven canvas visuals, and how
+// they join the two settings that save them.
 
 import { BAR_STYLES } from "./bars.ts";
 import type { BarStyle } from "./bars.ts";
@@ -11,7 +9,6 @@ import type { Settings } from "./settings.ts";
 export const VISUALS = ["ribbons", "halo", "moons", "sparks", "aurora", "river", "haloRibbons"] as const;
 export type Visual = (typeof VISUALS)[number];
 
-/** One thing the stage card shows: a bar style or a visual. A member picks one for their own card. */
 export type Look = BarStyle | Visual;
 
 /** Every look in the order the button and Settings offer them: the default first, then the other
@@ -48,7 +45,6 @@ export function lookPatch(look: Look): Pick<Settings, "stageVisual"> & Partial<P
   return isVisual(look) ? { stageVisual: look } : { stageVisual: "bars", stageBars: look };
 }
 
-/** The look after `look`, wrapping around: what the button on the stage card does. */
 export function nextLook(look: Look): Look {
   return LOOKS[(LOOKS.indexOf(look) + 1) % LOOKS.length];
 }
@@ -65,7 +61,6 @@ export interface Shape {
   thump: boolean;
 }
 
-/** The single visuals a painter draws. */
 export type Part = Exclude<Visual, "haloRibbons">;
 
 /** The painters each visual runs, back to front. */

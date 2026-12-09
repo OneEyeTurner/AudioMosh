@@ -1,8 +1,6 @@
-// What every stage visual shares: the drawing helpers, the card's geometry, the page-side state a
-// painter reads (`Live`) and what a painter is. It holds no DOM and no clock, so `node --test`
-// runs `paint.test.ts`. The visuals are ported from the owner's prototype
-// (`docs/design/proposals/stage-visuals/index.html`), which stays the source of truth for how each
-// one looks; `StageVisual.svelte` runs them.
+// What every stage visual shares. No DOM and no clock, so `node --test` runs `paint.test.ts`.
+// `docs/design/stage-visuals.md` says what each visual shows; #150's history keeps the prototype the
+// owner signed off on.
 
 import { loudness } from "../levels.ts";
 
@@ -15,11 +13,9 @@ export const smoothstep = (e0: number, e1: number, x: number) => {
   return t * t * (3 - 2 * t);
 };
 
-/** A color as red, green and blue from 0 to 255. */
 export type Rgb = [number, number, number];
 export const WHITE: Rgb = [255, 255, 255];
 
-/** A canvas color: `c` at opacity `a`. */
 export const rgba = (c: ArrayLike<number>, a: number) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${clamp(a, 0, 1).toFixed(3)})`;
 /** `out` set to `t` of the way from `a` to `b`. Returns `out`, so a hot loop keeps one. */
 export function mixInto(out: Rgb, a: ArrayLike<number>, b: ArrayLike<number>, t: number): Rgb {
@@ -28,7 +24,6 @@ export function mixInto(out: Rgb, a: ArrayLike<number>, b: ArrayLike<number>, t:
   out[2] = lerp(a[2], b[2], t);
   return out;
 }
-/** `out` set to `c`. Returns `out`. */
 export function copyRgb(out: Rgb, c: ArrayLike<number>): Rgb {
   out[0] = c[0];
   out[1] = c[1];
@@ -63,7 +58,6 @@ export function squircleR(th: number, R: number, p: number): number {
   return R / Math.pow(Math.pow(c, p) + Math.pow(s, p), 1 / p);
 }
 
-/** What `closedPath` needs of a canvas context. */
 export interface PathContext {
   beginPath(): void;
   moveTo(x: number, y: number): void;
@@ -104,14 +98,12 @@ export interface Colors {
   dark: boolean;
 }
 
-/** Adds light in the dark theme and lays color over in the light one. */
 export const lighter = (ctx: CanvasRenderingContext2D, c: Colors) => {
   ctx.globalCompositeOperation = c.dark ? "lighter" : "source-over";
 };
 
 const halfway: Rgb = [0, 0, 0];
 
-/** A soft round glow at `x`, `y`, from `r0` out to `r1`, fading from `c1` to `c2` to nothing. */
 export function glowAt(ctx: CanvasRenderingContext2D, c1: Rgb, c2: Rgb, x: number, y: number, r0: number, r1: number, a: number) {
   const gr = ctx.createRadialGradient(x, y, r0, x, y, r1);
   gr.addColorStop(0, rgba(c1, a));
@@ -176,12 +168,11 @@ export function geometryOf(card: { w: number; h: number }, row: Box, cover: Box 
   };
 }
 
-/** What a painter draws from: the geometry and the colors. */
 export interface Scene extends Geometry {
   colors: Colors;
 }
 
-/** A beat the page saw: when (seconds on the page's clock) and how hard, 0.35 to 1. */
+/** `at` is seconds on the page's clock, `s` the strength from 0.35 to 1. */
 export interface Beat {
   at: number;
   s: number;
@@ -296,7 +287,6 @@ export interface Painter {
   readonly thump?: number;
 }
 
-/** Runs `parts` one over the next on the same canvases, each with its own clip and state. */
 export function compose(parts: readonly Painter[]): Painter {
   let thump = 1;
   return {

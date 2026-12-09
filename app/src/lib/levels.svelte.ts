@@ -3,17 +3,9 @@
 // about 30 a second (see Stage visualizer in ARCHITECTURE.md). Everything that draws to the music
 // reads this store, so the page keeps one listener and one answer to the backend, whoever reads.
 //
-//   const release = stageLevels.read();   // while a reader needs levels; call `release()` after
-//   stageLevels.frame                     // the newest `Frame`, bands 0 to 1, or null
-//   stageLevels.beatAt                    // `performance.now()` of the newest beat, or null
-//   stageLevels.sounding                  // the stage plays and its share is not paused
-//   stageLevels.flowing                   // frames come now
-//
-// Levels flow while some reader holds a `read()` and `wantLevels` holds: the stage sounds, motion
-// is allowed, the window shows and Settings does not cover the room. A page that stops asking drops
-// `frame` and `beatAt` to null, so a stale picture never stays up, and the first frame after it
-// asks again only sets the baseline for beats (`isBeat`). Frames that arrive while it does not ask
-// are dropped.
+// Levels flow while some reader holds a `read()` and `wantLevels` holds. A page that stops asking
+// drops `frame` and `beatAt` to null, so a stale picture never stays up, and the first frame after
+// it asks again only sets the baseline for beats (`isBeat`).
 
 import { untrack } from "svelte";
 import * as api from "./api";
@@ -37,11 +29,9 @@ class StageLevels {
   /** The stage plays and its share is not paused. A paused share may still send silence, so it
    * rests, as an empty stage does. */
   sounding = $derived(store.stagePlaying && !store.stagePaused);
-  /** Frames come now: someone reads, and the page asks for them. */
   flowing = $derived(this.#active && wantLevels(this.sounding, this.#reduce, this.#visible, store.settingsOpen));
 
-  /** Asks for levels for as long as the caller needs them. Returns the function that stops, which
-   * does nothing the second time. */
+  /** Returns the function that stops asking; calling it twice does nothing. */
   read(): () => void {
     if (this.#readers++ === 0) {
       this.#active = true;

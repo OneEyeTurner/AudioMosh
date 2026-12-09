@@ -1,7 +1,7 @@
 //! The stage visuals. The page asks for the stage's band levels and beat count while it shows them,
 //! and a task per room has the engine measure the stage only then and sends them as
-//! `stage://levels` about 30 times a second while the stage makes a sound. The engine measures off the audio callback;
-//! see `Session::stage_levels`.
+//! `stage://levels` about 30 times a second while the stage makes a sound. The engine measures off
+//! the audio callback; see `Session::stage_levels`.
 
 use std::sync::Arc;
 use std::time::Duration;

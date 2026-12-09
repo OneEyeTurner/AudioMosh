@@ -1,17 +1,11 @@
-// Halo: a ring hugs the cover and bulges with the spectrum, bass at the bottom and treble at the
-// top, mirrored left and right. A glow behind the cover breathes with the bass. Each beat bumps the
-// cover and sends a ripple outward, and a faint echo holds the last peaks. Ported from the
-// prototype's `halo`.
+// Halo: a ring around the cover bulges with the spectrum, bass at the bottom and treble at the top.
 
 import { TAU, WHITE, bandAt, beatEnv, clamp, clipAbove, closedPath, copyRgb, glowAt, lighter, mixInto, rgba, squircleR } from "./paint.ts";
 import type { Painter, Rgb } from "./paint.ts";
 
-/** Points on the ring. */
 const K = 120;
-/** Points on a ripple. */
 const RIPPLE_K = 48;
 const RIPPLE_S = 0.6;
-/** How far the cover grows on a beat at full strength. */
 const THUMP = 0.03;
 /** The echo of the peaks falls this fast, in px a second. */
 const ECHO_FALL = 26;
@@ -63,7 +57,6 @@ export function halo(): Painter {
       b.lineWidth = 1;
       b.strokeStyle = rgba(col2, c.dark ? 0.35 : 0.45);
       b.stroke();
-      // A faint wash out to the curve, then the curve itself as a neon line.
       closedPath(b, ring, K);
       b.fillStyle = rgba(mixInto(mix, col1, col2, 0.5), c.dark ? 0.16 + 0.2 * L.bass : 0.14 + 0.16 * L.bass);
       b.fill();

@@ -1,7 +1,5 @@
-// Moons: each band is a moon on its own tilted orbit around the cover, bass closest. A louder band
-// makes its moon bigger, brighter and faster, so the song's balance shows as motion. Moons pass
-// behind the cover and in front of it, but never in front of the text. A beat makes every moon
-// flash. Ported from the prototype's `moons`.
+// Moons: each band is a moon on its own tilted orbit around the cover, bass closest. Moons pass in
+// front of the cover but never in front of the text.
 
 import { BANDS, TAU, WHITE, beatEnv, clipAbove, copyRgb, glowAt, lighter, mixInto, rgba, rng } from "./paint.ts";
 import type { Painter, Rgb } from "./paint.ts";
@@ -9,12 +7,9 @@ import type { Painter, Rgb } from "./paint.ts";
 const TILT = -0.22;
 const COS = Math.cos(TILT);
 const SIN = Math.sin(TILT);
-/** Points on the half of an orbit that a stroke draws. */
 const ORBIT_K = 40;
-/** The moon and the dots it trails behind it. */
 const TRAIL = 12;
 
-/** Puts the point of a tilted orbit around (`cx`, `cy`), of radii `rx` and `ry`, at angle `a` in `out`. */
 function place(out: number[], cx: number, cy: number, rx: number, ry: number, a: number) {
   const x = rx * Math.cos(a);
   const y = ry * Math.sin(a);
@@ -22,7 +17,6 @@ function place(out: number[], cx: number, cy: number, rx: number, ry: number, a:
   out[1] = cy + x * SIN + y * COS;
 }
 
-/** Strokes the half of an orbit that starts at angle `a0`. */
 function strokeHalf(ctx: CanvasRenderingContext2D, out: number[], cx: number, cy: number, rx: number, ry: number, a0: number, style: string) {
   ctx.beginPath();
   for (let k = 0; k <= ORBIT_K; k++) {
@@ -61,7 +55,6 @@ export function moons(): Painter {
         if (moves) angle[i] += L.dt * (0.22 + 0.06 * i) * (0.4 + 2.4 * lvl);
         if (L.sounding) mixInto(col, c.c1, c.c2, i / 6);
         else copyRgb(col, c.gray);
-        // The orbit: its far half behind the cover, its near half behind it and in front of it.
         const line = rgba(col, (c.dark ? 0.1 : 0.14) + 0.22 * lvl + 0.15 * flash);
         strokeHalf(b, at, cx, cy, rx, ry, Math.PI, line);
         strokeHalf(b, at, cx, cy, rx, ry, 0, line);

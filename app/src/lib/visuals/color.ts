@@ -1,6 +1,4 @@
-// Reading the card's colors. The root's `--mood-1`, `--mood-2` and `--border` are what the
-// webview computes, so this reads the forms a webview writes them in. Pure, so `node --test` runs
-// `color.test.ts`.
+// Reads the forms a webview computes `--mood-1`, `--mood-2` and `--border` in.
 
 import { WHITE, mixc } from "./paint.ts";
 import type { Rgb } from "./paint.ts";

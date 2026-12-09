@@ -9,15 +9,9 @@
   import { clamp, copyRgb, geometryOf, makeLive, pushBeat, stepLive, stillLive } from "./visuals/paint.ts";
   import type { Colors, Live, Painter, Rgb, Scene } from "./visuals/paint.ts";
 
-  // The canvases of one stage visual, laid over the stage card: `back` under the card's text and
-  // cover, `front` over them. The painters in `visuals/` draw on them; this component measures the
-  // card, feeds the painters the music from `stageLevels`, and decides when a frame is worth
-  // drawing:
-  //   - one animation-frame loop, only while levels flow or a painter is still settling, and not
-  //     while the window is hidden, Settings covers the room or motion is reduced;
-  //   - under reduced motion, one still frame, drawn again only when the size, the look, the theme,
-  //     the cover, the colors or the sounding change;
-  //   - a paused stage rests in gray, and a stage with nothing on it draws nothing.
+  // `back` lies under the card's text and cover, `front` over them. The frame loop runs only while
+  // levels flow or a painter is still settling, and not while the window is hidden, Settings covers
+  // the room or motion is reduced; reduced motion draws one still frame per change instead.
   let {
     visual,
     stage,
@@ -26,9 +20,7 @@
     hasCover,
   }: {
     visual: Visual;
-    /** What the card shows, as its `data-state` says. */
     stage: "idle" | "playing" | "paused";
-    /** The card's row, which the visual lays itself out by. */
     row: HTMLElement | undefined;
     /** The box around the cover, or the placeholder disc. A beat grows it with a transform. */
     cover: HTMLElement | undefined;
@@ -47,12 +39,10 @@
   let bctx: CanvasRenderingContext2D | null = null;
   let fctx: CanvasRenderingContext2D | null = null;
 
-  // What the page says, which the loop and the still frame both wait on.
   let reduce = $state(root.dataset.motion === "reduce");
   let dark = $state(root.dataset.theme !== "light");
   let visible = $state(document.visibilityState === "visible");
 
-  // The loop's own state, which nothing renders from.
   let raf = 0;
   let timer = 0;
   let looping = false;
@@ -76,7 +66,6 @@
     if (!raf && canDraw()) raf = requestAnimationFrame(tick);
   }
 
-  /** A color the root defines, read as the webview computes it. */
   function read(name: string, ctx: CanvasRenderingContext2D, into: Rgb) {
     const text = style.getPropertyValue(name);
     let c = parseColor(text);
@@ -91,7 +80,6 @@
     if (c) copyRgb(into, c);
   }
 
-  /** Reads `--mood-1`, `--mood-2` and `--border`, at most 4 times a second. */
   function readColors(now: number, ctx: CanvasRenderingContext2D) {
     if (now - colorsAt < COLORS_EVERY_MS) {
       // A change that came too soon is read on a frame, or by a timer when none is coming.
@@ -108,10 +96,8 @@
     copyRgb(colors.gray, restGray(border, dark));
   }
 
-  /** Reads the card's box, the row and the cover, and sizes both canvases to them. */
   function measure(card: HTMLElement) {
     const r = card.getBoundingClientRect();
-    // The canvases fill the card's padding box, inside its border.
     const ox = r.left + card.clientLeft;
     const oy = r.top + card.clientTop;
     const w = r.width - 2 * card.clientLeft;
@@ -181,7 +167,6 @@
     if (reduce) {
       stillLive(live);
     } else {
-      // The first frame of a loop, or a redraw, lets no time pass; the next ones follow the clock.
       const dt = looping ? clamp((now - lastT) / 1000, 0, 0.05) : 0;
       const frame = stageLevels.frame;
       settling = stepLive(live, frame ? frame.bands : null, dt, now / 1000);
@@ -197,7 +182,6 @@
     if (looping) raf = requestAnimationFrame(tick);
   }
 
-  // The page's facts, and the card's size.
   $effect(() => {
     const onVisible = () => (visible = document.visibilityState === "visible");
     document.addEventListener("visibilitychange", onVisible);
@@ -228,7 +212,6 @@
     };
   });
 
-  // Anything that changes the picture wakes the loop, or draws the still frame once.
   $effect(() => {
     void [visual, stage, hasCover, row, cover, reduce, dark, visible, store.settingsOpen, stageLevels.flowing];
     untrack(() => {

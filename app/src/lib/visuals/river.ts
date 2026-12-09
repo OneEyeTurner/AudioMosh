@@ -1,9 +1,5 @@
-// River: the song streams out of the cover and flows right as a river of color: bass in the middle,
-// mids around it, treble at the edges. What shows across the card is the last six seconds, so a
-// drop arrives as a flood and a breakdown narrows to a trickle. Beats ride along as bright lines.
-// It keeps drawing until the river has flowed flat after the song stops. Ported from the
-// prototype's `river`; the history is a ring of samples that is never reallocated for a card of
-// the same width.
+// River: the last six seconds of the song flow right out of the cover, bass in the middle, treble at
+// the edges. The history is a ring of samples, never reallocated for a card of the same width.
 
 import { WHITE, clamp, clipAbove, copyRgb, mixInto, rgba } from "./paint.ts";
 import type { Beat, Painter, Rgb } from "./paint.ts";

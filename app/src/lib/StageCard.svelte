@@ -28,14 +28,12 @@
   const paused = $derived(store.stagePaused);
   const stage = $derived(paused ? "paused" : playing ? "playing" : "idle");
 
-  // This member's look for the card. A visual says what room it needs around the row (`SHAPE`),
-  // and `StageVisual` draws it from the row's and the cover's boxes.
   const look = $derived(lookOf(store.settings));
   const visual = $derived(isVisual(look) ? look : null);
   const shape = $derived(visual ? SHAPE[visual] : null);
   let rowEl: HTMLElement | undefined = $state();
   let coverEl: HTMLElement | undefined = $state();
-  // A visual that rings the cover holds its place with a disc while the song has no cover.
+  // A ring visual holds its place with a disc while the song has no cover.
   const disc = $derived(!song?.art && !!np && !!shape?.ring);
 
   // The room takes its color from the song's cover. `App` turns the palette into the root's tokens.

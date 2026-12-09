@@ -6,17 +6,12 @@
   import { STILL, capsFalling, holdPeaks, wavePath } from "./bars";
   import { LOOK_LABEL, isVisual, lookOf, lookPatch, nextLook } from "./visuals.ts";
 
-  // The button that picks the card's look, and the four bar styles. The canvas visuals are drawn by
-  // `StageVisual`, which `StageCard` mounts; this component draws the bars in the DOM, so every
-  // journey reads their heights the same way.
+  // The bars are DOM, not canvas, so every journey reads their heights the same way.
   const look = $derived(lookOf(store.settings));
-  // The bar style, or null while a visual is the look.
   const style = $derived(isVisual(look) ? null : look);
   const showsBars = $derived(style !== null);
 
-  // The bars follow the stage's band levels. `stageLevels` asks the backend for them while the
-  // stage plays, the window shows, motion is allowed and Settings does not cover the room, and
-  // drops each frame that arrives after it stopped asking. Nothing asks while a visual shows.
+  // Nothing asks for levels while a visual shows.
   const root = document.documentElement;
   let reduce = $state(root.dataset.motion === "reduce");
   $effect(() => {
@@ -32,8 +27,6 @@
     };
   });
 
-  // Whether the stage sounds: it plays and its share is not paused. A paused share may still send
-  // silence, so its bars rest, as on an empty stage.
   const sounding = $derived(stageLevels.sounding);
   const label = $derived(`Stage visual: ${LOOK_LABEL[look]}`);
   // Reduced motion holds the style's own still frame instead of the calm level every style shares.

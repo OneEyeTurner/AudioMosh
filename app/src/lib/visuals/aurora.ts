@@ -1,13 +1,9 @@
-// Aurora: three soft fields of the cover's colors light the card from behind: a big one at the
-// cover that swells with the bass, one that drifts across with the mids, and one in the corner that
-// shimmers with the treble. A beat brightens the bass field for a moment. The calmest of the
-// visuals, and the only one that lights the whole card, down to the stage bar. Ported from the
-// prototype's `aurora`.
+// Aurora: bass, mid and treble fields of the cover's colors. The only visual that lights the whole
+// card, down to the stage bar.
 
 import { beatEnv, lighter, mixInto, rgba } from "./paint.ts";
 import type { Painter, Rgb } from "./paint.ts";
 
-/** One soft field of `col` at opacity `a` around `x`, `y`, over the whole card. */
 function field(b: CanvasRenderingContext2D, W: number, H: number, x: number, y: number, r: number, col: Rgb, a: number) {
   const gr = b.createRadialGradient(x, y, 0, x, y, r);
   gr.addColorStop(0, rgba(col, a));
