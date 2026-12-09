@@ -198,7 +198,7 @@ Where it can differ:
 
 ## Who is who
 
-A tag hangs under each saucer: the name, a crown for the host and "You" on yours. It steps aside during a move. A reconnecting member's saucer fades to gray and stays still. Screen readers get an "Aliens in the room" list with the same marks, and the sky itself is hidden from them. #147's "Everyone here" list is the full member list with its actions.
+A tag hangs under each saucer: the name, a crown for the host and "You" on yours. It steps aside during a move. A reconnecting member's saucer fades to gray and joins no dance, rush or move. The sky is hidden from screen readers, who hear the member list instead. #147's "Everyone here" list is the full member list with its actions.
 
 ## Limits
 

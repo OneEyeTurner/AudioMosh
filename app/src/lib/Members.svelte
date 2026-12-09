@@ -57,8 +57,6 @@
       </li>
     {/each}
   </ul>
-  <!-- What the aliens say, read out politely and a little at a time (see `bubbles.ts`). -->
-  <p class="sr-only" aria-live="polite" data-testid="bubble-said">{store.bubbleSaid}</p>
 </section>
 
 <style>

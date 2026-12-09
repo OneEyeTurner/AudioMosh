@@ -54,14 +54,7 @@
     const mark = store.stageMarkOf(m);
     return mark && sky.markShows(mark, m.idx) ? mark : null;
   };
-  const note = (m: (typeof members)[number]) => `${m.name}${m.idx === host ? ", host" : ""}${m.idx === me ? ", you" : ""}${m.away ? ", reconnecting" : ""}`;
 </script>
-
-<section class="sr-only" aria-label="Aliens in the room">
-  <ul data-testid="sky-list">
-    {#each members as m (m.idx)}<li>{note(m)}</li>{/each}
-  </ul>
-</section>
 
 <div
   bind:this={layer}

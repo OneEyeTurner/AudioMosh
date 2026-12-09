@@ -37,6 +37,9 @@
 <svelte:window onpointerdown={(e) => { if (store.chatOpen && outside(e.target)) close(false); }} />
 
 <div class="chatbar" data-testid="chat-bar">
+  <!-- What the aliens say, read out politely and a little at a time (see `bubbles.ts`). The chat
+       bar is always on screen, so the region speaks wherever the member list is. -->
+  <p class="sr-only" aria-live="polite" data-testid="bubble-said">{store.bubbleSaid}</p>
   <SayBox />
   <div
     class="history-wrap"
