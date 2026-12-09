@@ -21,8 +21,8 @@ use mosh_core::invite::InvitePolicy;
 use mosh_core::room::Intent;
 use mosh_core::temper::Temperament;
 use mosh_core::wire::{
-    ALPN_20, ALPN_21, ALPN_22, ALPN_23, ALPN_24, ALPN_25, ALPN_26, ALPN_27, GuestMsg, HostMsg,
-    Version,
+    ALPN_20, ALPN_21, ALPN_22, ALPN_23, ALPN_24, ALPN_25, ALPN_26, ALPN_27, ALPN_28, GuestMsg,
+    HostMsg, Version,
 };
 use mosh_engine::{Bubble, Output, Room, Session};
 use tokio::sync::{broadcast, mpsc};
@@ -518,14 +518,15 @@ async fn reactions_sent(g: &mut RawGuest) -> Vec<Reaction> {
     seen
 }
 
-/// The reactions past 0.4.0's reach a `/28` member and no one on an older version, who still see
-/// the reactions they know and stay.
+/// The reactions past 0.4.0's reach a `/28` member and a newer one and no one on an older version,
+/// who still see the reactions they know and stay.
 #[tokio::test]
 async fn a_new_reaction_reaches_a_28_member_and_no_older_one() {
     let (h, ticket) = host().await;
     let a = guest(&ticket, "ann").await;
-    assert_eq!(a.host_speaks(), Version::V28);
-    let mut new = RawGuest::join(&ticket, "v28").await;
+    assert_eq!(a.host_speaks(), Version::V29);
+    let mut new = RawGuest::join(&ticket, "v29").await;
+    let mut v28 = RawGuest::join_speaking(&ticket, "v28", ALPN_28).await;
     let mut older = [
         RawGuest::join_speaking(&ticket, "v20", ALPN_20).await,
         RawGuest::join_speaking(&ticket, "v22", ALPN_22).await,
@@ -535,7 +536,7 @@ async fn a_new_reaction_reaches_a_28_member_and_no_older_one() {
         RawGuest::join_speaking(&ticket, "v26", ALPN_26).await,
         RawGuest::join_speaking(&ticket, "v27", ALPN_27).await,
     ];
-    wait_state(&a, |s| s.members.len() == 10).await;
+    wait_state(&a, |s| s.members.len() == 11).await;
     let mut ha = a.bubbles();
     h.say(Say::React(Reaction::Headbang), Feeling::Plain);
     assert_eq!(
@@ -549,6 +550,10 @@ async fn a_new_reaction_reaches_a_28_member_and_no_older_one() {
     );
     assert_eq!(
         reactions_sent(&mut new).await,
+        [Reaction::Headbang, Reaction::Ufo]
+    );
+    assert_eq!(
+        reactions_sent(&mut v28).await,
         [Reaction::Headbang, Reaction::Ufo]
     );
     for g in &mut older {

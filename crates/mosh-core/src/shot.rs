@@ -257,6 +257,7 @@ pub fn of_intent(
             .find(|e| e.id == before.next_queue_id && e.owner == from)
             .map(|e| drag(Target::Row(e.id))),
         Intent::RemoveQueued(id) => Some(tap(Target::Row(*id))),
+        Intent::MoveQueued { id, .. } => Some(tap(Target::Row(*id))),
         Intent::Skip(_) => Some(tap(Target::Skip)),
         Intent::SetRepeat { id, .. } => Some(drag(Target::Repeat(*id))),
         Intent::SetEffects { id, .. } => Some(drag(Target::Effects(*id))),
