@@ -760,10 +760,30 @@ async fn the_room_hears_a_live_share_again_after_the_last_track() {
     g.close().await;
     h.close().await;
 
+    // Where the track ended and the share came back, read from the file in 100 ms windows. The
+    // file starts when the session does, not at `started`, so a wall-clock time maps onto it only
+    // as well as a slow runner keeps time.
     let w = wavcheck::read(&wav);
     let frames = w.samples.len() / 2;
-    // From 400 ms after the guest saw the share back: past the 200 ms jitter target.
-    let from = ((back.as_secs_f64() + 0.4) * wavcheck::RATE) as usize;
+    let window = (0.1 * wavcheck::RATE) as usize;
+    let windows = frames / window;
+    let loud = |i: usize, hz: f64| {
+        let part = wavcheck::Wav {
+            samples: w.samples[i * window * 2..(i + 1) * window * 2].to_vec(),
+        };
+        part.amplitude_at(hz) > 0.05
+    };
+    let end = (0..windows).rev().find(|&i| loud(i, 440.0));
+    let end = end.expect("the track never played") + 1;
+    let heard = (end..windows).find(|&i| loud(i, 660.0));
+    let heard = heard.expect("the share never came back after the track");
+    assert!(
+        heard - end <= 6,
+        "the share came back {} ms after the track ended (the guest saw it back {back:?} after it started)",
+        (heard - end) * 100
+    );
+    // From the window after the share is heard again, so no window holds the switch.
+    let from = (heard + 1) * window;
     assert!(from + 24_000 < frames, "{frames} frames, from {from}");
     let after = wavcheck::Wav {
         samples: w.samples[from * 2..].to_vec(),
@@ -794,6 +814,8 @@ async fn in_open_mode_my_queue_plays_its_tracks_then_frees_the_stage() {
     let dir = Dir::new("personal");
     let (room, ticket) = host().await;
     let wav = dir.0.join("personal.wav");
+    // The host's file has real time in it from here.
+    let opened = Instant::now();
     let h = Session::start(room, Output::Wav(wav.clone()))
         .await
         .unwrap();
@@ -819,7 +841,14 @@ async fn in_open_mode_my_queue_plays_its_tracks_then_frees_the_stage() {
     let started = Instant::now();
     g.room().intent(Intent::TakeStage(key(me, 255)));
     wait_state(h.room(), |st| st.stage == Some(key(me, 255))).await;
-    let st = wait_state(h.room(), |st| st.claimable).await;
+    // Both tracks open and play before the stage is freed, which a slow runner stretches past
+    // `WAIT`: `late` below bounds the free.
+    let mut state = h.room().state();
+    let st = tokio::time::timeout(Duration::from_secs(15), state.wait_for(|st| st.claimable))
+        .await
+        .expect("the stage was never freed")
+        .unwrap()
+        .clone();
     let freed = started.elapsed();
     assert_eq!(
         st.stage, None,
@@ -843,15 +872,16 @@ async fn in_open_mode_my_queue_plays_its_tracks_then_frees_the_stage() {
     // order, one after the other, and nothing once the stage is free.
     let w = wavcheck::read(&wav);
     let window = (0.2 * wavcheck::RATE) as usize;
+    let windows = w.samples.len() / 2 / window;
+    let amplitude = |i: usize, hz: f64| {
+        let part = wavcheck::Wav {
+            samples: w.samples[i * window * 2..(i + 1) * window * 2].to_vec(),
+        };
+        part.amplitude_at(hz)
+    };
     let loudest = |hz: f64| {
-        let frames = w.samples.len() / 2;
-        (0..frames / window)
-            .map(|i| {
-                let part = wavcheck::Wav {
-                    samples: w.samples[i * window * 2..(i + 1) * window * 2].to_vec(),
-                };
-                (part.amplitude_at(hz), i)
-            })
+        (0..windows)
+            .map(|i| (amplitude(i, hz), i))
             .fold((0.0, 0), |a, b| if b.0 > a.0 { b } else { a })
     };
     let (one, at_one) = loudest(440.0);
@@ -864,9 +894,15 @@ async fn in_open_mode_my_queue_plays_its_tracks_then_frees_the_stage() {
         at_one < at_two,
         "the first track played first: windows {at_one} and {at_two}"
     );
+    // The stage is freed soon after the room hears the last track end. Timed from that end, not
+    // from the take: a slow runner can take seconds to start a track.
+    let end = (0..windows).rev().find(|&i| amplitude(i, 550.0) > 0.05);
+    let end = end.map_or(0, |i| i + 1) * window;
+    let ended = opened + Duration::from_secs_f64(end as f64 / wavcheck::RATE);
+    let late = (started + freed).saturating_duration_since(ended);
     assert!(
-        freed < Duration::from_secs(4),
-        "two 0.8 s tracks freed the stage after {freed:?}"
+        late < Duration::from_millis(1500),
+        "the stage was freed {late:?} after the last track ended"
     );
 }
 
