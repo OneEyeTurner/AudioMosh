@@ -42,6 +42,9 @@ pub enum OnAir {
     Nothing,
     /// A queue entry, and which of its plays: a repeat is a new song.
     Entry { id: u32, play: u32 },
+    /// A queue entry that waits for its away owner to publish the queue source, and may never
+    /// play: no song, but the same one again if its owner is back in time.
+    Away { id: u32, play: u32 },
     /// A live share, and the title and artist of the song it shows, if it shows one.
     Live {
         key: StreamKey,
@@ -53,12 +56,20 @@ impl OnAir {
     /// What member `me` sees on stage in `state`, with the songs the room's shares show: the seat
     /// `me` holds, or the first seat when it holds none. A track that plays as soon as its owner
     /// publishes the queue source is the song already, so a hand-off between two owners' tracks
-    /// is a new song, not an empty stage. A track whose owner is away waits for it, and may never
-    /// play, so it is no song until its owner is back.
+    /// is a new song, not an empty stage. A track that waits for an away owner to publish is
+    /// [`OnAir::Away`] until its owner is back. An owner who drops mid-song keeps its queue
+    /// published, and its track stays the song.
     pub fn of(state: &RoomState, me: MemberIdx, shown: &Shown) -> OnAir {
-        let entry = |e: &QueueEntry| OnAir::Entry {
-            id: e.id,
-            play: e.played,
+        let waiting = |e: &QueueEntry| match state.members.get(&e.owner) {
+            Some(m) if m.is_away() => OnAir::Away {
+                id: e.id,
+                play: e.played,
+            },
+            Some(_) => OnAir::Entry {
+                id: e.id,
+                play: e.played,
+            },
+            None => OnAir::Nothing,
         };
         if !state.members.contains_key(&me) {
             return OnAir::Nothing;
@@ -69,14 +80,13 @@ impl OnAir {
             return state
                 .playing_tracks()
                 .next()
-                .filter(|e| state.members.get(&e.owner).is_some_and(|m| !m.is_away()))
-                .map_or(OnAir::Nothing, entry);
+                .map_or(OnAir::Nothing, waiting);
         };
         let Some(c) = stage_controls(state, me).into_iter().find(|c| c.key == key) else {
             let pending = (key.source == SourceId::QUEUE)
                 .then(|| state.playing_track(key.member))
                 .flatten();
-            return pending.map_or(OnAir::Nothing, entry);
+            return pending.map_or(OnAir::Nothing, waiting);
         };
         match (c.kind, c.entry) {
             (StageKind::Queued, Some(id)) => {
@@ -101,8 +111,9 @@ impl OnAir {
     /// has not changed songs, and nor has one that shows its first song: taking the stage cued.
     pub fn cue(&self, next: &OnAir) -> Option<Cue> {
         match (self, next) {
-            (a, b) if a == b => None,
-            (_, OnAir::Nothing) => Some(Cue::StageEmpty),
+            (a, b) if a == b || a.waits_as(b) => None,
+            (a, b) if !a.on_stage() && !b.on_stage() => None,
+            (_, b) if !b.on_stage() => Some(Cue::StageEmpty),
             (OnAir::Live { key: a, song: s }, OnAir::Live { key: b, song: t })
                 if a == b && (s.is_none() || t.is_none()) =>
             {
@@ -113,8 +124,12 @@ impl OnAir {
     }
 
     /// What the next [`OnAir::cue`] compares with after `next`: `next`, except that a share which
-    /// stops showing its song keeps the last one it showed, so showing it again is no new song.
+    /// stops showing its song keeps the last one it showed, so showing it again is no new song,
+    /// and a track whose owner goes away before it plays stays the song it was.
     pub fn then(self, next: OnAir) -> OnAir {
+        if self.waits_as(&next) {
+            return self;
+        }
         match (&self, &next) {
             (
                 OnAir::Live {
@@ -125,6 +140,20 @@ impl OnAir {
             ) if a == b => self,
             _ => next,
         }
+    }
+
+    /// Something is on stage: a track or a share, not an empty stage or a track that waits for
+    /// its away owner.
+    fn on_stage(&self) -> bool {
+        !matches!(self, OnAir::Nothing | OnAir::Away { .. })
+    }
+
+    /// `next` is this track, waiting for its owner who went away.
+    fn waits_as(&self, next: &OnAir) -> bool {
+        matches!(
+            (self, next),
+            (OnAir::Entry { id: a, play: p }, OnAir::Away { id: b, play: q }) if (a, p) == (b, q)
+        )
     }
 }
 
@@ -235,7 +264,7 @@ impl Scene {
             paused: paused(&on_air, shown),
             since_ms: now_ms,
             from_start: false,
-            any_song: on_air != OnAir::Nothing,
+            any_song: on_air.on_stage(),
             songs: Vec::new(),
             members: members(state),
             greet_ms: None,
@@ -266,7 +295,7 @@ impl Scene {
     /// Hears the stage as `heard` at `now_ms`. The alien says what it heard at the next look, if
     /// the song stays. Nothing is heard while the stage is empty or the share's song shows paused.
     pub fn hear(&mut self, heard: Heard, now_ms: u64) {
-        if self.on_air == OnAir::Nothing || self.paused {
+        if !self.on_air.on_stage() || self.paused {
             return;
         }
         let cue = self.ear.hear(heard, now_ms);
@@ -414,7 +443,7 @@ impl Scene {
             }),
             _ => false,
         };
-        let moved = self.on_air != OnAir::Nothing
+        let moved = self.on_air.on_stage()
             && matches!((self.stage, state.first_seat()), (Some(a), Some(b)) if a.member != b.member);
         let handed = match state.mode {
             Mode::Open if moved => Some(Cue::Takeover),
@@ -465,7 +494,7 @@ impl Scene {
         } else if crowd && !self.done.crowd {
             self.done.crowd = true;
             Some(Cue::Crowd)
-        } else if loved && !self.done.loved && *next != OnAir::Nothing {
+        } else if loved && !self.done.loved && next.on_stage() {
             self.done.loved = true;
             Some(Cue::Loved)
         } else {
@@ -477,7 +506,7 @@ impl Scene {
     fn time(&mut self, state: &RoomState, now_ms: u64) -> Option<Cue> {
         let on = now_ms.saturating_sub(self.since_ms);
         let song = match &self.on_air {
-            OnAir::Nothing => {
+            OnAir::Nothing | OnAir::Away { .. } => {
                 if on >= LONG_EMPTY_MS && !self.done.long {
                     self.done.long = true;
                     return Some(Cue::LongEmpty);
@@ -731,6 +760,102 @@ mod tests {
                     None // the host dropped its owner, and the track with it
                 };
                 assert_eq!(cues(&steps), [Some(Cue::StageEmpty), after], "back: {back}");
+            }
+        }
+
+        /// The next head's owner is here at the hand-off, then drops before its queue task
+        /// publishes. Its track waits, and is the same song if its owner is back in time.
+        #[test]
+        fn a_head_whose_owner_drops_before_it_plays_is_one_song_if_its_owner_is_back() {
+            for back in [true, false] {
+                let mut s = room();
+                let me = MemberIdx(0);
+                let shown = Shown::new();
+                go(&mut s, 0, Intent::SetMode(ModeKind::Queue));
+                let enqueue = Intent::Enqueue {
+                    title: "song".into(),
+                    duration_ms: Some(1000),
+                };
+                go(&mut s, 0, enqueue.clone());
+                go(&mut s, 1, enqueue);
+                publish(&mut s, 0, SourceId::QUEUE.0);
+                let mut steps = vec![OnAir::of(&s, me, &shown)];
+                let (id, play) = (s.queue[0].id, s.queue[0].played);
+                go(&mut s, 0, Intent::TrackEnded { id, play });
+                steps.push(OnAir::of(&s, me, &shown));
+                away(&mut s, MemberIdx(1), 20_000);
+                let head = s.queue[0].id;
+                assert_eq!(OnAir::of(&s, me, &shown), OnAir::Away { id: head, play: 0 });
+                steps.push(OnAir::of(&s, me, &shown));
+                if back {
+                    join(&mut s, PeerId([1; 32]), "m1".into(), PeerAddr::default()).unwrap();
+                } else {
+                    tick(&mut s, 20_000);
+                }
+                steps.push(OnAir::of(&s, me, &shown));
+                let after = if back {
+                    None // the same track, which plays at its publish
+                } else {
+                    Some(Cue::StageEmpty) // the host dropped its owner, and the track with it
+                };
+                assert_eq!(
+                    cues(&steps),
+                    [Some(Cue::SongChange), None, after],
+                    "back: {back}"
+                );
+            }
+        }
+
+        /// In Open and in Multi a member's queue takes a seat before its owner publishes it. An
+        /// owner who drops then leaves a track that waits for it: no song, as in Queue mode.
+        #[test]
+        fn a_seated_queue_whose_owner_drops_before_it_plays_waits_for_its_owner() {
+            for mode in [ModeKind::Open, ModeKind::Multi] {
+                for back in [true, false] {
+                    let mut s = room();
+                    let me = MemberIdx(0);
+                    let shown = Shown::new();
+                    go(&mut s, 0, Intent::SetMode(mode));
+                    go(
+                        &mut s,
+                        1,
+                        Intent::Enqueue {
+                            title: "song".into(),
+                            duration_ms: Some(1000),
+                        },
+                    );
+                    let mut steps = vec![OnAir::of(&s, me, &shown)];
+                    let queue = StreamKey {
+                        member: MemberIdx(1),
+                        source: SourceId::QUEUE,
+                    };
+                    go(&mut s, 1, Intent::TakeStage(queue));
+                    assert_eq!(s.first_seat(), Some(queue), "{mode:?}");
+                    steps.push(OnAir::of(&s, me, &shown));
+                    away(&mut s, MemberIdx(1), 20_000);
+                    let id = s.queue[0].id;
+                    assert_eq!(
+                        OnAir::of(&s, me, &shown),
+                        OnAir::Away { id, play: 0 },
+                        "{mode:?}"
+                    );
+                    steps.push(OnAir::of(&s, me, &shown));
+                    if back {
+                        join(&mut s, PeerId([1; 32]), "m1".into(), PeerAddr::default()).unwrap();
+                    } else {
+                        tick(&mut s, 20_000);
+                    }
+                    steps.push(OnAir::of(&s, me, &shown));
+                    let after = if back { None } else { Some(Cue::StageEmpty) };
+                    assert_eq!(
+                        cues(&steps),
+                        [Some(Cue::SongChange), None, after],
+                        "{mode:?}, back: {back}"
+                    );
+                    // An alien that first looks while the track waits hears no song until then.
+                    let first_look = if back { Some(Cue::SongChange) } else { None };
+                    assert_eq!(cues(&steps[2..]), [first_look], "{mode:?}, back: {back}");
+                }
             }
         }
 
