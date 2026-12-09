@@ -397,7 +397,7 @@ impl Message for HostMsg {
             return None;
         }
         Some(if peer.version < Version::V27 {
-            to_body(&v20::HostMsg20::of(self, peer.member))
+            v20::body_of(self, peer.member)
         } else {
             to_body(self)
         })
@@ -405,7 +405,7 @@ impl Message for HostMsg {
 
     fn read_body(version: Version, body: &[u8]) -> Result<Self, WireError> {
         if version < Version::V27 {
-            return from_body::<v20::HostMsg20>(body).map(v20::HostMsg20::into_msg);
+            return v20::read(body);
         }
         from_body(body)
     }
@@ -2247,13 +2247,10 @@ mod tests {
     fn a_rejection_0_4_0_lacks_goes_out_as_wrong_mode() {
         for reject in [Reject::StageFull, Reject::NotSeated] {
             let frame = v20_frame(&HostMsg::Rejected(reject), None);
-            assert_eq!(
-                read_as_0_4_0(&frame),
-                HostMsg20::Rejected(Reject::WrongMode)
-            );
+            assert_eq!(frame, encode_frame(&HostMsg::Rejected(Reject::WrongMode)));
         }
-        let frame = v20_frame(&HostMsg::Rejected(Reject::NotYours), None);
-        assert_eq!(read_as_0_4_0(&frame), HostMsg20::Rejected(Reject::NotYours));
+        let not_yours = HostMsg::Rejected(Reject::NotYours);
+        assert_eq!(v20_frame(&not_yours, None), encode_frame(&not_yours));
     }
 
     #[test]

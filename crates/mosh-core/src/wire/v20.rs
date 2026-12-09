@@ -2,10 +2,11 @@
 //! `audiomosh/21` and `audiomosh/22`, which added only `Progress` at the end of `HostMsg` and new
 //! chatter lines.
 //!
-//! Both read one stream on stage and four modes. [`RoomState20`], [`Mode20`] and [`HostMsg20`]
-//! are 0.4.0's `RoomState`, `Mode` and `HostMsg` field for field, in its order, and nothing else
-//! in the protocol changed under them: `Member`, `QueueEntry`, `Reject` and the rest are shared,
-//! and a `Reject` this build added is mapped to one 0.4.0 knows. Everything else about the old
+//! Both read one stream on stage and four modes. [`RoomState20`] and [`Mode20`] are 0.4.0's
+//! `RoomState` and `Mode` field for field, in its order, and [`HostMsg20`] is the start of its
+//! `HostMsg` that carries them. Nothing else in the protocol changed under them: `Member`,
+//! `QueueEntry`, `Reject` and every later `HostMsg` variant keep their bytes, and a `Reject` this
+//! build added is mapped to one 0.4.0 knows. Everything else about the old
 //! shapes lives here, so the engine hands [`Message`](super::Message) a [`Peer`](super::Peer) and
 //! never branches on a version.
 
@@ -13,12 +14,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::chatter::Said;
-use crate::ids::{MemberIdx, PeerId, RoomId, SourceId, StreamKey};
-use crate::love::Play;
-use crate::playing::Playing;
-use crate::progress::Progress;
-use crate::remote::{MediaAction, MediaResult};
+use super::{HostMsg, WireError, from_body, to_body};
+#[cfg(test)]
+use crate::ids::SourceId;
+use crate::ids::{MemberIdx, PeerId, RoomId, StreamKey};
 use crate::room::{Member, Mode, QueueEntry, Reject, RoomState, Seat};
 
 /// 0.4.0's `Mode`: no Multi.
@@ -49,40 +48,12 @@ pub struct RoomState20 {
     pub former: Vec<PeerId>,
 }
 
-/// The dev builds' `HostMsg` on `/21`: 0.4.0's twelve variants, then `Progress`, which a
-/// `/20` peer never sends or gets.
+/// The start of 0.4.0's `HostMsg`: its two room messages, which are its first two variants.
+/// Every later variant has the bytes `HostMsg` gives it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HostMsg20 {
-    Welcome {
-        you: MemberIdx,
-        state: RoomState20,
-    },
+    Welcome { you: MemberIdx, state: RoomState20 },
     State(RoomState20),
-    Rejected(Reject),
-    Kicked,
-    Knocking,
-    Claim {
-        term: u64,
-    },
-    Ended,
-    Playing(StreamKey, Option<Playing>),
-    Loved {
-        by: MemberIdx,
-        play: Play,
-    },
-    Press {
-        id: u32,
-        from: MemberIdx,
-        source: SourceId,
-        action: MediaAction,
-    },
-    Answer {
-        key: StreamKey,
-        action: MediaAction,
-        result: MediaResult,
-    },
-    Said(Said),
-    Progress(StreamKey, Option<Progress>),
 }
 
 impl Mode20 {
@@ -166,97 +137,35 @@ impl RoomState20 {
     }
 }
 
-fn reject_for_v20(reject: &Reject) -> Reject {
-    match reject {
-        Reject::StageFull | Reject::NotSeated => Reject::WrongMode,
-        other => other.clone(),
+/// The body of `msg` for a peer before `/27`, when `receiver` is the member it goes to: the room in
+/// 0.4.0's layout, a `Reject` 0.4.0 lacks as `WrongMode`, and any other message as it is. A
+/// `Welcome` names its receiver itself.
+pub fn body_of(msg: &HostMsg, receiver: Option<MemberIdx>) -> Vec<u8> {
+    match msg {
+        HostMsg::Welcome { you, state } => to_body(&HostMsg20::Welcome {
+            you: *you,
+            state: RoomState20::of(state, Some(*you)),
+        }),
+        HostMsg::State(state) => to_body(&HostMsg20::State(RoomState20::of(state, receiver))),
+        HostMsg::Rejected(Reject::StageFull | Reject::NotSeated) => {
+            to_body(&HostMsg::Rejected(Reject::WrongMode))
+        }
+        other => to_body(other),
     }
 }
 
-impl HostMsg20 {
-    /// `msg` as a peer before `/27` reads it when `receiver` is the member it goes to. A
-    /// `Welcome` names its receiver itself.
-    pub fn of(msg: &super::HostMsg, receiver: Option<MemberIdx>) -> HostMsg20 {
-        use super::HostMsg as H;
-        match msg {
-            H::Welcome { you, state } => HostMsg20::Welcome {
-                you: *you,
-                state: RoomState20::of(state, Some(*you)),
-            },
-            H::State(state) => HostMsg20::State(RoomState20::of(state, receiver)),
-            H::Rejected(r) => HostMsg20::Rejected(reject_for_v20(r)),
-            H::Kicked => HostMsg20::Kicked,
-            H::Knocking => HostMsg20::Knocking,
-            H::Claim { term } => HostMsg20::Claim { term: *term },
-            H::Ended => HostMsg20::Ended,
-            H::Playing(k, p) => HostMsg20::Playing(*k, p.clone()),
-            H::Loved { by, play } => HostMsg20::Loved {
-                by: *by,
-                play: *play,
-            },
-            H::Press {
-                id,
-                from,
-                source,
-                action,
-            } => HostMsg20::Press {
-                id: *id,
-                from: *from,
-                source: *source,
-                action: *action,
-            },
-            H::Answer {
-                key,
-                action,
-                result,
-            } => HostMsg20::Answer {
-                key: *key,
-                action: *action,
-                result: *result,
-            },
-            H::Said(s) => HostMsg20::Said(s.clone()),
-            H::Progress(k, p) => HostMsg20::Progress(*k, *p),
-        }
-    }
-
-    pub fn into_msg(self) -> super::HostMsg {
-        use super::HostMsg as H;
-        match self {
-            HostMsg20::Welcome { you, state } => H::Welcome {
+/// The message in `body` from a host before `/27`. postcard writes an enum's variant index first,
+/// so a body that starts with 0 or 1 is a `Welcome` or a `State` in 0.4.0's layout.
+pub fn read(body: &[u8]) -> Result<HostMsg, WireError> {
+    match body.first() {
+        Some(0 | 1) => from_body::<HostMsg20>(body).map(|m| match m {
+            HostMsg20::Welcome { you, state } => HostMsg::Welcome {
                 you,
                 state: state.into_state(),
             },
-            HostMsg20::State(state) => H::State(state.into_state()),
-            HostMsg20::Rejected(r) => H::Rejected(r),
-            HostMsg20::Kicked => H::Kicked,
-            HostMsg20::Knocking => H::Knocking,
-            HostMsg20::Claim { term } => H::Claim { term },
-            HostMsg20::Ended => H::Ended,
-            HostMsg20::Playing(k, p) => H::Playing(k, p),
-            HostMsg20::Loved { by, play } => H::Loved { by, play },
-            HostMsg20::Press {
-                id,
-                from,
-                source,
-                action,
-            } => H::Press {
-                id,
-                from,
-                source,
-                action,
-            },
-            HostMsg20::Answer {
-                key,
-                action,
-                result,
-            } => H::Answer {
-                key,
-                action,
-                result,
-            },
-            HostMsg20::Said(s) => H::Said(s),
-            HostMsg20::Progress(k, p) => H::Progress(k, p),
-        }
+            HostMsg20::State(state) => HostMsg::State(state.into_state()),
+        }),
+        _ => from_body(body),
     }
 }
 
