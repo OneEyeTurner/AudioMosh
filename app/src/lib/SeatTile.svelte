@@ -51,7 +51,7 @@
       <div class="who">
         <p class="title" data-testid={seatTestId("stage-label")} title={title}><bdi>{title}</bdi></p>
         <p class="owner muted" data-testid={seatTestId("stage-owner")}><Icon name={seat.sourceKind} size={14} /><span class="trunc">{#if song?.artist}<bdi data-testid={seatTestId("stage-artist")}>{song.artist}</bdi>{" · "}{/if}<span class="owner-alien"><StageMark look={decode(owner.look, owner.avatar)} size={16} seed={owner.idx} mark={store.stageMarkOf(owner)} /></span><bdi>{owner.name}</bdi>{#if mine}{" (you)"}{/if}</span></p>
-        {#if hero}<StageBars />{/if}
+        <StageBars seat={seat.key} />
       </div>
       {#if hero}
         <div class="side">
@@ -103,6 +103,8 @@
   .seatno { position: absolute; top: 8px; right: 10px; font-size: 11px; color: var(--muted); }
   .row { display: flex; align-items: center; gap: 18px; min-width: 0; }
   .tile .row { gap: 10px; }
+  .tile { --bars-h: 28px; --bars-gap: 6px; }
+  .compact { --bars-h: 18px; --bars-gap: 4px; }
   .who { flex: 1; min-width: 0; }
   .title { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tile .title { font-size: 16px; }

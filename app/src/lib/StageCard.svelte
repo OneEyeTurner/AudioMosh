@@ -8,6 +8,7 @@
   import StageMark from "./StageMark.svelte";
   import StageBar from "./StageBar.svelte";
   import StageBars from "./StageBars.svelte";
+  import LookButton from "./LookButton.svelte";
   import StageVisual from "./StageVisual.svelte";
   import { SHAPE, isVisual, lookOf } from "./visuals.ts";
   import FavoriteButton from "./FavoriteButton.svelte";
@@ -102,7 +103,7 @@
     <div class="mix" role="group" aria-labelledby="mix-name" data-testid="stage-mix">
       <div class="mixhead">
         <Icon name="users" size={15} /><b id="mix-name">Stage mix</b><span class="muted">Each seat's level is shared: everyone hears the same mix</span>
-        {#if seats.length > 1}<span class="bars"><StageBars /></span>{/if}
+        <span class="bars"><LookButton /></span>
       </div>
       {#if seats.length}
         <div class="seats" data-layout={layout.hero ? "hero" : `c${layout.columns}`} data-testid="stage-seats">
