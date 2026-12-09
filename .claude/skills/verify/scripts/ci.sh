@@ -230,6 +230,7 @@ SHOTS=(
   "S s-marks round 2: a song that ended, Skip on one and Pass on another, in the round bar, with each member's Turn on its row"
   "S s-join dee joined mid-round: a block at the end of the round, and a Turn mark on its row"
   "S s-leave dee left before its block: its slot is grey with the eject mark, its row is gone, and cy's turn plays on"
+  "S s-reset cy left mid-song, emptying the saved sequence of cy alone as the round rolled: the chip reads ABAB, and the host's toast says why"
   "T t-maker Settings, Profile: Your saucer, a ringed cherry saucer with rainbow lights picked"
   "T t-react rex, the 16th member, pops a headbang: its alien bangs its head in its saucer, horns up"
   "T t-mosh the swarm forced to the mosh pit: saucers rush each other with speed lines and bounce off"
