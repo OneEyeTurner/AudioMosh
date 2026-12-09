@@ -9,7 +9,7 @@
   import { decode } from "./look";
   import EffectsPanel from "./EffectsPanel.svelte";
   import Icon from "./Icon.svelte";
-  import JoinButton from "./JoinButton.svelte";
+  import RowPlay from "./RowPlay.svelte";
   import TagDot from "./TagDot.svelte";
   import TalkingAlien from "./TalkingAlien.svelte";
   import VolumeSlider from "./VolumeSlider.svelte";
@@ -18,7 +18,7 @@
   import { Reorder } from "./reorder.svelte";
   import { MOVE_SINCE, pinned, targets as moveTargets } from "./reorder";
 
-  let { row, first, heading }: { row: Row; first: boolean; heading: HTMLElement | undefined } = $props();
+  let { row, first, heading, marked = false }: { row: Row; first: boolean; heading: HTMLElement | undefined; marked?: boolean } = $props();
 
   const view = $derived(store.view!);
   const member = $derived(view.members.find((m) => m.idx === row.member)!);
@@ -92,6 +92,8 @@
   class:next={row.state === "next"}
   class:out={row.tag === "out"}
   class:mine
+  class:picked={marked}
+  tabindex="-1"
   data-testid={`source-${row.member}-${row.source}`}
   data-aim={AIM.source(row.member, row.source)}
   bind:this={rowEl}
@@ -173,13 +175,7 @@
 
   <div class="acts">
     <span class="play">
-      {#if row.play?.kind === "take"}
-        <button class="icon-btn take" data-testid={`stage-${row.member}-${row.source}`} aria-label={row.play.name} title={row.play.title} disabled={row.play.disabled} onclick={() => void store.takeStage(row.member, row.source)}><Icon name="stage" /></button>
-      {:else if row.play?.kind === "vote"}
-        <button class="icon-btn" data-testid={`vote-${row.member}-${row.source}`} aria-label={row.play.name} title={row.play.title} aria-pressed={row.play.pressed} disabled={row.play.disabled} onclick={() => void store.vote(row.member, row.source)}><Icon name="check" /></button>
-      {:else if row.play?.kind === "seat"}
-        <JoinButton member={row.member} source={row.source} label={row.play.name} />
-      {/if}
+      <RowPlay {row} />
     </span>
     <span class="fold">
       {#if foldable}
@@ -252,6 +248,10 @@
   .source.stage { box-shadow: 0 0 20px -8px var(--accent); }
   .source.stage::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--live); }
   .source.out { opacity: 0.6; }
+  /* A puck sent the member here: a still outline, which no motion setting needs to change. */
+  .source.picked { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .source:focus { outline: none; }
+  .source.picked:focus { outline: 2px solid var(--accent); }
   .source.next { border-color: color-mix(in srgb, var(--accent) 55%, transparent); border-style: dashed; }
 
   .who { grid-area: who; display: flex; align-items: center; gap: 9px; }
@@ -298,7 +298,6 @@
   .fold { display: inline-grid; width: 34px; }
   .chev :global(svg) { transition: transform 0.2s; }
   .chev[aria-expanded="true"] :global(svg) { transform: rotate(180deg); }
-  .take:not(:disabled) { color: var(--text); }
 
   .foot { grid-column: 1 / -1; }
   .songs { border-top: 1px solid var(--hairline); padding: 6px 0 2px 164px; }
