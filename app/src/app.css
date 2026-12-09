@@ -219,7 +219,7 @@ select.input { padding-right: 8px; }
   color: var(--muted); font-weight: 500; white-space: nowrap;
 }
 .seg button:hover:not(:disabled):not([aria-pressed="true"]) { color: var(--text); }
-.seg button[aria-pressed="true"] { background: var(--control-hover); color: var(--text); }
+.seg button[aria-pressed="true"] { background: var(--accent-strong); color: #fff; }
 .seg button[aria-pressed="true"]:disabled { opacity: 1; }
 
 .chip {
