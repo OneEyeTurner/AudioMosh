@@ -1,26 +1,27 @@
 <script lang="ts">
   import { store } from "./store.svelte";
   import { heart } from "./favorites";
+  import type { StageSong } from "./favorites";
 
-  // The heart on the stage card. A favorite stays on this machine. `heart` decides whether it
-  // shows and whether it is full, from the song on stage and the saved favorites. It is never
-  // disabled while a save runs, which would drop the keyboard focus: the store ignores the click.
-  const h = $derived(heart(store.favorites, store.stageSong));
-  // The room hears whether the song on stage is one of my favorites, so it sees me cheer.
-  $effect(() => store.announceLove(store.stageSong, h.show && h.on));
+  // The heart on a seat. A favorite stays on this machine. `heart` decides whether it shows and
+  // whether it is full, from the seat's song and the saved favorites. It is never disabled while a
+  // save runs, which would drop the keyboard focus: the store ignores the click. `StageCard` tells
+  // the room which song I love.
+  let { song, testid = "stage-favorite" }: { song: StageSong | null; testid?: string } = $props();
+  const h = $derived(heart(store.favorites, song));
 </script>
 
 {#if h.show}
   <button
     type="button"
     class="icon-btn fav"
-    data-testid="stage-favorite"
+    data-testid={testid}
     data-state={h.on ? "on" : "off"}
     aria-pressed={h.on}
     aria-label={h.label}
     title={h.tip}
     aria-busy={store.favoriteBusy}
-    onclick={() => void store.toggleFavorite()}
+    onclick={() => song && void store.toggleFavorite(song)}
   >
     <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
       <path
@@ -35,7 +36,9 @@
 {/if}
 
 <style>
-  .fav { width: 36px; height: 36px; flex: none; }
+  /* A tile and a compact row set a smaller heart with `--fav-size` and `--fav-icon`. */
+  .fav { width: var(--fav-size, 36px); height: var(--fav-size, 36px); flex: none; }
+  .fav svg { width: var(--fav-icon, 20px); height: var(--fav-icon, 20px); }
   .fav[aria-pressed="true"] { color: var(--red-text); background: transparent; border-color: transparent; }
   .fav[aria-pressed="true"]:hover { color: var(--red-text); }
   .fav[aria-pressed="true"] svg { animation: pop 0.25s ease-out; }

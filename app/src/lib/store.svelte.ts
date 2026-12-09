@@ -1,5 +1,5 @@
 import * as api from "./api";
-import type { AppEntry, AppInfo, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Intent, KeyView, MemberView, ModeKind, ProgressView, RoomView, Rule, ShareSpec, SongView, SourceKind } from "./api";
+import type { AppEntry, AppInfo, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Intent, KeyView, MemberView, ModeKind, NowPlayingView, ProgressView, RoomView, Rule, ShareSpec, SongView, SourceKind } from "./api";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./util";
@@ -21,7 +21,7 @@ import {
   typedWait, wordsOk, type Board, type ChatLine, type Limits, type ReactionName,
 } from "./bubbles";
 import type { RecentRoom } from "./recent";
-import { loveKey, matchingKeys, stageSong, type FavoriteView, type StageSong } from "./favorites";
+import { loveKey, lovedSong, matchingKeys, stageSong, type FavoriteView, type StageSong } from "./favorites";
 import { Cheers } from "./fans";
 import { wonOver, type FeelingName, type Temperament, type Tint } from "./feelings";
 import { DONE_MS, PRESS_WAIT_MS, answered, hostLeft, settled, started, type MediaKey, type Press } from "./presses";
@@ -235,11 +235,18 @@ class RoomStore {
     return this.settings.output;
   }
 
-  /** The song the stage card shows, which its heart favorites, or null. */
-  get stageSong(): StageSong | null {
-    const np = this.view?.nowPlaying;
+  /** The song a seat shows, which its heart favorites, or null. */
+  songOf(np: NowPlayingView | null | undefined): StageSong | null {
     return stageSong(np, np?.kind === "live" ? this.songFor(np.key) : undefined, this.view?.stageLink ?? null);
   }
+
+  /** The song the stage card shows, which its heart favorites, or null. */
+  get stageSong(): StageSong | null {
+    return this.songOf(this.view?.nowPlaying);
+  }
+
+  /** The first seat whose song is one of my favorites, or null: what the room hears me love. */
+  lovedSong = $derived(lovedSong(this.favorites, (this.view?.seats ?? []).map((s) => this.songOf(s))));
 
   #timers: ReturnType<typeof setInterval>[] = [];
   #boardTimer: ReturnType<typeof setTimeout> | undefined;
@@ -475,7 +482,7 @@ class RoomStore {
     return m.lovesCurrent && this.#cheers.first(m.peerShort, loveKey(this.stageSong, true));
   }
 
-  /** Tells the room whether the song on stage is one of my favorites, once per song and answer.
+  /** Tells the room whether a song on stage is one of my favorites, once per song and answer.
    * The host keeps it for the play on stage only. An answer the room could not take goes again
    * the next time the stage card changes. */
   announceLove(s: StageSong | null, on: boolean) {
@@ -488,10 +495,9 @@ class RoomStore {
     });
   }
 
-  /** The stage card's heart: favorites the song on stage, or removes every favorite that is it. */
-  async toggleFavorite() {
-    const s = this.stageSong;
-    if (!s || this.favoriteBusy) return;
+  /** A seat's heart: favorites its song, or removes every favorite that is it. */
+  async toggleFavorite(s: StageSong) {
+    if (this.favoriteBusy) return;
     this.favoriteBusy = true;
     try {
       const keys = matchingKeys(this.favorites, s);

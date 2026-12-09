@@ -74,6 +74,12 @@ export function heart(list: FavoriteView[], s: StageSong | null): Heart {
   return { show: true, on, label: `Favorite ${s.title}`, tip: on ? "In your favorites. Click to remove it." : "Add to your favorites" };
 }
 
+/** The song the room hears me love: the first seat's song that is one of my favorites, or null.
+ * `songs` holds each seat's song in seat order, null for a seat that shows none. */
+export function lovedSong(list: FavoriteView[], songs: readonly (StageSong | null)[]): StageSong | null {
+  return songs.find((s) => isFavorite(list, s)) ?? null;
+}
+
 /** What the room was last told about the stage song, so the same answer goes out once. */
 export const loveKey = (s: StageSong | null, on: boolean) =>
   on && s ? `${songKey(s.title, s.artist)}\u001f${s.entry ?? ""}` : "";

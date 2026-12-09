@@ -54,6 +54,9 @@
   // The room takes its color from the song's cover. `App` turns the palette into the root's tokens.
   const art = $derived(song?.art ?? null);
   $effect(() => album.follow(art));
+  // The room hears the song I love on any seat, so it sees me cheer. This card stays mounted for as
+  // long as I am in the room, so the one answer goes from here.
+  $effect(() => store.announceLove(store.lovedSong, store.lovedSong !== null));
   onDestroy(() => album.follow(null));
 
   let width = $state(1000);
@@ -149,7 +152,7 @@
             {#if playing}<i class="dot live"></i>Playing{:else}Idle{/if}
           </span>
         {/if}
-        <FavoriteButton />
+        <FavoriteButton song={store.stageSong} />
         <FavoritesButton />
       </div>
     </div>

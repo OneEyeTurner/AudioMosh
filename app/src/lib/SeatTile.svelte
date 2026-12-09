@@ -30,7 +30,8 @@
   const paused = $derived(store.seatPaused(seat.key));
   const shown = $derived(store.seatDraft[id] ?? seat.level);
   const note = $derived(seatLevelNote(ownLive));
-  const first = $derived(v.stage !== null && v.stage.member === seat.key.member && v.stage.source === seat.key.source);
+  // The song the heart favorites: the seat's own, so every seat with one shows its heart.
+  const favSong = $derived(store.songOf(seat));
 </script>
 
 {#snippet leave()}
@@ -51,7 +52,10 @@
       <div class="who">
         <p class="title" data-testid={seatTestId("stage-label")} title={title}><bdi>{title}</bdi></p>
         <p class="owner muted" data-testid={seatTestId("stage-owner")}><Icon name={seat.sourceKind} size={14} /><span class="trunc">{#if song?.artist}<bdi data-testid={seatTestId("stage-artist")}>{song.artist}</bdi>{" · "}{/if}<span class="owner-alien"><StageMark look={decode(owner.look, owner.avatar)} size={16} seed={owner.idx} mark={store.stageMarkOf(owner)} /></span><bdi>{owner.name}</bdi>{#if mine}{" (you)"}{/if}</span></p>
-        <StageBars seat={seat.key} />
+        <div class="under">
+          <StageBars seat={seat.key} />
+          {#if !hero}<FavoriteButton song={favSong} testid={seatTestId("stage-favorite")} />{/if}
+        </div>
       </div>
       {#if hero}
         <div class="side">
@@ -62,7 +66,7 @@
               {#if playing}<i class="dot live"></i>Playing{:else}Idle{/if}
             </span>
           {/if}
-          {#if first}<FavoriteButton />{/if}
+          <FavoriteButton song={favSong} testid={seatTestId("stage-favorite")} />
         </div>
       {/if}
       {#if compact}
@@ -103,8 +107,10 @@
   .seatno { position: absolute; top: 8px; right: 10px; font-size: 11px; color: var(--muted); }
   .row { display: flex; align-items: center; gap: 18px; min-width: 0; }
   .tile .row { gap: 10px; }
-  .tile { --bars-h: 28px; --bars-gap: 6px; }
-  .compact { --bars-h: 18px; --bars-gap: 4px; }
+  .tile { --bars-h: 28px; --bars-gap: 6px; --fav-size: 28px; --fav-icon: 18px; }
+  .compact { --bars-h: 18px; --bars-gap: 4px; --fav-size: 22px; --fav-icon: 16px; }
+  /* The heart of a tile sits beside the bars, under the title, so the title keeps the row's width. */
+  .under { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; min-width: 0; }
   .who { flex: 1; min-width: 0; }
   .title { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tile .title { font-size: 16px; }
