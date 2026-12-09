@@ -15,6 +15,8 @@
 # VERIFY_CI=1 is the proof job in CI (ci.sh): it skips the build and uses the binaries in target/debug,
 # requires the null sink as the default sink, and records each journey from the Xvfb display. Every
 # other guard runs as before. Unset, the script behaves as it always has.
+# A journey can also live in its own folder, ../journeys/<name>/. Those run after the lettered ones
+# (../journeys/README.md).
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -192,6 +194,7 @@ crop_card() { # crop_card <name> <log> [line]: cut a screenshot down to the stag
 
 shot() { # shot <name>: screenshot the app window
   local f=$OUT/$1.png colors
+  own "$1" || return 1
   env "${APP_ENV[@]}" timeout 20 import -window AudioMosh "$f" 2>"$OUT/$1.shot.err"
   colors=$(identify -format %k "$f" 2>/dev/null || echo 0)
   [ "$colors" -gt 10 ]; check "screenshot $1" $? "target/verify/$1.png, $colors colors"
@@ -199,6 +202,7 @@ shot() { # shot <name>: screenshot the app window
 
 # CI only: record the display while a journey runs, for the PR's proof gallery. A no-op locally.
 rec_start() { # rec_start <name>; also ends a recording that a journey's early return left running
+  own "$1" || return 1
   [ -n "$CI_MODE" ] || return 0
   rec_stop
   ffmpeg -nostdin -loglevel error -f x11grab -draw_mouse 0 -framerate 10 -video_size "$REC_SIZE" -i "$DISP" \
@@ -212,6 +216,7 @@ rec_stop() {
 # rec_card <name> <log> <secs> [line]: CI only, record just the stage card that card_rect places, at 20
 # frames a second, for the gallery's close-up GIF. It stops by itself after <secs>.
 rec_card() {
+  own "$1" || return 1
   [ -n "$CI_MODE" ] || return 0
   local r; r=$(card_rect "$2" "${4:-}")
   [ -n "$r" ] || return 0
@@ -231,6 +236,7 @@ rec_card() {
 # close-up GIF of a change that takes a few seconds, such as the colors changing with the song.
 CLIP_PID=
 rec_window() {
+  own "$1" || return 1
   [ -n "$CI_MODE" ] || return 0
   rec_window_stop
   ffmpeg -nostdin -loglevel error -f x11grab -draw_mouse 0 -framerate 10 -video_size "$REC_SIZE" -i "$DISP" \
@@ -243,6 +249,7 @@ rec_window_stop() {
 }
 
 clip() {
+  own "$1" || return 1
   [ -n "$CI_MODE" ] || return 0
   ffmpeg -nostdin -loglevel error -f x11grab -draw_mouse 0 -framerate 15 -video_size "$REC_SIZE" -i "$DISP" \
     -t "$2" -c:v libx264 -preset ultrafast -qp 0 -y "$OUT/$1.mkv" 2>"$OUT/$1.rec.err"
@@ -370,6 +377,69 @@ has_tone_node() { TONE_ID=$(tone_node); [ -n "$TONE_ID" ]; } # sets TONE_ID
 now() { local t=$EPOCHREALTIME; echo "${t/[^0-9]/.}"; } # epoch seconds with a point, whatever the locale
 # sleep_until <epoch seconds>
 sleep_until() { sleep "$(awk -v t="$1" -v now="$(now)" 'BEGIN { d = t - now; printf "%.3f", (d > 0 ? d : 0) }')"; }
+
+. "$HERE/journeys.sh"
+JOURNEY= # the folder journey that runs now; empty while a lettered journey runs
+JDIR= # that journey's folder, for its own scripts
+
+# own <name>: true while a lettered journey runs, and in a folder journey when <name> is the journey's
+# own (owns). Otherwise it fails a check that names the journey and the name, and returns 1.
+own() {
+  [ -z "$JOURNEY" ] && return 0
+  owns "$JOURNEY" "$1" && return 0
+  check "$JOURNEY writes only files that start with its name" 1 "$1 is not $JOURNEY's"
+  return 1
+}
+
+# pipe <name> [ticket]: makes target/verify/<name>.fifo and starts `strip` on it, so a child's stdout
+# lands in <name>.log and its ticket in $SECRET/<ticket>.ticket (the journey's name when left out). Both
+# names must be the journey's own.
+pipe() {
+  local t=${2:-$JOURNEY}
+  own "$1" && own "$t" || return 1
+  mkfifo "$OUT/$1.fifo" || return 1
+  strip "$SECRET/$t.ticket" "$OUT/$1.log" <"$OUT/$1.fifo" & PIDS+=($!)
+}
+
+# run_journeys: runs each folder journey, in the order of the names. A folder that is not a journey's
+# name is one failed check. With no folder it prints nothing. Every function defined so far turns
+# read-only first, so a journey that redefines a helper is caught: bash only writes `<file>: line N:
+# <fn>: readonly function` to stderr and goes on, so that stderr is the only sign. A journey that does
+# not load is one failed check and does not run. $OUT/journeys.tsv gets a row of <name> and how many
+# checks it failed, which ci.sh reads.
+run_journeys() {
+  local names bad name reason before rc
+  names=$(journey_names 2>/dev/null)
+  bad=$(journey_names 2>&1 >/dev/null | head -n1)
+  [ -z "$bad" ] || check "journey folders are named for a journey" 1 "$bad"
+  [ -n "$names" ] || return 0
+  unset -f run
+  # shellcheck disable=SC2046 # function names never hold a blank
+  readonly -f $(compgen -A function)
+  for name in $names; do
+    JOURNEY=$name JDIR=$JOURNEYS_DIR/$name before=$FAILS reason=
+    unset -f run
+    if [ ! -f "$JDIR/run.sh" ]; then reason="journeys/$name/run.sh is missing"
+    elif [ ! -f "$JDIR/gallery" ]; then reason="journeys/$name/gallery is missing"
+    elif [ ! -f "$JDIR/README.md" ]; then reason="journeys/$name/README.md is missing"
+    else
+      reason=$(gallery_lines "$name" 2>&1 >/dev/null | head -n1)
+      if [ -z "$reason" ]; then
+        # shellcheck disable=SC1091 # the journey's own file
+        source "$JDIR/run.sh" 2>"$OUT/$name.load.err"
+        reason=$(head -n1 "$OUT/$name.load.err")
+        reason=${reason//"$JOURNEYS_DIR/"/journeys/}
+        [ -n "$reason" ] || declare -F run >/dev/null || reason="journeys/$name/run.sh defines no run()"
+      fi
+    fi
+    rc=0; [ -z "$reason" ] || rc=1
+    check "$name loads from journeys/$name" "$rc" "$reason"
+    [ "$rc" = 0 ] && run
+    rec_stop
+    printf '%s\t%s\n' "$name" "$((FAILS - before))" >>"$OUT/journeys.tsv"
+  done
+  JOURNEY= JDIR=
+}
 
 # Run A: the app hosts and shares tone:523, `mosh join` records it.
 run_app_hosts() {
@@ -2323,12 +2393,15 @@ run_app_flies_saucers() {
 
 mode=${1:-run}
 case $mode in doctor | run) ;; *) echo "usage: verify.sh [doctor|run]" >&2; exit 2 ;; esac
+# Sourced, it stops here, before any journey runs.
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 mkdir -p "$OUT"; chmod 700 "$OUT"
 if [ "$mode" = run ]; then
   # Clear the last run's own files, nothing else. Doctor never does.
   rm -r -f -- "$SECRET" "$OUT/xdg" "$OUT/tools" "$OUT/d-media" "$OUT/fx" "$REPORT"
   rm -f -- "$OUT"/*.png "$OUT"/*.wav "$OUT"/*.log "$OUT"/*.err "$OUT"/*.js "$OUT"/*.fifo "$OUT"/*.mkv "$OUT"/*.sock
   umask 077; mkdir -p -m 700 "$SECRET" "$OUT/xdg"
+  : >"$OUT/journeys.tsv"
 else
   REPORT=$OUT/doctor.txt; : >"$REPORT"
 fi
@@ -2389,6 +2462,7 @@ run_multi_stage
 run_turns
 run_app_flies_saucers
 rec_stop
+run_journeys
 
 cleanup
 rm -f -- "$OUT"/*.fifo "$OUT"/*.shot.err

@@ -21,7 +21,7 @@
 //   ```
 //
 // Each line is `<file>: <caption>`. The file is a gallery file of the proof job, named by its
-// journey's letter and dashed words, with .png, .gif, .webp, .webm or .svg (.png when left out).
+// journey's letter or name and dashed words, with .png, .gif, .webp, .webm or .svg (.png when left out).
 // `mermaid: <caption>` declares a ```mermaid block of the same section, which GitHub draws itself.
 // `none: <reason>` alone says that nothing a user sees or hears changes.
 "use strict";
@@ -39,8 +39,7 @@ const MIN_CAPTION = 3;
 const MIN_REASON = 10;
 const MAX_MERMAID = 8192; // characters of one diagram's source
 const FORMATS = ["png", "gif", "webp", "webm", "svg"];
-// A gallery file: the journey's letter, dashed words, then an extension (png when left out).
-const SHOT = /^([a-z])((?:-[a-z0-9]+)*)(?:\.(png|gif|webp|webm|svg))?$/;
+const SHOT = /^([a-z][a-z0-9]{0,23})((?:-[a-z0-9]+)*)(?:\.(png|gif|webp|webm|svg))?$/;
 const MAX_SHOT = 48;
 // C0 and C1 controls except tab, and the bidi overrides, which could disguise a caption.
 const CONTROL = /[\u0000-\u0008\u000a-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/;
@@ -225,7 +224,7 @@ const NONE = `\`\`\`show
 none: <why nothing a user sees or hears changes>
 \`\`\``;
 const RULES = `Each line is \`<file>: <caption>\`. The file is a gallery file of the proof job: the journey's
-letter, dashed words, then .png, .gif, .webp, .webm or .svg (.png when left out), such as a SHOTS
+letter or name, dashed words, then .png, .gif, .webp, .webm or .svg (.png when left out), such as a SHOTS
 entry of .claude/skills/verify/scripts/ci.sh. \`mermaid: <caption>\` declares a \`\`\`mermaid block of
 the same section. For a change nobody sees or hears, such as a refactor, CI or docs, the block says:`;
 const AFTER = `After the proof gallery publishes, paste its images under the block. See the verify skill,

@@ -34,6 +34,13 @@ test("a section with shots of every format and a diagram", () => {
   assert.equal(check(b, CODE).ok, true);
 });
 
+test("a journey's name stands where its letter does", () => {
+  const s = parse(section("transfer-menu: the guest's host menu", "transfer.gif: the whole journey"));
+  assert.deepEqual(s.errors, []);
+  assert.deepEqual(s.entries.map((e) => e.file), ["transfer-menu.png", "transfer.gif"]);
+  assert.deepEqual(s.entries.map((e) => e.journey), ["transfer", "transfer"]);
+});
+
 test("captions may hold colons and angle brackets, and blank lines are skipped", () => {
   const s = parse(section("", "b-bars: at 440 Hz: the fourth band", "", "b-room: the join form's <name> field"));
   assert.deepEqual(s.errors, []);
@@ -73,7 +80,9 @@ test("a section without a show block fails when code changed", () => {
 test("malformed show blocks fail, whatever the PR changes", () => {
   const bad = [
     ["b bars: spaces in the name", /is not "<file>: <caption>"/],
-    ["bars: no journey letter", /does not name a gallery file/],
+    ["Bars-x: upper case name", /does not name a gallery file/],
+    ["9lives-menu: a name that starts with a digit", /does not name a gallery file/],
+    ["a".repeat(25) + "-menu: a 25-letter name", /does not name a gallery file/],
     ["B-bars: upper case", /does not name a gallery file/],
     ["b-bars.jpg: a jpeg", /names a \.jpg file/],
     ["b-bars.png.png: twice", /does not name a gallery file/],
