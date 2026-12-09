@@ -1,5 +1,5 @@
 import * as api from "./api";
-import type { AppEntry, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Held, Intent, KeyView, ListenMode, MemberView, ModeKind, ProgressView, RoomView, ShareSpec, SongView, SourceKind } from "./api";
+import type { AppEntry, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Held, Intent, KeyView, MemberView, ModeKind, ProgressView, RoomView, ShareSpec, SongView, SourceKind } from "./api";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./util";
@@ -9,6 +9,9 @@ import { EMPTY_INBOX, INVALID_LINK, clock, lapseDelay, linkMessage, newer, tooSo
 import { DEFAULT_LINK_SETTINGS, EMPTY_GATE, copiedText, nextSettle, settleCards, type GateUi, type LinkSettings, type Slot } from "./invites";
 import { hostChangedText, iso, lovedText } from "./notice";
 import { claimFor, claimLabel, NO_ENDS, spotlightFreed, type MyEnds } from "./spotlight";
+import { joinOffer, multiNotice } from "./join";
+import { modeToast } from "./modes";
+import { SEAT_LEVEL_MS, throttle, type Throttled } from "./throttle";
 import { heard, type Heard } from "./progress";
 import {
   EMPTY_BOARD, FRESH_LIMITS, MAX_WORDS, announces, expire, nextExpiry, reactWait, reacted, receive, relive, spoken, typed,
@@ -22,8 +25,12 @@ import { DONE_MS, PRESS_WAIT_MS, answered, hostLeft, settled, started, type Medi
 /** A button on a toast; the toast closes after it runs. `aria` says what a press does, and is read
  * when the toast renders, so the name follows the room. */
 export interface ToastAction { label: string; aria: () => string; run: () => void }
-/** "spotlight": the stage is free in Open mode, with a button to take it. */
-export interface Toast { id: number; text: string; kind: "error" | "info" | "love" | "spotlight"; action?: ToastAction }
+/** "spotlight": the stage is free in Open mode, with a button to take it. "join": a seat is free in
+ * Multi, with a button to join. Both stay until used, dismissed or no longer on offer. */
+export interface Toast { id: number; text: string; kind: "error" | "info" | "love" | "spotlight" | "join"; action?: ToastAction }
+/** Toasts that offer something to press: they stay until it ends, and other toasts make no room by
+ * dropping them. */
+const isOffer = (k: Toast["kind"]) => k === "spotlight" || k === "join";
 // stopped: still listed in the room. ended: no longer listed. A listed id whose record is not live is a reuse.
 export type ShareState = "live" | "stopped" | "ended";
 export interface MyShare { id: number; label: string; kind: SourceKind; state: ShareState; reason: string }
@@ -88,8 +95,6 @@ class RoomStore {
   lobbyNotice = $state("");
   lobbyDetail = $state("");
 
-  listen = $state<ListenMode>({ kind: "stage" });
-  soloPick = $state<KeyView | null>(null);
   volumes = $state<Record<string, number>>({});
   turnSec = $state(60);
   editingTurn = false;
@@ -168,19 +173,24 @@ class RoomStore {
     const { bubblesHushed: _, ...faults } = this.drops;
     return Object.values(faults).reduce((a, b) => a + b, 0);
   });
-  stagePlaying = $derived.by(() => {
+  /** Some seat on stage sounds. */
+  stagePlaying = $derived(!!this.view?.seats.some((s) => this.seatPlaying(s.key)));
+  /** The first seat shows a song its player holds paused. Audio may still flow (a capture sends
+   * silence), so the stage card says Paused, not Playing, and the stage bars can read this. */
+  stagePaused = $derived(!!this.view?.stage && this.seatPaused(this.view.stage));
+
+  /** The seat's stream sends audio: mine goes out, a friend's comes in. */
+  seatPlaying(k: KeyView): boolean {
     const v = this.view;
-    if (!v?.stage) return false;
-    if (v.stage.member === v.me) return this.outPps > 0;
-    return (this.streamPps[keyOf(v.stage.member, v.stage.source)] ?? 0) > 0;
-  });
-  /** The share on stage shows a song its player holds paused. Audio may still flow (a capture
-   * sends silence), so the stage card says Paused, not Playing, and the stage bars can read this. */
-  stagePaused = $derived.by(() => {
-    const v = this.view;
-    if (!v?.stage || v.nowPlaying?.kind !== "live") return false;
-    return this.songs[keyOf(v.stage.member, v.stage.source)]?.paused === true;
-  });
+    if (!v) return false;
+    if (k.member === v.me) return this.outPps > 0;
+    return (this.streamPps[keyOf(k.member, k.source)] ?? 0) > 0;
+  }
+  /** The seat's live share plays a song its player holds paused. */
+  seatPaused(k: KeyView): boolean {
+    const np = this.view?.seats.find((s) => sameKey(k, s.key.member, s.key.source));
+    return np?.kind === "live" && this.songs[keyOf(k.member, k.source)]?.paused === true;
+  }
 
   get output() {
     return this.settings.output;
@@ -337,8 +347,6 @@ class RoomStore {
     api.currentRoom().then((r) => {
       if (!r) return void this.#afterLaunch();
       if (this.phase !== "lobby") return;
-      this.listen = r.listen;
-      if (r.listen.kind === "solo") this.soloPick = { member: r.listen.member, source: r.listen.source };
       this.volumes = Object.fromEntries(r.volumes.map((v) => [keyOf(v.member, v.source), v.gain]));
       this.handoff = Object.fromEntries(r.handoff.map((h) => [h.source, { policy: h.policy, held: h.held }]));
       this.showPlaying = Object.fromEntries(r.showPlaying.map((s) => [s.source, s.show]));
@@ -504,9 +512,9 @@ class RoomStore {
    * time limit. */
   toast(text: string, kind: Toast["kind"] = "error", action?: ToastAction) {
     const id = ++this.#toastId;
-    // At most four others at once, and the spotlight offer never makes way for them.
-    const others = this.toasts.filter((t) => t.kind !== "spotlight");
-    const room = kind === "spotlight" ? 4 : 3;
+    // At most four others at once, and an offer never makes way for them.
+    const others = this.toasts.filter((t) => !isOffer(t.kind));
+    const room = isOffer(kind) ? 4 : 3;
     const drop = new Set(others.slice(0, Math.max(0, others.length - room)).map((t) => t.id));
     this.toasts = [...this.toasts.filter((t) => !drop.has(t.id)), { id, text, kind, action }];
     if (!action) setTimeout(() => this.dismissToast(id), 7000);
@@ -751,8 +759,8 @@ class RoomStore {
     clearTimeout(this.#cardTimer);
     this.invitePanel = false;
     this.reconnecting = false;
-    this.listen = { kind: "stage" };
-    this.soloPick = null;
+    this.#seatLevels.clear();
+    this.seatDraft = {};
     this.volumes = {};
     this.shares = [];
     this.handoff = {};
@@ -839,15 +847,13 @@ class RoomStore {
     const kicked = this.#ends.kicked;
     if (kicked !== null && !v.members.some((m) => m.idx === kicked)) this.#ends = { ...this.#ends, kicked: null };
     if (v.mode.kind === "roundRobin" && !this.editingTurn) this.turnSec = Math.round(v.mode.turnMs / 1000);
-    const has = (k: KeyView) => !!findMember(v, k.member)?.sources.some((s) => s.id === k.source);
     // The engine forgets a volume when its stream is unpublished.
     for (const k of Object.keys(this.volumes)) if (!v.members.some((m) => m.sources.some((s) => keyOf(m.idx, s.id) === k))) delete this.volumes[k];
-    if (this.soloPick && !has(this.soloPick)) this.soloPick = null;
-    if (this.listen.kind === "solo" && !has(this.listen)) {
-      this.toast("The solo source ended. Back to the stage.", "info");
-      void this.chooseListen({ kind: "stage" });
-    }
     this.#syncShares(v);
+    this.#multiNotices(prev, v);
+    for (const [k, level] of Object.entries(this.seatDraft)) {
+      if (!this.#dragging.has(k) && v.seats.find((s) => keyOf(s.key.member, s.key.source) === k)?.level === level) delete this.seatDraft[k];
+    }
   }
 
   #syncShares(v: RoomView) {
@@ -1029,7 +1035,7 @@ class RoomStore {
     this.toast("The spotlight's free 🎤", "spotlight", { label: "Take the stage", aria, run: () => this.claimStage() });
   }
   #endSpotlight() {
-    if (this.toasts.some((t) => t.kind === "spotlight")) this.toasts = this.toasts.filter((t) => t.kind !== "spotlight");
+    this.#endOffers("spotlight");
   }
 
   /** Takes the stage with my first live share, else my queue, else opens the Share sheet. */
@@ -1058,27 +1064,87 @@ class RoomStore {
     }
   }
 
-  async chooseListen(l: ListenMode) {
-    const prev = this.listen;
-    this.listen = l;
-    if (l.kind === "solo") this.soloPick = { member: l.member, source: l.source };
-    try {
-      await api.setListen(l);
-    } catch (e) {
-      this.listen = prev;
-      this.#fail(e);
+  /** Takes the seat the join offer names, for the button on the free-seat strip and the toast. */
+  joinStage() {
+    const v = this.view;
+    const offer = v && joinOffer(v);
+    if (v && offer) void this.takeStage(v.me, offer.source);
+  }
+  /** Gives up the seat `k` holds: its member's own, or any seat for the host. */
+  leaveStage = (k: KeyView) => this.intent({ kind: "leaveStage", member: k.member, source: k.source });
+
+  /** A seat's level while its slider moves, by `keyOf`. The slider shows it until the room's own
+   * level catches up. */
+  seatDraft = $state<Record<string, number>>({});
+  #dragging = new Set<string>();
+  #seatLevels = new Map<string, Throttled<number>>();
+  #seatLevel(k: KeyView): Throttled<number> {
+    const id = keyOf(k.member, k.source);
+    let t = this.#seatLevels.get(id);
+    if (!t) {
+      t = throttle((level) => void this.intent({ kind: "setSeatLevel", member: k.member, source: k.source, level }), SEAT_LEVEL_MS);
+      this.#seatLevels.set(id, t);
     }
+    return t;
   }
-  toggleSolo(m: number, s: number) {
-    const on = this.listen.kind === "solo" && this.listen.member === m && this.listen.source === s;
-    return this.chooseListen(on ? { kind: "stage" } : { kind: "solo", member: m, source: s });
+  /** The slider of seat `k` moved: the host hears it at most every 100 ms. */
+  dragSeatLevel(k: KeyView, level: number) {
+    const id = keyOf(k.member, k.source);
+    this.#dragging.add(id);
+    this.seatDraft[id] = level;
+    this.#seatLevel(k).push(level);
   }
+  /** The slider of seat `k` was let go, or a key moved it: the host hears the final level. */
+  releaseSeatLevel(k: KeyView, level: number) {
+    const id = keyOf(k.member, k.source);
+    this.#dragging.delete(id);
+    this.seatDraft[id] = level;
+    this.#seatLevel(k).release(level);
+    // The room's level arrives within moments. A host that refused it leaves the old one showing.
+    setTimeout(() => {
+      if (!this.#dragging.has(id) && this.seatDraft[id] === level) delete this.seatDraft[id];
+    }, 1500);
+  }
+
+  #stageLevel = throttle((level: number) => void this.#saveStageLevel(level), SEAT_LEVEL_MS);
+  /** My level for the Multi stage moved. It plays here at once, within the throttle, and is saved. */
+  dragStageLevel = (level: number) => this.#stageLevel.push(level);
+  releaseStageLevel = (level: number) => this.#stageLevel.release(level);
+  #saveStageLevel(level: number) {
+    return this.#write({ stageLevel: level }, async () => {
+      try {
+        await api.setStageLevel(level);
+        this.#saved = { ...this.#saved, stageLevel: level };
+      } catch (e) {
+        this.#fail(e);
+      }
+    });
+  }
+
+  /** Shows the toast a new room state starts (`multiNotice`). One with a button stays until the offer
+   * ends: I joined, the stage is full, the mode changed, or I have nothing to join with. */
+  #multiNotices(prev: RoomView | null, v: RoomView) {
+    const notice = multiNotice(prev, v);
+    if (notice) {
+      this.#endOffers("join");
+      const { offer } = notice;
+      if (!offer) this.toast(notice.text, "info");
+      else {
+        const aria = () => `Join the stage with ${(this.view && joinOffer(this.view)?.label) ?? offer.label}`;
+        this.toast(notice.text, "join", { label: `Join with ${offer.label}`, aria, run: () => this.joinStage() });
+      }
+    }
+    if (!joinOffer(v)) this.#endOffers("join");
+  }
+  #endOffers(kind: "join" | "spotlight") {
+    if (this.toasts.some((t) => t.kind === kind)) this.toasts = this.toasts.filter((t) => t.kind !== kind);
+  }
+
+  /** I hear the stream on its own volume: the one on stage, in a mode with one stage. A seat in
+   * Multi plays at its seat level instead, so it has no volume of its own. */
   heard(m: number, s: number): boolean {
     const v = this.view;
-    if (!v || m === v.me) return false;
-    const l = this.listen;
-    if (l.kind === "mix") return true;
-    return l.kind === "solo" ? l.member === m && l.source === s : sameKey(v.stage, m, s);
+    return !!v && v.mode.kind !== "multi" && m !== v.me && sameKey(v.stage, m, s);
   }
   /** A stream's own volume, or the starting volume from settings. */
   volume = (m: number, s: number) => this.volumes[keyOf(m, s)] ?? this.settings.volume / 100;

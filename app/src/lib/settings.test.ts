@@ -88,5 +88,6 @@ test("the defaults match the Rust defaults", () => {
     bubbles: true,
     roomControl: false,
     discordShareReminder: true,
+    stageLevel: 100,
   });
 });

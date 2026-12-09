@@ -2,7 +2,9 @@
   import type { MemberView, SourceView } from "./api";
   import { store } from "./store.svelte";
   import { QUEUE_SOURCE, sameKey } from "./util";
+  import { rowState } from "./join";
   import Icon from "./Icon.svelte";
+  import JoinButton from "./JoinButton.svelte";
   import VolumeSlider from "./VolumeSlider.svelte";
 
   let { member, source, next }: { member: MemberView; source: SourceView; next?: string } = $props();
@@ -10,13 +12,13 @@
   const view = $derived(store.view!);
   const mine = $derived(member.idx === view.me);
   const published = $derived(member.sources.some((s) => s.id === source.id));
-  const onStage = $derived(sameKey(view.stage, member.idx, source.id));
+  const seat = $derived(rowState(view, member.idx, source.id));
+  const onStage = $derived(seat.onStage);
   const myVote = $derived(view.members.find((m) => m.idx === view.me)?.vote);
   const voted = $derived(sameKey(myVote, member.idx, source.id));
-  const solo = $derived(store.listen.kind === "solo" && store.listen.member === member.idx && store.listen.source === source.id);
   const mode = $derived(view.mode.kind);
   const votes = $derived(view.members.filter((m) => sameKey(m.vote, member.idx, source.id)).length);
-  // A source you hear has its volume here, so Mix shows one on every row.
+  // The source you hear on stage has its volume here. A seat in Multi has none: its seat level sets it.
   const showVolume = $derived(published && store.heard(member.idx, source.id));
   // What the share's player plays or holds paused, if its owner shows it.
   const song = $derived(store.songFor({ member: member.idx, source: source.id }));
@@ -26,7 +28,8 @@
   <div class="line">
     <span class="kind" title={source.kind}><Icon name={source.kind} /></span>
     <span class="label trunc"><bdi>{source.label}</bdi></span>
-    {#if onStage}<span class="sr-only">On stage</span>{/if}
+    {#if onStage && mode === "multi"}<span class="chip chip-you" data-testid={`seat-badge-${member.idx}-${source.id}`}>On stage</span>
+    {:else if onStage}<span class="sr-only">On stage</span>{/if}
     <span class="actions">
       <!-- Only its owner puts a queue on stage. -->
       {#if mode === "open" && (source.id !== QUEUE_SOURCE || mine)}
@@ -35,9 +38,7 @@
         <span class="votes num" class:none={!votes} data-testid={`tally-${member.idx}-${source.id}`}>{votes}<span class="sr-only">{votes === 1 ? " vote" : " votes"}</span></span>
         <button class="icon-btn" data-testid={`vote-${member.idx}-${source.id}`} aria-label={`Vote for ${source.label}`} title={voted ? "Remove vote" : "Vote"} aria-pressed={voted} onclick={() => void store.vote(member.idx, source.id)}><Icon name="check" /></button>
       {/if}
-      {#if !mine && published}
-        <button class="icon-btn" data-testid={`solo-${member.idx}-${source.id}`} aria-label={`Listen solo to ${source.label}`} title="Listen solo" aria-pressed={solo} onclick={() => void store.toggleSolo(member.idx, source.id)}><Icon name="solo" /></button>
-      {/if}
+      {#if mode === "multi" && mine}<JoinButton member={member.idx} source={source.id} label={source.label} />{/if}
     </span>
   </div>
   {#if song}

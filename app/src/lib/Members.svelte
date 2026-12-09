@@ -1,6 +1,7 @@
 <script lang="ts">
   import { store } from "./store.svelte";
-  import { MODE_LABEL, QUEUE_SOURCE, fmtTurn } from "./util";
+  import { QUEUE_SOURCE, fmtTurn } from "./util";
+  import { MODE_LABEL } from "./modes";
   import { queueRow } from "./spotlight";
   import Icon from "./Icon.svelte";
   import SayBox from "./SayBox.svelte";
@@ -20,6 +21,7 @@
     {#if mode.kind === "open"}Press <Icon name="stage" size={13} /><span class="sr-only">the Put on stage button</span> on any source to take the stage.
     {:else if mode.kind === "elected"}Vote with <Icon name="check" size={13} /><span class="sr-only">a source's Vote button</span>, one vote each. The most voted source takes the stage.
     {:else if mode.kind === "roundRobin"}Every <b class="num">{fmtTurn(mode.turnMs)}</b> the stage moves to the next member down this list.
+    {:else if mode.kind === "multi"}Press <Icon name="plus" size={13} /><span class="sr-only">a Join button</span> on your own source to take a seat. Up to four play at once.
     {:else}The stage plays the queue, each friend's songs in turn.{/if}
   </p>
   <ul class="members">

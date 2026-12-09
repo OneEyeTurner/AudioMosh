@@ -2,7 +2,7 @@
 // field (`app/src-tauri/src/settings.rs`). This module has no Svelte or Tauri imports, so
 // `node --test` runs `settings.test.ts`.
 
-import type { Intent, ModeKind } from "./api";
+import type { Intent, StartMode } from "./api";
 import type { Avatar } from "./avatar";
 import type { BarStyle } from "./bars";
 
@@ -23,7 +23,7 @@ export interface Settings {
   output: string | null;
   /** The volume each stream starts at, in percent. */
   volume: number;
-  hostMode: ModeKind;
+  hostMode: StartMode;
   turnSec: number;
   rememberShare: boolean;
   lastApps: string[];
@@ -62,6 +62,8 @@ export interface Settings {
    * AudioMosh's playback, since AudioMosh cannot tell there whether one is live. Closing the
    * reminder turns this off. On by default. */
   discordShareReminder: boolean;
+  /** My level for the whole Multi stage, 0 to 200 percent, on this device only. 100 by default. */
+  stageLevel: number;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -90,6 +92,7 @@ export const DEFAULT_SETTINGS: Settings = {
   bubbles: true,
   roomControl: false,
   discordShareReminder: true,
+  stageLevel: 100,
 };
 
 export const MAX_VOLUME = 200;

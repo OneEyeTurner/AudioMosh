@@ -21,10 +21,10 @@
   const live = $derived(np.kind === "live");
   // "Your audio" already names your own live share and what it plays.
   const own = $derived(live && np.role === "owner");
-  // The local volume changes what you hear only while you hear the stage.
-  const hearing = $derived(
-    np.can.volume && (store.listen.kind !== "solo" || (store.listen.member === np.key.member && store.listen.source === np.key.source)),
-  );
+  // A stream's own volume has no say in Multi: its seat level and Your level set what you hear.
+  const hearing = $derived(np.can.volume && store.view?.mode.kind !== "multi");
+  // Several bars can stand on one card in Multi, so their ids carry the seat.
+  const uid = $derived(`${np.key.member}-${np.key.source}`);
   const looping = $derived(np.repeat.kind === "loop");
   // Everyone sees that the track plays again. Whoever may loop it has the Loop button instead of
   // the "Loop" chip; a count still shows.
@@ -181,7 +181,7 @@
         type="button"
         class="chip effects"
         data-testid="stage-effects"
-        aria-describedby="stage-fx-tip"
+        aria-describedby={`stage-fx-tip-${uid}`}
         onclick={() => (tipOpen = !tipOpen)}
         onkeydown={(e) => {
           if (e.key === "Escape") {
@@ -193,7 +193,7 @@
       >
         <Icon name="sliders" size={11} /><span aria-hidden="true">{fxLabel}</span><span class="sr-only">Effects: {effectsWords(np.effects)}</span>
       </button>
-      <span class="fxtip" role="tooltip" id="stage-fx-tip" data-testid="stage-fx-tip">
+      <span class="fxtip" role="tooltip" id={`stage-fx-tip-${uid}`} data-testid="stage-fx-tip">
         {#if tip.preset}<b>{tip.preset}</b>{/if}
         <span class="rows">
           {#each tip.rows as r (r.name)}
@@ -233,7 +233,7 @@
       </span>
     {/if}
     {#if np.can.effects}
-      <button class="btn btn-sm" data-testid="stage-effects-open" aria-expanded={fxOpen} aria-controls="stage-effects-panel" title="Speed, bass boost and reverb for everyone" onclick={() => (fxOpen = !fxOpen)}>
+      <button class="btn btn-sm" data-testid="stage-effects-open" aria-expanded={fxOpen} aria-controls={`stage-effects-panel-${uid}`} title="Speed, bass boost and reverb for everyone" onclick={() => (fxOpen = !fxOpen)}>
         <Icon name="sliders" size={14} />Effects<span class="sr-only"> for <bdi>{np.title}</bdi></span>
       </button>
     {/if}
@@ -258,7 +258,7 @@
   {#if fxOpen && np.can.effects && np.entry !== null}
     <!-- A new track on stage gets a fresh panel, so nothing meant for the last one reaches it. -->
     {#key np.entry}
-      <EffectsPanel id={np.entry} effects={np.effects} title={np.title} panelId="stage-effects-panel" testid="stage-fx" />
+      <EffectsPanel id={np.entry} effects={np.effects} title={np.title} panelId={`stage-effects-panel-${uid}`} testid="stage-fx" />
     {/key}
   {/if}
 </div>
