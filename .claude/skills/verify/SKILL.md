@@ -45,7 +45,7 @@ Run it from the worktree you changed. The script takes the repo from the current
 
 ## In CI: the proof gallery
 
-Every PR and every push to `main` runs the `proof` job of `.github/workflows/ci.yml`. It downloads the debug app and `mosh` that `build-app` built, and runs `scripts/ci.sh` inside `dbus-run-session`. `ci.sh` refuses to run outside CI. It starts a private PipeWire whose only sink is the null sink `mosh-null`, made the default, and Xvfb `:99` at the window's 1100x720, then runs `VERIFY_CI=1 verify.sh`.
+Every PR and every push to `main` runs the `proof` job of `.github/workflows/ci.yml`, except a PR into `main` that changes only `docs/design/`. It downloads the debug app and `mosh` that `build-app` built, and runs `scripts/ci.sh` inside `dbus-run-session`. `ci.sh` refuses to run outside CI. It starts a private PipeWire whose only sink is the null sink `mosh-null`, made the default, and Xvfb `:99` at the window's 1100x720, then runs `VERIFY_CI=1 verify.sh`.
 
 `VERIFY_CI=1` changes three things and no guard. It skips the build and refuses when `target/debug/mosh` or `audiomosh-app` is missing. Doctor also requires `ffmpeg` and `mosh-null` as the default sink. Each journey is recorded with `ffmpeg -f x11grab` into `target/verify/<a|b|c|d|g|i>.mkv`, G's stage card alone at 20 frames a second into `g-bars.mkv`, `g-mirror.mkv`, `g-peaks.mkv` and `g-wave.mkv`, and C's into `c-scrub.mkv` while the pointer aims and seeks (each crop clamped to the screen), and D's whole window across the song change into `d-theme.mkv`. The Discord guard, the `none` or `wav:` output rule, ticket stripping, the final ticket grep and `XDG_DATA_HOME` run as they do locally.
 
