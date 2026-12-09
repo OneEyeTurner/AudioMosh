@@ -135,11 +135,18 @@
     await click("settings-close");
     await until(() => root.dataset.motion === "reduce" && sky()?.dataset.still === "true", 10000);
     await sleep(1500);
-    const p1 = places();
+    // Each saucer's art box, with the move and reaction it shows, so a failed hold names who moved.
+    const boxes = () => saucers().map((el) => {
+      const b = art(el);
+      return `m${el.dataset.member}@${Math.round(b.x)},${Math.round(b.y)},${Math.round(b.width)}x${Math.round(b.height)}/${el.dataset.move || "-"}/${el.dataset.react || "-"}`;
+    });
+    const p1 = places(), b1 = boxes();
     await sleep(1000);
+    const held = p1 === places(), b2 = boxes();
+    const shifted = held ? "" : " moved=" + b1.map((b, i) => (b === b2[i] ? null : b + ">" + b2[i])).filter(Boolean).slice(0, 4).join(";");
     const running = document.getAnimations().filter((a) => a.playState === "running" && sky()?.contains(a.effect?.target)).length;
     await report("STILL motion=" + root.dataset.motion + " still=" + sky()?.dataset.still + " saucers=" + saucers().length +
-      " held=" + (p1 === places()) + " running=" + running + " crowded=" + (await crowding(500)) + "% errors=" + thrown());
+      " held=" + held + " running=" + running + " crowded=" + (await crowding(500)) + "% errors=" + thrown() + shifted);
     await sleep(2500); // verify.sh screenshots t-still
     await click("settings-button");
     await click("settings-tab-appearance");
