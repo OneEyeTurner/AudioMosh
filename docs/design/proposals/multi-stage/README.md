@@ -4,7 +4,7 @@ The owner asked on 2026-12-08: "I think that the listening mode should be a host
 
 This is the design for sign-off. Nothing is built yet.
 
-The layout follows the owner's call of 2026-12-08, which #147 designs: the room mode becomes one compact control in the header, "Your audio" becomes a compact bar in the header, the member list becomes a header popover, and the source cards sit under the stage. This proposal puts Multi inside that mode control, puts Join on those cards, and draws the stage card for a full-width page. #147 drew its side at `73f5fcd` on its branch, and agreed every text below. The prototype copies #147's stills for those parts, marks them with a dashed amber tag, and draws them only far enough to show where Multi goes.
+The layout follows the owner's call of 2026-12-08, which #147 designs: the room mode becomes one compact control in the header, "Your audio" becomes a compact bar in the header, the member list becomes a header popover, and Ready to play lists the sources under the stage, one per row. This proposal puts Multi inside that mode control, puts Join on those rows, and draws the stage card for a full-width page. #147 drew its side at `230e58f` on its branch, and agreed every text below. The prototype copies #147's stills for those parts, marks them with a dashed amber tag, and draws them only far enough to show where Multi goes.
 
 `index.html` beside it is the prototype: one page with no external requests. Its top bar, which is not part of the app, switches the design (A or B), who you are (Ada the host, Bo a member, or Cy on 0.4.0), how many are on stage, motion, theme and width. Its buttons make Eve start a share, make a friend leave the stage, and, when you are not the host, make the host switch modes or take you off the stage. `index.html?tour=1` plays the tour in `shots/tour.webp`. Covers are drawn from numbers and every song is made up.
 
@@ -70,13 +70,13 @@ The stage card spans the page above the row of source cards. It keeps its height
 
 ## Joining from the row and the header
 
-On #147's source cards, Multi gives a member's own share or queue a **Join** button, which becomes **Leave** with an "On stage" badge once seated. A member's other card reads **Swap in** while it holds a seat. With four seats taken it reads "Stage full" and is disabled. A friend's card shows "On stage" when seated and no button. The cards take an action, `join`, `swap`, `leave` or `full`, beside #147's `take` and `vote`, and call `store.joinStage(member, source)` and `store.leaveStage(key)`. The cards' note reads "Up to four play at once. Join with your own share or queue."
+In #147's Ready to play list, one source per row with its button pinned right, Multi gives a member's own share or queue a **Join** button, which becomes **Leave** with an "On stage" badge once seated. A member's other card reads **Swap in** while it holds a seat. With four seats taken it reads "Stage full" and is disabled. A seated row shows "Seat 2 of 4" in the row's mark column. A friend's row shows "On stage" when seated and no button. The rows take an action, `join`, `swap`, `leave` or `full`, beside #147's `take` and `vote`, and call `store.joinStage(member, source)` and `store.leaveStage(key)`. The cards' note reads "Up to four play at once. Join with your own share or queue."
 
 #147's Your audio bar shows the share's state on its second line:
 
 - Seated: "Seat 2 of 4 · not played back to you".
 - A seat free: **Join** beside Stop, or **Swap in** while the member's queue holds its seat. Swap in keeps the seat's number.
-- No seat while other seats play: the hand-off holds the share, as off stage today. The line reads "Cider paused while others are on stage", or "Cider paused · Stage full" when no seat is free, with "muted" for a muted app and no note when the hand-off is off.
+- No seat while other seats play: the hand-off holds the share, as off stage today. The line reads "Cider paused while others are on stage", or "Cider paused · Stage full" when no seat is free, with "muted" for a muted app. With the hand-off off it reads "Live", or "Live · Stage full".
 
 #147's member popover, "Everyone here", gives each seated member a small badge of eq bars, read as "On stage". It marks whoever holds the stage in the other modes too.
 

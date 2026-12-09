@@ -138,21 +138,29 @@ svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-widt
 .app.w-narrow .page { padding: 12px; }
 
 /* Source cards in a row, after #147. Only Multi's Join, Swap in, Leave and Stage full are this proposal. */
-.rowsec { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.rowsec { padding: 14px; display: flex; flex-direction: column; gap: 10px; container-type: inline-size; }
 .rowhead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.cardgrid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
-.src { padding: 10px; display: flex; flex-direction: column; gap: 8px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--border); min-width: 0; }
+
+.srclist { display: flex; flex-direction: column; gap: 6px; }
+.src { display: grid; grid-template-columns: 170px minmax(0, 1.3fr) minmax(0, 1fr) 110px 96px; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--border); min-width: 0; }
 .src.seated { background: linear-gradient(var(--surface-2), var(--surface-2)) padding-box, var(--live) border-box; border: 1px solid transparent; }
-.src .who { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; min-width: 0; }
-.src .who b { color: var(--text); font-weight: 600; }
-.src .who .sp { flex: 1; }
-.src .who > span:not(.sp):not(.chip) { overflow: hidden; text-overflow: ellipsis; }
-.src .chip { font-size: 11px; padding: 1px 7px; }
-.src .what { display: flex; align-items: center; gap: 10px; }
+.src .who { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.src .who .nm { display: flex; flex-direction: column; min-width: 0; font-size: 13px; }
+.src .who .n1 { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.src .who .kind { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.src .what { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .src .what .t { flex: 1; min-width: 0; }
-.src .what .t p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.src .what .t p, .src .info { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .src .what .t .ti { font-weight: 600; }
-.src .what .t .ar { font-size: 12px; color: var(--muted); }
+.src .what .t .ar, .src .info { font-size: 12px; color: var(--muted); }
+.src .info .muted { font-size: 12px; }
+.src .seatmark { font-size: 12px; font-weight: 600; color: var(--accent-text); }
+.src .act { display: flex; justify-content: flex-end; }
+.src .chip { font-size: 11px; padding: 1px 8px; }
+@container (max-width: 640px) {
+  .src { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "who act" "what what" "mark badge"; row-gap: 8px; }
+  .src .who { grid-area: who; } .src .act { grid-area: act; } .src .what { grid-area: what; } .src .info, .src .seatmark { grid-area: mark; } .src .badge { grid-area: badge; justify-self: end; }
+}
 .cov { border-radius: 8px; overflow: hidden; flex: none; display: block; background: var(--surface); }
 .cov svg { display: block; width: 100%; height: 100%; }
 
@@ -556,14 +564,14 @@ function pasteBar() {
   return `<div class="card pastebar theirs" data-owner="#147"><span class="paste">${icon("link")}Paste a link to a song or video</span><span class="muted">${icon("join", 14)} Files</span><span class="chip">Your queue ${M[S.viewer].queue ? M[S.viewer].queue.length : 0}</span></div>`;
 }
 
+// Ready to play as #147 lists it (53b2afa): one source per row, the seat in the mark column, the button pinned right.
 function sourceRow() {
-  const cards = [];
+  const rows = [];
   for (const id of ORDER) {
     const m = M[id];
     const me = id === S.viewer;
-    const nm = `<b>${m.name}${me ? " (you)" : ""}</b>${m.host ? ` <span style="color:var(--amber-text)">${icon("crown", 12)}</span>` : ""}`;
     const seat = seatOf(id);
-    const card = (src, what, sub, art) => {
+    const row = (src, what, sub, art, info) => {
       const here = seat && seat.src === src;
       let act = "";
       if (multi()) {
@@ -574,17 +582,18 @@ function sourceRow() {
       } else if (S.mode === "open" && (src === "share" || me)) {
         act = `<button class="icon-btn round" aria-label="Put on stage" onclick="takeStage('${id}','${src}')">${icon("play")}</button>`;
       }
+      const mark = here && multi() ? `<span class="seatmark">Seat ${S.seats.indexOf(seat) + 1} of ${MAX}</span>` : `<span class="info">${info}</span>`;
       const badge = here ? `<span class="chip onstage">${icon("eq", 12)}On stage</span>` : src === "share" ? `<span class="chip live">Live</span>` : "";
-      return `<div class="src${here ? " seated" : ""}"><div class="who">${alien(m, 16)}${nm}<span>· ${src === "share" ? m.share.label : me ? "Your queue" : "Queue"}</span><span class="sp"></span>${badge}</div>
-        <div class="what">${art}<div class="t"><p class="ti">${esc(what)}</p><p class="ar">${esc(sub)}</p></div>${act}</div></div>`;
+      return `<div class="src${here ? " seated" : ""}"><div class="who">${alien(m, 26)}<span class="nm"><span class="n1"><b>${m.name}${me ? " (you)" : ""}</b>${m.host ? `<span style="color:var(--amber-text)">${icon("crown", 12)}</span>` : ""}</span><span class="kind">${icon(src === "share" ? "apps" : "note", 12)}${src === "share" ? m.share.label : me ? "Your queue" : "Queue"}</span></span></div>
+        <div class="what">${art}<div class="t"><p class="ti">${esc(what)}</p><p class="ar">${esc(sub)}</p></div></div>${mark}<span class="badge">${badge}</span><span class="act">${act}</span></div>`;
     };
-    if (S.sharing[id] && m.share) cards.push(card("share", m.share.title, m.share.artist, cover(m.share.seed, 44)));
-    if (m.queue) cards.push(card("queue", m.queue[0].title, `${m.queue.length} songs`, queueCover(m, 44)));
+    if (S.sharing[id] && m.share) rows.push(row("share", m.share.title, m.share.artist, cover(m.share.seed, 40), ""));
+    if (m.queue) rows.push(row("queue", m.queue[0].title, `Up first · ${m.queue[0].len}`, queueCover(m, 40), `${m.queue.length} songs${m.queue[1] ? `<br><span class="muted">Then ${esc(m.queue.slice(1).map((q) => q.title).join(" · "))}</span>` : ""}`));
   }
   const line = multi()
     ? (S.design === "A" || S.mode === "open" ? "Up to four play at once. Join with your own share or queue." : B_RULE[S.mode])
     : RULE[S.mode] + ".";
-  return `<section class="card rowsec theirs" data-owner="#147's cards: only Join, Swap in, Leave and Stage full are this proposal"><div class="rowhead"><h2 class="card-title">Ready to play</h2><span class="chip">${cards.length}</span><span class="note">${line}</span></div><div class="cardgrid">${cards.join("")}</div></section>`;
+  return `<section class="card rowsec theirs" data-owner="#147's list: only Join, Swap in, Leave, Stage full and the seat are this proposal"><div class="rowhead"><h2 class="card-title">Ready to play</h2><span class="chip">${rows.length}</span><span class="note">${line}</span></div><div class="srclist">${rows.join("")}</div></section>`;
 }
 window.takeStage = (id, src) => { S.seats = [{ m: id, src }]; S.fresh.add(`${id}:${src}`); render(); };
 
