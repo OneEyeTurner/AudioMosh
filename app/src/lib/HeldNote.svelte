@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { store, type MyShare } from "./store.svelte";
+  import { store } from "./store.svelte";
+  import type { MyShare } from "./shares";
   import { QUEUE_SOURCE, findMember } from "./util";
 
   let { share }: { share: MyShare } = $props();

@@ -1114,7 +1114,11 @@ async fn a_change_of_speed_shows_the_track_on_the_rooms_clock() {
     let bo = guest(&ticket, "bo").await;
     let k = key(s.room().me(), 255);
     s.enqueue(dir.tone("long.wav", 440.0, 30.0)).await.unwrap();
-    let before = queue_progress(&bo, k, |p| p.is_some_and(|p| p.at_ms >= 1_000))
+    queue_progress(&bo, k, |p| p.is_some()).await;
+    // A seek makes the owner say where its track stands. Until then the room's estimate runs on
+    // from the start, and may stand up to `progress::DRIFT_MS` past the frames a slow runner played.
+    s.seek_queue(10_000).unwrap();
+    let before = queue_progress(&bo, k, |p| p.is_some_and(|p| p.at_ms >= 10_000))
         .await
         .unwrap();
     let changed = Instant::now();
