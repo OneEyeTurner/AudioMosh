@@ -580,6 +580,21 @@ impl Turns {
         }
     }
 
+    /// Whether a song-slot turn reaches its deadline at `now_ms` with its last song past the
+    /// long-song limit. Each song before it ended within the limit, or the limit would have ended
+    /// the turn, so the song that plays has played the limit, unless [`MAX_TURN_MS`] cut the
+    /// deadline short. With one slot, the deadline falls when the host's song watch would say
+    /// the limit.
+    pub fn song_limit_due(&self, now_ms: u64) -> bool {
+        let (Phase::Songs { .. }, Slot::Song, Some(block)) =
+            (self.phase, self.rule.slot, self.on_block())
+        else {
+            return false;
+        };
+        let full = u64::from(block.slots) * u64::from(self.rule.long_song_ms);
+        full <= MAX_TURN_MS && self.deadline_ms().is_some_and(|d| now_ms >= d)
+    }
+
     /// The turn's time limit, as the room's `turn_ms` for 0.4.0 peers: the deadline less the start,
     /// at most [`MAX_TURN_MS`].
     pub fn turn_ms(&self) -> Option<u64> {

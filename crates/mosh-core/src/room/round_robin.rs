@@ -26,7 +26,8 @@ pub(super) fn idle_turn_ms(rule: &TurnRule) -> u64 {
 }
 
 /// A state whose round robin has no turns, which a 0.4.0 host sends, plays In turn with time slots
-/// of its `turn_ms`: [`promote`], the one way such a state becomes a host's, converts it first.
+/// of its `turn_ms`. [`promote`] converts it before it restarts the turn's clock, and `repair`
+/// ends here, so a state never holds round robin without turns or turns without round robin.
 pub(super) fn ensure_turns(s: &mut RoomState) {
     match (s.mode, s.turns.take()) {
         (Mode::RoundRobin { .. }, Some(turns)) => set_mode(s, Next::RoundRobin(turns)),
@@ -146,12 +147,8 @@ fn on_stage(state: &mut RoomState, key: StreamKey, event: Event, now_ms: u64) ->
     let _ = transact(state, |s| {
         s.clock = Clock(now_ms);
         if s.turns.is_some() && s.stage == Some(key) {
-            if key.source == SourceId::QUEUE
-                && event == Event::SongOver(Over::Limit)
-                && let Some(id) = s.current_track().map(|e| e.id)
-                && let Some(at) = s.queue.iter().position(|e| e.id == id)
-            {
-                played_out(&mut s.queue, at);
+            if event == Event::SongOver(Over::Limit) {
+                play_out_queue_on_stage(s);
             }
             step(s, event);
             repair(s);
@@ -159,6 +156,26 @@ fn on_stage(state: &mut RoomState, key: StreamKey, event: Event, now_ms: u64) ->
         Ok(())
     });
     state.epoch != before
+}
+
+/// A song-slot turn on a queue that reaches its deadline plays its song out first, as the long-song
+/// limit does: the host's tick can read the clock before its song watch does.
+pub(super) fn play_out_at_deadline(s: &mut RoomState) {
+    if s.turns
+        .as_deref()
+        .is_some_and(|t| t.song_limit_due(s.clock.0))
+    {
+        play_out_queue_on_stage(s);
+    }
+}
+
+fn play_out_queue_on_stage(s: &mut RoomState) {
+    if s.stage.is_some_and(|k| k.source == SourceId::QUEUE)
+        && let Some(id) = s.current_track().map(|e| e.id)
+        && let Some(at) = s.queue.iter().position(|e| e.id == id)
+    {
+        played_out(&mut s.queue, at);
+    }
 }
 
 /// A guest takes the turns the host sent, stamped on arrival with its own clock `now_ms`. They
@@ -1068,5 +1085,158 @@ mod tests {
         move_host(&mut me, MemberIdx(1)).unwrap();
         promote(&mut me, MemberIdx(1), 500, 5_500).unwrap();
         assert_eq!(me.turns.as_ref().unwrap().since_ms(), Some(500));
+    }
+
+    mod the_long_song_limit {
+        use super::*;
+        use crate::playing::Playing;
+        use crate::progress::{Progress, Stamped};
+        use crate::room::tick;
+        use crate::songwatch::{Seen, SongWatch, Verdict};
+
+        const LIMIT: u64 = DEFAULT_LONG_SONG_MS as u64;
+
+        /// The host actor's ticker arm at `now`: `tick`, then the song watch reads what the boards
+        /// show `late` ms later, and its verdict goes to `song_over` or `stalled`.
+        fn host_tick(
+            s: &mut RoomState,
+            w: &mut SongWatch,
+            playing: Option<&Playing>,
+            progress: Option<Stamped>,
+            now: u64,
+            late: u64,
+        ) {
+            tick(s, now);
+            let now = now + late;
+            let turns = s.turns.as_deref();
+            let stage = turns.and(s.stage);
+            let seen = turns.zip(stage).map(|(t, key)| {
+                let seen = Seen {
+                    key,
+                    playing,
+                    progress,
+                };
+                (seen, t.into())
+            });
+            match (w.watch(seen, now), stage) {
+                (Some(Verdict::Over(how)), Some(key)) => {
+                    song_over(s, key, how, now);
+                }
+                (Some(Verdict::Stalled), Some(key)) => {
+                    stalled(s, key, now);
+                }
+                _ => {}
+            }
+        }
+
+        fn twelve_minutes_from(at_ms: u64) -> Option<Stamped> {
+            let progress = Progress {
+                at_ms: 0,
+                length_ms: 12 * 60_000,
+                paused: false,
+            };
+            Some(Stamped { progress, at_ms })
+        }
+
+        fn titles(s: &RoomState) -> Vec<&str> {
+            s.queue.iter().map(|e| e.title.as_str()).collect()
+        }
+
+        #[test]
+        fn a_queued_song_past_the_limit_ends_one_turn_and_no_song_that_did_not_play() {
+            for (slots, late) in [(2, 0), (1, 1)] {
+                let mut s = room(2);
+                for t in ["a1", "a2", "a3", "a4", "a5"] {
+                    enqueue(&mut s, 0, t);
+                }
+                // Only ada can play, so her next turn plays on the same stage.
+                play(&mut s, row(&[(0, slots), (1, slots)]));
+                let mut w = SongWatch::new();
+                // a1 is 12 minutes long, and the board shows it for half a second after the host
+                // moves on: a round trip to ada's queue task.
+                for now in (0..=LIMIT + 500).step_by(250) {
+                    host_tick(&mut s, &mut w, None, twelve_minutes_from(0), now, late);
+                }
+                assert_eq!(
+                    titles(&s),
+                    ["a2", "a3", "a4", "a5"],
+                    "×{slots}: only a1 played"
+                );
+                assert_eq!(title_on_stage(&s).as_deref(), Some("a2"));
+            }
+        }
+
+        #[test]
+        fn a_live_share_past_the_limit_gets_a_fresh_limit_on_each_turn() {
+            for (slots, late) in [(2, 0), (1, 1)] {
+                let mut s = room(2);
+                publish(&mut s, 0, 0);
+                play(&mut s, row(&[(0, slots), (1, slots)]));
+                let mix = Playing {
+                    title: "an hour of slow drums".into(),
+                    artist: "the quiet floor".into(),
+                    art: None,
+                    paused: false,
+                };
+                let mut w = SongWatch::new();
+                let mut ends = Vec::new();
+                for now in (0..=3 * LIMIT - 1_000).step_by(250) {
+                    let round = turns(&s).round;
+                    let at = turns(&s).at;
+                    host_tick(&mut s, &mut w, Some(&mix), None, now, late);
+                    if (turns(&s).round, turns(&s).at) != (round, at) {
+                        ends.push(now / 1_000);
+                    }
+                }
+                assert!(ends.len() <= 2, "×{slots}: {} turns ended", ends.len());
+                assert_eq!(ends, [600, 1200], "×{slots}: one turn ends at each limit");
+            }
+        }
+
+        #[test]
+        fn a_queued_song_cut_at_the_deadline_of_a_one_song_turn_counts_as_played() {
+            let mut s = room(2);
+            for t in ["a1", "a2"] {
+                enqueue(&mut s, 0, t);
+            }
+            publish(&mut s, 1, 0);
+            // The default rule: In turn ×1, song slots. The turn's deadline falls with the watch's
+            // limit, and the host's tick reads the clock first.
+            play(&mut s, row(&[(0, 1), (1, 1)]));
+            let mut w = SongWatch::new();
+            for now in (0..=LIMIT).step_by(250) {
+                host_tick(&mut s, &mut w, None, twelve_minutes_from(0), now, 0);
+            }
+            assert_eq!(s.stage, Some(key(1, 0)), "bo's turn");
+            assert_eq!(marks(&s)[0], [Mark::Limit]);
+            assert_eq!(titles(&s), ["a2"], "a1 counted as played");
+            end_song_of_share(&mut s, LIMIT + 180_000);
+            assert_eq!(title_on_stage(&s).as_deref(), Some("a2"), "ada's next turn");
+        }
+
+        #[test]
+        fn a_queued_song_cut_by_the_sixty_minute_cap_starts_over() {
+            let mut s = room(2);
+            for i in 0..8 {
+                enqueue(&mut s, 0, &format!("a{i}"));
+            }
+            publish(&mut s, 1, 0);
+            // Nine slots of ten minutes would pass the 60-minute cap on a turn.
+            play(&mut s, row(&[(0, 9), (1, 1)]));
+            for i in 1..=6 {
+                let e = s.current_track().cloned().expect("a song on stage");
+                let now = i * (LIMIT - 6_000);
+                apply(&mut s, e.owner, ended(e.id, e.played), now).unwrap();
+            }
+            assert_eq!(title_on_stage(&s).as_deref(), Some("a6"));
+            tick(&mut s, MAX_TURN_MS);
+            assert_eq!(s.stage, Some(key(1, 0)), "bo's turn");
+            assert_eq!(titles(&s), ["a6", "a7"], "a6 played 36 s, and starts over");
+        }
+
+        fn end_song_of_share(s: &mut RoomState, now: u64) {
+            let stage = s.stage.expect("a share on stage");
+            assert!(song_over(s, stage, Over::Ended, now));
+        }
     }
 }

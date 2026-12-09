@@ -4,10 +4,12 @@
 //! `docs/design/round-robin-turns.md`, "When a song is over".
 //!
 //! The watch keeps what it saw of the stage alone: the stage's key, the song, when it began, and
-//! how long the player has been paused. A new stage, or no stage, starts it afresh (a new turn on
-//! the same stage restarts the pause and the limit), and a song
-//! that begins on a stage starts its clock when the watch first sees it. It counts a song once:
-//! after a verdict for a song it says nothing more about that song, until another begins.
+//! how long the player has been paused. A new stage, or no stage, starts it afresh. A new turn on
+//! the same stage, or the next slot of a song-slot turn, restarts the pause and the song's limit,
+//! so a song past the limit ends one turn, and a queue's next track gets its own limit even when
+//! it names no song. A song that begins on a stage starts its clock when the watch first sees it.
+//! It counts a song once: after a verdict for a song it says nothing more about that song, until
+//! another begins.
 //!
 //! Pure: time is `now_ms`, the host's monotonic clock, the same one that stamps each progress.
 
@@ -51,6 +53,9 @@ pub struct Turn<'a> {
     pub phase: &'a Phase,
     pub slot: Slot,
     pub long_song_ms: u32,
+    /// The slots of a song-slot turn that have a mark: each song that ended or was skipped
+    /// starts the next slot. 0 in a time-slot turn, whose song plays across its slots.
+    pub songs_done: u8,
 }
 
 impl<'a> From<&'a Turns> for Turn<'a> {
@@ -59,7 +64,18 @@ impl<'a> From<&'a Turns> for Turn<'a> {
             phase: &t.phase,
             slot: t.rule.slot,
             long_song_ms: t.rule.long_song_ms,
+            songs_done: match t.phase {
+                Phase::Songs { .. } => t.marked(),
+                _ => 0,
+            },
         }
+    }
+}
+
+impl Turn<'_> {
+    /// The turn on stage and its slot, as far as the song's limit goes.
+    fn slot_on_stage(&self) -> Option<(u64, u8)> {
+        Some((self.phase.since_ms()?, self.songs_done))
     }
 }
 
@@ -72,7 +88,7 @@ pub struct SongWatch {
 #[derive(Debug)]
 struct Stage {
     key: StreamKey,
-    turn: Option<u64>,
+    slot: Option<(u64, u8)>,
     song: Song,
     pause: Pause,
 }
@@ -132,7 +148,8 @@ impl SongWatch {
     /// - A share with no song counts one every [`SILENT_SONG_MS`] with song slots, and ends at
     ///   once while a time-slot turn waits for the song ([`Phase::Finishing`]).
     /// - A song that has played `long_song_ms` gets [`Over::Limit`], in song slots and in time
-    ///   slots whose cut is off. A share with no song has no song to limit.
+    ///   slots whose cut is off, counted from when it began, or its turn or its song slot did if
+    ///   later. A share with no song has no song to limit.
     /// - A pause of [`STALL_MS`] gives [`Verdict::Stalled`].
     ///
     /// One verdict per call: a song's end first, then its limit, then the stall.
@@ -144,13 +161,13 @@ impl SongWatch {
         };
         let phase = turn.phase;
         if self.stage.as_ref().is_none_or(|s| s.key != seen.key) {
-            self.stage = Some(Stage::begin(&seen, phase, now_ms));
+            self.stage = Some(Stage::begin(&seen, &turn, now_ms));
         }
         let stage = self.stage.as_mut()?;
-        if stage.turn != phase.since_ms() {
-            stage.turn = phase.since_ms();
+        if stage.slot != turn.slot_on_stage() {
+            stage.slot = turn.slot_on_stage();
             stage.pause = Pause::Running;
-            stage.song.unlimit();
+            stage.song.restart(now_ms);
         }
         stage.pause.track(paused(&seen), now_ms);
         let live = seen.key.source != SourceId::QUEUE;
@@ -163,12 +180,12 @@ impl SongWatch {
 }
 
 impl Stage {
-    fn begin(seen: &Seen<'_>, phase: &Phase, now_ms: u64) -> Stage {
+    fn begin(seen: &Seen<'_>, turn: &Turn<'_>, now_ms: u64) -> Stage {
         let mut pause = Pause::Running;
         pause.track(paused(seen), now_ms);
         Stage {
             key: seen.key,
-            turn: phase.since_ms(),
+            slot: turn.slot_on_stage(),
             song: Song::begin(seen, now_ms),
             pause,
         }
@@ -218,7 +235,10 @@ impl Song {
         }
     }
 
-    fn unlimit(&mut self) {
+    /// A new turn or song slot gives the song on stage a fresh limit. A song that ended stays
+    /// counted, and one that hit the limit may hit it again.
+    fn restart(&mut self, now_ms: u64) {
+        self.since_ms = now_ms;
         if self.limited {
             self.limited = false;
             self.counted = false;
@@ -389,6 +409,7 @@ mod tests {
             phase,
             slot: *slot,
             long_song_ms,
+            songs_done: 0,
         };
         w.watch(seen.map(|s| (s, turn)), now_ms)
     }
@@ -474,16 +495,42 @@ mod tests {
     }
 
     #[test]
-    fn a_song_over_the_limit_ends_each_block_it_plays_in() {
+    fn a_song_over_the_limit_gets_a_fresh_limit_in_each_turn_it_plays_in() {
         let mut w = SongWatch::new();
         let a = song("A", "x", false);
         let seen = || seen(share(), Some(&a), None);
+        let long = u64::from(LONG);
         assert_eq!(turn(&mut w, seen(), 0, 0), None);
-        assert_eq!(turn(&mut w, seen(), 0, u64::from(LONG)), over(Over::Limit));
-        assert_eq!(turn(&mut w, seen(), 0, u64::from(LONG) + 250), None);
-        let next = u64::from(LONG) + 500;
-        assert_eq!(turn(&mut w, seen(), next, next), over(Over::Limit));
-        assert_eq!(turn(&mut w, seen(), next, next + 250), None);
+        assert_eq!(turn(&mut w, seen(), 0, long), over(Over::Limit));
+        assert_eq!(turn(&mut w, seen(), 0, long + 250), None);
+        let next = long + 500;
+        assert_eq!(
+            turn(&mut w, seen(), next, next),
+            None,
+            "the next turn plays on"
+        );
+        assert_eq!(turn(&mut w, seen(), next, next + long - 1), None);
+        assert_eq!(turn(&mut w, seen(), next, next + long), over(Over::Limit));
+    }
+
+    #[test]
+    fn a_queues_next_song_slot_gets_its_own_limit_without_a_song_to_name() {
+        let mut w = SongWatch::new();
+        let go = |w: &mut SongWatch, songs_done, now| {
+            let turn = Turn {
+                phase: &SONGS,
+                slot: Slot::Song,
+                long_song_ms: LONG,
+                songs_done,
+            };
+            w.watch(seen(queue(), None, None).map(|s| (s, turn)), now)
+        };
+        let long = u64::from(LONG);
+        assert_eq!(go(&mut w, 0, 0), None);
+        assert_eq!(go(&mut w, 1, 240_000), None, "the first track ended");
+        assert_eq!(go(&mut w, 1, long), None);
+        assert_eq!(go(&mut w, 1, 240_000 + long - 1), None);
+        assert_eq!(go(&mut w, 1, 240_000 + long), over(Over::Limit));
     }
 
     #[test]

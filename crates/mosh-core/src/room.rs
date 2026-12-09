@@ -25,7 +25,9 @@ use crate::remote::Remote;
 use crate::turns::{Event, MAX_SEQUENCE_SLOTS, Over, Slot, Step, TurnRule, Turns, TurnsAt};
 mod round_robin;
 pub use round_robin::{accept_turns, roster, song_over, stalled, turn_share};
-use round_robin::{ensure_turns, live_share, play_rule, round_robin_stage, step};
+use round_robin::{
+    ensure_turns, live_share, play_out_at_deadline, play_rule, round_robin_stage, step,
+};
 
 use crate::wire::{
     MAX_BASS_DB, MAX_FORMER, MAX_MEMBERS, MAX_PITCH, MAX_QUEUE, MAX_REPEAT, MAX_REVERB,
@@ -963,6 +965,7 @@ fn repair(s: &mut RoomState) {
         }
         Mode::Elected => (elect(s, s.stage.filter(|k| s.can_win(*k))), None),
         Mode::RoundRobin { .. } => {
+            play_out_at_deadline(s);
             step(s, Event::Tick);
             (round_robin_stage(s), None)
         }
