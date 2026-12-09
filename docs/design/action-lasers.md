@@ -153,7 +153,7 @@ impl Board {
 
 ## Wire
 
-Three new messages, all `/27`-only, at the end of their enums:
+Three new messages, all `/25`-only, at the end of their enums:
 
 | Message | Carries | Limit |
 |---|---|---|
@@ -163,9 +163,9 @@ Three new messages, all `/27`-only, at the end of their enums:
 
 The shooter's laser type and impact are not in `Shot`: they ride in `Looks` (Types and impacts), which the host already paces and restates.
 
-`Message::since` registers them under a new `V27`, `audiomosh/27`, so `ctl::write_msg` never sends them to a connection on `/23` or older. A 0.4.0 peer, or a dev build on `/21` to `/23`, sees nothing new, and a room whose host runs either has no shots, since only the host makes them. Their guests' actions still shoot for everyone on `/27`. The host's own app gets its shots and the board without the wire.
+`Message::since` registers them under a new `V25`, `audiomosh/25`, so `ctl::write_msg` never sends them to a connection on `/23` or older. A 0.4.0 peer, or a dev build on `/21` to `/23`, sees nothing new, and a room whose host runs either has no shots, since only the host makes them. Their guests' actions still shoot for everyone on `/25`. The host's own app gets its shots and the board without the wire.
 
-The first round planned to ride `/21`. No release has shipped `/21`, but main publishes dev builds that speak it, and a dev peer that gets a `/21` message it does not know closes the connection. ARCHITECTURE.md's rule, that the next additive change takes a new version, exists for that, Numbers land in ascending order, and the dispatcher gave `/24` to `/26` to #147, #154 and #151, which land first, so this build takes `/27` (#91).
+The first round planned to ride `/21`. No release has shipped `/21`, but main publishes dev builds that speak it, and a dev peer that gets a `/21` message it does not know closes the connection. ARCHITECTURE.md's rule, that the next additive change takes a new version, exists for that, Numbers land in ascending order, and this build lands after #147's `/24`, so it takes `/25` (#91).
 
 ## The look
 
@@ -224,7 +224,7 @@ This is an upper bound. The prototype rebuilds its SVG markup every frame and he
 | `crates/mosh-core/src/shot.rs` (new) | `Target`, `Aim`, `Feel`, `of_intent`, `is_seek`, `Volley`, with tests |
 | `crates/mosh-core/src/busy.rs` (new) | `Menu`, `Board`, with tests |
 | `crates/mosh-core/src/looks.rs` | the laser's two bytes, 45 and 46 |
-| `crates/mosh-core/src/wire.rs` | the three messages under `V27`, limits, pinned bytes |
+| `crates/mosh-core/src/wire.rs` | the three messages under `V25`, limits, pinned bytes |
 | `crates/mosh-engine/src/host.rs` | derive shots after `apply`, `Desk` answers and seeks; run `Volley` and `Board` |
 | `crates/mosh-engine/src/guest.rs`, `room.rs` | parse `Shot` and `Busy` at the boundary; `Room::shots`, `at_work`, `set_busy` |
 | `crates/mosh-cli` | `--menu` and `--laser`; prints shots and who is at work |

@@ -1010,14 +1010,14 @@ impl Room {
     /// The room's lasers from now on, this member's own included: each member's change to the room
     /// that the host applied, aimed at what changed. The host settles drags and limits a busy
     /// room, so a shot may never come. A receiver that falls behind skips the oldest. Always
-    /// silent in a room whose host speaks no `audiomosh/27`. See [`mosh_core::shot`].
+    /// silent in a room whose host speaks no `audiomosh/25`. See [`mosh_core::shot`].
     pub fn shots(&self) -> broadcast::Receiver<Shot> {
         self.shots.subscribe()
     }
 
     /// Who works in which menu, as the host shows it, this member included, in member order. It
     /// changes at most every 250 ms. Empty for a moment after a host change, until each member
-    /// says its menu again, and always empty in a room whose host speaks no `audiomosh/27`.
+    /// says its menu again, and always empty in a room whose host speaks no `audiomosh/25`.
     pub fn at_work(&self) -> watch::Receiver<AtWork> {
         self.at_work.clone()
     }
@@ -1025,7 +1025,7 @@ impl Room {
     /// Tells the room which menu this member works in, or `None` once it closes. Peers learn the
     /// menu and nothing inside it. The engine says it again every 20 s while a menu is open, so
     /// the host keeps it, and to every host this member reaches. A call that changes nothing sends
-    /// nothing. A host that speaks no `audiomosh/27` hears nothing.
+    /// nothing. A host that speaks no `audiomosh/25` hears nothing.
     pub fn set_busy(&self, menu: Option<Menu>) {
         let mut replay = self.shared.replay();
         if replay.busy == menu {

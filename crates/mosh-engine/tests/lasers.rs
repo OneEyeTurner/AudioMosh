@@ -181,7 +181,7 @@ async fn the_room_sees_who_works_in_which_menu() {
 }
 
 #[tokio::test]
-async fn peers_below_27_hear_no_shot_or_board_and_stay() {
+async fn peers_below_25_hear_no_shot_or_board_and_stay() {
     let (h, ticket) = host().await;
     let mut old = RawGuest::join_old(&ticket, "old").await;
     let mut dev = RawGuest::join_speaking(&ticket, "dev", ALPN_21).await;
