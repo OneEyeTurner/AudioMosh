@@ -6,8 +6,8 @@
    the ground's four fields behind everything. Album art (`albumAccent`) has no accent rule here:
    `App.svelte` sets `data-accent` to violet, and with a cover sets the accent tokens on the root
    from its palette (`theme.test.ts` checks them against the same rules). The layers under
-   "Open surfaces" (`--row`, `--control-hover`) are the ones `theme.ts` allows for in its contrast
-   proof, and `theme.test.ts` checks the alphas match. */
+   "Open surfaces" (`--row`, `--field`, `--control-hover`) are the ones `theme.ts` allows for in its
+   contrast proof, and `theme.test.ts` checks the alphas match. */
 
 /* The two colors of the song on stage. They are registered, so a change of cover fades over 2 s
    instead of jumping. The stage bars read them. */
@@ -41,7 +41,8 @@
   --shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
   /* Open surfaces: nothing is a panel. Text sits on the ground, and a faint white layer marks a row,
      a control, a hovered control or a field only where one is needed. `--live-soft` marks the row
-     that is live, on the stage or yours, and never reaches `--row`'s alpha. */
+     that is live, on the stage or yours, and never reaches `--row`'s alpha. Muted text and the
+     status colors never sit on a control's fill, which the contrast proof does not count. */
   --row: rgba(255, 255, 255, 0.07);
   --control: rgba(255, 255, 255, 0.08);
   --control-hover: rgba(255, 255, 255, 0.14);
@@ -171,8 +172,8 @@ button:disabled, input:disabled, select:disabled, button[aria-disabled="true"] {
 .btn:hover:not(:disabled) { background: var(--control-hover); }
 .btn-primary { background: var(--accent-strong); color: #fff; }
 .btn-primary:hover:not(:disabled) { background: var(--accent-strong); filter: brightness(1.1); }
-.btn-danger { color: var(--red-text); }
-.btn-danger.solid { background: var(--red-strong); color: #fff; }
+.btn-danger { color: var(--red-text); background: transparent; border-color: var(--red); }
+.btn-danger:hover:not(:disabled), .btn-danger.solid { background: var(--red-strong); border-color: var(--red-strong); color: #fff; }
 .btn-sm { min-height: 28px; padding: 0 10px; font-size: 13px; }
 .icon-btn {
   display: inline-grid; place-items: center;
@@ -186,11 +187,11 @@ button:disabled, input:disabled, select:disabled, button[aria-disabled="true"] {
 .input {
   min-height: 36px; padding: 0 12px; width: 100%;
   background: var(--field);
-  border: 1px solid transparent;
+  border: 1px solid var(--hairline);
   border-radius: 999px;
 }
 .input::placeholder { color: var(--muted); }
-.input:hover:not(:disabled) { background: var(--control); }
+.input:hover:not(:disabled) { border-color: var(--muted); }
 select.input { padding-right: 8px; }
 
 /* A volume slider. `--fill` is how far the track is filled, set with the `vars` action. */
@@ -226,8 +227,8 @@ select.input { padding-right: 8px; }
   display: inline-flex; align-items: center; gap: 4px;
   padding: 1px 7px; border-radius: 999px;
   font-size: 11px; font-weight: 600; letter-spacing: 0.02em;
-  background: var(--control); color: var(--muted);
-  border: 1px solid transparent;
+  background: transparent; color: var(--muted);
+  border: 1px solid var(--hairline);
 }
 .chip-host { color: var(--amber-text); background: var(--amber-bg); }
 .chip-you { color: var(--accent-text); border-color: var(--accent); background: transparent; }
@@ -250,7 +251,7 @@ select.input { padding-right: 8px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .inline-error {
   padding: 8px 12px; border-radius: var(--radius-sm);
-  border: 1px solid var(--red); background: rgba(239, 68, 68, 0.1);
+  border: 1px solid var(--red);
   color: var(--red-text); font-size: 13px; overflow-wrap: anywhere;
 }
 

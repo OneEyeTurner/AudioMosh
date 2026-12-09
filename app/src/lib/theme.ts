@@ -62,17 +62,24 @@ interface Corners {
   hi: RGB;
 }
 
-/** The translucent layers the room draws over the ground, as `app.css` writes them (`--row`,
- * `--control-hover`, and the grain tile `Backdrop.svelte` lays down). `theme.test.ts` checks that
- * `app.css` uses the same alphas. A row holds at most one layer, a control, a hovered control or a
- * pressed one, and never another row (`--live-soft` marks a row in place of `--row`), so a hovered
- * control on a row is the deepest stack, and a pressed one, whose fill is no deeper than a row,
- * shows its accent icon on two rows' worth. */
+/** The white layers the room draws over the ground, as alphas, as `app.css` writes them (`--row`,
+ * `--field`, `--control-hover`, and the grain tile `Backdrop.svelte` lays down). The dark theme's
+ * field is black, so it adds no white. `theme.test.ts` checks that `app.css` uses the same alphas.
+ * A row holds at most one layer, a field, a control, a hovered control or a pressed one, and never
+ * another row (`--live-soft` marks a row in place of `--row`), so a hovered control on a row is the
+ * deepest stack, and a pressed one, whose fill is no deeper than a row, shows its accent icon on
+ * two rows' worth. Muted text and the status colors sit at most on a field on a row, never on a
+ * control's fill: a danger button and a chip have none, and a hovered danger button turns solid. */
 export const GRAIN = 0.025;
 export const LAYERS = {
-  dark: { row: 0.07, controlHover: 0.14 },
-  light: { row: 0.42, controlHover: 0.75 },
+  dark: { row: 0.07, field: 0, controlHover: 0.14 },
+  light: { row: 0.42, field: 0.42, controlHover: 0.75 },
 } as const;
+
+/** The HSL lightness muted text and the status colors keep to. Past it red turns pink and then
+ * white, amber turns cream, and muted text turns as light (dark theme) or as dark (light theme) as
+ * the text. When one cannot find its contrast inside it, `look` narrows the ground. */
+export const KEPT_LIGHTNESS = [0.2, 0.8] as const;
 
 /** `--amber-bg` as `app.css` writes it: the wash behind amber text. The amber text is settled over
  * it, so it needs these numbers; `theme.test.ts` checks `app.css` has the same. */
@@ -356,8 +363,9 @@ function settleLightness(h: number, s: number, from: number, step: number, ok: (
 export function look(art: Art | null, theme: Shade): Look {
   const band = BANDS[art ? "cover" : "default"][theme];
   // The ground is as light (dark theme) or as dark (light theme) as it can be while every token
-  // keeps its contrast, the text its 7:1. The band narrows a step at a time until they do. A closed band can still fail when the
-  // hull of its colors is tinted, so then the chroma goes too, which ends in plain gray.
+  // keeps its contrast, the text its 7:1, and muted text and the status colors their hue. The band
+  // narrows a step at a time until they do. A closed band can still fail when the hull of its
+  // colors is tinted, so then the chroma goes too, which ends in plain gray.
   const step = theme === "dark" ? 0.003 : 0.01;
   const closes = Math.ceil((band[1] - band[0]) / step);
   for (let n = 0; ; n++) {
@@ -376,12 +384,17 @@ function tokensOf(ground: Ground, art: Art | null, theme: Shade) {
   const surface = mix(base, white, dark ? 0.05 : 0.55);
   const surface2 = mix(base, white, dark ? 0.08 : 0.35);
   const colors = [base, ...ground.fields.map((f) => f.color), surface, surface2];
-  // Text, the accent and the focus ring sit on a row (`corners`), where `--text` keeps 7:1. Text,
-  // muted text and the status colors also sit on a hovered control on a row (`pressed`), where they
-  // keep AA; at 7:1 there the dark ground could hold only the near black. Accent text turns to
-  // `--text` on a hovered control.
+  // Text, the accent and the focus ring sit on a row (`corners`), where `--text` keeps 7:1. Text
+  // also sits on a hovered control on a row (`pressed`), where it keeps AA; at 7:1 there the dark
+  // ground could hold only the near black. Muted text and the status colors keep AA on a field on a
+  // row (`onField`). Accent text, muted icons and segment labels turn to `--text` on hover.
   const corners = cornersOf(colors, [LAYERS[theme].row]);
   const pressed = cornersOf(colors, [LAYERS[theme].row, LAYERS[theme].controlHover]);
+  const onField = cornersOf(colors, [LAYERS[theme].row, LAYERS[theme].field]);
+  const kept = (passes: (c: RGB) => boolean) => (c: RGB) => {
+    const l = toHsl(c)[2];
+    return l >= KEPT_LIGHTNESS[0] && l <= KEPT_LIGHTNESS[1] && passes(c);
+  };
   const holds = (on: Corners, min: number) => (c: RGB) => contrast(c, on.hi) >= min && contrast(c, on.lo) >= min;
   const ok = (min: number) => holds(corners, min);
   // Whether every token found its contrast. When one ran out of lightness, `look` maps the ground again.
@@ -397,9 +410,9 @@ function tokensOf(ground: Ground, art: Art | null, theme: Shade) {
   const [textHue] = toHsl(pal ? pal.primary : ground.fields[0].color);
   const tint = art ? 1 : 0.4;
   const text = settle(textHue, 0.22 * tint, dark ? 0.95 : 0.13, step, (c) => holds(corners, 7)(c) && holds(pressed, 4.5)(c));
-  const muted = settle(textHue, 0.14 * tint, dark ? 0.66 : 0.36, step, holds(pressed, 4.5));
+  const muted = settle(textHue, 0.14 * tint, dark ? 0.66 : 0.36, step, kept(holds(onField, 4.5)));
   const status = (h: number, s: number, over: (c: RGB) => RGB = (c) => c) =>
-    settle(h, s, dark ? 0.66 : 0.32, step, (c) => [pressed.hi, pressed.lo].every((bg) => contrast(c, over(bg)) >= 4.5));
+    settle(h, s, dark ? 0.66 : 0.32, step, kept((c) => [onField.hi, onField.lo].every((bg) => contrast(c, over(bg)) >= 4.5)));
   const wash = AMBER_WASH[theme];
   const underWash = (bg: RGB) => mix(bg, wash.color as unknown as RGB, wash.alpha);
   const tokens: TokenSet = {

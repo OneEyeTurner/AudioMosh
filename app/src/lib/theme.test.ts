@@ -4,7 +4,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { contrast, contrastFails, luminance, rgb } from "./appearance.ts";
 import { AMBER_WASH, GRAIN, LAYERS, artFrom, artOf, fromHsl, look, palette } from "./theme.ts";
-import { ACCENTS, THEMES, tokens } from "./css.test-util.ts";
+import { readFileSync, readdirSync } from "node:fs";
+import { ACCENTS, CSS, THEMES, tokens } from "./css.test-util.ts";
 
 /** RGBA bytes of `n` pixels of one color. */
 const fill = (c, n = 16) => Array.from({ length: n }, () => [...c, 255]).flat();
@@ -109,8 +110,11 @@ const KINDS = {
 const PER_KIND = 40;
 const covers = Object.entries(KINDS).flatMap(([kind, make], k) => Array.from({ length: PER_KIND }, (_, i) => ({ name: `${kind} #${i}`, art: artOf(make(seeded(k * 1000 + i + 1))) })));
 
-/** A white layer's alpha, as `app.css` writes it. */
-const white = (v) => Number(v.match(/rgba\(255, 255, 255, ([\d.]+)\)/)[1]);
+/** A layer's white, as `app.css` writes it: its alpha when white, none when black. */
+const white = (v) => {
+  const [, c, a] = v.match(/^rgba\((255, 255, 255|0, 0, 0), ([\d.]+)\)$/);
+  return c === "0, 0, 0" ? 0 : Number(a);
+};
 /** The darkest and lightest color the room can show under a stack of `app.css`'s white layers: the
  * ground's colors and the solid sheets, the stack over the lightest, the grain tile's black specks
  * under the darkest and its white ones over the lightest. Built here from `app.css`, apart from
@@ -123,10 +127,12 @@ function stack(l, shown, theme, layers) {
   const hi = [0, 1, 2].map((i) => { const v = Math.max(...colors.map((c) => c[i])); return Math.round(v * (1 - a) + 255 * a); });
   return { lo, hi };
 }
-/** The stacks the room draws, each as the `app.css` layers over the ground: a row; a pressed control
- * on a row, whose fill is no deeper than a row; and the deepest, a hovered control on a row. A row
- * never holds another row, so nothing sits deeper. */
+/** The stacks the room draws, each as the `app.css` layers over the ground: a row; a field on a row,
+ * the most muted text and the status colors sit on; a pressed control on a row, whose fill is no
+ * deeper than a row; and the deepest, a hovered control on a row. A row never holds another row,
+ * so nothing sits deeper. */
 const ROW = ["--row"];
+const ON_FIELD = ["--row", "--field"];
 const PRESSED = ["--row", "--row"];
 const HOVERED = ["--row", "--control-hover"];
 /** The ratio of a color against both corners, whichever is worse. */
@@ -164,19 +170,54 @@ test("every generated cover holds AA on a row in both themes, and so does every 
   assert.deepEqual(fails.slice(0, 10), []);
 });
 
-test("text, muted text and the status colors hold AA under a hovered control on a row", () => {
+test("text holds AA under a hovered control on a row", () => {
   const fails = [];
   for (const { at, theme, l, base } of [...coverLooks(), ...defaultLooks()]) {
     const shown = { ...base, ...l.tokens };
-    const hovered = stack(l, shown, theme, HOVERED);
-    for (const bg of [hovered.lo, hovered.hi]) {
-      for (const k of ["--text", "--muted", "--green-text", "--red-text"]) {
+    const r = worst(rgb(shown["--text"]), stack(l, shown, theme, HOVERED));
+    if (r < 4.5) fails.push(`${at} --text: ${r.toFixed(2)} < 4.5`);
+  }
+  assert.deepEqual(fails.slice(0, 10), []);
+});
+
+test("muted text and the status colors hold AA on a field on a row", () => {
+  const fails = [];
+  for (const { at, theme, l, base } of [...coverLooks(), ...defaultLooks()]) {
+    const shown = { ...base, ...l.tokens };
+    const field = stack(l, shown, theme, ON_FIELD);
+    for (const bg of [field.lo, field.hi]) {
+      for (const k of ["--muted", "--green-text", "--red-text"]) {
         const r = contrast(rgb(shown[k]), bg);
         if (r < 4.5) fails.push(`${at} ${k}: ${r.toFixed(2)} < 4.5`);
       }
       const amber = contrast(rgb(shown["--amber-text"]), rgb(shown["--amber-bg"], bg));
       if (amber < 4.5) fails.push(`${at} --amber-text on its wash: ${amber.toFixed(2)} < 4.5`);
     }
+  }
+  assert.deepEqual(fails.slice(0, 10), []);
+});
+
+/** A color's HSL lightness and saturation. */
+const lightness = ([r, g, b]) => (Math.max(r, g, b) + Math.min(r, g, b)) / 510;
+const saturation = ([r, g, b]) => {
+  const [mx, mn] = [Math.max(r, g, b) / 255, Math.min(r, g, b) / 255];
+  const l = (mx + mn) / 2;
+  return mx === mn ? 0 : (mx - mn) / (1 - Math.abs(2 * l - 1));
+};
+
+test("red, amber and green stay those colors, and muted text stays apart from the text, on every ground", () => {
+  const fails = [];
+  const hues = { "--red-text": 0, "--amber-text": 40, "--green-text": 142 };
+  for (const { at, l, base } of [...coverLooks(), ...defaultLooks()]) {
+    const shown = { ...base, ...l.tokens };
+    for (const [k, hue] of Object.entries(hues)) {
+      const c = rgb(shown[k]);
+      // Lighter than 0.8 reads as pink or cream, darker than 0.2 as brown or black.
+      if (lightness(c) < 0.2 || lightness(c) > 0.8) fails.push(`${at} ${k} ${shown[k]}: lightness ${lightness(c).toFixed(2)}`);
+      if (saturation(c) < 0.5 || near(hueOf(c), hue) > 12) fails.push(`${at} ${k} ${shown[k]}: not its hue`);
+    }
+    const apart = contrast(rgb(shown["--text"]), rgb(shown["--muted"]));
+    if (apart < 1.6) fails.push(`${at} --muted ${shown["--muted"]} against --text ${shown["--text"]}: ${apart.toFixed(2)} < 1.6`);
   }
   assert.deepEqual(fails.slice(0, 10), []);
 });
@@ -267,13 +308,27 @@ test("the layers app.css draws over the ground are the ones the contrast proof a
   for (const theme of THEMES) {
     const t = tokens(theme, "violet");
     assert.equal(alpha(t["--row"]), LAYERS[theme].row, `${theme} --row`);
+    assert.equal(white(t["--field"]), LAYERS[theme].field, `${theme} --field`);
     assert.equal(alpha(t["--control-hover"]), LAYERS[theme].controlHover, `${theme} --control-hover`);
     // Every other layer is no deeper than the one the proof counts in its place.
     assert.ok(alpha(t["--control"]) <= LAYERS[theme].controlHover, `${theme} --control`);
-    if (theme === "light") assert.ok(alpha(t["--field"]) <= LAYERS.light.row, "the field is no deeper than a row");
     for (const stop of t["--live-soft"].match(/rgba\([^)]+\)/g)) assert.ok(alpha(stop) <= LAYERS[theme].row, `${theme} --live-soft`);
   }
   assert.equal(GRAIN, 0.025);
+});
+
+test("muted text and the status colors never sit on a control's fill, which the proof does not count", () => {
+  const dir = new URL("./", import.meta.url);
+  const styles = [CSS, ...readdirSync(dir).filter((f) => f.endsWith(".svelte")).map((f) => readFileSync(new URL(f, dir), "utf8"))];
+  const rules = styles.flatMap((css) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, sel, body]) => ({ sel: sel.trim(), body })));
+  const quiet = /(^|;)\s*color:\s*var\(--(muted|red-text|green-text|amber-text)\)/;
+  const filled = (body) => /background:\s*var\(--control(-hover)?\)/.test(body);
+  for (const { sel, body } of rules) assert.ok(!(quiet.test(body) && filled(body)), sel);
+  // `.btn` fills every button with `--control`, and with `--control-hover` under the pointer, so a
+  // danger button takes its fill away, and turns solid when hovered.
+  const rule = (s) => rules.find((r) => r.sel === s)?.body ?? "";
+  assert.match(rule(".btn-danger"), /background:\s*transparent/);
+  assert.match(rule(".btn-danger:hover:not(:disabled), .btn-danger.solid"), /background:\s*var\(--red-strong\);[^}]*color:\s*#fff/);
 });
 
 test("the amber wash the contrast proof settles over is app.css's --amber-bg", () => {

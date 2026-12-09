@@ -66,18 +66,20 @@ The cost of the build in the real app is under Cost.
 
 The room draws translucent layers over the ground: a row, a control on a row, the grain. Any blend of the ground's colors and those layers stays, channel by channel, between two corners: `lo`, the darkest channel of every ground color and solid sheet, darkened by the dark layers, and `hi`, the lightest, lightened by the light layers. Layers stack as 1 − Π(1 − a). A text color with the needed ratio against both corners has it everywhere those layers reach.
 
-`look` keeps two pairs: `corners`, with a row and the grain, for text at rest, and `pressed`, with a hovered control on the row as well. A row holds at most one layer, a control, a hovered control or a pressed one, and never another row: `--live-soft` marks a row in place of `--row`, the on-stage source in a member's row shows only its bar, and the chips on the queue's current song have no fill. So `pressed` is the deepest stack. Holding 7:1 there too would leave the dark theme only near-black grounds, so `--text` holds 7:1 at rest and 4.5:1, still AA, under a hovered control.
+`look` keeps three pairs: `corners`, with a row and the grain, for text at rest; `onField`, with a field on the row as well, for muted text and the status colors; and `pressed`, with a hovered control on the row, for `--text`. A row holds at most one layer, a field, a control, a hovered control or a pressed one, and never another row: `--live-soft` marks a row in place of `--row`, the on-stage source in a member's row shows only its bar, and the chips on the queue's current song have no fill. So `pressed` is the deepest stack. Holding 7:1 there too would leave the dark theme only near-black grounds, so `--text` holds 7:1 at rest and 4.5:1, still AA, under a hovered control.
+
+Muted text and the status colors never sit on a control's fill. A danger button is an outline of `--red` with no fill and turns solid red with white text under the pointer, a chip is an outline, a field keeps its fill when hovered, and muted icons and segment labels turn to `--text` on hover. A test reads every rule in `app.css` and the components and fails on one that puts them on `--control` or `--control-hover`. Even a resting control on a row adds 16% white in the dark theme, and red needs a near-black backdrop to stay red at 4.5:1 under that.
 
 `theme.ts` holds the layers' alphas in one table, and a test checks that `app.css` uses the same:
 
 | Layer | Dark theme | Light theme |
 |---|---|---|
 | `--row` | white 0.07 | white 0.42 |
+| `--field`, an input | black 0.2 | white 0.42 |
 | `--control-hover`, a control on a row | white 0.14 | white 0.75 |
 | grain | 0.025 both ways | 0.025 both ways |
-| `--field`, an input | black 0.2 | white 0.42, no deeper than a row |
 
-Each text token keeps its hue and saturation and moves its lightness 1% at a time until it passes: `--text` 7:1 on `corners` and 4.5:1 on `pressed`, `--muted`, `--green-text`, `--red-text` and `--amber-text` (over `--amber-bg`) 4.5:1 on `pressed`, and with a cover `--accent-text` 4.5:1, `--accent` and `--focus` 3:1 on `corners`, and white on `--accent-strong` and `--accent-deep` 4.5:1. Accent text turns to `--text` on a hovered control, and the focus ring sits 2 px outside its control, on the row. A pressed control's fill is no deeper than a row, so its accent icon sits on two rows' worth, where it keeps the 3:1 an icon needs. If a token cannot reach its contrast, `--text` its 7:1, the band narrows away from the text and the ground is mapped again, and once the band is closed its chroma fades out. A closed gray band always passes, so this ends.
+Each text token keeps its hue and saturation and moves its lightness 1% at a time until it passes: `--text` 7:1 on `corners` and 4.5:1 on `pressed`, `--muted`, `--green-text`, `--red-text` and `--amber-text` (over `--amber-bg`) 4.5:1 on `onField` with an HSL lightness from 0.2 to 0.8 (`KEPT_LIGHTNESS`), and with a cover `--accent-text` 4.5:1, `--accent` and `--focus` 3:1 on `corners`, and white on `--accent-strong` and `--accent-deep` 4.5:1. Accent text turns to `--text` on a hovered control, and the focus ring sits 2 px outside its control, on the row. A pressed control's fill is no deeper than a row, so its accent icon sits on two rows' worth, where it keeps the 3:1 an icon needs. Past 0.8 red turns pink and then white, amber turns cream, and muted text turns as light as the text; below 0.2 they turn brown or black. If a token cannot reach its contrast, `--text` its 7:1, or a muted or status token its contrast inside that lightness, the band narrows away from the text and the ground is mapped again, and once the band is closed its chroma fades out. A closed gray band always passes, so this ends.
 
 With Album art on, the accent takes the cover's hue, or violet's when the cover has none. With no cover or a named accent, `app.css`'s `[data-accent]` tokens apply on the default ground, and the tests check each one there. Five of `app.css`'s `--accent-text` colors moved a few steps for it: dark violet, blue and rose lighter, light teal and rose darker.
 
@@ -99,7 +101,7 @@ The loop stops while the page is hidden. Under reduced motion it draws one still
 | `--mood-1`, `--mood-2` | Two vivid colors from the cover, for bars and visuals. Registered `<color>` properties with a 2 s transition |
 | `--accent`, `--accent-strong`, `--accent-deep`, `--accent-text`, `--focus` | The accent, settled against the corners |
 | `--bg`, `--surface`, `--surface-2`, `--border` | The base, and the solid sheets for dialogs, menus and toasts |
-| `--text`, `--muted`, `--green-text`, `--red-text`, `--amber-text` | Text, settled against the corners |
+| `--text`, `--muted`, `--green-text`, `--red-text`, `--amber-text` | Text, settled against the corners, muted and status text at their hue |
 | `--row`, `--control`, `--control-hover`, `--field`, `--hairline`, `--bar`, `--art-shadow` | The Open surfaces, fixed per theme in `app.css` |
 
 `.pane` is a region of the page with no background or border. `.card` stays the solid sheet. New pieces of the room take `.pane`, `--row` and the shared controls, and get the look without styles of their own.
@@ -132,10 +134,10 @@ So the build runs 6. Reduced motion and a minimized window cost 0.1 at most. A d
 
 ## Tests
 
-- `theme.test.ts`: `artOf` on known pixel sets. `look` over 320 generated covers (gray, near black, near white, pale, vivid one hue, two clashing hues, noise, a red stamp on paper) in both themes, and the default ground under each named accent. The test builds the stacks again from `app.css`'s own alphas, apart from `look`, so a layer `look` leaves out fails: on a row `contrastFails` finds nothing, `--text` has 7:1 and `--accent` 3:1; under a hovered control text, muted text and the status colors have 4.5:1; a pressed control's accent icon has 3:1; and every ground color is inside its band. No cover and a cover that fails to read give the default ground. `app.css`'s layer alphas and `--amber-bg` match `theme.ts`.
+- `theme.test.ts`: `artOf` on known pixel sets. `look` over 320 generated covers (gray, near black, near white, pale, vivid one hue, two clashing hues, noise, a red stamp on paper) in both themes, and the default ground under each named accent. The test builds the stacks again from `app.css`'s own alphas, apart from `look`, so a layer `look` leaves out fails: on a row `contrastFails` finds nothing, `--text` has 7:1 and `--accent` 3:1; under a hovered control text has 4.5:1; on a field on a row muted text and the status colors have 4.5:1; red, amber and green stay at their hue with a lightness from 0.2 to 0.8, and muted text keeps 1.6:1 from the text; a pressed control's accent icon has 3:1; and every ground color is inside its band. No cover and a cover that fails to read give the default ground. `app.css`'s layer alphas and `--amber-bg` match `theme.ts`, and no rule puts muted text or a status color on a control's fill.
 - `drift.test.ts`: t = 0 is the still frame, the fields stay on screen, and each path repeats.
 - `appearance.test.ts`: every theme and accent in `app.css`.
-- The verify journey D checks, in the real app, that each song sets its own accent, mood and ground on the root, that the backdrop drifts, that white on `--accent-strong` keeps 4.5:1, and that `--text` keeps 7:1 on the ground's base.
+- The verify journey D checks, in the real app, that each song sets its own accent, mood and ground on the root, that the backdrop drifts, that white on `--accent-strong` keeps 4.5:1, and that `--text` keeps 7:1 on the ground's base and on each of its four fields.
 
 ## What follows
 
