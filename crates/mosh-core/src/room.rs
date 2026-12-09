@@ -3613,6 +3613,18 @@ mod tests {
         }
     }
 
+    /// Every member of `s`, and a receiver with no seat yet, is shown a room that passes 0.4.0's
+    /// own `validate_state`, and what it is shown reads back as a room this build accepts.
+    fn shown_to_0_4_0(s: &RoomState) -> Result<(), TestCaseError> {
+        use crate::wire::v20::{RoomState20, validate_state_0_4_0};
+        for receiver in s.members.keys().copied().map(Some).chain([None]) {
+            let shown = RoomState20::of(s, receiver);
+            prop_assert_eq!(validate_state_0_4_0(&shown), Ok(()), "{:?}", receiver);
+            prop_assert_eq!(crate::wire::validate_state(&shown.into_state()), Ok(()));
+        }
+        Ok(())
+    }
+
     proptest! {
         #[test]
         fn invariants_hold_after_every_step(ops in proptest::collection::vec(arb_op(), 1..120)) {
@@ -3694,6 +3706,7 @@ mod tests {
                 // A guest takes every state the reducer makes.
                 if !s.members.is_empty() {
                     prop_assert_eq!(crate::wire::validate_state(&s), Ok(()));
+                    shown_to_0_4_0(&s)?;
                 }
                 // Effects stay in range, start off, and change only through SetEffects, so a
                 // repeat keeps them.
@@ -3807,6 +3820,7 @@ mod tests {
                 seat_rules(&before, &s, claimer, sets)?;
                 if !s.members.is_empty() {
                     prop_assert_eq!(crate::wire::validate_state(&s), Ok(()));
+                    shown_to_0_4_0(&s)?;
                 }
             }
         }
