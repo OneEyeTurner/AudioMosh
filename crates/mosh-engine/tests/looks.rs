@@ -1,17 +1,22 @@
 //! Looks on real loopback endpoints: every member's temperament and tint reach every member on
-//! `audiomosh/23`, an entry goes when its member leaves, a new host hears them all again, a
-//! peer on an older version is never sent a table, and a mark this build does not know is relayed
-//! byte for byte.
+//! `audiomosh/23`, an entry goes when its member leaves, a new host hears them all again, every
+//! member's looks carry over a host change until it restates them, a peer on an older version is
+//! never sent a table, and a mark this build does not know is relayed byte for byte.
 
 mod common;
 
 use std::time::Duration;
 
 use common::*;
+use iroh::Endpoint;
+use iroh::endpoint::{Connection, RecvStream, SendStream};
+use mosh_core::ids::{MemberIdx, PeerAddr, PeerId};
+use mosh_core::invite::InvitePolicy;
 use mosh_core::looks::{Laser, Looks, MAX_LOOKS};
 use mosh_core::mark::StageMark;
+use mosh_core::room::{Intent, Member, join, leave};
 use mosh_core::temper::{Finish, Step, Temperament, Tint, TintColor};
-use mosh_core::wire::{ALPN_20, ALPN_22, GuestMsg, HostMsg};
+use mosh_core::wire::{ALPN_20, ALPN_22, FrameDecoder, GuestMsg, HostMsg, encode_frame};
 use mosh_engine::{LooksTable, Room};
 
 /// Looks that also wear a mark, the `chatty`th, so every table these tests compare carries the
@@ -115,6 +120,232 @@ async fn a_new_host_hears_every_members_looks_again() {
     // A change reaches the new host and the other member.
     b.set_looks(looks(2, Finish::None));
     wait_looks(&a, |t| t.get(&bi) == Some(&looks(2, Finish::None))).await;
+}
+
+/// A room of the host, ann, bo and a raw member that never follows a host change, so it never
+/// restates its looks to a new host. Each member's looks show to all three rooms.
+struct Silent {
+    h: Room,
+    a: Room,
+    b: Room,
+    raw: RawGuest,
+    /// The raw member's key, which keeps its looks across a host change.
+    raw_peer: PeerId,
+    want: LooksTable,
+}
+
+async fn a_room_with_a_silent_member() -> Silent {
+    let (h, ticket) = host().await;
+    let a = guest(&ticket, "ann").await;
+    let b = guest(&ticket, "bo").await;
+    let mut raw = RawGuest::join(&ticket, "raw").await;
+    wait_state(&b, |s| s.members.len() == 4).await;
+    h.set_looks(looks(0, Finish::Shine));
+    a.set_looks(looks(4, Finish::Glow));
+    b.set_looks(looks(1, Finish::Outline));
+    raw.send_msg(&GuestMsg::Looks(looks(2, Finish::None))).await;
+    let want: LooksTable = [
+        (h.me(), looks(0, Finish::Shine)),
+        (a.me(), looks(4, Finish::Glow)),
+        (b.me(), looks(1, Finish::Outline)),
+        (raw.me, looks(2, Finish::None)),
+    ]
+    .into();
+    for r in [&h, &a, &b] {
+        wait_looks(r, |t| *t == want).await;
+    }
+    let raw_peer = h.state().borrow().members[&raw.me].peer;
+    Silent {
+        h,
+        a,
+        b,
+        raw,
+        raw_peer,
+        want,
+    }
+}
+
+/// The index `room`'s state gives `peer`.
+fn index_of(room: &Room, peer: PeerId) -> MemberIdx {
+    let state = room.state().borrow().clone();
+    let found = state.members.iter().find(|(_, m)| m.peer == peer);
+    *found.expect("the peer is a member").0
+}
+
+#[tokio::test]
+async fn a_member_that_has_not_restated_keeps_its_looks_over_a_host_change() {
+    let Silent {
+        h,
+        a,
+        b,
+        raw: _raw,
+        raw_peer,
+        want,
+    } = a_room_with_a_silent_member().await;
+    let ai = a.me();
+    h.transfer(ai).await.unwrap();
+    // The raw member never tells ann its looks, yet every room shows them under the index its
+    // state gives the raw member's key.
+    for r in [&a, &b, &h] {
+        wait_state(r, |s| s.host == ai).await;
+        let at = index_of(r, raw_peer);
+        let t = wait_looks(r, |t| *t == want).await;
+        assert_eq!(t[&at], looks(2, Finish::None));
+    }
+}
+
+#[tokio::test]
+async fn the_new_hosts_entry_wins_over_the_carried_one() {
+    let Silent {
+        h,
+        a,
+        b,
+        raw: _raw,
+        want,
+        ..
+    } = a_room_with_a_silent_member().await;
+    let (ai, bi) = (a.me(), b.me());
+    h.transfer(ai).await.unwrap();
+    for r in [&a, &b, &h] {
+        wait_state(r, |s| s.host == ai).await;
+    }
+    // Bo tells the new host other looks: they replace the ones carried over.
+    b.set_looks(looks(3, Finish::None));
+    let mut want = want;
+    want.insert(bi, looks(3, Finish::None));
+    for r in [&a, &b, &h] {
+        assert_eq!(wait_looks(r, |t| *t == want).await, want);
+    }
+}
+
+#[tokio::test]
+async fn a_member_that_left_during_the_change_shows_nothing() {
+    let Silent {
+        h, a, b, raw, want, ..
+    } = a_room_with_a_silent_member().await;
+    let (hi, ai) = (h.me(), a.me());
+    // The host leaves as it hands over: its looks do not carry over.
+    h.leave().await;
+    let mut want = want;
+    want.remove(&hi);
+    for r in [&a, &b] {
+        wait_state(r, |s| s.host == ai && !s.members.contains_key(&hi)).await;
+        assert_eq!(wait_looks(r, |t| *t == want).await, want);
+    }
+    // A carried entry goes with its member.
+    a.kick(raw.me).unwrap();
+    want.remove(&raw.me);
+    for r in [&a, &b] {
+        assert_eq!(wait_looks(r, |t| *t == want).await, want);
+    }
+}
+
+#[tokio::test]
+async fn a_new_member_at_a_reused_index_shows_nothing_until_it_sends_looks() {
+    let Silent {
+        h, a, b, raw, want, ..
+    } = a_room_with_a_silent_member().await;
+    let ai = a.me();
+    h.transfer(ai).await.unwrap();
+    for r in [&a, &b, &h] {
+        wait_state(r, |s| s.host == ai).await;
+        wait_looks(r, |t| *t == want).await;
+    }
+    let freed = raw.me;
+    a.kick(freed).unwrap();
+    let mut want = want;
+    want.remove(&freed);
+    for r in [&a, &b, &h] {
+        wait_looks(r, |t| *t == want).await;
+    }
+    // A newcomer takes the freed index and inherits nothing.
+    let (_, ticket) = a.invite(InvitePolicy::OPEN, None).await.unwrap();
+    let mut new = RawGuest::join(&ticket, "new").await;
+    assert_eq!(new.me, freed);
+    for r in [&a, &b, &h] {
+        wait_state(r, |s| s.members.contains_key(&freed)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(*r.looks().borrow(), want, "nothing for the newcomer yet");
+    }
+    new.send_msg(&GuestMsg::Looks(looks(3, Finish::Glow))).await;
+    want.insert(freed, looks(3, Finish::Glow));
+    for r in [&a, &b, &h] {
+        assert_eq!(wait_looks(r, |t| *t == want).await, want);
+    }
+}
+
+/// Takes the next dial on `ep` as a host does, up to the guest's `Hello`. The caller answers it.
+async fn next_hello(ep: &Endpoint) -> (Connection, SendStream, RecvStream) {
+    let conn = ep.accept().await.unwrap().accept().unwrap().await.unwrap();
+    let (send, mut recv) = conn.accept_bi().await.unwrap();
+    let mut dec = FrameDecoder::<GuestMsg>::new();
+    let mut buf = [0u8; 4096];
+    while !matches!(dec.next_msg(), Ok(Some(GuestMsg::Hello { .. }))) {
+        let n = recv.read(&mut buf).await.unwrap().expect("no Hello");
+        dec.push(&buf[..n]);
+    }
+    (conn, send, recv)
+}
+
+/// Under a new host that sends no table, as a host built before hosts seeded theirs may, a guest
+/// drops a carried entry once the host's state drops its member, so a newcomer at the freed index
+/// never shows the leaver's looks.
+#[tokio::test]
+async fn a_carried_entry_goes_when_a_host_that_does_not_seed_drops_its_member() {
+    let (h, ticket) = host().await;
+    let a = guest(&ticket, "ann").await;
+    let mut cy = RawGuest::join(&ticket, "cy").await;
+    let bo_ep = endpoint().await;
+    let addr = PeerAddr {
+        relay: None,
+        direct: bo_ep.addr().ip_addrs().copied().collect(),
+    };
+    let bo = RawGuest::join_with(bo_ep.clone(), &ticket, "bo", addr).await;
+    let (ai, left) = (a.me(), cy.me);
+    a.set_looks(looks(4, Finish::Glow));
+    cy.send_msg(&GuestMsg::Looks(looks(2, Finish::None))).await;
+    let mut want: LooksTable =
+        [(ai, looks(4, Finish::Glow)), (left, looks(2, Finish::None))].into();
+    wait_looks(&a, |t| *t == want).await;
+
+    // The host hands the room to bo, whose endpoint answers ann's dial with the room and never a
+    // table. Cy does not follow, so bo holds its place while it is away.
+    h.intent(Intent::SetHeir(Some(bo.me)));
+    wait_state(&a, |s| s.heir == Some(bo.me)).await;
+    let dial = tokio::spawn(async move { next_hello(&bo_ep).await });
+    h.leave().await;
+    let mut state = wait_state(&a, |s| s.host == bo.me).await;
+    let (_conn, mut send, _recv) = tokio::time::timeout(WAIT, dial)
+        .await
+        .expect("ann never dialed bo")
+        .unwrap();
+    state.members.get_mut(&left).unwrap().away_until = Some(20_000);
+    let welcome = HostMsg::Welcome {
+        you: ai,
+        state: state.clone(),
+    };
+    send.write_all(&encode_frame(&welcome)).await.unwrap();
+    wait_state(&a, |s| s.members.get(&left).is_some_and(Member::is_away)).await;
+    assert_eq!(*a.looks().borrow(), want, "the looks carried over show");
+
+    // Cy's place lapses: its carried entry goes with it.
+    leave(&mut state, left);
+    send.write_all(&encode_frame(&HostMsg::State(state.clone())))
+        .await
+        .unwrap();
+    want.remove(&left);
+    assert_eq!(wait_looks(&a, |t| *t == want).await, want);
+
+    // The old host's index is the lowest free, so a second newcomer takes cy's.
+    let none = PeerAddr::default();
+    join(&mut state, PeerId([0x70; 32]), "dee".into(), none.clone()).unwrap();
+    let new = PeerId([0x71; 32]);
+    assert_eq!(join(&mut state, new, "eve".into(), none), Ok(left));
+    send.write_all(&encode_frame(&HostMsg::State(state)))
+        .await
+        .unwrap();
+    wait_state(&a, |s| s.members.get(&left).is_some_and(|m| m.peer == new)).await;
+    assert_eq!(*a.looks().borrow(), want, "the newcomer shows nothing");
 }
 
 #[tokio::test]

@@ -23,7 +23,9 @@ export type Chatter = "off" | "rare" | "lively";
 export type RrSlot = "song" | "time";
 
 /** A look kept under a name: 1 to 24 characters, and the 19 bytes. */
-export interface SavedLook { name: string; look: number[] }
+/** `saucerLook` is the 13 saucer bytes the slot was saved with, null for a slot saved with the saucer drawn from the
+ * alien, and absent for one saved before the saucer look, which says nothing of the saucer. */
+export interface SavedLook { name: string; look: number[]; saucerLook?: number[] | null }
 export const SAVED_LOOK_COUNT = 3;
 export type SavedLooks = [SavedLook | null, SavedLook | null, SavedLook | null];
 
@@ -77,6 +79,8 @@ export interface Settings {
   avatar: Avatar;
   /** The saucer your alien flies. Null flies the one drawn from your alien (`fromAlien`), the same on every screen. */
   saucer: Saucer | null;
+  /** The saucer with every part: 13 bytes (`saucer.ts`), over `saucer`. Null when `saucer` is null. A build that does not send it leaves this absent, which reads as `saucer` alone. */
+  saucerLook: number[] | null;
   /** The mark your alien wears while you are on stage. The ring by default. */
   stageMark: MarkId;
   /** Appearance's "On-stage marks": each member's pick, or the ring for everyone but you. */
@@ -148,6 +152,7 @@ export const DEFAULT_SETTINGS: Settings = {
   // `DEFAULT_AVATAR`, which `settings.test.ts` checks.
   avatar: { head: "round", eyes: "two", look: "googly", mouth: "smile", top: "antennae", extra: "plain", skin: "lime", backdrop: "night" },
   saucer: null,
+  saucerLook: null,
   stageMark: "ring",
   othersMarks: "theirs",
   // `fromOld(DEFAULT_AVATAR)` as bytes, which `settings.test.ts` checks.

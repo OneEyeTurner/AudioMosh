@@ -263,6 +263,10 @@ jobs:
         with:
           name: debug-binaries
           path: target/debug
+      # Journey T's saucer looks come from app/src/lib/saucer.ts, which needs Node 22.6 or later.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Install runtime, audio and media tools
         run: |
           chmod +x target/debug/audiomosh-app target/debug/mosh target/debug/mosh-last-stable target/debug/examples/effects_proof

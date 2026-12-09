@@ -96,7 +96,7 @@ gif() {
 # about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-). E and F
 # run two `mosh` peers and no app, so their proof is their checks and charts: no screenshot (-) and no
 # recording. G plays a beat, not a tone: its chart and its room screenshot are in SHOTS, its close-up
-# GIF in CLIPS. H, K, L, M, N, P, R and S run the app and are recorded, but their moments are their
+# GIF in CLIPS. H, K, L, M, N, P, R, S and U run the app and are recorded, but their moments are their
 # SHOTS, so they have no room screenshot (-) either. M's WAV is the app's recording cut at the
 # hand-over.
 JOURNEYS=(
@@ -119,7 +119,8 @@ JOURNEYS=(
   "Q 0 - q-room the app hosts in a look with parts 0.4.0 lacks, and a mosh join built from v0.4.0 joins and sees the app's nearest 0.4.0 alien"
   "R 0 - - the app hosts a Multi room, bo and cy take a seat each, the host sets bo's seat to 25% for everyone, Your level at 50% changes only what the app hears, cy's seat leaves, dee's queue and the app's queue join with a heart and bars on each seat, and Everyone here badges the stage"
   "S 0 - - the app builds a custom sequence, the round plays it with a skip and a pass, a member joins and leaves, and the round bar and the rows follow the songs"
-  "T 0 - t-swarm the app picks its saucer, then 16 saucers swarm over the room to a beat, with a guest's headbang, the mosh pit, a showpiece, reduced motion and a 0.4.0 guest"
+  "T 0 - t-swarm the app picks its saucer, then 16 different saucers swarm over the room to a beat, with a guest's headbang, the mosh pit, a showpiece, reduced motion, the room as 0.4.1-dev.124 draws it and a 0.4.0 guest"
+  "U 0 - u-room the app makes a saucer on the maker's Saucer tab, keeps a part on Randomize, saves the look and wears it back, and a guest sees it fly"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -243,15 +244,22 @@ SHOTS=(
   "S s-reset cy left mid-song, emptying the saved sequence of cy alone as the round rolled: the chip reads ABAB, and the host's toast says why"
   "S s-share bo's queue is empty, so its share plays its turn: the stage card says a share with no song counts one every 4 min"
   "S s-away bo's connection dropped: its row says Away, and the stage card says the first member in the sequence to share or queue starts a turn"
-  "T t-maker Settings, Profile: Your saucer, a ringed cherry saucer with rainbow lights picked"
+  "T t-maker Settings, Profile, the Saucer tab: a ringed hull, the cherry paint and the rainbow lights picked"
+  "T t-room-16 sixteen different saucers over the room in the wave, each with its name tag: every hull, dome, rim, light style, trail, pattern and decal worn at least once"
+  "T t-marked dj, on stage, wears its party hat on its rider in a jelly saucer with the cage dome, spikes, a pattern, a decal and a bolts trail, enlarged"
+  "T t-old-view the same room as 0.4.1-dev.124 draws it, from bytes 1 to 5: no trails, and only the four hulls of the first saucers"
   "T t-react rex, the 16th member, pops a headbang: its alien bangs its head in its saucer, horns up"
   "T t-mosh the swarm forced to the mosh pit: saucers rush each other with speed lines and bounce off"
   "T t-move dj, on stage in its party hat, plays Cow Lift: its saucer beams up a cow, and the hat, a head mark, stays on"
-  "T t-still Motion set to Reduced: all 16 saucers parked apart, still, each alien in its dome"
+  "T t-still Motion set to Reduced: all 16 saucers parked apart, still, each alien in its dome and each trail with its saucer"
   "T t-seat-flight dj's alien pinned in flight, its hull tilted: a magenta dot at the alien's centre, a green square around its seat"
   "T t-seat-out dj's rider put out as at work in a menu: the dome is empty, and neither its alien nor the party hat shows"
   "T t-seat-move dj's alien pinned during Cow Lift: a magenta dot at the alien's centre, a green square around its seat"
   "T t-seat-rest dj's alien pinned with its saucer parked: a magenta dot at the alien's centre, a green square around its seat"
+  "U u-saucer-tab Settings, Profile, the maker's Saucer tab: the saucer in the preview and in the sky, the saved looks and the hull's tiles"
+  "U u-parts the wall of parts: the tiles and colors of the hull, dome, rim, lights, trail, pattern and decal, each part's panel side by side"
+  "U u-marked dj, on stage, wears its moon on its rider in the same kind of saucer, enlarged"
+  "U u-saved-look saved look 1 worn, named with 13 emoji: its saucer, a teacup with a comet trail, in the maker's preview"
 )
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
