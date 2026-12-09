@@ -2,7 +2,7 @@
   import type { ModeKind } from "./api";
   import { store } from "./store.svelte";
   import { fmtTurn } from "./util";
-  import { MODES as KINDS, MODE_LABEL, MODE_RULE } from "./modes";
+  import { MODE_GROUPS, MODE_LABEL, MODE_RULE } from "./modes";
   import { chipSub, letters, ruleSentence, savedRule } from "./turns";
   import { pop } from "./popovers.svelte";
   import Icon from "./Icon.svelte";
@@ -10,7 +10,6 @@
   import { AIM } from "./lasers";
 
   const ICON = { open: "stage", elected: "ballot", roundRobin: "repeat", queue: "list", multi: "users" } as const;
-  const MODES = KINDS.map((kind) => ({ kind, label: MODE_LABEL[kind], rule: MODE_RULE[kind] }));
   const mode = $derived(store.view!.mode);
   const isHost = $derived(store.view!.me === store.view!.host);
   const turns = $derived(store.view!.turns);
@@ -37,13 +36,18 @@
     {#if open}
       <PopPanel id="mode-pop" label="Room mode" role="group" width={300}>
         <div class="menu">
-          {#each MODES as m (m.kind)}
-            <button class="mopt" data-testid={`mode-${m.kind}`} aria-label={m.label} aria-describedby={`mrule-${m.kind}`} aria-pressed={mode.kind === m.kind} onclick={() => pick(m.kind)}>
-              <span class="mi"><Icon name={ICON[m.kind]} size={16} /></span>
-              <span class="mname">{m.label}</span>
-              <span class="tick"><Icon name="check" size={14} /></span>
-              <span class="mrule" id={`mrule-${m.kind}`}>{m.rule}</span>
-            </button>
+          {#each MODE_GROUPS as g (g.id)}
+            <div class="mg" role="group" aria-labelledby={`mgroup-${g.id}`} data-testid={`mode-group-${g.id}`}>
+              <div class="mgroup" id={`mgroup-${g.id}`}>{g.label}</div>
+              {#each g.modes as kind (kind)}
+                <button class="mopt" data-testid={`mode-${kind}`} aria-label={MODE_LABEL[kind]} aria-describedby={`mrule-${kind}`} aria-pressed={mode.kind === kind} onclick={() => pick(kind)}>
+                  <span class="mi"><Icon name={ICON[kind]} size={16} /></span>
+                  <span class="mname">{MODE_LABEL[kind]}</span>
+                  <span class="tick"><Icon name="check" size={14} /></span>
+                  <span class="mrule" id={`mrule-${kind}`}>{MODE_RULE[kind]}</span>
+                </button>
+              {/each}
+            </div>
           {/each}
         </div>
       </PopPanel>
@@ -77,7 +81,12 @@
   .info { display: inline-grid; color: var(--muted); }
   .why { margin: 4px 6px; font-size: 13px; }
   .who { margin: 0 6px 4px; font-size: 12px; color: var(--muted); }
-  .menu { display: flex; flex-direction: column; gap: 1px; }
+  .menu, .mg { display: flex; flex-direction: column; gap: 1px; }
+  .mgroup {
+    padding: 10px 8px 6px; margin-top: 4px; border-top: 1px solid var(--hairline);
+    font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted);
+  }
+  .mg:first-child .mgroup { border-top: 0; margin-top: 0; padding-top: 4px; }
   .mopt {
     display: grid; grid-template-columns: 18px 1fr 16px; align-items: center; column-gap: 9px; width: 100%; padding: 7px 8px;
     border: 0; border-radius: 9px; background: transparent; text-align: left; color: var(--text);
