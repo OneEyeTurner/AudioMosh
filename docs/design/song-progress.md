@@ -17,7 +17,8 @@ Before this change, a queued track showed elapsed time counted from when the mem
 - **The stage bar.** The player keys are the ones the sharer's player offers (`StageCan`), for every member the room lets press them, the sharer included: Previous shows whenever `can.previous` is true. Play and Pause are one button that shows what a press does: Pause while the song plays, Play while it is paused, and its accessible name says the same. A press still sends `MediaAction::PlayPause`. A share that does not say what it plays tells the room nothing about pause, so its button keeps the combined glyph and the name "Play or pause". The volume is a speaker icon pinned to the bar's right end. Hover or keyboard focus opens it leftwards into the full slider, over the bar, so nothing moves. The sharer of a live share hears none of it and has no volume.
 - **Speed.** A queued track's times are the times it takes at its speed: its own time over the speed. A 1:48 track shows 2:07 at 85% and 1:43 at 105%, on the line, in the time left, in the bubble and in the seek, as the queue row already does. A speed change keeps the place in the track, so the line holds still and the time left rescales. A live share plays at its own speed.
 - **The effects chip.** On hover or keyboard focus, a tip above the chip lists each effect that is on, with its value: Speed 85%, Pitch −2.8 st (moves with speed), Bass boost +6 dB, Reverb 30%, Loop. It leaves out what is off, and names a preset first. Every member gets it. The chip is a button, so the keyboard reaches it; a screen reader reads its name, "Effects: Slowed + reverb", then the tip, which it describes. A tap pins the tip, and Escape hides it.
-- **A 0.4.0 member** sees what it saw before: no time for a live share, and for a queued track the elapsed time from when its window saw the start.
+- **A 0.4.0 member** sees what it saw before: no time for a live share, and for a queued track the elapsed time from when its window saw the start. In a room whose host runs 0.4.0, this build gets no progress, so the bar keeps its plain divider and a queued track shows its length at its speed.
+- **The Listen switch** stays in the stage card's heading until #151 moves listening to the host's mode control. Removing it first would leave no way to pick Mix or go back to Stage.
 
 ## The wire
 
@@ -84,7 +85,7 @@ The prototype compared three placements on a copy of the 0.4.0 stage card, each 
 
 The owner picked C and asked for the scrubber. For a share with no timeline the prototype also showed a dashed "Live" line, which repeated the Live chip, so it shows nothing.
 
-The second round showed time played and time left at the two ends of the open track, and `1:12 / 3:20` in the stage bar. The owner kept one time, on the right, that follows the pointer. In the same round they asked for the Play/Pause button that shows its state, the volume pinned to the right, and Previous for the sharer too. The Listen switch belongs to the room's listen-mode design, so the prototype left it out.
+The second round showed time played and time left at the two ends of the open track, and `1:12 / 3:20` in the stage bar. The owner kept one time, on the right, that follows the pointer. In the same round they asked for the Play/Pause button that shows its state, the volume pinned to the right, and Previous for the sharer too. The Listen switch belongs to the room's listen-mode design, so the prototype left it out. The prototype itself was removed when the build landed; its screenshots stay in #144.
 
 ## Later
 
