@@ -5,7 +5,8 @@ use super::*;
 use mosh_audio::capture::AppMatch;
 use mosh_audio::control::PlayerRef;
 use mosh_core::ids::{PeerAddr, PeerId};
-use mosh_core::room::{Intent, SourceInfo, SourceKind, apply, join};
+use mosh_core::room::{Intent, SourceInfo, SourceKind, apply, away, join, tick};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// Records every call. The counters and `unmute_seen` steer the answers.
 struct Fake {
@@ -166,6 +167,18 @@ const BOTH: Support = Support {
     mute: true,
 };
 const ME: MemberIdx = MemberIdx(1);
+
+/// Me, publishing `MINE` until a test says otherwise.
+fn me() -> Me {
+    me_publishing(Arc::new(AtomicBool::new(true)))
+}
+
+fn me_publishing(mine: Arc<AtomicBool>) -> Me {
+    Me {
+        peer: PeerId([ME.0; 32]),
+        publishes: Arc::new(move |s| s == MINE && mine.load(Relaxed)),
+    }
+}
 const MINE: SourceId = SourceId(0);
 
 fn spotify() -> Target {
@@ -221,7 +234,7 @@ async fn pauses_while_another_member_holds_the_stage_and_resumes_after() {
         "the first publisher holds the stage"
     );
     let fake = Fake::new(BOTH);
-    let (h, mut events) = Handoff::start(ME, state, fake.clone(), Journal::in_memory());
+    let (h, mut events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
     h.track(MINE, spotify(), Policy::Pause);
     take_stage(&tx, 0);
     let paused = next_event(&mut events).await;
@@ -249,7 +262,7 @@ async fn a_share_picked_with_its_player_paused_plays_it_once() {
     let fake = Fake::new(BOTH);
     // The user paused the player.
     *fake.playing.lock().unwrap() = false;
-    let (h, mut events) = Handoff::start(ME, state, fake.clone(), Journal::in_memory());
+    let (h, mut events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
     h.track(MINE, spotify(), Policy::Pause);
     take_stage(&tx, 0);
     wait_for_call(&fake, "pause").await;
@@ -271,7 +284,7 @@ async fn stopping_the_share_unmutes_at_once() {
     let (tx, state) = watch::channel(room());
     let fake = Fake::new(BOTH);
     let journal = Journal::in_memory();
-    let (h, mut events) = Handoff::start(ME, state, fake.clone(), journal.clone());
+    let (h, mut events) = Handoff::start(me(), state, fake.clone(), journal.clone());
     h.track(MINE, spotify(), Policy::Mute);
     take_stage(&tx, 0);
     assert_eq!(next_event(&mut events).await.held, Held::Muted);
@@ -290,7 +303,7 @@ async fn stopping_the_share_unmutes_at_once() {
 async fn turning_it_off_restores_and_a_room_that_closes_restores_too() {
     let (tx, state) = watch::channel(room());
     let fake = Fake::new(BOTH);
-    let (h, mut events) = Handoff::start(ME, state, fake.clone(), Journal::in_memory());
+    let (h, mut events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
     h.track(MINE, spotify(), Policy::Pause);
     take_stage(&tx, 0);
     assert_eq!(next_event(&mut events).await.held, Held::Paused);
@@ -309,7 +322,7 @@ async fn turning_it_off_restores_and_a_room_that_closes_restores_too() {
 async fn a_player_the_user_resumed_is_not_resumed_or_paused_again() {
     let (tx, state) = watch::channel(room());
     let fake = Fake::new(BOTH);
-    let (h, mut events) = Handoff::start(ME, state, fake.clone(), Journal::in_memory());
+    let (h, mut events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
     h.track(MINE, spotify(), Policy::Pause);
     take_stage(&tx, 0);
     assert_eq!(next_event(&mut events).await.held, Held::Paused);
@@ -329,7 +342,7 @@ async fn an_unmute_with_no_stream_to_see_is_left_to_repair() {
     let fake = Fake::new(BOTH);
     *fake.unmute_seen.lock().unwrap() = 0;
     let journal = Journal::in_memory();
-    let (h, mut events) = Handoff::start(ME, state, fake.clone(), journal.clone());
+    let (h, mut events) = Handoff::start(me(), state, fake.clone(), journal.clone());
     h.track(MINE, spotify(), Policy::Mute);
     take_stage(&tx, 0);
     assert_eq!(next_event(&mut events).await.held, Held::Muted);
@@ -357,7 +370,7 @@ async fn a_failed_unmute_is_retried_until_it_works() {
     let fake = Fake::new(BOTH);
     *fake.unmute_fails.lock().unwrap() = 1;
     let journal = Journal::in_memory();
-    let (h, mut events) = Handoff::start(ME, state, fake.clone(), journal.clone());
+    let (h, mut events) = Handoff::start(me(), state, fake.clone(), journal.clone());
     h.track(MINE, spotify(), Policy::Mute);
     take_stage(&tx, 0);
     assert_eq!(next_event(&mut events).await.held, Held::Muted);
@@ -378,7 +391,7 @@ async fn a_failed_resume_is_tried_again() {
     let (tx, state) = watch::channel(room());
     let fake = Fake::new(BOTH);
     *fake.resume_fails.lock().unwrap() = 1;
-    let (h, mut events) = Handoff::start(ME, state, fake.clone(), Journal::in_memory());
+    let (h, mut events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
     h.track(MINE, spotify(), Policy::Pause);
     take_stage(&tx, 0);
     assert_eq!(next_event(&mut events).await.held, Held::Paused);
@@ -399,7 +412,7 @@ async fn a_player_that_will_not_play_is_tried_three_times_then_let_go() {
     let (tx, state) = watch::channel(room());
     let fake = Fake::new(BOTH);
     *fake.resume_refused.lock().unwrap() = 1;
-    let (h, mut events) = Handoff::start(ME, state, fake.clone(), Journal::in_memory());
+    let (h, mut events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
     h.track(MINE, spotify(), Policy::Pause);
     take_stage(&tx, 0);
     assert_eq!(next_event(&mut events).await.held, Held::Paused);
@@ -426,7 +439,7 @@ async fn a_mute_the_journal_cannot_record_does_not_happen() {
     let journal = Journal::open(blocker.join("handoff.json"));
     let (tx, state) = watch::channel(room());
     let fake = Fake::new(BOTH);
-    let (h, mut events) = Handoff::start(ME, state, fake.clone(), journal);
+    let (h, mut events) = Handoff::start(me(), state, fake.clone(), journal);
     h.track(MINE, spotify(), Policy::Mute);
     take_stage(&tx, 0);
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -457,7 +470,7 @@ async fn repair_leaves_a_live_mute_of_the_same_app_alone() {
     let fake = Fake::new(BOTH);
     *fake.unmute_seen.lock().unwrap() = 0;
     let control: Arc<dyn Control> = fake.clone();
-    let (h, mut events) = Handoff::start(ME, state, fake.clone(), journal.clone());
+    let (h, mut events) = Handoff::start(me(), state, fake.clone(), journal.clone());
     h.track(MINE, spotify(), Policy::Mute);
     take_stage(&tx, 0);
     assert_eq!(next_event(&mut events).await.held, Held::Muted);
@@ -487,11 +500,14 @@ async fn repair_leaves_a_live_mute_of_the_same_app_alone() {
 async fn a_share_the_room_drops_restores_at_once_and_is_forgotten() {
     let (tx, state) = watch::channel(room());
     let fake = Fake::new(BOTH);
-    let (h, mut events) = Handoff::start(ME, state, fake.clone(), Journal::in_memory());
+    let mine = Arc::new(AtomicBool::new(true));
+    let me = me_publishing(mine.clone());
+    let (h, mut events) = Handoff::start(me, state, fake.clone(), Journal::in_memory());
     h.track(MINE, spotify(), Policy::Mute);
     take_stage(&tx, 0);
     assert_eq!(next_event(&mut events).await.held, Held::Muted);
     // The capture died: the engine unpublished the source.
+    mine.store(false, Relaxed);
     tx.send_modify(|s| {
         apply(s, ME, Intent::Unpublish(MINE), 0).unwrap();
     });
@@ -503,6 +519,7 @@ async fn a_share_the_room_drops_restores_at_once_and_is_forgotten() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     // A new share of the same source starts fresh.
+    mine.store(true, Relaxed);
     tx.send_modify(|s| {
         let info = SourceInfo {
             label: "x".into(),
@@ -521,7 +538,7 @@ async fn a_share_the_room_drops_restores_at_once_and_is_forgotten() {
 async fn a_press_runs_on_the_shares_player_only_while_it_holds_the_stage() {
     let (tx, state) = watch::channel(room());
     let fake = Fake::new(BOTH);
-    let (h, mut events) = Handoff::start(ME, state, fake.clone(), Journal::in_memory());
+    let (h, mut events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
     h.track(MINE, spotify(), Policy::Pause);
     assert_eq!(h.press(MINE, MediaAction::Next).await, MediaResult::Done);
     assert_eq!(
@@ -552,7 +569,7 @@ async fn a_press_runs_on_the_shares_player_only_while_it_holds_the_stage() {
 async fn a_press_that_waited_behind_a_slow_resume_is_dropped_not_run_late() {
     let (tx, state) = watch::channel(room());
     let fake = Fake::new(BOTH);
-    let (h, _events) = Handoff::start(ME, state, fake.clone(), Journal::in_memory());
+    let (h, _events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
     h.track(MINE, spotify(), Policy::Pause);
     take_stage(&tx, 0);
     tokio::time::sleep(Duration::from_millis(1_300)).await;
@@ -581,7 +598,7 @@ async fn a_key_the_player_refuses_or_a_system_without_keys_says_so() {
         next: true,
         ..Can::default()
     });
-    let (h, _events) = Handoff::start(ME, state, fake.clone(), Journal::in_memory());
+    let (h, _events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
     h.track(MINE, spotify(), Policy::Off);
     assert_eq!(
         h.press(MINE, MediaAction::Previous).await,
@@ -606,7 +623,7 @@ async fn the_room_hears_what_the_player_can_do_and_each_change() {
         record.lock().unwrap().push((source, can));
         Ok(true)
     });
-    let (h, _events) = Handoff::start(ME, state, fake.clone(), Journal::in_memory());
+    let (h, _events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
     let h = h.with_announce(announce);
     h.track(MINE, spotify(), Policy::Pause);
     let all = Can {
@@ -685,4 +702,54 @@ async fn the_sharer_runs_a_guests_press_only_while_it_lets_guests_in_whatever_th
     old.received -= PRESS_STALE + std::time::Duration::from_millis(10);
     assert_eq!(may_run(&room, &old), Err(MediaResult::NoAnswer));
     room.leave().await;
+}
+
+/// After a fail-over, the new host drops a member whose grace ran out. The member joins it again
+/// as a new member, at another index, and says its shares again a moment later. Its share's task
+/// follows it there: it acts on that share, and on no stream another member holds at its old
+/// index.
+#[tokio::test]
+async fn a_share_follows_its_member_to_a_new_index() {
+    let (tx, state) = watch::channel(room());
+    let fake = Fake::new(BOTH);
+    let (h, mut events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
+    h.track(MINE, spotify(), Policy::Pause);
+    assert_eq!(h.press(MINE, MediaAction::Next).await, MediaResult::Done);
+    let info = || SourceInfo {
+        label: "x".into(),
+        kind: SourceKind::Apps,
+        remote: Default::default(),
+    };
+    let (newcomer, moved) = (MemberIdx(1), MemberIdx(2));
+    // The host dropped me. A newcomer took my index with a share of the same id and the stage,
+    // then I joined again: my share is not listed yet.
+    tx.send_modify(|s| {
+        away(s, ME, 0);
+        tick(s, 1);
+        let at = join(s, PeerId([9; 32]), "new".into(), PeerAddr::default()).unwrap();
+        assert_eq!(at, newcomer, "my old index");
+        apply(s, newcomer, Intent::Publish(MINE, info()), 0).unwrap();
+        let theirs = StreamKey {
+            member: newcomer,
+            source: MINE,
+        };
+        apply(s, newcomer, Intent::TakeStage(theirs), 0).unwrap();
+        let at = join(s, me().peer, "m1".into(), PeerAddr::default()).unwrap();
+        assert_eq!(at, moved);
+    });
+    assert_eq!(
+        h.press(MINE, MediaAction::Next).await,
+        MediaResult::NotOnStage,
+        "the newcomer's share holds the stage"
+    );
+    // I say my share again, and it takes the stage.
+    tx.send_modify(|s| {
+        apply(s, moved, Intent::Publish(MINE, info()), 0).unwrap();
+    });
+    take_stage(&tx, moved.0);
+    assert_eq!(h.press(MINE, MediaAction::Next).await, MediaResult::Done);
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    assert_eq!(fake.calls(), ["next", "next"], "never paused on stage");
+    assert!(events.try_recv().is_err(), "the hand-off holds nothing");
+    h.close().await;
 }

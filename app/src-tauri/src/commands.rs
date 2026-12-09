@@ -1042,18 +1042,18 @@ async fn host_changed(app: &AppHandle, session: &Arc<Session>, from: Option<Stri
 
 /// Stops reading the player of a share whose capture stopped on its own, once the room no longer
 /// lists it. Under the share lock, and only while the room still does not list it, so a new share
-/// that took the id since keeps its own reading.
+/// that took the id since keeps its own reading. `me` finds this member whatever its index.
 async fn untrack_stopped(
     mut state: watch::Receiver<RoomState>,
-    me: MemberIdx,
+    me: PeerId,
     source: SourceId,
     watcher: Arc<Watcher>,
     share_lock: Arc<Mutex<()>>,
 ) {
     let listed = |s: &RoomState| {
         s.members
-            .get(&me)
-            .is_some_and(|m| m.sources.contains_key(&source))
+            .values()
+            .any(|m| m.peer == me && m.sources.contains_key(&source))
     };
     let gone = state.wait_for(|s| !listed(s));
     if !matches!(tokio::time::timeout(UNTRACK_WAIT, gone).await, Ok(Ok(_))) {
@@ -1190,7 +1190,7 @@ fn forward(
                         );
                         untracking.spawn(untrack_stopped(
                             session.room().state(),
-                            session.room().me(),
+                            session.room().peer(),
                             s.source,
                             watcher.clone(),
                             share_lock.clone(),
@@ -2287,7 +2287,7 @@ mod tests {
         let session = Session::start(guest, Output::None).await.unwrap();
         // Nothing is shared, so the hand-off never acts.
         let (handoff, _) = mosh_engine::handoff::Handoff::start(
-            session.room().me(),
+            session.handoff_me(),
             session.room().state(),
             Arc::new(mosh_engine::handoff::System),
             mosh_engine::handoff::Journal::in_memory(),
@@ -3048,7 +3048,7 @@ mod tests {
         watcher.track(SourceId(1), spotify_target(), true);
         let untrack = spawn(untrack_stopped(
             session.room().state(),
-            me,
+            session.room().peer(),
             SourceId(1),
             watcher.clone(),
             lock.clone(),
@@ -3063,7 +3063,7 @@ mod tests {
         let held = lock.lock().await;
         let untrack = spawn(untrack_stopped(
             session.room().state(),
-            me,
+            session.room().peer(),
             SourceId(2),
             watcher.clone(),
             lock.clone(),
