@@ -199,7 +199,6 @@
     await sleep(3000);
     await type("favorites-search", "zzz");
     await report(`FAVNONE ${!!q("favorites-no-match")}`);
-    // Moon 🌙 Drive, saved at an earlier launch: the marks fall on Drive after its emoji too.
     await type("favorites-search", "drive");
     const marks = [...document.querySelectorAll("#favorites-list mark")].map((m) => m.textContent);
     await report(`FAVMARKS rows=${document.querySelectorAll("[data-testid='favorites-row']").length} marks=${marks.join(",")}`);

@@ -2753,7 +2753,7 @@ mod tests {
         .expect("the queue maps the download");
         assert!(session.queued_download(local).is_none(), "a local file");
         assert!(session.queued_download(id + 100).is_none(), "a gone entry");
-        let key = crate::favorites::link_id(&MediaUrl::parse(&link).unwrap().library_key());
+        let key = crate::favorites::link_key(&link);
         let room = with_links(
             room_view(
                 &host.state().borrow(),

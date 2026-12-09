@@ -720,7 +720,6 @@ run_app_shows_playing() {
   local js; js=$(cat "$E2E/lib.js" "$E2E/playing.js")
   printf '%s' "${js//__TRACK__/$OUT/d-media/2/track.flac}" >"$OUT/d-script.js"
   rec_start d
-  # A favorite from an earlier launch, with an emoji before the word the manager's search marks.
   printf '%s' '{"favorites":[{"title":"Moon 🌙 Drive","artist":"Mosh Test","atMs":1765250000000}]}' \
     >"$SECRET/d-app.key.favorites.json"
   launch_app none "$OUT/d-script.js" "$SECRET/d-app.key" "$OUT/d-app.fifo" "$OUT/d-app.err"

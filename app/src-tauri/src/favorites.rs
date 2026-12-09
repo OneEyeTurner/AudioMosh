@@ -220,8 +220,6 @@ fn read_capped(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
 }
 
 impl Favorites {
-    /// Loads `path`, and sweeps `covers` of what no favorite owns, in the file or a backup beside
-    /// it, when the file read in full or was missing.
     /// `now_secs` names the backup of a file that does not read in full.
     pub fn load(path: Option<PathBuf>, covers: Option<PathBuf>, now_secs: u64) -> Self {
         let read = match path {
@@ -245,7 +243,7 @@ impl Favorites {
         };
         if let (Some(dir), Some(file)) = (covers.as_deref(), &read.path)
             && read.may_sweep
-            && let Some(backed_up) = backed_up_covers(file)
+            && let Some(backed_up) = backup_covers_if_readable(file)
         {
             let mut wanted = wanted_covers(&read.list);
             wanted.extend(backed_up);
@@ -504,10 +502,7 @@ fn wanted_covers(list: &[Favorite]) -> HashSet<String> {
     list.iter().map(|f| cover_name(&f.key())).collect()
 }
 
-/// The covers of every favorite in the files kept aside beside `file` (`favorites.bad-*.json`),
-/// so a backup keeps its covers for as long as it is there. None when a backup does not read in
-/// full: it may name any cover, so the sweep waits.
-fn backed_up_covers(file: &Path) -> Option<HashSet<String>> {
+fn backup_covers_if_readable(file: &Path) -> Option<HashSet<String>> {
     let stem = file.file_stem()?.to_string_lossy().into_owned();
     let prefix = format!("{stem}.bad-");
     let folder = file
@@ -777,13 +772,12 @@ pub struct FavoriteView {
 pub struct LinkView {
     /// The link's host, to show where the song came from.
     host: String,
-    /// The same for every form of the same link and nothing else, for the heart: [`link_key`].
-    id: String,
+    id: LinkKey,
 }
 
 /// A short name for a link that the webview can compare without holding the link, whose query
 /// can carry a token. FNV-1a over the link, so it is the same in every build.
-pub fn link_id(url: &str) -> String {
+fn link_id(url: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in url.bytes() {
         h ^= u64::from(b);
@@ -792,15 +786,16 @@ pub fn link_id(url: &str) -> String {
     format!("{h:016x}")
 }
 
-/// The id the webview compares a link by: the same in the favorites, on the stage card, in the
-/// queue and in the library. [`MediaUrl::library_key`], so a share link and a watch link of one
-/// YouTube video are one link. A favorite keeps its link whole, so this needs no migration.
-pub fn link_key(url: &str) -> String {
-    link_id(
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct LinkKey(String);
+
+pub fn link_key(url: &str) -> LinkKey {
+    LinkKey(link_id(
         &MediaUrl::parse(url)
             .map(|m| m.library_key())
             .unwrap_or_else(|_| url.to_owned()),
-    )
+    ))
 }
 
 fn link_view(url: &str) -> LinkView {
@@ -1436,21 +1431,20 @@ mod tests {
     fn a_youtube_favorite_has_the_id_the_library_gives_its_video_in_any_form() {
         let share = "https://youtu.be/dQw4w9WgXcQ";
         let watch = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
-        // A favorite saved before this id changed: its file holds the link as it was queued.
         let f = fav("Song", "", Some(share), 1);
-        let library = link_id(&MediaUrl::parse(watch).unwrap().library_key());
-        assert_eq!(views(vec![f.clone()])[0].link.as_ref().unwrap().id, library);
+        assert_eq!(
+            views(vec![f.clone()])[0].link.as_ref().unwrap().id,
+            link_key(watch)
+        );
         assert_eq!(link_key(share), link_key(watch));
         assert!(f.matches("Song", "", Some(watch)));
         assert!(!f.matches("Song", "", Some("https://youtu.be/aaaaaaaaaaa")));
-        // Its key, and so its cover's name, still comes from the link as saved.
         assert_eq!(
             f.key(),
             format!("{}{SEP}{}", song_key("Song", ""), link_id(share))
         );
-        // Any other link is its own id, as before.
         let mp3 = "https://cdn.a.test/audio.mp3?token=s3cret";
-        assert_eq!(link_key(mp3), link_id(mp3));
+        assert_eq!(link_key(mp3).0, link_id(mp3));
     }
 
     fn song_in(title: &str, artist: &str, entry: Option<u32>) -> SongIn {

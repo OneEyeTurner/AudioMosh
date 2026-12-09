@@ -188,10 +188,10 @@ pub struct QueueView {
     pub duration_ms: Option<u32>,
     pub repeat: RepeatView,
     pub effects: EffectsView,
-    /// For my own entry that has a link: the id (`favorites::link_id`) of its link's library key,
-    /// which an entry of the library list (`EntryView.link_key`) shares once it is kept. Never
-    /// the link itself. None for anything the user cannot keep: set by `commands::with_links`.
-    pub keep_key: Option<String>,
+    /// For my own entry that has a link: its link's id (`favorites::link_key`), which an entry of
+    /// the library list (`EntryView.link_key`) shares once it is kept. Never the link itself.
+    /// None for anything the user cannot keep: set by `commands::with_links`.
+    pub keep_key: Option<crate::favorites::LinkKey>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -346,9 +346,9 @@ pub struct RoomView {
     pub now_playing: Option<NowPlayingView>,
     /// Every seat on stage, in the order they took them. Empty when nothing is on stage.
     pub seats: Vec<SeatView>,
-    /// When a seat plays my queued download, on any seat: its link's id (`favorites::link_id`),
+    /// When a seat plays my queued download, on any seat: its link's id (`favorites::link_key`),
     /// so the stage card's heart tells two links with one title apart. Never the link itself.
-    pub stage_link: Option<String>,
+    pub stage_link: Option<crate::favorites::LinkKey>,
     /// The protocol this member's link to the host speaks, as its ALPN's number: 28 for
     /// `audiomosh/28`. The reaction picker dims what an older host cannot show.
     pub host_speaks: u16,
