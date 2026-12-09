@@ -43,9 +43,9 @@
       return Math.abs((((deg % 360) + 540) % 360) - 180);
     };
     const marked = (el) => !!el?.querySelector('[data-testid="stage-mark"]');
-    // A saucer that plays no showpiece and shows no reaction: one that does may lean, lift or turn
-    // its hull, even under reduced motion.
-    const calm = (el) => !el.dataset.move && !el.dataset.react;
+    // A saucer with no showpiece cued or playing and no reaction: one with either may lean, lift or
+    // turn its hull, even under reduced motion. A showpiece's cue sets `show` two beats before `data-move`.
+    const calm = (el) => !el.classList.contains("show") && !el.dataset.move && !el.dataset.react;
     // Marks where `who`'s alien is drawn and where it belongs, in colors nothing else on screen
     // uses, and holds them while verify.sh screenshots t-seat-<phase>: a magenta dot at the centre
     // of the alien's own SVG, and a green square around its seat, drawn last in the rider, over its
