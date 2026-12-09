@@ -29,99 +29,99 @@
     <span class="gear"><LibraryButton icon /><SettingsButton /></span>
   </header>
   <div class="mid">
-  <form class="pane panel" onsubmit={(e) => { e.preventDefault(); if (!busy) void store.join(ticket); }}>
-    <p class="tag muted">Share live computer audio with your friends. Keep talking in Discord.</p>
+    <form class="pane panel" onsubmit={(e) => { e.preventDefault(); if (!busy) void store.join(ticket); }}>
+      <p class="tag muted">Share live computer audio with your friends. Keep talking in Discord.</p>
 
-    <div class="you">
-      <!-- The saved alien loads with the settings; until then the button holds its place. -->
-      <button type="button" class="alien" data-testid="lobby-alien" aria-label="Change your alien" aria-haspopup="dialog" title="Change your alien" onclick={changeAlien}>
-        {#if store.settingsReady}<Avatar avatar={store.settings.avatar} size={44} />{/if}
-        <span class="pen" aria-hidden="true">✎</span>
+      <div class="you">
+        <!-- The saved alien loads with the settings; until then the button holds its place. -->
+        <button type="button" class="alien" data-testid="lobby-alien" aria-label="Change your alien" aria-haspopup="dialog" title="Change your alien" onclick={changeAlien}>
+          {#if store.settingsReady}<Avatar avatar={store.settings.avatar} size={44} />{/if}
+          <span class="pen" aria-hidden="true">✎</span>
+        </button>
+        <label class="field">
+          <span>Your name</span>
+          <input class="input" data-testid="name-input" bind:value={store.name} maxlength="32" autocomplete="off" spellcheck="false" disabled={busy} />
+        </label>
+      </div>
+
+      <button type="button" class="btn btn-primary big" data-testid="host-button" disabled={busy} onclick={() => void store.host()}>
+        {#if store.phase === "connecting" && !store.joining}<span class="spinner"></span> Connecting{:else}Host a room{/if}
       </button>
-      <label class="field">
-        <span>Your name</span>
-        <input class="input" data-testid="name-input" bind:value={store.name} maxlength="32" autocomplete="off" spellcheck="false" disabled={busy} />
-      </label>
-    </div>
 
-    <button type="button" class="btn btn-primary big" data-testid="host-button" disabled={busy} onclick={() => void store.host()}>
-      {#if store.phase === "connecting" && !store.joining}<span class="spinner"></span> Connecting{:else}Host a room{/if}
-    </button>
+      <div class="or"><span>or join a friend</span></div>
 
-    <div class="or"><span>or join a friend</span></div>
-
-    {#if store.phase === "connecting" && store.joining}
-      <div class="waiting" role="status" data-testid="join-waiting">
-        {#if store.knocking}
-          <p class="ask">Waiting for the host to let you in</p>
-          <p class="small">Your device code <code class="mono" data-testid="own-device">{store.knocking}</code>. The host sees the same code on your request.</p>
-        {:else}
-          <p><span class="spinner"></span> Connecting to the room</p>
-        {/if}
-        <div class="row">
-          <button type="button" class="btn" data-testid="join-cancel" onclick={() => void store.cancelJoin()}>Cancel</button>
+      {#if store.phase === "connecting" && store.joining}
+        <div class="waiting" role="status" data-testid="join-waiting">
+          {#if store.knocking}
+            <p class="ask">Waiting for the host to let you in</p>
+            <p class="small">Your device code <code class="mono" data-testid="own-device">{store.knocking}</code>. The host sees the same code on your request.</p>
+          {:else}
+            <p><span class="spinner"></span> Connecting to the room</p>
+          {/if}
+          <div class="row">
+            <button type="button" class="btn" data-testid="join-cancel" onclick={() => void store.cancelJoin()}>Cancel</button>
+          </div>
         </div>
-      </div>
-    {/if}
+      {/if}
 
-    {#if store.inbox.pending}
-      {@const p = store.inbox.pending}
-      {@const o = store.inbox.offered}
-      <div class="invite-link" data-testid="invite-link" role="status">
-        <p>Invite link opened at {clock(p.atMs)} · host device <code class="mono" data-testid="invite-host">{p.host}</code></p>
-        {#if o}
-          <p class="ask" data-testid="invite-offered">You opened another invite link. Use it instead?</p>
-          <p class="muted small">The new one, opened at {clock(o.atMs)}: host device <code class="mono">{o.host}</code></p>
-          <div class="row">
-            <button type="button" class="btn" data-testid="invite-use-new" disabled={busy} onclick={() => void store.chooseInvite(o.id)}>Use the new one</button>
-            <button type="button" class="btn" data-testid="invite-keep" disabled={busy} onclick={() => void store.chooseInvite(p.id)}>Keep the first</button>
-          </div>
-        {:else}
-          <div class="row">
-            <button type="button" class="btn btn-primary" data-testid="invite-join" disabled={busy} onclick={() => void store.joinInvite()}>Join this room</button>
-            <button type="button" class="btn" data-testid="invite-forget" disabled={busy} onclick={() => void store.forgetInvite()}>Not now</button>
-          </div>
-        {/if}
-      </div>
-    {/if}
-
-    <label class="field">
-      <span>Ticket</span>
-      <input
-        class="input mono"
-        type="password"
-        data-testid="ticket-input"
-        placeholder="Paste an invite link or a ticket (mosh2...)"
-        bind:value={ticket}
-        autocomplete="off"
-        spellcheck="false"
-        disabled={busy}
-      />
-    </label>
-    <button class="btn big" data-testid="join-button" disabled={busy || !ticket.trim()}>Join a room</button>
-
-    {#if store.recent.length}
-      <div class="or"><span>or go back to a recent room</span></div>
-      <ul class="recent" data-testid="recent-rooms">
-        {#each store.recent as r (r.room)}
-          {@const c = company(r)}
-          <li data-testid="recent-room">
-            <div class="who">
-              <span class="title">{#if r.hostWasMe}Your room{:else}<bdi>{r.host}</bdi>'s room{/if}</span>
-              <span class="muted small">
-                {#if c.names.length}with {#each c.names as n, i}<bdi>{n}</bdi>{i < c.names.length - 1 ? ", " : ""}{/each}{#if c.more} and {c.more} more{/if} · {/if}{ago(r.atMs, Date.now())}
-              </span>
+      {#if store.inbox.pending}
+        {@const p = store.inbox.pending}
+        {@const o = store.inbox.offered}
+        <div class="invite-link" data-testid="invite-link" role="status">
+          <p>Invite link opened at {clock(p.atMs)} · host device <code class="mono" data-testid="invite-host">{p.host}</code></p>
+          {#if o}
+            <p class="ask" data-testid="invite-offered">You opened another invite link. Use it instead?</p>
+            <p class="muted small">The new one, opened at {clock(o.atMs)}: host device <code class="mono">{o.host}</code></p>
+            <div class="row">
+              <button type="button" class="btn" data-testid="invite-use-new" disabled={busy} onclick={() => void store.chooseInvite(o.id)}>Use the new one</button>
+              <button type="button" class="btn" data-testid="invite-keep" disabled={busy} onclick={() => void store.chooseInvite(p.id)}>Keep the first</button>
             </div>
-            <button type="button" class="btn" data-testid="recent-rejoin" disabled={busy} onclick={() => void store.rejoin(r.room)}>Rejoin</button>
-          </li>
-        {/each}
-      </ul>
-    {/if}
+          {:else}
+            <div class="row">
+              <button type="button" class="btn btn-primary" data-testid="invite-join" disabled={busy} onclick={() => void store.joinInvite()}>Join this room</button>
+              <button type="button" class="btn" data-testid="invite-forget" disabled={busy} onclick={() => void store.forgetInvite()}>Not now</button>
+            </div>
+          {/if}
+        </div>
+      {/if}
 
-    {#if store.lobbyError}<p class="inline-error" role="alert" data-testid="lobby-error"><bdi>{store.lobbyError}</bdi></p>{/if}
-    {#if store.knockAgain && store.phase === "lobby"}<button type="button" class="btn" data-testid="knock-again" onclick={() => void store.knockAgainNow()}>Knock again</button>{/if}
-    {#if store.lobbyNotice}<p class="notice" role="status" data-testid="lobby-notice">{store.lobbyNotice}{#if store.lobbyDetail}: <bdi>{store.lobbyDetail}</bdi>{/if}</p>{/if}
-  </form>
+      <label class="field">
+        <span>Ticket</span>
+        <input
+          class="input mono"
+          type="password"
+          data-testid="ticket-input"
+          placeholder="Paste an invite link or a ticket (mosh2...)"
+          bind:value={ticket}
+          autocomplete="off"
+          spellcheck="false"
+          disabled={busy}
+        />
+      </label>
+      <button class="btn big" data-testid="join-button" disabled={busy || !ticket.trim()}>Join a room</button>
+
+      {#if store.recent.length}
+        <div class="or"><span>or go back to a recent room</span></div>
+        <ul class="recent" data-testid="recent-rooms">
+          {#each store.recent as r (r.room)}
+            {@const c = company(r)}
+            <li data-testid="recent-room">
+              <div class="who">
+                <span class="title">{#if r.hostWasMe}Your room{:else}<bdi>{r.host}</bdi>'s room{/if}</span>
+                <span class="muted small">
+                  {#if c.names.length}with {#each c.names as n, i}<bdi>{n}</bdi>{i < c.names.length - 1 ? ", " : ""}{/each}{#if c.more} and {c.more} more{/if} · {/if}{ago(r.atMs, Date.now())}
+                </span>
+              </div>
+              <button type="button" class="btn" data-testid="recent-rejoin" disabled={busy} onclick={() => void store.rejoin(r.room)}>Rejoin</button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+
+      {#if store.lobbyError}<p class="inline-error" role="alert" data-testid="lobby-error"><bdi>{store.lobbyError}</bdi></p>{/if}
+      {#if store.knockAgain && store.phase === "lobby"}<button type="button" class="btn" data-testid="knock-again" onclick={() => void store.knockAgainNow()}>Knock again</button>{/if}
+      {#if store.lobbyNotice}<p class="notice" role="status" data-testid="lobby-notice">{store.lobbyNotice}{#if store.lobbyDetail}: <bdi>{store.lobbyDetail}</bdi>{/if}</p>{/if}
+    </form>
   </div>
   {#if updater.version}<p class="version muted" data-testid="app-version">Version {updater.version}</p>{/if}
 </div>
