@@ -779,9 +779,18 @@ impl Actor {
             }
             if read_the_move(conn) {
                 let conns = self.guest_conns();
+                // `run` drains the sinks and the router may go once it returns. Each writer
+                // needs its sender and the state's watch until its guest has read the state.
+                let writers: Vec<_> = (self.router.sinks.read().unwrap().values())
+                    .filter_map(|s| s.ctrl.clone())
+                    .collect();
+                let router = self.router.clone();
                 self.publish();
                 let others = tokio::time::Instant::now() + MOVE_WAIT;
-                tokio::spawn(close_moved(conns, to, others));
+                tokio::spawn(async move {
+                    close_moved(conns, to, others).await;
+                    drop((writers, router));
+                });
                 return true;
             }
         }
