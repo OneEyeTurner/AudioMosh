@@ -129,13 +129,17 @@ A host that stays in the room can give the host role to a member it picks, and s
 
 A guest that reads the state tells a transfer from a leave by the old host's key, which the state still lists. Its `HostChanged` says `how: Stayed`. The old host's own event is `{ from: None, how: Stayed }`. A guest that got `CLOSE_MOVED` before the state cannot tell, and reports a leave.
 
+The driver keeps the old host's endpoint open until the task from step 4 ends, at most `MOVE_WAIT`. Without that wait, a host that left the moment its transfer returned closed its endpoint at once, and a guest could lose the state and fail over instead: 18 of 200 runs of `a_host_that_leaves_as_its_transfer_returns_still_hands_over_the_room` saw `how: Lost`, and none of 320 did after. That host stops searching before it joins the new host, so it says no goodbye there, and the new host lists it as away for `AWAY_GRACE`.
+
 ### When the member does not take the room
 
 The member picked can leave just as the room comes to it, or go silent inside the 8 s before anyone notices, while it still counts as connected. The old host sees a close other than `moved` (`CLOSE_LEFT`, a failed connection), or no close within 2 s. Nobody else has seen the state that names it, because the others get it only after `moved`. The old host takes the room back with `room::transfer` to itself: the term rises again, it keeps its index, shares, queue entries and vote, and it goes on hosting. `Room::transfer` answers `TransferError::NotTaken`, and the app says "Bo did not take the room. You are still the host." A member that left goes through its leave. A member still open is lost like any silent guest: away for `AWAY_GRACE`, closed with code 0, so it comes back to the old host at its index. It never gets `CLOSE_MOVED` with its own index, which would make it promote on its own.
 
+The other guests read the take-back as an update, not a move. A guest counts a move only when the state names another host, so a higher term under the same host leaves its connection alone (`a_failed_transfer_leaves_the_other_guests_where_they_are`). A 0.4.0 guest counts a new term as a move too, so it still closes with `moved`, finds the same host again and shows a host-change toast once.
+
 Before this, the old host left with the state at once and searched for a host that never promoted. In a room of two nobody else was in line to promote (`a_room_of_two_never_promotes`), so it lost the room, its shares and its queue after `SEARCH_MS`. `tests/transfer.rs` holds both cases in a room of two: a member that never reads, and one that closes with `CLOSE_LEFT` once it reads the state. Each failed before the change, with the old host never hosting again.
 
-One race is left. A member that read the state and closed with `moved`, but whose close the old host never got, promotes alone at the lower term. A lone host probes its away members, the old host answers at the higher term, and the member yields and joins it (from the code in `Actor::probe` and `migrate::yields`; no test drives it).
+One race is left. A member that read the state and closed with `moved`, but whose close the old host never got, promotes alone at the lower term. A lone host probes its away members, the old host answers at the higher term, and the member yields and joins it (from the code in `Actor::probe` and `migrate::yields`; no test drives it). A new host that crashes right after its `moved` close is a fail-over: every other guest, the old host among them, holds the state that names it, and after the 4 s turn searches the line as in any fail-over (from the code; no test drives it either).
 
 ### What the old host keeps
 
