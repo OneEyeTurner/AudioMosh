@@ -11,13 +11,14 @@
   import { library } from "./library.svelte";
   import { LABELS, keyId, pressStatus, type MediaKey } from "./presses";
   import Icon from "./Icon.svelte";
+  import KindChip from "./KindChip.svelte";
   import VolumeSlider from "./VolumeSlider.svelte";
   import { AIM } from "./lasers";
 
   // Draws only the room controls `np.can` allows, plus Keep, which only touches my own library.
   // Later controls arrive as new flags in `can`, and a control here for each.
   // `song` is what a live share's player plays, if its owner shows it.
-  let { np, song, ownerName }: { np: NowPlayingView; song?: SongView; ownerName: string } = $props();
+  let { np, song, ownerName, compact = false }: { np: NowPlayingView; song?: SongView; ownerName: string; compact?: boolean } = $props();
   /** What the controls name: the song, else the queue entry's title or the share's label. */
   const named = $derived(song?.title ?? np.title);
 
@@ -26,10 +27,8 @@
   const effectsAim = $derived(np.entry === null ? undefined : AIM.effects(np.entry));
   // "Your audio" already names your own live share and what it plays.
   const own = $derived(live && np.role === "owner");
-  // The local volume changes what you hear only while you hear the stage.
-  const hearing = $derived(
-    np.can.volume && (store.listen.kind !== "solo" || (store.listen.member === np.key.member && store.listen.source === np.key.source)),
-  );
+  const hearing = $derived(np.can.volume && store.view?.mode.kind !== "multi");
+  const uid = $derived(`${np.key.member}-${np.key.source}`);
   const looping = $derived(np.repeat.kind === "loop");
   // Everyone sees that the track plays again. Whoever may loop it has the Loop button instead of
   // the "Loop" chip; a count still shows.
@@ -129,7 +128,7 @@
   const status = $derived(pressStatus(store.press, np.key));
 </script>
 
-<div class="bar" class:lined={!!prog} role="group" aria-label="Stage controls" data-testid="stage-bar" data-aim={AIM.stageBar}>
+<div class="bar" class:lined={!!prog} class:compact role="group" aria-label="Stage controls" data-testid="stage-bar" data-aim={AIM.stageBar}>
   {#if prog && length}
     <!-- The divider is the line. Pointer over it, or the keyboard on its slider, opens it into a
          scrubber inside the space around the divider, so nothing below moves. -->
@@ -177,10 +176,7 @@
       </div>
     </div>
   {/if}
-  <span class="chip kind" class:live data-testid="stage-kind">
-    {#if live}<i class="dot live" aria-hidden="true"></i>Live<span class="sr-only"> share by <bdi>{ownerName}</bdi></span>
-    {:else}<Icon name="file" size={11} />Queued<span class="sr-only"> track from <bdi>{ownerName}</bdi></span>{/if}
-  </span>
+  {#if !compact}<KindChip {live} {ownerName} />{/if}
   {#if repeatChip}
     <span class="chip repeat" data-testid="stage-repeat" data-aim={repeatAim}><Icon name="repeat" size={11} /><span aria-hidden="true">{repeatChip}</span><span class="sr-only">{repeatWords(np.repeat)}</span></span>
   {/if}
@@ -191,7 +187,7 @@
         class="chip effects"
         data-testid="stage-effects"
         data-aim={effectsAim}
-        aria-describedby="stage-fx-tip"
+        aria-describedby={`stage-fx-tip-${uid}`}
         onclick={() => (tipOpen = !tipOpen)}
         onkeydown={(e) => {
           if (e.key === "Escape") {
@@ -203,7 +199,7 @@
       >
         <Icon name="sliders" size={11} /><span aria-hidden="true">{fxLabel}</span><span class="sr-only">Effects: {effectsWords(np.effects)}</span>
       </button>
-      <span class="fxtip" role="tooltip" id="stage-fx-tip" data-testid="stage-fx-tip">
+      <span class="fxtip" role="tooltip" id={`stage-fx-tip-${uid}`} data-testid="stage-fx-tip">
         {#if tip.preset}<b>{tip.preset}</b>{/if}
         <span class="rows">
           {#each tip.rows as r (r.name)}
@@ -244,7 +240,7 @@
       </span>
     {/if}
     {#if np.can.effects}
-      <button class="btn btn-sm" data-testid="stage-effects-open" data-aim={effectsAim} aria-expanded={fxOpen} aria-controls="stage-effects-panel" title="Speed, bass boost and reverb for everyone" onclick={() => (fxOpen = !fxOpen)}>
+      <button class="btn btn-sm" data-testid="stage-effects-open" data-aim={effectsAim} aria-expanded={fxOpen} aria-controls={`stage-effects-panel-${uid}`} title="Speed, bass boost and reverb for everyone" onclick={() => (fxOpen = !fxOpen)}>
         <Icon name="sliders" size={14} />Effects<span class="sr-only"> for <bdi>{np.title}</bdi></span>
       </button>
     {/if}
@@ -275,7 +271,7 @@
   {#if fxOpen && np.can.effects && np.entry !== null}
     <!-- A new track on stage gets a fresh panel, so nothing meant for the last one reaches it. -->
     {#key np.entry}
-      <EffectsPanel id={np.entry} effects={np.effects} title={np.title} panelId="stage-effects-panel" testid="stage-fx" />
+      <EffectsPanel id={np.entry} effects={np.effects} title={np.title} panelId={`stage-effects-panel-${uid}`} testid="stage-fx" />
     {/key}
   {/if}
 </div>
@@ -285,11 +281,10 @@
   .bar { position: relative; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--border); min-height: 41px; }
   /* With a progress the line takes the divider's place. */
   .bar.lined { border-top-color: transparent; }
-  .kind, .repeat, .fxwrap { flex: none; }
+  .bar.compact:not(:has(> :not(.end), .end > *)) { display: none; }
+  .repeat, .fxwrap { flex: none; }
   .repeat, .effects { color: var(--accent-text); border-color: var(--accent); background: var(--live-soft); }
   .loop[aria-pressed="true"] { background: var(--live-soft); color: var(--accent-text); border-color: var(--accent); }
-  .kind.live { color: var(--green-text); border-color: var(--green); }
-  .kind .dot { width: 6px; height: 6px; }
   .keep-error { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--red-text); overflow-wrap: anywhere; }
   .song { flex: 1 1 160px; min-width: 0; font-size: 12px; }
   .time { font-size: 12px; }

@@ -1,5 +1,5 @@
 // The app hosts a room and shares a 523 Hz tone. A `mosh join` peer records it. Then the app shows the
-// room in Solo, Mix, Elected and Queue for verify.sh's screenshots.
+// room in Open, Elected and Queue for verify.sh's screenshots.
 // The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
 (async () => {
   try {
@@ -197,8 +197,6 @@
     await report("READY");
     // verify.sh screenshots the window after READY and after each line below; `shown` waits for that.
     await sleep(2500);
-    // The room in each listen and room mode, for the proof gallery. The guest shares a tone (1:0) and
-    // queued one track. Its recording listens solo to the app's tone, so none of this changes it.
     const owner = () => q("stage-owner")?.textContent.trim() ?? "";
     async function onStage(name) {
       for (let i = 0; i < 100 && !owner().includes(name); i++) await sleep(100);
@@ -222,17 +220,16 @@
       const hit = (y) => q(id).contains(document.elementFromPoint(x, y));
       return hit(r.top + 2) && hit(r.bottom - 2);
     };
-    await click("solo-1-0");
-    await shown("SOLO width=" + innerWidth + " note=" + (q("listen-solo-note")?.textContent.trim() ?? "none"));
+    await shown("OPEN width=" + innerWidth + " owner=" + owner());
     await zoom(full / 860);
-    await shown("SOLO_2COL width=" + innerWidth);
-    await shown("SOLO_2COL_AUDIO seen=" + (await panel("my-share-0", "audio-toggle")) + " mine=" + (q("my-stage-0")?.textContent.trim() ?? "none"));
+    await shown("OPEN_2COL width=" + innerWidth);
+    await shown("OPEN_2COL_AUDIO seen=" + (await panel("my-share-0", "audio-toggle")) + " mine=" + (q("my-stage-0")?.textContent.trim() ?? "none"));
     for (let el = q("stage-card"); el; el = el.parentElement) el.scrollTop = 0;
     await zoom(full / 640);
-    await shown("SOLO_1COL width=" + innerWidth);
-    await shown("SOLO_1COL_AUDIO seen=" + (await panel("my-share-0", "audio-toggle")) + " mine=" + (q("my-stage-0")?.textContent.trim() ?? "none"));
+    await shown("OPEN_1COL width=" + innerWidth);
+    await shown("OPEN_1COL_AUDIO seen=" + (await panel("my-share-0", "audio-toggle")) + " mine=" + (q("my-stage-0")?.textContent.trim() ?? "none"));
     await closeIn("audio-toggle");
-    await shown("SOLO_1COL_ROOM seen=" + (await panel("room-mode")) + " room=" + q("room-mode").dataset.mode);
+    await shown("OPEN_1COL_ROOM seen=" + (await panel("room-mode")) + " room=" + q("room-mode").dataset.mode);
     for (let el = q("stage-card"); el; el = el.parentElement) el.scrollTop = 0;
     // Settings at the 1-column width, on the category the alien maker left it: a row of tabs.
     await click("settings-button");
@@ -240,9 +237,6 @@
     await shown("SETTINGS_NARROW orient=" + document.querySelector("[role=tablist]").getAttribute("aria-orientation") + " tab=" + tabNow());
     await click("settings-close");
     await zoom(1);
-    await click("listen-mix");
-    await shown("MIX row=" + !!q("source-1-0")?.querySelector('[data-testid="volume-1-0"]') + " queue=" + !!q("volume-1-255"));
-    await click("listen-stage");
     // The host's vote moves the stage to the guest's tone, then back to its own.
     await clickIn("mode-chip", "mode-elected");
     await click("vote-1-0");

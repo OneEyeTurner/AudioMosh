@@ -261,13 +261,14 @@ jobs:
       # The stage check must fail a live share that takes a freed stage at once, and a track cut short.
       # The timeline check must fail a missing quip, an early or second answer, crowded bubbles and a guest that saw others.
       # The CPU reading must count the app's helpers and read nothing for a process that is gone.
-      - name: Test the tone, level, stage, timeline and CPU checks
+      - name: Test the tone, level, stage, timeline, CPU and Multi checks
         run: |
           python3 -I .claude/skills/verify/scripts/test_tone.py
           python3 -I .claude/skills/verify/scripts/test_levels.py
           python3 -I .claude/skills/verify/scripts/test_stages.py
           python3 -I .claude/skills/verify/scripts/test_timeline.py
           python3 -I .claude/skills/verify/scripts/test_cpu.py
+          python3 -I .claude/skills/verify/scripts/test_multi.py
       - name: Run the journeys
         id: run
         run: |

@@ -53,7 +53,7 @@ fn toast(name: &str, title: &str) -> Option<(String, String)> {
 async fn wait_play(room: &Room, mut pred: impl FnMut(Play) -> bool) -> Play {
     tokio::time::timeout(LANDS, async {
         loop {
-            if let Some(p) = room.stage_play().filter(|p| pred(*p)) {
+            if let Some(p) = room.stage_plays().into_iter().find(|p| pred(*p)) {
                 return p;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;

@@ -17,12 +17,14 @@ use mosh_core::remote::Remote;
 use mosh_core::room::{
     Effects, Intent, Profile, Reject, Repeat, RoomState, SourceInfo, SourceKind, may_enqueue,
 };
-use mosh_core::wire::{MAX_NAME_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, valid_label, valid_name};
+use mosh_core::wire::{
+    MAX_NAME_CHARS, MAX_QUEUE, MAX_SEAT_LEVEL, MAX_SOURCES_PER_MEMBER, valid_label, valid_name,
+};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, Progress, Route, fetch};
 use mosh_engine::handoff::Handoff;
 use mosh_engine::playing::{Watcher, known_player};
 use mosh_engine::{
-    Contact, Handover, Listen, NotListed, Output, RejoinError, Relays, Room, RoomEvent, Session,
+    Contact, Handover, NotListed, Output, RejoinError, Relays, Room, RoomEvent, Session,
     SourceInput, TransferError, bind, load_or_create_identity, parse_invite,
 };
 use serde::{Deserialize, Serialize};
@@ -34,7 +36,7 @@ use crate::handoff::{self, HandoffView, PolicyName, SupportByKind};
 use crate::library::{Kept, Library};
 use crate::recent::{self, Recent, Visit};
 use crate::view::{
-    ActionName, EffectsView, KeyView, ModeName, RepeatView, RoleView, RoomView, StageKindView,
+    ActionName, EffectsView, KeyView, RepeatView, RoleView, RoomMode, RoomView, StageKindView,
     pressed_view, reject_text, room_view, transfer_text,
 };
 
@@ -89,6 +91,20 @@ pub(crate) fn apply_default_gain(app: &AppHandle) {
         if let Some(a) = state.0.lock().await.as_ref() {
             a.session
                 .set_default_gain(app.state::<crate::settings::SettingsStore>().get().gain());
+        }
+    });
+}
+
+pub(crate) fn apply_stage_level(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        if let Some(a) = state.0.lock().await.as_ref() {
+            a.session.set_stage_gain(
+                app.state::<crate::settings::SettingsStore>()
+                    .get()
+                    .stage_gain(),
+            );
         }
     });
 }
@@ -464,6 +480,7 @@ async fn enter(
     let session = Arc::new(Session::start(room, out).await.map_err(err)?);
     let saved = app.state::<crate::settings::SettingsStore>().get();
     session.set_default_gain(saved.gain());
+    session.set_stage_gain(saved.stage_gain());
     // A guest's join may have waited on its knock while Settings changed the alien. The slot was
     // empty then, so `apply_avatar` found no room to tell.
     if session.room().avatar() != saved.avatar {
@@ -850,7 +867,6 @@ struct VolumeView {
 pub struct Resumed {
     #[serde(flatten)]
     joined: Joined,
-    listen: ListenSpec,
     volumes: Vec<VolumeView>,
     handoff: Vec<HandoffView>,
     /// What the room's shares play, and the switch on each of this member's shares.
@@ -888,7 +904,6 @@ fn resumed(a: &Active) -> Resumed {
     );
     Resumed {
         joined: Joined { room },
-        listen: s.listening().into(),
         volumes: s
             .gains()
             .into_iter()
@@ -1780,38 +1795,6 @@ async fn enqueue_link(
     .map_err(|e| cause(&e))
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum ListenSpec {
-    Stage,
-    Solo { member: u8, source: u8 },
-    Mix,
-}
-
-impl From<Listen> for ListenSpec {
-    fn from(l: Listen) -> Self {
-        match l {
-            Listen::Stage => ListenSpec::Stage,
-            Listen::Solo(k) => ListenSpec::Solo {
-                member: k.member.0,
-                source: k.source.0,
-            },
-            Listen::Mix => ListenSpec::Mix,
-        }
-    }
-}
-
-#[tauri::command]
-pub async fn set_listen(state: State<'_, AppState>, listen: ListenSpec) -> Res<()> {
-    let (session, _) = current(&state).await?;
-    session.listen(match listen {
-        ListenSpec::Stage => Listen::Stage,
-        ListenSpec::Solo { member, source } => Listen::Solo(KeyView { member, source }.into()),
-        ListenSpec::Mix => Listen::Mix,
-    });
-    Ok(())
-}
-
 #[tauri::command]
 pub async fn set_volume(state: State<'_, AppState>, member: u8, source: u8, gain: f32) -> Res<()> {
     if !gain.is_finite() || !(0.0..=MAX_GAIN).contains(&gain) {
@@ -1819,6 +1802,21 @@ pub async fn set_volume(state: State<'_, AppState>, member: u8, source: u8, gain
     }
     let (session, _) = current(&state).await?;
     session.set_gain(KeyView { member, source }.into(), gain);
+    Ok(())
+}
+
+/// Sets this device's level for the whole Multi stage, 0 to 200 percent, and keeps it in
+/// settings. It plays at once and never goes on the wire.
+#[tauri::command]
+pub async fn set_stage_level(
+    app: AppHandle,
+    store: State<'_, crate::settings::SettingsStore>,
+    level: u16,
+) -> Res<()> {
+    let mut settings = store.get();
+    settings.stage_level = u32::from(level);
+    store.set(settings)?;
+    apply_stage_level(&app);
     Ok(())
 }
 
@@ -1837,7 +1835,7 @@ pub async fn set_output(state: State<'_, AppState>, device: Option<String>) -> R
 )]
 pub enum IntentSpec {
     SetMode {
-        mode: ModeName,
+        mode: RoomMode,
         turn_ms: Option<u64>,
     },
     TakeStage {
@@ -1867,6 +1865,17 @@ pub enum IntentSpec {
         id: u32,
         effects: EffectsView,
     },
+    /// Multi: the seat's member or the host takes the seat off stage.
+    LeaveStage {
+        member: u8,
+        source: u8,
+    },
+    /// Multi: the seat's member or the host sets the level everyone hears, 0 to 100.
+    SetSeatLevel {
+        member: u8,
+        source: u8,
+        level: u8,
+    },
 }
 
 #[tauri::command]
@@ -1894,6 +1903,17 @@ pub async fn room_intent(state: State<'_, AppState>, intent: IntentSpec) -> Res<
             }
             Intent::SetEffects { id, effects }
         }
+        IntentSpec::LeaveStage { member, source } => {
+            Intent::LeaveStage(KeyView { member, source }.into())
+        }
+        IntentSpec::SetSeatLevel {
+            member,
+            source,
+            level,
+        } => Intent::SetSeatLevel {
+            key: KeyView { member, source }.into(),
+            level: level.min(MAX_SEAT_LEVEL),
+        },
     };
     let (session, _) = current(&state).await?;
     session.room().intent(intent);
@@ -2267,7 +2287,7 @@ mod tests {
         assert!(matches!(
             intent,
             IntentSpec::SetMode {
-                mode: ModeName::RoundRobin,
+                mode: RoomMode::RoundRobin,
                 turn_ms: Some(30_000)
             }
         ));
@@ -2315,13 +2335,33 @@ mod tests {
                 ..
             }
         ));
-        let solo: ListenSpec =
-            serde_json::from_str(r#"{"kind":"solo","member":1,"source":2}"#).unwrap();
+        let multi: IntentSpec =
+            serde_json::from_str(r#"{"kind":"setMode","mode":"multi"}"#).unwrap();
         assert!(matches!(
-            solo,
-            ListenSpec::Solo {
-                member: 1,
-                source: 2
+            multi,
+            IntentSpec::SetMode {
+                mode: RoomMode::Multi,
+                turn_ms: None
+            }
+        ));
+        let leave: IntentSpec =
+            serde_json::from_str(r#"{"kind":"leaveStage","member":2,"source":0}"#).unwrap();
+        assert!(matches!(
+            leave,
+            IntentSpec::LeaveStage {
+                member: 2,
+                source: 0
+            }
+        ));
+        let level: IntentSpec =
+            serde_json::from_str(r#"{"kind":"setSeatLevel","member":2,"source":255,"level":40}"#)
+                .unwrap();
+        assert!(matches!(
+            level,
+            IntentSpec::SetSeatLevel {
+                member: 2,
+                source: 255,
+                level: 40
             }
         ));
     }

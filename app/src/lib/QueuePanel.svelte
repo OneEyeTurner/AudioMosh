@@ -3,10 +3,11 @@
   import { QUEUE_SOURCE, findMember, fmtDuration } from "./util";
   import type { QueueView, Repeat } from "./api";
   import { canAddPlay, canDropPlay, oneFewer, oneMore, pressBase, repeatLabel, repeatWords, toggleLoop, type Pressed } from "./repeat";
-  import { currentTrack, myQueueOnStage, panelNote, panelTracks } from "./spotlight";
+  import { myQueueOnStage, panelNote, panelTracks, playingTracks } from "./spotlight";
   import { effectsLabel, effectsWords, playMs } from "./effects";
   import EffectsPanel from "./EffectsPanel.svelte";
   import Icon from "./Icon.svelte";
+  import JoinButton from "./JoinButton.svelte";
   import LinkBox from "./LinkBox.svelte";
   import LibraryButton from "./LibraryButton.svelte";
   import { pop } from "./popovers.svelte";
@@ -18,9 +19,11 @@
   const live = $derived(v.mode.kind === "queue");
   // In Open mode each member's queue is their own and plays while it holds the stage.
   const openMode = $derived(v.mode.kind === "open");
+  const multi = $derived(v.mode.kind === "multi");
   const tracks = $derived(panelTracks(v));
   const note = $derived(panelNote(v));
-  const playingHere = $derived(tracks.find((q) => q.id === currentTrack(v))?.id ?? null);
+  const playing = $derived(playingTracks(v));
+  const playingHere = $derived(tracks.find((q) => playing.includes(q.id))?.id ?? null);
   const myTurn = $derived(myQueueOnStage(v));
   const label = $derived(live ? "Queue" : "Your queue");
   const open = $derived(pop.open === "queue");
@@ -73,6 +76,7 @@
           {#if openMode && tracks.length}
             <button class="btn btn-sm" data-testid="queue-take-stage" aria-label={myTurn ? "Your queue is on stage" : "Take the stage with your queue"} disabled={myTurn} onclick={() => void store.takeStage(v.me, QUEUE_SOURCE)}><Icon name="stage" size={14} />{myTurn ? "On stage" : "Take the stage"}</button>
           {/if}
+          {#if multi && tracks.length}<JoinButton member={v.me} source={QUEUE_SOURCE} label="your queue" testid="queue-join" />{/if}
           <button class="btn btn-sm" data-testid="queue-skip" data-aim={AIM.skip} disabled={playingHere === null} onclick={() => { if (playingHere !== null) void store.intent({ kind: "skip", id: playingHere }); }}><Icon name="skip" size={14} />Skip</button>
         </div>
       </div>

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { store } from "./store.svelte";
-  import { sameKey } from "./util";
+  import { ownNote, rowState } from "./join";
   import { pop } from "./popovers.svelte";
   import Icon from "./Icon.svelte";
   import PopPanel from "./PopPanel.svelte";
@@ -12,7 +12,14 @@
   const live = $derived(store.shares.filter((s) => s.state === "live").sort((a, b) => a.id - b.id));
   const share = $derived(live[0]);
   const held = $derived(share ? store.handoff[share.id] : undefined);
-  const onStage = $derived(!!share && !!store.view && sameKey(store.view.stage, store.view.me, share.id));
+  const seat = $derived(share && store.view ? rowState(store.view, store.view.me, share.id) : null);
+  const onStage = $derived(!!seat?.onStage);
+  // In Multi the line says which seat the share holds, or why it waits.
+  const multiNote = $derived(
+    share && store.view?.mode.kind === "multi"
+      ? ownNote({ seat: seat?.seat ?? null, taken: store.view.seats.length, held: held?.held ?? "nothing", label: share.label, everything: share.kind === "system" })
+      : null,
+  );
   const song = $derived(share && store.view ? store.songFor({ member: store.view.me, source: share.id }) : undefined);
   const stopped = $derived(store.shares.find((s) => s.state !== "live"));
   const open = $derived(pop.open === "audio");
@@ -33,7 +40,8 @@
         <span class="lines">
           <span class="l1 trunc"><span class="sr-only">Your audio: </span><bdi>{share.label}</bdi>{#if song}<span class="song">{" · "}<bdi>{song.title}</bdi></span>{/if}</span>
           <span class="l2 trunc" class:stage={onStage} class:held={!onStage && !!held && held.held !== "nothing"} data-testid="audio-note">
-            {#if onStage}On stage · not played back to you
+            {#if multiNote}<bdi>{multiNote}</bdi>
+            {:else if onStage}On stage · not played back to you
             {:else if held && held.held !== "nothing"}<HeldNote share={share} />
             {:else}Live{/if}
           </span>

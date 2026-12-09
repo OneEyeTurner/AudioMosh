@@ -1,14 +1,15 @@
 <script lang="ts">
   import type { ModeKind } from "./api";
   import { store } from "./store.svelte";
-  import { MODE_LABEL, MODE_RULE, fmtTurn } from "./util";
+  import { fmtTurn } from "./util";
+  import { MODES as KINDS, MODE_LABEL, MODE_RULE } from "./modes";
   import { pop } from "./popovers.svelte";
   import Icon from "./Icon.svelte";
   import PopPanel from "./PopPanel.svelte";
   import { AIM } from "./lasers";
 
-  const ICON = { open: "stage", elected: "ballot", roundRobin: "repeat", queue: "list" } as const;
-  const MODES = (Object.keys(MODE_LABEL) as ModeKind[]).map((kind) => ({ kind, label: MODE_LABEL[kind], rule: MODE_RULE[kind] }));
+  const ICON = { open: "stage", elected: "ballot", roundRobin: "repeat", queue: "list", multi: "users" } as const;
+  const MODES = KINDS.map((kind) => ({ kind, label: MODE_LABEL[kind], rule: MODE_RULE[kind] }));
   const mode = $derived(store.view!.mode);
   const isHost = $derived(store.view!.me === store.view!.host);
   const sub = $derived(mode.kind === "roundRobin" ? `· ${fmtTurn(mode.turnMs)}` : "");

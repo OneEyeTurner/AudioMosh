@@ -48,7 +48,7 @@ fn room() -> RoomState {
         source: SourceId(0),
     };
     apply(&mut s, CY, Intent::Vote(Some(cider)), 0).unwrap();
-    assert_eq!(s.stage, Some(cider));
+    assert_eq!(s.first_seat(), Some(cider));
     s
 }
 

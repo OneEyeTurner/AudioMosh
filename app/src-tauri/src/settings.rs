@@ -186,6 +186,9 @@ pub struct Settings {
     pub laser_type: u8,
     /// The mark this member's laser leaves, by its byte in the app's list of impacts.
     pub laser_impact: u8,
+    /// This device's level for the whole Multi stage, in percent, 0 to [`MAX_VOLUME`]. It never
+    /// goes on the wire. A field of its own, so older builds, which know no Multi stage, ignore it.
+    pub stage_level: u32,
 }
 
 impl Default for Settings {
@@ -222,6 +225,7 @@ impl Default for Settings {
             menu_presence: true,
             laser_type: 0,
             laser_impact: 0,
+            stage_level: 100,
         }
     }
 }
@@ -274,6 +278,10 @@ impl Settings {
         self.volume as f32 / 100.0
     }
 
+    pub fn stage_gain(&self) -> f32 {
+        self.stage_level as f32 / 100.0
+    }
+
     /// Checks settings the UI sends, and trims the name. Says what is wrong with the first bad
     /// field.
     pub fn checked(mut self) -> Res<Settings> {
@@ -298,6 +306,9 @@ impl Settings {
         }
         if self.volume > MAX_VOLUME {
             return Err(format!("The volume must be 0 to {MAX_VOLUME}%."));
+        }
+        if self.stage_level > MAX_VOLUME {
+            return Err(format!("Your level must be 0 to {MAX_VOLUME}%."));
         }
         if !turn_ok(self.turn_sec) {
             return Err(format!(
@@ -482,6 +493,7 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         // does not know as the first, so going back and forth never loses the choice.
         laser_type: field(&obj, "laserType", |_: &u8| true).unwrap_or(d.laser_type),
         laser_impact: field(&obj, "laserImpact", |_: &u8| true).unwrap_or(d.laser_impact),
+        stage_level: field(&obj, "stageLevel", |v: &u32| *v <= MAX_VOLUME).unwrap_or(d.stage_level),
         avatar: avatar_now,
         look,
         saved_looks,
@@ -685,6 +697,7 @@ pub async fn set_settings(
 ) -> Res<Settings> {
     let saved = store.set(settings)?;
     crate::commands::apply_default_gain(&app);
+    crate::commands::apply_stage_level(&app);
     crate::commands::apply_avatar(&app);
     crate::commands::apply_looks(&app);
     crate::commands::apply_room_control(&app);
@@ -698,6 +711,7 @@ pub async fn set_settings(
 pub async fn reset_settings(app: AppHandle, store: State<'_, SettingsStore>) -> Res<Settings> {
     let saved = store.set(Settings::fresh(rand::random()))?;
     crate::commands::apply_default_gain(&app);
+    crate::commands::apply_stage_level(&app);
     crate::commands::apply_avatar(&app);
     crate::commands::apply_looks(&app);
     crate::commands::apply_room_control(&app);
@@ -791,6 +805,7 @@ mod tests {
             menu_presence: false,
             laser_type: 3,
             laser_impact: 5,
+            stage_level: 150,
         }
     }
 
@@ -852,6 +867,26 @@ mod tests {
         assert!(!parse("{}").unwrap().room_control);
         assert!(!parse(r#"{"roomControl":"yes"}"#).unwrap().room_control);
         assert!(parse(r#"{"roomControl":true}"#).unwrap().room_control);
+    }
+
+    #[test]
+    fn your_level_for_the_multi_stage_starts_full_and_stays_in_range() {
+        assert_eq!(Settings::default().stage_level, 100);
+        assert_eq!(Settings::default().stage_gain(), 1.0);
+        assert_eq!(parse("{}").unwrap().stage_level, 100);
+        assert_eq!(parse(r#"{"stageLevel":35}"#).unwrap().stage_level, 35);
+        assert_eq!(parse(r#"{"stageLevel":201}"#).unwrap().stage_level, 100);
+        assert_eq!(parse(r#"{"stageLevel":-1}"#).unwrap().stage_level, 100);
+        let loud = Settings {
+            stage_level: 201,
+            ..Settings::default()
+        };
+        assert!(loud.checked().is_err());
+        let ok = Settings {
+            stage_level: 200,
+            ..Settings::default()
+        };
+        assert_eq!(ok.checked().unwrap().stage_gain(), 2.0);
     }
 
     #[test]

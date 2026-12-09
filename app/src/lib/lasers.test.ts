@@ -4,7 +4,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   AIM, DEFAULT_LOOK, LASER_IMPACTS, LASER_TYPES, QUIET, SAY_GAP_MS, aimId, chain, easeInOutCubic, easeOutCubic, flightMs, hear,
-  crowd, impactOf, laserLookOf, openMenu, parseAim, parseBusy, parseShot, route, shotLine, speak, spread, traced, typeOf,
+  crowd, impactOf, innermost, laserLookOf, openMenu, parseAim, parseBusy, parseShot, route, seekedPlay, shotLine, speak, spread, traced,
+  typeOf,
 } from "./lasers.ts";
 
 test("the byte order of types and impacts never changes, and a byte past the list reads as the default", () => {
@@ -33,7 +34,7 @@ test("every aim the contract names parses and names its element's data-aim", () 
   const cases = [
     ["mode", "mode"], ["stage", "stage"], ["skip", "skip"], ["seek:0", "seek"], ["seek:1000", "seek"],
     ["repeat:7", "repeat:7"], ["effects:4294967295", "effects:4294967295"], ["queue-row:42", "queue-row:42"],
-    ["source:3/255", "source:3/255"], ["member:0", "member:0"],
+    ["source:3/255", "source:3/255"], ["seat:3/255", "seat:3/255"], ["member:0", "member:0"],
     ["key:previous", "key:previous"], ["key:play-pause", "key:play-pause"], ["key:next", "key:next"],
   ];
   for (const [wire, el] of cases) {
@@ -49,7 +50,7 @@ test("every aim the contract names parses and names its element's data-aim", () 
 test("an unknown kind or an argument out of range is ignored", () => {
   for (const bad of [
     "", "seat:1", "turns", "mode:1", "seek", "seek:1001", "seek:-1", "seek:5.5", "repeat:", "repeat:01", "repeat:4294967296",
-    "repeat:1e3", "queue-row:x", "source:3", "source:256/0", "source:0/256", "source:1/2/3", "member:256", "member:-1",
+    "repeat:1e3", "queue-row:x", "source:3", "source:256/0", "source:0/256", "source:1/2/3", "seat:256/0", "seat:0/1/2", "member:256", "member:-1",
     "key:stop", "key:toString", "key:constructor", "stage ", " skip",
   ]) {
     assert.equal(parseAim(bad), null, JSON.stringify(bad));
@@ -87,18 +88,19 @@ const room = (over = {}) => ({
 
 test("a hidden target falls back to the nearest container that holds it", () => {
   const v = room();
-  assert.deepEqual(chain({ kind: "skip" }, v), ["skip", "stage-bar", "stage"]);
-  assert.deepEqual(chain({ kind: "seek", permille: 10 }, v), ["seek", "stage-bar", "stage"]);
-  assert.deepEqual(chain({ kind: "key", action: "next" }, v), ["key:next", "stage-bar", "stage"]);
+  assert.deepEqual(chain({ kind: "skip" }, 1, v), ["skip", "stage-bar", "stage"]);
+  assert.deepEqual(chain({ kind: "seek", permille: 10 }, 1, v), ["seek", "stage-bar", "stage"]);
+  assert.deepEqual(chain({ kind: "key", action: "next" }, 1, v), ["key:next", "stage-bar", "stage"]);
   // A row Open mode does not show lands on its owner's card.
-  assert.deepEqual(chain({ kind: "queue-row", id: 8 }, v), ["queue-row:8", "member:2", "queue"]);
-  assert.deepEqual(chain({ kind: "queue-row", id: 99 }, v), ["queue-row:99", "queue"], "a removed row keeps only its ghost and the list");
-  assert.deepEqual(chain({ kind: "repeat", id: 7 }, v), ["repeat:7", "queue-row:7", "member:1", "queue"]);
+  assert.deepEqual(chain({ kind: "queue-row", id: 8 }, 1, v), ["queue-row:8", "member:2", "queue"]);
+  assert.deepEqual(chain({ kind: "queue-row", id: 99 }, 1, v), ["queue-row:99", "queue"], "a removed row keeps only its ghost and the list");
+  assert.deepEqual(chain({ kind: "repeat", id: 7 }, 1, v), ["repeat:7", "queue-row:7", "member:1", "queue"]);
   const onStage = room({ nowPlaying: { entry: 7, key: { member: 1, source: 255 }, title: "Neon Gravy" } });
-  assert.deepEqual(chain({ kind: "effects", id: 7 }, onStage), ["effects:7", "stage-bar", "queue-row:7", "member:1", "queue"]);
-  assert.deepEqual(chain({ kind: "source", member: 1, source: 0 }, v), ["source:1/0", "member:1", "members"]);
-  assert.deepEqual(chain({ kind: "member", idx: 2 }, v), ["member:2", "members"]);
-  assert.deepEqual(chain({ kind: "mode" }, v), ["mode"]);
+  assert.deepEqual(chain({ kind: "effects", id: 7 }, 1, onStage), ["effects:7", "stage-bar", "queue-row:7", "member:1", "queue"]);
+  assert.deepEqual(chain({ kind: "source", member: 1, source: 0 }, 1, v), ["source:1/0", "member:1", "members"]);
+  assert.deepEqual(chain({ kind: "member", idx: 2 }, 1, v), ["member:2", "members"]);
+  assert.deepEqual(chain({ kind: "seat", member: 1, source: 0 }, 1, v), ["seat:1/0", "stage"]);
+  assert.deepEqual(chain({ kind: "mode" }, 1, v), ["mode"]);
 });
 
 test("a shot crosses the window in 220 to 420 ms by distance, eased out with no overshoot", () => {
@@ -175,6 +177,39 @@ test("a screen reader hears who changed what, but not your own changes", () => {
   assert.equal(shotLine(1, { kind: "source", member: 1, source: 0 }, v, witness()), "bo shared Spotify");
   assert.equal(shotLine(1, { kind: "source", member: 1, source: 3 }, v, witness()), "bo stopped sharing");
   assert.equal(shotLine(1, { kind: "key", action: "next" }, room({ nowPlaying: { key: { member: 2, source: 0 }, title: "x" } }), witness()), "bo pressed Next on cy's player");
+});
+
+test("in Multi a screen reader hears whose seat level changed, and a stage change names no song", () => {
+  const seat = { key: { member: 1, source: 0 }, title: "Spotify", level: 25 };
+  const multi = room({ mode: { kind: "multi" }, nowPlaying: seat, seats: [seat] });
+  assert.equal(shotLine(0, { kind: "seat", member: 1, source: 0 }, room({ me: 2, mode: { kind: "multi" }, seats: [seat] }), witness()), "ada set bo's seat to 25%");
+  assert.equal(shotLine(1, { kind: "seat", member: 1, source: 0 }, multi, witness()), "bo set their seat to 25%");
+  assert.equal(shotLine(1, { kind: "seat", member: 2, source: 0 }, multi, witness()), null, "a seat gone since");
+  assert.equal(shotLine(2, { kind: "stage" }, multi, witness()), "cy changed who is on stage");
+  assert.equal(shotLine(2, { kind: "stage" }, room({ nowPlaying: seat }), witness()), "cy put Spotify on stage");
+});
+
+test("in Multi a press, a seek and a skip on the second seat neither name nor aim at the first", () => {
+  // bo's queue holds seat 1 with a 200 s track, ada's own queue seat 2 with a 120 s one, and cy listens.
+  const bo = { key: { member: 1, source: 255 }, entry: 7, title: "Neon Gravy", durationMs: 200000, level: 100 };
+  const ada = { key: { member: 0, source: 255 }, entry: 9, title: "Moon Taffy", durationMs: 120000, level: 100 };
+  const v = room({ me: 2, mode: { kind: "multi" }, nowPlaying: bo, seats: [bo, ada] });
+  // bo presses Next on ada's seat. The shot cannot say which seat, so the line names no player and
+  // the laser lands on the stage.
+  assert.equal(shotLine(1, { kind: "key", action: "next" }, v, witness()), "bo pressed Next");
+  assert.deepEqual(chain({ kind: "key", action: "next" }, 1, v), ["stage"]);
+  assert.equal(shotLine(1, { kind: "skip" }, v, witness()), "bo skipped a song");
+  assert.deepEqual(chain({ kind: "skip" }, 1, v), ["stage"]);
+  // ada seeks her own track to half: a seek comes from the queue's owner, so it is her seat's.
+  const seek = { kind: "seek", permille: 500 };
+  assert.equal(seekedPlay(v, 0), ada);
+  assert.equal(shotLine(0, seek, v, witness({ stageMs: ada.durationMs })), "ada moved the song to 1:00");
+  assert.deepEqual(chain(seek, 0, v), ["seat:0/255 seek", "seat:0/255 stage-bar", "seat:0/255", "stage"]);
+  assert.equal(innermost("seat:0/255 seek"), "seek");
+  assert.equal(seekedPlay(v, 2), null, "cy holds no seat");
+  assert.deepEqual(chain(seek, 2, v), ["stage"]);
+  // Outside Multi the stage is the one player.
+  assert.equal(seekedPlay(room({ nowPlaying: bo }), 0), bo);
 });
 
 test("the live region skips what the room already announces, and words member changes", () => {

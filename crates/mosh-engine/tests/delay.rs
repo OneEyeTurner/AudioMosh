@@ -32,7 +32,7 @@ async fn burst_delay_is_inside_the_playout_target() {
 
     host.room().intent(info());
     let key = key(host.room().me(), 1);
-    wait_state(host.room(), |s| s.stage == Some(key)).await;
+    wait_state(host.room(), |s| s.first_seat() == Some(key)).await;
     // Wait for the guest to subscribe to the stage before the first sound.
     tokio::time::sleep(Duration::from_millis(500)).await;
 

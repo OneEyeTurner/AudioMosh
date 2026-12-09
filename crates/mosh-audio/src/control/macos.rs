@@ -10,9 +10,9 @@
 //! **Mute.** A tap holds exactly the processes its share picked, and `CATapMuteBehavior::
 //! MutedWhenTapped` keeps them off the speakers while AudioMosh reads the tap. So the stream the
 //! mixer rules mute is the share's tap, which the capture lists while it runs
-//! (`capture::macos::taps`). The tap still hands the app's audio over, so friends in Mix or Solo
-//! keep hearing it. The mute ends with the tap, crash and `kill -9` included, so no mute outlives
-//! AudioMosh and repair has nothing to do.
+//! (`capture::macos::taps`). The tap still hands the app's audio over, so a friend on 0.4.0 who
+//! listens in Mix or Solo keeps hearing it. The mute ends with the tap, crash and `kill -9`
+//! included, so no mute outlives AudioMosh and repair has nothing to do.
 
 use std::cell::RefCell;
 use std::time::Duration;

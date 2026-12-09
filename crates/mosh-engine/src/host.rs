@@ -27,7 +27,7 @@ use mosh_core::room::{
 };
 use mosh_core::shot::{self, Feel, Shot, Target, Volley};
 use mosh_core::wire::{
-    FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, Version,
+    FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, Peer, Version,
     WireError, parse_datagram,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -397,9 +397,10 @@ pub(crate) struct Actor {
     pub volley: Volley,
     /// Who works in which menu. See [`mosh_core::busy`].
     pub at_work: busy::Board,
-    /// The play of the queued track that plays (its entry id and play count) that the last
-    /// progress from its owner was for, so a seek is told from the next track or the next play.
-    pub seen_track: Option<(u32, u32)>,
+    /// For each owner whose queue plays, the play of its track (entry id and play count) that
+    /// the owner's last progress was for, so a seek is told from the next track or the next play.
+    /// Multi plays one queue per seat at once.
+    pub seen_tracks: HashMap<MemberIdx, (u32, u32)>,
 }
 
 type TransferReply = oneshot::Sender<Result<(), TransferError>>;
@@ -453,7 +454,7 @@ impl Actor {
         let mut joining = false;
         self.watch_start(None, None, now_ms_since(self.started));
         let ending = loop {
-            let before = self.state.stage;
+            let before = self.state.first_seat();
             let mut handing = None;
             // A drag that settles or a board that may go: shots and menus leave on time.
             let wake = self.lasers_due();
@@ -638,13 +639,13 @@ impl Actor {
     fn watch_seek(&mut self, key: StreamKey, progress: Option<Progress>, now_ms: u64) {
         let Some(track) = self
             .state
-            .current_track()
-            .filter(|e| key.source == SourceId::QUEUE && e.owner == key.member)
+            .playing_track(key.member)
+            .filter(|_| key.source == SourceId::QUEUE)
             .map(|e| (e.id, e.played))
         else {
             return;
         };
-        let same_play = self.seen_track.replace(track) == Some(track);
+        let same_play = self.seen_tracks.insert(key.member, track) == Some(track);
         let before = self.progress.shown().get(&key).map(|s| s.aged(now_ms));
         if let (true, Some(before), Some(after)) = (same_play, before, progress)
             && shot::is_seek(&before, &after)
@@ -654,7 +655,7 @@ impl Actor {
     }
 
     fn watch_start(&mut self, by: Option<MemberIdx>, before: Option<StreamKey>, now_ms: u64) {
-        let stage = self.state.stage;
+        let stage = self.state.first_seat();
         if stage != before && self.start_wait.is_none_or(|w| Some(w.key) != stage) {
             self.start_wait = StartWait::after_move(&self.state, by, before, now_ms);
         }
@@ -1223,7 +1224,7 @@ impl Actor {
                         {
                             self.shoot(who, target, feel, now_ms);
                         }
-                        self.watch_start(Some(who), before.stage, now_ms);
+                        self.watch_start(Some(who), before.first_seat(), now_ms);
                     }
                 }
             }
@@ -1333,8 +1334,8 @@ impl Actor {
                     self.router.count_intent_limited();
                     return;
                 }
-                let now = self.stage_play();
-                self.fans.set(&mut self.state, now, who, play);
+                let now = self.stage_plays();
+                self.fans.set(&mut self.state, &now, who, play);
             }
             HostCmd::Busy { who, session, menu } => {
                 if !self.is_current(who, session) {
@@ -1483,35 +1484,30 @@ impl Actor {
         }
     }
 
-    /// Sets the members' `loves_current` flags for the play on stage when it changed, before the
-    /// state goes out. On a new host, the first call replaces every flag it inherited.
     pub(crate) fn follow_play(&mut self) {
-        let now = self.stage_play();
-        self.fans.follow(&mut self.state, now);
+        let now = self.stage_plays();
+        self.fans.follow(&mut self.state, &now);
     }
 
-    /// The play on stage, from the state and the board's song for the stage.
-    fn stage_play(&self) -> Option<Play> {
-        love::current_play(
-            &self.state,
-            love::stage_song(&self.state, self.board.shown()),
-        )
+    fn stage_plays(&self) -> Vec<Play> {
+        love::stage_plays(&self.state, self.board.shown())
     }
 
-    /// Forwards `who`'s love for `play` to the play's owner, once, and only for the play on
+    /// Forwards `who`'s love for `play` to the play's owner, once, and only for a play on
     /// stage. The sender hears nothing back. A love for the host's own play shows here. A love
     /// for a guest's play is spent only with a slot in the owner's control channel. One for an
     /// owner who is away waits in `loves` until `add` brings the owner back, and one for a full
     /// channel is dropped and may come again.
     fn love(&mut self, who: MemberIdx, play: Play) {
-        let song = love::stage_song(&self.state, self.board.shown());
-        let now = love::current_play(&self.state, song);
+        let now = self.stage_plays();
         let Some(to) = love::owner(&self.state, play) else {
             return;
         };
         if to == self.me {
-            if self.loves.take(&self.state, now, who, play).is_some()
-                && let Some(l) = self.loved_mine.heard(&self.state, song, self.me, who, play)
+            if self.loves.take(&self.state, &now, who, play).is_some()
+                && let Some(l) =
+                    self.loved_mine
+                        .heard(&self.state, self.board.shown(), self.me, who, play)
             {
                 let _ = self.events.try_send(RoomEvent::Loved {
                     name: l.name,
@@ -1529,7 +1525,7 @@ impl Actor {
             },
             None => None,
         };
-        if self.loves.take(&self.state, now, who, play).is_some()
+        if self.loves.take(&self.state, &now, who, play).is_some()
             && let Some(permit) = permit
         {
             permit.send(HostMsg::Loved { by: who, play });
@@ -1715,10 +1711,10 @@ impl Actor {
         // Loves held while it was away, each taken now as a new love. A task sends them as its
         // writer drains its channel, after the Welcome and the songs, so none needs a free slot
         // before the writer starts.
-        let now = self.stage_play();
+        let now = self.stage_plays();
         let mut loved = Vec::new();
         for (by, play) in self.loves.back(&self.state, idx) {
-            if self.loves.take(&self.state, now, by, play).is_some() {
+            if self.loves.take(&self.state, &now, by, play).is_some() {
                 loved.push(HostMsg::Loved { by, play });
             }
         }
@@ -2382,7 +2378,7 @@ fn progress_turn(
 /// makes the writer hold one song, not a board of copies.
 async fn write_turns(
     send: &mut SendStream,
-    version: Version,
+    peer: Peer,
     keys: Vec<StreamKey>,
     state_rx: &mut watch::Receiver<RoomState>,
     mut turn: impl FnMut(
@@ -2393,7 +2389,7 @@ async fn write_turns(
     for k in keys {
         let (state, msg) = turn(k, state_rx);
         for msg in state.iter().chain(&msg) {
-            if write_msg(send, msg, version).await.is_err() {
+            if write_msg(send, msg, peer).await.is_err() {
                 return false;
             }
         }
@@ -2453,11 +2449,12 @@ async fn control_writer(
         shots: mut shots_rx,
         at_work: mut at_work_rx,
     } = w;
+    let peer = Peer::new(version).member(you);
     let welcome = HostMsg::Welcome {
         you,
         state: state_rx.borrow_and_update().clone(),
     };
-    if write_msg(send, &welcome, version).await.is_err() {
+    if write_msg(send, &welcome, peer).await.is_err() {
         return;
     }
     // Every song that shows now follows the welcome, before anything the actor queued for this
@@ -2465,7 +2462,7 @@ async fn control_writer(
     let mut sent = Sent::new();
     let keys = songs_to_send(&sent, &playing_rx.borrow_and_update());
     let songs = |k, s: &mut _| song_turn(k, s, &playing_rx, &mut sent);
-    if !write_turns(send, version, keys, &mut state_rx, songs).await {
+    if !write_turns(send, peer, keys, &mut state_rx, songs).await {
         return;
     }
     // Then how far each share has played, aged to now. `write_msg` drops it for a guest on
@@ -2473,7 +2470,7 @@ async fn control_writer(
     let mut told = Told::new();
     let keys = progress_to_send(&told, &progress_rx.borrow_and_update());
     let turns = |k, s: &mut _| progress_turn(k, s, &progress_rx, &mut told);
-    if !write_turns(send, version, keys, &mut state_rx, turns).await {
+    if !write_turns(send, peer, keys, &mut state_rx, turns).await {
         return;
     }
     // Then every member's looks, which `write_msg` drops for a guest on `audiomosh/22` or older.
@@ -2541,14 +2538,14 @@ async fn control_writer(
             Next::Msg(msg) => msg,
             Next::Songs(keys) => {
                 let songs = |k, s: &mut _| song_turn(k, s, &playing_rx, &mut sent);
-                if !write_turns(send, version, keys, &mut state_rx, songs).await {
+                if !write_turns(send, peer, keys, &mut state_rx, songs).await {
                     return;
                 }
                 continue;
             }
             Next::Progress(keys) => {
                 let turns = |k, s: &mut _| progress_turn(k, s, &progress_rx, &mut told);
-                if !write_turns(send, version, keys, &mut state_rx, turns).await {
+                if !write_turns(send, peer, keys, &mut state_rx, turns).await {
                     return;
                 }
                 continue;
@@ -2570,7 +2567,7 @@ async fn control_writer(
             HostMsg::Ended => Some((CLOSE_ROOM_ENDED, &b"room ended"[..])),
             _ => None,
         };
-        if write_msg(send, &msg, version).await.is_err() {
+        if write_msg(send, &msg, peer).await.is_err() {
             return;
         }
         if let Some((code, reason)) = last {
@@ -3137,7 +3134,7 @@ mod tests {
             start_wait: None,
             volley: Volley::default(),
             at_work: busy::Board::default(),
-            seen_track: None,
+            seen_tracks: HashMap::new(),
         }
     }
 

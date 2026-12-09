@@ -85,7 +85,7 @@ async fn a_guests_skip_shoots_once_at_every_member_and_a_refused_intent_never() 
     h.intent(enqueue("Neon Gravy"));
     let id = wait_state(&b, |s| !s.queue.is_empty()).await.queue[0].id;
     h.intent(Intent::TakeStage(key(h.me(), SourceId::QUEUE.0)));
-    wait_state(&b, |s| s.current_track().is_some_and(|e| e.id == id)).await;
+    wait_state(&b, |s| s.playing_track(h.me()).is_some_and(|e| e.id == id)).await;
     let mut rxs = [h.shots(), a.shots(), b.shots()];
     settle(&mut rxs).await;
 
@@ -130,7 +130,7 @@ async fn the_track_owners_seek_shoots_at_its_point_and_a_pause_does_not() {
             remote: Default::default(),
         },
     ));
-    wait_state(&h, |s| s.is_published(k) && s.stage == Some(k)).await;
+    wait_state(&h, |s| s.is_published(k) && s.first_seat() == Some(k)).await;
     let mut rxs = [h.shots()];
     settle(&mut rxs).await;
     let p = |at_ms, paused| Progress {

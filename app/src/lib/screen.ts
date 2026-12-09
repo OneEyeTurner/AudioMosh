@@ -64,8 +64,9 @@ function outermost(el: Element): boolean {
 
 export const center = (b: Box): Pt => ({ x: (b.l + b.r) / 2, y: (b.t + b.b) / 2 });
 
-/** The elements carrying `data-aim="id"`, in page order. */
-export const aimed = (id: string) => [...document.querySelectorAll(`[data-aim="${CSS.escape(id)}"]`)];
+/** The elements carrying `data-aim="id"`, in page order. An `AIM.inside` path, aims split by
+ * spaces, finds its last aim inside the ones before it. */
+export const aimed = (id: string) => [...document.querySelectorAll(id.split(" ").map((p) => `[data-aim="${CSS.escape(p)}"]`).join(" "))];
 
 /** The first of `els` that shows, else the first laid out at all. */
 export function firstShown<T extends Element>(els: readonly T[]): T | undefined {

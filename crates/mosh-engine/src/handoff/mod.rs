@@ -29,7 +29,7 @@ use mosh_audio::control::{
 use mosh_core::handoff::{self as core, Action, Outcome, Stage, Step};
 use mosh_core::ids::{PeerId, SourceId, StreamKey};
 use mosh_core::remote::MediaResult;
-use mosh_core::room::RoomState;
+use mosh_core::room::{RoomState, Seat};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -432,10 +432,10 @@ fn key_in(state: &RoomState, peer: PeerId, source: SourceId) -> Option<StreamKey
 
 /// The stage for my share's stream `key`. A room that does not list me holds no stream of mine, so
 /// the share is off stage, and whatever holds the stage is another member's.
-fn stage_of(stage: Option<StreamKey>, key: Option<StreamKey>) -> Stage {
+fn stage_of(stage: &[Seat], key: Option<StreamKey>) -> Stage {
     match key {
         Some(k) => Stage::of(stage, k),
-        None if stage.is_some() => Stage::Other,
+        None if !stage.is_empty() => Stage::Other,
         None => Stage::Empty,
     }
 }
@@ -504,7 +504,7 @@ async fn run(mut r: Run) {
         if room_open {
             let state = r.state.borrow_and_update();
             let key = key_in(&state, r.me.peer, r.source);
-            h.stage(stage_of(state.stage, key), t);
+            h.stage(stage_of(&state.stage, key), t);
             listed = key.is_some_and(|k| state.is_published(k));
         }
         let gone = !listed && !(r.me.publishes)(r.source);

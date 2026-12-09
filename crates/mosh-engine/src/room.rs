@@ -1104,11 +1104,10 @@ impl Room {
         self.shared.avatar()
     }
 
-    /// The play on stage as this member sees it, for [`Room::love`]. See [`mosh_core::love`].
-    pub fn stage_play(&self) -> Option<Play> {
-        let state = self.state.borrow();
-        let shown = self.playing.borrow();
-        love::current_play(&state, love::stage_song(&state, &shown))
+    /// The plays on stage, one per seat, as this member sees them, for [`Room::love`]. See
+    /// [`mosh_core::love`].
+    pub fn stage_plays(&self) -> Vec<Play> {
+        love::stage_plays(&self.state.borrow(), &self.playing.borrow())
     }
 
     /// Tells the owner of `play`, through the host, that this member favorited it. The host drops
@@ -1618,7 +1617,7 @@ impl Driver {
             // Shots and menus do not outlive their host: members say their menus again.
             volley: Volley::default(),
             at_work: busy::Board::default(),
-            seen_track: None,
+            seen_tracks: Default::default(),
         };
         // The old host's songs go before the new state, which may no longer list their shares.
         self.clear_boards();

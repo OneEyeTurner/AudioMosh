@@ -1,6 +1,7 @@
 <script lang="ts">
   import { store } from "./store.svelte";
-  import { MODE_LABEL, fmtTurn } from "./util";
+  import { fmtTurn } from "./util";
+  import { MODE_LABEL } from "./modes";
   import { readyRows } from "./ready";
   import SourceRow from "./SourceRow.svelte";
 
@@ -20,6 +21,7 @@
       {#if mode.kind === "open"}Anyone can put a share or a queue on stage.
       {:else if mode.kind === "elected"}One vote each, for a share or a queue. The most voted holds the stage.
       {:else if mode.kind === "roundRobin"}Every <b class="num">{fmtTurn(mode.turnMs)}</b> the stage moves to the next member in the turn order. The numbers give the order.
+      {:else if mode.kind === "multi"}Up to four play at once. Join with your own share or queue to take a seat. The numbers give the seats.
       {:else}The stage plays the queue, each friend's songs in turn. <b>#</b> is a song's place.{/if}
     </p>
     {#if mode.kind === "roundRobin" && isHost}

@@ -5,15 +5,19 @@ export interface ReadyView {
   me: number;
   mode: { kind: string; turnMs?: number };
   stage: Key | null;
+  /** Every seat, in Multi. */
+  seats: { key: Key }[];
   members: { idx: number; name: string; away: boolean; vote: Key | null; sources: { id: number; label: string }[] }[];
   queue: { id: number; owner: number }[];
 }
 
-export type Mark = { kind: "votes"; n: number } | { kind: "turn"; n: number } | { kind: "place"; n: number } | null;
+export type Mark = { kind: "votes"; n: number } | { kind: "turn"; n: number } | { kind: "place"; n: number } | { kind: "seat"; n: number } | null;
 export type State = "stage" | "next" | "live" | null;
 export type Play =
   | { kind: "take"; disabled: boolean; name: string; title: string }
   | { kind: "vote"; pressed: boolean; disabled: boolean; name: string; title: string }
+  /** Join, Swap in or Leave on my own source in Multi. `JoinButton` reads which from the seats. */
+  | { kind: "seat"; name: string }
   | null;
 export interface Track { id: number; place: number }
 export interface Row {
@@ -23,7 +27,6 @@ export interface Row {
   mark: Mark;
   state: State;
   play: Play;
-  solo: boolean;
   tracks: Track[];
 }
 
@@ -61,14 +64,14 @@ export function readyRows(v: ReadyView): Row[] {
   const rows: Row[] = [];
   for (const m of v.members) {
     const mine = m.idx === v.me;
-    const published = (id: number) => m.sources.some((s) => s.id === id);
     const sources = m.sources.filter((s) => s.id !== QUEUE_SOURCE).map((s) => ({ id: s.id, label: s.label }));
     const owned = v.queue.filter((e) => e.owner === m.idx);
-    const hasQueue = (personal(mode) || mode === "queue") && owned.length > 0;
+    const hasQueue = (personal(mode) || mode === "queue" || mode === "multi") && owned.length > 0;
     const entries = [...sources.map((s) => ({ ...s, queue: false })), ...(hasQueue ? [{ id: QUEUE_SOURCE, label: "", queue: true }] : [])];
     for (const s of entries) {
       const queue = s.queue;
-      const onStage = same(v.stage, m.idx, s.id);
+      const seat = mode === "multi" ? v.seats.findIndex((x) => same(x.key, m.idx, s.id)) + 1 : 0;
+      const onStage = mode === "multi" ? seat > 0 : same(v.stage, m.idx, s.id);
       const away = queue && m.away;
       const what = !queue ? s.label : mine ? "your queue" : `${m.name}'s queue`;
       let play: Play = null;
@@ -84,6 +87,8 @@ export function readyRows(v: ReadyView): Row[] {
           name: `Vote for ${what}`,
           title: away ? `${m.name} is away` : voted ? "Remove vote" : "Vote",
         };
+      } else if (mode === "multi" && mine) {
+        play = { kind: "seat", name: what };
       }
       let mark: Mark = null;
       if (mode === "elected") mark = { kind: "votes", n: v.members.filter((x) => same(x.vote, m.idx, s.id)).length };
@@ -92,12 +97,14 @@ export function readyRows(v: ReadyView): Row[] {
         if (turn >= 0) mark = { kind: "turn", n: turn + 1 };
       } else if (mode === "queue" && queue) {
         mark = { kind: "place", n: v.queue.findIndex((e) => e.owner === m.idx) + 1 };
+      } else if (seat > 0) {
+        mark = { kind: "seat", n: seat };
       }
       const state: State = onStage ? "stage" : same(next, m.idx, s.id) ? "next" : queue ? null : "live";
       const tracks = queue
         ? owned.map((e, i) => ({ id: e.id, place: mode === "queue" ? v.queue.indexOf(e) + 1 : i + 1 }))
         : [];
-      rows.push({ member: m.idx, source: s.id, queue, mark, state, play, solo: !mine && published(s.id), tracks });
+      rows.push({ member: m.idx, source: s.id, queue, mark, state, play, tracks });
     }
   }
   return rows;
