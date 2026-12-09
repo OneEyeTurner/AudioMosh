@@ -760,10 +760,30 @@ async fn the_room_hears_a_live_share_again_after_the_last_track() {
     g.close().await;
     h.close().await;
 
+    // Where the track ended and the share came back, read from the file in 100 ms windows. The
+    // file starts when the session does, not at `started`, so a wall-clock time maps onto it only
+    // as well as a slow runner keeps time.
     let w = wavcheck::read(&wav);
     let frames = w.samples.len() / 2;
-    // From 400 ms after the guest saw the share back: past the 200 ms jitter target.
-    let from = ((back.as_secs_f64() + 0.4) * wavcheck::RATE) as usize;
+    let window = (0.1 * wavcheck::RATE) as usize;
+    let windows = frames / window;
+    let loud = |i: usize, hz: f64| {
+        let part = wavcheck::Wav {
+            samples: w.samples[i * window * 2..(i + 1) * window * 2].to_vec(),
+        };
+        part.amplitude_at(hz) > 0.05
+    };
+    let end = (0..windows).rev().find(|&i| loud(i, 440.0));
+    let end = end.expect("the track never played") + 1;
+    let heard = (end..windows).find(|&i| loud(i, 660.0) && !loud(i, 440.0));
+    let heard = heard.expect("the share never came back after the track");
+    assert!(
+        heard - end <= 10,
+        "the share came back {} ms after the track ended (the guest saw it back {back:?} after it started)",
+        (heard - end) * 100
+    );
+    // From the window after the share is heard again, so no window holds the switch.
+    let from = (heard + 1) * window;
     assert!(from + 24_000 < frames, "{frames} frames, from {from}");
     let after = wavcheck::Wav {
         samples: w.samples[from * 2..].to_vec(),
@@ -794,6 +814,8 @@ async fn in_open_mode_my_queue_plays_its_tracks_then_frees_the_stage() {
     let dir = Dir::new("personal");
     let (room, ticket) = host().await;
     let wav = dir.0.join("personal.wav");
+    // The host's file has real time in it from here.
+    let opened = Instant::now();
     let h = Session::start(room, Output::Wav(wav.clone()))
         .await
         .unwrap();
@@ -843,15 +865,16 @@ async fn in_open_mode_my_queue_plays_its_tracks_then_frees_the_stage() {
     // order, one after the other, and nothing once the stage is free.
     let w = wavcheck::read(&wav);
     let window = (0.2 * wavcheck::RATE) as usize;
+    let windows = w.samples.len() / 2 / window;
+    let amplitude = |i: usize, hz: f64| {
+        let part = wavcheck::Wav {
+            samples: w.samples[i * window * 2..(i + 1) * window * 2].to_vec(),
+        };
+        part.amplitude_at(hz)
+    };
     let loudest = |hz: f64| {
-        let frames = w.samples.len() / 2;
-        (0..frames / window)
-            .map(|i| {
-                let part = wavcheck::Wav {
-                    samples: w.samples[i * window * 2..(i + 1) * window * 2].to_vec(),
-                };
-                (part.amplitude_at(hz), i)
-            })
+        (0..windows)
+            .map(|i| (amplitude(i, hz), i))
             .fold((0.0, 0), |a, b| if b.0 > a.0 { b } else { a })
     };
     let (one, at_one) = loudest(440.0);
@@ -864,9 +887,15 @@ async fn in_open_mode_my_queue_plays_its_tracks_then_frees_the_stage() {
         at_one < at_two,
         "the first track played first: windows {at_one} and {at_two}"
     );
+    // The stage is freed soon after the room hears the last track end. Timed from that end, not
+    // from the take: a slow runner can take seconds to start a track.
+    let end = (0..windows).rev().find(|&i| amplitude(i, 550.0) > 0.05);
+    let end = end.map_or(0, |i| i + 1) * window;
+    let ended = opened + Duration::from_secs_f64(end as f64 / wavcheck::RATE);
+    let late = (started + freed).saturating_duration_since(ended);
     assert!(
-        freed < Duration::from_secs(4),
-        "two 0.8 s tracks freed the stage after {freed:?}"
+        late < Duration::from_millis(1500),
+        "the stage was freed {late:?} after the last track ended"
     );
 }
 
@@ -937,5 +966,122 @@ async fn a_kept_file_plays_under_its_own_title_and_its_hold_lasts_until_the_queu
     })
     .await
     .expect("the hold outlived its entry");
+    s.close().await;
+}
+
+/// Where my queued track stands, as `room` shows it now, once `pred` holds. Polled: a shown
+/// progress runs on by itself, with no change to wake a watch.
+async fn queue_progress(
+    room: &mosh_engine::Room,
+    k: mosh_core::ids::StreamKey,
+    mut pred: impl FnMut(Option<mosh_core::progress::Progress>) -> bool,
+) -> Option<mosh_core::progress::Progress> {
+    let rx = room.progress();
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let now = rx.borrow().get(&k).map(|t| t.now());
+            if pred(now) {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the progress never showed that")
+}
+
+#[tokio::test]
+async fn every_member_sees_where_my_track_stands_until_it_ends() {
+    let dir = Dir::new("progress");
+    let (s, ticket) = queue_session().await;
+    let bo = guest(&ticket, "bo").await;
+    let k = key(s.room().me(), 255);
+    s.enqueue(dir.tone("song.wav", 440.0, 2.0)).await.unwrap();
+    for room in [s.room(), &bo] {
+        let p = queue_progress(room, k, |p| p.is_some()).await.unwrap();
+        assert_eq!(p.length_ms, 2_000);
+        assert!(!p.paused);
+        assert!(p.at_ms < 1_000, "{p:?}");
+    }
+    // Halfway, both agree with the clock, give or take a frame and the trip.
+    let half = queue_progress(&bo, k, |p| p.is_some_and(|p| p.at_ms >= 1_000))
+        .await
+        .unwrap();
+    assert!(half.at_ms < 1_300, "{half:?}");
+    // The end clears it everywhere.
+    for room in [s.room(), &bo] {
+        queue_progress(room, k, |p| p.is_none()).await;
+    }
+    s.close().await;
+}
+
+#[tokio::test]
+async fn a_change_of_speed_shows_the_track_on_the_rooms_clock() {
+    let dir = Dir::new("progress-speed");
+    let (s, ticket) = queue_session().await;
+    let bo = guest(&ticket, "bo").await;
+    let k = key(s.room().me(), 255);
+    s.enqueue(dir.tone("long.wav", 440.0, 30.0)).await.unwrap();
+    let before = queue_progress(&bo, k, |p| p.is_some_and(|p| p.at_ms >= 1_000))
+        .await
+        .unwrap();
+    let changed = Instant::now();
+    let id = s.room().state().borrow().queue[0].id;
+    let twice = Effects {
+        speed: 200,
+        ..Effects::NONE
+    };
+    s.room().intent(Intent::SetEffects { id, effects: twice });
+    let p = queue_progress(&bo, k, |p| p.is_some_and(|p| p.length_ms == 15_000))
+        .await
+        .unwrap();
+    // Where the track was at the change, halved, and the room's time since.
+    let want = before.at_ms / 2 + changed.elapsed().as_millis() as u32;
+    assert!(p.at_ms.abs_diff(want) < 300, "{p:?}, not {want}");
+    s.close().await;
+}
+
+#[tokio::test]
+async fn the_owner_seeks_their_track_and_every_member_follows() {
+    let dir = Dir::new("progress-seek");
+    let (s, ticket) = queue_session().await;
+    let bo = Session::start(guest(&ticket, "bo").await, Output::None)
+        .await
+        .unwrap();
+    let k = key(s.room().me(), 255);
+    assert!(s.seek_queue(1_000).is_err(), "nothing of mine plays yet");
+    s.enqueue(dir.tone("long.wav", 440.0, 30.0)).await.unwrap();
+    queue_progress(bo.room(), k, |p| p.is_some()).await;
+    assert!(
+        bo.seek_queue(20_000).is_err(),
+        "only the owner seeks: the file is theirs"
+    );
+    let sought = Instant::now();
+    s.seek_queue(20_000).unwrap();
+    // The host's board may hold the news up to its gap, and then shows where it stands by then.
+    let p = queue_progress(bo.room(), k, |p| p.is_some_and(|p| p.at_ms >= 20_000))
+        .await
+        .unwrap();
+    let want = 20_000 + sought.elapsed().as_millis() as u32;
+    assert!(p.at_ms.abs_diff(want) < 300, "{p:?}, not {want}");
+    // It plays on from there: the track ends some 10 s later, not 29. A loaded runner paces
+    // slower than real time, so the bound sits halfway between the two.
+    let sent_before = sent(&s).await;
+    sent_over(&s, sent_before + 10, "the track stopped after the seek").await;
+    let start = Instant::now();
+    let mut rx = s.room().state();
+    tokio::time::timeout(
+        Duration::from_secs(25),
+        rx.wait_for(|st| st.queue.is_empty()),
+    )
+    .await
+    .expect("the track never ended")
+    .unwrap();
+    assert!(
+        start.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        start.elapsed()
+    );
+    bo.close().await;
     s.close().await;
 }

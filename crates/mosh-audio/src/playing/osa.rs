@@ -2,7 +2,7 @@
 //! macOS since MediaRemote refuses apps outside Apple. The scripts and the parsing of
 //! `osascript`'s output live here, pure, so every OS tests them.
 
-use super::{ArtRef, Found, Meta, Target, art_ref, found};
+use super::{ArtRef, Meta, Now, Target, Timeline, art_ref, found};
 use crate::capture::{AppInfo, AppMatch};
 
 /// A player AppleScript can ask.
@@ -14,6 +14,8 @@ pub struct Player {
     names: &'static [&'static str],
     /// Spotify names its art by URL; Music hands over the bytes.
     art_url: bool,
+    /// Spotify gives a track's duration in milliseconds; Music and iTunes in seconds.
+    duration_ms: bool,
 }
 
 pub const PLAYERS: [Player; 3] = [
@@ -21,16 +23,19 @@ pub const PLAYERS: [Player; 3] = [
         bundle: "com.spotify.client",
         names: &["spotify"],
         art_url: true,
+        duration_ms: true,
     },
     Player {
         bundle: "com.apple.Music",
         names: &["music", "apple music"],
         art_url: false,
+        duration_ms: false,
     },
     Player {
         bundle: "com.apple.iTunes",
         names: &["itunes"],
         art_url: false,
+        duration_ms: false,
     },
 ];
 
@@ -38,10 +43,12 @@ pub const PLAYERS: [Player; 3] = [
 const SEP: char = '\u{1F}';
 
 /// Asks the player what it plays, only if it runs: `tell` would launch it. The answer is
-/// `playing` or `paused`, the title, the artist, and the art URL (Spotify) or the artwork count
-/// (Music), split by [`SEP`], or nothing when the player is stopped, or fast forwards or rewinds
-/// (Music), or is paused with no track to read. A playing player whose track fails to read fails
-/// the script, as before.
+/// `playing` or `paused`, the title, the artist, the art URL (Spotify) or the artwork count
+/// (Music), the player position in seconds and the track's duration (see
+/// [`Player::duration_ms`]), split by [`SEP`], or nothing when the player is stopped, or fast
+/// forwards or rewinds (Music), or is paused with no track to read. A playing player whose track
+/// fails to read fails the script, as before; a position or duration that fails to read leaves
+/// both empty.
 pub fn now_script(p: &Player) -> String {
     let art = if p.art_url {
         "(artwork url of t)"
@@ -62,7 +69,11 @@ pub fn now_script(p: &Player) -> String {
 		set s to character id 31
 		try
 			set t to current track
-			return w & s & (name of t) & s & (artist of t) & s & {art}
+			set tl to s
+			try
+				set tl to ((player position) as text) & s & ((duration of t) as text)
+			end try
+			return w & s & (name of t) & s & (artist of t) & s & {art} & s & tl
 		on error e number n
 			if w is "paused" then return ""
 			error e number n
@@ -84,9 +95,9 @@ return """#
     )
 }
 
-/// The song in a [`now_script`] answer, marked paused when the player holds it paused, or `None`
-/// when the player is neither playing nor paused.
-pub fn parse_now(out: &str, p: &'static Player) -> Option<Found> {
+/// The song in a [`now_script`] answer, marked paused when the player holds it paused, and where
+/// it stands when the player says, or `None` when the player is neither playing nor paused.
+pub fn parse_now(out: &str, p: &'static Player) -> Option<Now> {
     let out = out.trim_end_matches(['\n', '\r']);
     let mut fields = out.split(SEP);
     let paused = match fields.next() {
@@ -95,6 +106,7 @@ pub fn parse_now(out: &str, p: &'static Player) -> Option<Found> {
         _ => return None,
     };
     let (title, artist, art) = (fields.next()?, fields.next()?, fields.next()?);
+    let (position, duration) = (fields.next()?, fields.next()?);
     if fields.next().is_some() {
         return None;
     }
@@ -109,7 +121,20 @@ pub fn parse_now(out: &str, p: &'static Player) -> Option<Found> {
     } else {
         (art.trim().parse::<u32>().unwrap_or(0) > 0).then_some(ArtRef::AppleScript(p.bundle))
     };
-    Some(song)
+    let length_ms = seconds(duration)
+        .map(|d| if p.duration_ms { d } else { d * 1_000.0 })
+        .unwrap_or(f64::NAN);
+    let position_ms = seconds(position).map_or(f64::NAN, |s| s * 1_000.0);
+    // AppleScript names no playback rate.
+    let timeline = Timeline::new(position_ms, length_ms, 1.0);
+    Some(Now { song, timeline })
+}
+
+/// A number as AppleScript writes a real or an integer as text: `12.5`, `1.25E+4`, or with the
+/// decimal comma of the user's locale, `12,5`. `None` for `missing value` and anything else.
+fn seconds(text: &str) -> Option<f64> {
+    let text = text.trim().replace(',', ".");
+    text.parse::<f64>().ok().filter(|n| n.is_finite())
 }
 
 /// The bytes of an AppleScript data value as `osascript` prints it: `«data XXXX0123…»`, a
@@ -179,8 +204,8 @@ impl std::fmt::Display for RunError {
 pub fn first_song(
     players: &[&'static Player],
     budget: std::time::Duration,
-    mut ask: impl FnMut(&'static Player, std::time::Duration) -> Result<Option<Found>, RunError>,
-) -> Result<Option<Found>, RunError> {
+    mut ask: impl FnMut(&'static Player, std::time::Duration) -> Result<Option<Now>, RunError>,
+) -> Result<Option<Now>, RunError> {
     let deadline = std::time::Instant::now() + budget;
     let (mut answered, mut late, mut failed, mut paused) = (false, false, None, None);
     for p in players {
@@ -190,7 +215,7 @@ pub fn first_song(
             break;
         }
         match ask(p, left) {
-            Ok(Some(song)) if !song.paused => return Ok(Some(song)),
+            Ok(Some(now)) if !now.song.paused => return Ok(Some(now)),
             Ok(Some(song)) => {
                 answered = true;
                 paused.get_or_insert(song);
@@ -278,27 +303,31 @@ mod tests {
     const SPOTIFY: &Player = &PLAYERS[0];
     const MUSIC: &Player = &PLAYERS[1];
 
-    fn song(title: &str) -> Found {
-        Found {
+    fn song(title: &str) -> Now {
+        Now::untimed(super::super::Found {
             title: title.into(),
             artist: String::new(),
             art: None,
             paused: false,
-        }
+        })
     }
 
-    fn paused(title: &str) -> Found {
-        Found {
-            paused: true,
-            ..song(title)
-        }
+    fn paused(title: &str) -> Now {
+        let mut now = song(title);
+        now.song.paused = true;
+        now
+    }
+
+    /// An answer as `now_script` writes it, its fields split by [`SEP`].
+    fn answer(fields: &[&str]) -> String {
+        fields.join("\u{1F}") + "\n"
     }
 
     #[test]
     fn a_playing_player_beats_a_paused_one_which_stands_in_when_none_plays() {
         let both = [SPOTIFY, MUSIC];
         let budget = std::time::Duration::from_secs(4);
-        let answer = |spotify: Option<Found>, music: Result<Option<Found>, RunError>| {
+        let answer = |spotify: Option<Now>, music: Result<Option<Now>, RunError>| {
             first_song(&both, budget, move |p, _| {
                 if p.bundle == SPOTIFY.bundle {
                     Ok(spotify.clone())
@@ -321,7 +350,7 @@ mod tests {
     fn a_player_that_fails_does_not_hide_the_next() {
         let both = [SPOTIFY, MUSIC];
         let budget = std::time::Duration::from_secs(4);
-        let spotify_then = |spotify: RunError, music: Option<Found>| {
+        let spotify_then = |spotify: RunError, music: Option<Now>| {
             first_song(&both, budget, move |p, _| {
                 if p.bundle == SPOTIFY.bundle {
                     Err(spotify.clone())
@@ -332,7 +361,7 @@ mod tests {
         };
         let denied = || RunError::Failed("not allowed".into());
         let playing = spotify_then(denied(), Some(song("Music's")));
-        assert_eq!(playing.unwrap().unwrap().title, "Music's");
+        assert_eq!(playing.unwrap().unwrap().song.title, "Music's");
         assert_eq!(
             spotify_then(denied(), None),
             Ok(None),
@@ -344,7 +373,7 @@ mod tests {
             "a slow player keeps what shows"
         );
         let late_but_playing = spotify_then(RunError::Late, Some(song("Music's")));
-        assert_eq!(late_but_playing.unwrap().unwrap().title, "Music's");
+        assert_eq!(late_but_playing.unwrap().unwrap().song.title, "Music's");
         let all = first_song(&both, budget, |_, _| Err(denied()));
         assert_eq!(all, Err(denied()), "no answer keeps what shows");
         assert_eq!(first_song(&[], budget, |_, _| unreachable!()), Ok(None));
@@ -365,26 +394,95 @@ mod tests {
     }
 
     #[test]
-    fn spotify_answers_with_its_art_url() {
-        let out = "playing\u{1F}Song\u{1F}Ann\u{1F}https://i.scdn.co/image/ab67\n";
-        let f = parse_now(out, SPOTIFY).unwrap();
+    fn spotify_answers_with_its_art_url_and_its_duration_in_milliseconds() {
+        let out = answer(&[
+            "playing",
+            "Song",
+            "Ann",
+            "https://i.scdn.co/image/ab67",
+            "72.5",
+            "200000",
+        ]);
+        let Now { song: f, timeline } = parse_now(&out, SPOTIFY).unwrap();
         assert_eq!(f.title, "Song");
         assert_eq!(f.artist, "Ann");
         assert_eq!(
             f.art,
             Some(ArtRef::Https("https://i.scdn.co/image/ab67".into()))
         );
-        let local = "playing\u{1F}Song\u{1F}Ann\u{1F}file:///etc/passwd\n";
-        assert_eq!(parse_now(local, SPOTIFY).unwrap().art, None, "only https");
-        let none = "playing\u{1F}Ad\u{1F}\u{1F}missing value\n";
-        let f = parse_now(none, SPOTIFY).unwrap();
-        assert_eq!((f.artist.as_str(), f.art), ("", None));
+        assert_eq!(timeline, Timeline::new(72_500.0, 200_000.0, 1.0));
+        let local = answer(&["playing", "Song", "Ann", "file:///etc/passwd", "1", "2000"]);
+        assert_eq!(
+            parse_now(&local, SPOTIFY).unwrap().song.art,
+            None,
+            "only https"
+        );
+        let none = answer(&["playing", "Ad", "", "missing value", "", ""]);
+        let Now { song: f, timeline } = parse_now(&none, SPOTIFY).unwrap();
+        assert_eq!((f.artist.as_str(), f.art, timeline), ("", None, None));
+    }
+
+    #[test]
+    fn music_answers_with_an_artwork_count_and_its_duration_in_seconds() {
+        let out = answer(&["playing", "Song", "Bo", "1", "12.25", "245.5"]);
+        let now = parse_now(&out, MUSIC).unwrap();
+        assert_eq!(now.song.art, Some(ArtRef::AppleScript("com.apple.Music")));
+        assert_eq!(now.timeline, Timeline::new(12_250.0, 245_500.0, 1.0));
+        let out = answer(&["playing", "Song", "Bo", "0", "0", "245"]);
+        assert_eq!(parse_now(&out, MUSIC).unwrap().song.art, None);
+    }
+
+    #[test]
+    fn positions_and_durations_read_in_any_locale_or_not_at_all() {
+        let timeline = |position: &str, duration: &str| {
+            let out = answer(&["playing", "Song", "Bo", "1", position, duration]);
+            parse_now(&out, MUSIC).unwrap().timeline
+        };
+        // A decimal comma, an exponent, spaces, and an integer.
+        assert_eq!(
+            timeline("12,25", "245,5"),
+            Timeline::new(12_250.0, 245_500.0, 1.0)
+        );
+        assert_eq!(
+            timeline("1.5E+2", "2.4E+2"),
+            Timeline::new(150_000.0, 240_000.0, 1.0)
+        );
+        assert_eq!(
+            timeline(" 3 ", "245"),
+            Timeline::new(3_000.0, 245_000.0, 1.0)
+        );
+        // A position past the end is taken to the end.
+        assert_eq!(timeline("300", "245").map(|t| t.position_ms), Some(245_000));
+        // Nothing to read, or a length the room cannot show: the song stays, without a timeline.
+        for (position, duration) in [
+            ("", ""),
+            ("missing value", "245"),
+            ("12", "missing value"),
+            ("12", "0"),
+            ("12", "-245"),
+            ("12", "inf"),
+            ("NaN", "245"),
+            ("12", "1e400"),
+        ] {
+            assert_eq!(
+                timeline(position, duration),
+                None,
+                "{position:?} {duration:?}"
+            );
+        }
     }
 
     #[test]
     fn a_paused_player_answers_with_its_song_marked_paused() {
-        let out = "paused\u{1F}Song\u{1F}Ann\u{1F}https://i.scdn.co/image/ab67\n";
-        let f = parse_now(out, SPOTIFY).unwrap();
+        let out = answer(&[
+            "paused",
+            "Song",
+            "Ann",
+            "https://i.scdn.co/image/ab67",
+            "5",
+            "9000",
+        ]);
+        let f = parse_now(&out, SPOTIFY).unwrap().song;
         assert_eq!(
             (f.title.as_str(), f.artist.as_str(), f.paused),
             ("Song", "Ann", true)
@@ -393,38 +491,36 @@ mod tests {
             f.art,
             Some(ArtRef::Https("https://i.scdn.co/image/ab67".into()))
         );
-        let f = parse_now("paused\u{1F}Song\u{1F}Bo\u{1F}1\n", MUSIC).unwrap();
+        let f = parse_now(&answer(&["paused", "Song", "Bo", "1", "", ""]), MUSIC)
+            .unwrap()
+            .song;
         assert!(f.paused);
         assert_eq!(f.art, Some(ArtRef::AppleScript("com.apple.Music")));
         assert!(
-            !parse_now("playing\u{1F}Song\u{1F}Bo\u{1F}1\n", MUSIC)
+            !parse_now(&answer(&["playing", "Song", "Bo", "1", "", ""]), MUSIC)
                 .unwrap()
+                .song
                 .paused
         );
     }
 
     #[test]
-    fn music_answers_with_an_artwork_count() {
-        let f = parse_now("playing\u{1F}Song\u{1F}Bo\u{1F}1\n", MUSIC).unwrap();
-        assert_eq!(f.art, Some(ArtRef::AppleScript("com.apple.Music")));
-        let f = parse_now("playing\u{1F}Song\u{1F}Bo\u{1F}0\n", MUSIC).unwrap();
-        assert_eq!(f.art, None);
-    }
-
-    #[test]
     fn a_stopped_player_or_a_garbled_answer_is_nothing() {
-        for out in [
-            "",
-            "\n",
-            "stopped\u{1F}Song\u{1F}Ann\u{1F}x",
-            "Paused\u{1F}Song\u{1F}Ann\u{1F}x",
-            "paused\u{1F}\u{1F}Ann\u{1F}x",
-            "playing\u{1F}Song\u{1F}Ann",
-            "playing\u{1F}\u{1F}Ann\u{1F}x",
-            "playing\u{1F}Song\u{1F}Ann\u{1F}x\u{1F}extra",
+        for fields in [
+            &[""][..],
+            &["stopped", "Song", "Ann", "x", "1", "2"],
+            &["Paused", "Song", "Ann", "x", "1", "2"],
+            &["paused", "", "Ann", "x", "1", "2"],
+            &["playing", "", "Ann", "x", "1", "2"],
+            // The answer of a build before the timeline, and one with a field too many.
+            &["playing", "Song", "Ann", "x"],
+            &["playing", "Song", "Ann", "x", "1"],
+            &["playing", "Song", "Ann", "x", "1", "2", "extra"],
         ] {
-            assert_eq!(parse_now(out, SPOTIFY), None, "{out:?}");
+            let out = answer(fields);
+            assert_eq!(parse_now(&out, SPOTIFY), None, "{out:?}");
         }
+        assert_eq!(parse_now("", SPOTIFY), None);
     }
 
     #[test]

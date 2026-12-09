@@ -1563,6 +1563,9 @@ proptest! {
             for (i, k) in ks.iter().enumerate() {
                 prop_assert!(ks[i + 1..].iter().all(|o| o.1 != k.1));
                 prop_assert!(ks.iter().filter(|o| o.2 == k.2).count() <= MAX_KNOCKS_PER_INVITE);
+                // Invites that share knocks are one door, with one cap for all of them.
+                let shares = |id| m.invites[m.index(id)].policy.shared_knocks;
+                prop_assert!(!shares(k.2) || ks.iter().filter(|o| shares(o.2)).count() <= MAX_KNOCKS_PER_INVITE);
                 // Its invite is still in the table, and not revoked.
                 let info = infos.iter().find(|i| i.id == k.2);
                 prop_assert!(info.is_some_and(|i| i.status != InviteStatus::Revoked));

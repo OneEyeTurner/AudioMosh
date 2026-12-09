@@ -138,8 +138,11 @@ has_line() { grep -q "^E2E $2" "$1" 2>/dev/null; } # has_line <log> <prefix>
 has_file() { [ -s "$1" ]; }
 maker_done() { has_line "$1" ALIENS || has_line "$1" MAKER_FAIL; } # maker_done <log>: A's alien steps ended
 
-crop_card() { # crop_card <name> <log>: cut a screenshot down to the stage card the BARS line places, in device pixels
-  local r; r=$(grep -o 'card=[0-9]*,[0-9]*,[0-9]*,[0-9]*' "$2" | head -n1 | cut -d= -f2)
+# card_rect <log> [line]: x,y,w,h in device pixels of the stage card that a `card=` on the first E2E
+# line starting with <line> places, or on the log's first such line.
+card_rect() { grep "^E2E ${2:-}" "$1" | grep -o 'card=[0-9]*,[0-9]*,[0-9]*,[0-9]*' | head -n1 | cut -d= -f2; }
+crop_card() { # crop_card <name> <log> [line]: cut a screenshot down to the stage card that card_rect places
+  local r; r=$(card_rect "$2" "${3:-}")
   [ -n "$r" ] || return 0
   IFS=, read -r x y w h <<<"$r"
   convert "$OUT/$1.png" -crop "$((w + 16))x$((h + 16))+$((x > 8 ? x - 8 : 0))+$((y > 8 ? y - 8 : 0))" +repage "$OUT/$1.png"
@@ -164,11 +167,11 @@ rec_stop() {
   [ -n "$REC_PID" ] || return 0
   kill -INT "$REC_PID" 2>/dev/null; wait "$REC_PID" 2>/dev/null; REC_PID=
 }
-# rec_card <name> <log> <secs>: CI only, record just the stage card a CARD line places, at 20 frames
-# a second, for the gallery's close-up GIF. It stops by itself after <secs>.
+# rec_card <name> <log> <secs> [line]: CI only, record just the stage card that card_rect places, at 20
+# frames a second, for the gallery's close-up GIF. It stops by itself after <secs>.
 rec_card() {
   [ -n "$CI_MODE" ] || return 0
-  local r; r=$(grep -o 'card=[0-9]*,[0-9]*,[0-9]*,[0-9]*' "$2" | head -n1 | cut -d= -f2)
+  local r; r=$(card_rect "$2" "${4:-}")
   [ -n "$r" ] || return 0
   IFS=, read -r x y w h <<<"$r"
   x=$((x > 8 ? x - 8 : 0)); y=$((y > 8 ? y - 8 : 0)); w=$(((w + 16) / 2 * 2)); h=$(((h + 16) / 2 * 2))
@@ -499,10 +502,14 @@ PY
   launch_mosh "wav:$OUT/c-join.wav" "$SECRET/c.ticket" /dev/null "$OUT/c-join.err" \
     join - --name guest --identity "$SECRET/c-guest.key" --listen stage --queue "$track" --relays disabled --duration 12
   local peer=$LAUNCHED
+  wait_for 60 has_line "$log" LINE_SHOWN && shot c-progress && crop_card c-progress "$log" LINE_SHOWN
   wait_for 60 has_line "$log" REPEAT_SHOWN && shot c-repeat
   wait_for 60 has_line "$log" AGAIN_SHOWN && shot c-again
   wait_for 60 has_line "$log" READY && shot c-queue
+  wait_for 60 has_line "$log" SCRUB_START && rec_card c-scrub "$log" 5 SCRUB_START
+  wait_for 30 has_line "$log" "SCRUB " && shot c-scrub && crop_card c-scrub "$log" SCRUB_START
   wait_for 60 has_line "$log" STAGE_FX && shot c-effects
+  wait_for 30 has_line "$log" FX_TIP && shot c-fx-tip && crop_card c-fx-tip "$log" FX_TIP
   wait_for 30 has_line "$log" PITCH_FX && shot c-effects-pitch
   wait_for 30 has_line "$log" QUEUE_FX && shot c-effects-queue
   wait_for 90 has_line "$log" FALLBACK && shot c-fallback
@@ -510,7 +517,8 @@ PY
   wait_for 60 has_line "$log" YT_OFFER && shot c-youtube
   wait_for 30 has_line "$log" YT_ON && shot c-youtube-on
   wait_for 30 has_line "$log" YT_SETTINGS && shot c-youtube-settings
-  wait_for 60 has_line "$log" KEEP_PRESSED && shot c-keep
+  wait_for 60 has_line "$log" STAGE_KEEP && shot c-stage-keep && crop_card c-stage-keep "$log" STAGE_KEEP
+  wait_for 30 has_line "$log" KEEP_PRESSED && shot c-keep
   wait_for 60 has_line "$log" LIB_KEEP && shot c-library-setting
   wait_for 60 has_line "$log" LIB_PANEL && shot c-library
   wait_for 60 has_line "$log" LIB_AGAIN && shot c-library-again
@@ -531,6 +539,22 @@ PY
   grep -q '^E2E LOOP pressed=true head=loop$' "$log"; check "C Loop on the stage bar loops the track on stage" $? "$(grep '^E2E LOOP' "$log")"
   grep -q '^E2E AGAIN chip=×3 fewer=true$' "$log"; check "C Play again sets a queued entry to play 3 times" $? "$(grep '^E2E AGAIN' "$log")"
   grep -q '^E2E SKIPPED left=2$' "$log"; check "C two Skip presses on the looping track skip it once" $? "$(grep '^E2E SKIPPED' "$log")"
+  grep -q '^E2E PROGRESS runs=true counts=true max=40000 heard=40000 seekable=true ' "$log"
+  check "C the owner's line runs and its time left counts down, and its slider spans the track's heard length" $? "$(grep '^E2E PROGRESS' "$log")"
+  grep -Eq '^progress ada/255 [0-9]+:[0-9]{2} of 0:40 playing$' "$OUT/c-join.err"
+  check "C the guest's progress line names the same length, 0:40" $? "$(grep -m1 '^progress ada/255 ' "$OUT/c-join.err")"
+  local seek to; seek=$(grep '^E2E SEEK ' "$log"); to=$(grep -o ' to=[0-9]*' <<<"$seek" | cut -d= -f2)
+  grep -q '^E2E SEEK key=ArrowRight jumped=true ' <<<"$seek"; check "C ArrowRight on the owner's slider moves the line 5 s on at once" $? "$seek"
+  [ -n "$to" ] && sed -n 's#^progress ada/255 \([0-9]*\):\([0-9]*\) of 0:40 playing$#\1 \2#p' "$OUT/c-join.err" |
+    awk -v to="$to" '{ d = $1 * 60 + $2 - to / 1000; if (d <= 1 && d >= -1) ok = 1 } END { exit !ok }'
+  check "C the guest prints a progress line where the seek landed, within 1 s" $? "seek to ${to:-?} ms; guest: $(grep '^progress ' "$OUT/c-join.err" | paste -sd'|' -)"
+  grep -Eq '^E2E SCRUB aiming=true open=6px thumb=1 bubble=0:24 left=Time left ?−0:16$' "$log"
+  check "C the keyboard on the slider opens the line, and aimed at 61% its bubble names 0:24 and the time left counts from there" $? "$(grep '^E2E SCRUB ' "$log")"
+  grep -q '^E2E SCRUB_SEEK landed=true .* aiming=false$' "$log"; check "C a click on the line seeks the track there" $? "$(grep '^E2E SCRUB_SEEK' "$log")"
+  grep -q '^E2E SPEED kept=true length=40000,32000 fits=true ' "$log"
+  check "C Nightcore mid-song keeps the line's place while its length and time left become 100/125" $? "$(grep '^E2E SPEED' "$log")"
+  grep -q '^E2E FX_TIP shown=true preset=Nightcore rows=Speed 125%,Pitch +3.9 st moves with speed card=' "$log"
+  check "C a click on the effects chip opens its tip: the preset and a row per effect" $? "$(grep '^E2E FX_TIP' "$log")"
   grep -q '^E2E STAGE_FX chip=Nightcore speed=125 pressed=true open=true$' "$log"
   check "C Nightcore from the stage bar shows on the stage card" $? "$(grep '^E2E STAGE_FX' "$log")"
   grep -q '^E2E PITCH_FX chip=125% · pitch +2 effects=125,2 follows=false$' "$log"
@@ -556,8 +580,10 @@ PY
   grep -q '^E2E YT_OFFER_AGAIN' "$log"; check "C the queue panel offers the button again after Remove" $?
   [ ! -e "$SECRET/c-app.key.tools/yt-dlp" ] && [ ! -e "$SECRET/c-app.key.tools/deno" ]; check "C no yt-dlp or Deno left in the app's folder" $?
   grep -q '^E2E LIB_KEEP_OPEN tab=settings-tab-library focus=library-keep$' "$log"; check "C Library's Change in Settings link opens Settings on Library, at Save every download" $? "$(grep '^E2E LIB_KEEP_OPEN' "$log")"
+  grep -q '^E2E STAGE_KEEP first=keep state=kept pressed=true disabled=true ' "$log"
+  check "C Keep in the stage bar copies the pasted song on stage into the library and says Kept" $? "$(grep '^E2E STAGE_KEEP' "$log")"
   grep -q '^E2E KEEP_PRESSED first=keep state=kept pressed=true disabled=true$' "$log"
-  check "C Keep on a pasted link's row copies it into the library and the row says Kept" $? "$(grep '^E2E KEEP_PRESSED' "$log")"
+  check "C the song's queue row offered Keep too, and now says Kept" $? "$(grep '^E2E KEEP_PRESSED' "$log")"
   grep -q '^E2E KEEP_LISTED left=0 entries=1 file=true$' "$log"
   check "C the song left the queue and the library lists it with its file" $? "$(grep '^E2E KEEP_LISTED' "$log")"
   grep -q '^E2E KEEP_REQUEUED queued=1 ' "$log"; check "C the kept song queues from the Library panel" $? "$(grep '^E2E KEEP_REQUEUED' "$log")"
@@ -1142,14 +1168,20 @@ run_app_follows_beat() {
   launch_mosh none /dev/null "$OUT/g-host.fifo" "$OUT/g-host.err" \
     host --name h --mode queue --queue "$beat" --relays disabled --identity "$SECRET/g-host.key" --duration 120
   local host=$LAUNCHED
+  # When the host's queue started the beat, to within the 0.3 s poll: a late guest's line must show
+  # how far it has played since.
+  wait_for 30 grep -q '^progress h/255 ' "$OUT/g-host.err"; local started; started=$(now)
   wait_for 30 has_file "$SECRET/g.ticket"; check "G mosh host ready (ticket issued)" $?
   [ -s "$SECRET/g.ticket" ] || return
   local t js; t=$(<"$SECRET/g.ticket"); js=$(cat "$E2E/lib.js" "$E2E/beat.js")
   printf '%s' "${js//__TICKET__/$t}" >"$SECRET/g-script.js"; t=
+  # The app joins late, once the beat has played 6 s, so its line has somewhere to stand.
+  sleep_until "$(awk -v s="${started:-0}" 'BEGIN { printf "%.3f", s + 6 }')"
   rec_start g
   launch_app "wav:$OUT/g-app.wav" "$SECRET/g-script.js" "$SECRET/g-app.key" "$OUT/g-app.fifo" "$OUT/g-app.err"
   local app=$LAUNCHED
   wait_for 90 has_line "$log" CARD && rec_card g-bars "$log" 11 && shot g-room
+  wait_for 60 has_line "$log" LATE_RUN && shot g-late && crop_card g-late "$log"
   # The page presses the style button through the other three styles, 4 s each: a close-up of each.
   # Peaks starts a second before a rest of the beat, so its close-up shows the caps landing.
   local st
@@ -1163,6 +1195,17 @@ run_app_follows_beat() {
   check "G app exit 0" "$rc" "exit $rc"
   grep -q '^E2E MASKED type=password$' "$log"; check "G the ticket field masks the pasted ticket" $?
   grep -q '^E2E JOINED' "$log"; check "G app joined the room" $?
+  local late drawn at want; late=$(grep '^E2E LATE ' "$log")
+  grep -q '^E2E LATE seek=false seekable=false thumb=false length=2:30 ' <<<"$late"
+  check "G a late guest's line shows the beat's length, 2:30, with no slider, which only the owner gets" $? "$late"
+  drawn=$(grep -o ' drawn=[0-9]*' <<<"$late" | cut -d= -f2); at=$(grep -o ' at=[0-9]*' <<<"$late" | cut -d= -f2)
+  # Where the host's queue stood when the app drew its line: the host's first progress line, plus
+  # the time from when it was seen to the draw.
+  want=$(sed -n 's#^progress h/255 \([0-9]*\):\([0-9]*\) of 2:30 playing$#\1 \2#p' "$OUT/g-host.err" | head -n1 |
+    awk -v d="${drawn:-0}" -v s="${started:-0}" '{ printf "%d", d - (s - $1 * 60 - $2) * 1000 }')
+  [ -n "$want" ] && [ -n "$at" ] && [ "$want" -ge 5000 ] && [ $((at - want)) -le 2000 ] && [ $((want - at)) -le 2000 ]
+  check "G on its first draw a late guest's line stands where the host's queue has reached, within 2 s" $? "at ${at:-?} ms, the host at ${want:-?} ms"
+  grep -q '^E2E LATE_RUN down=true ' "$log"; check "G a late guest's time left counts down as the beat plays" $? "$(grep '^E2E LATE_RUN' "$log")"
   grep -q '^E2E PLAYING state=playing on=true' "$log"; check "G the stage plays the beat and the bars are on" $? "$(grep '^E2E PLAYING' "$log")"
   grep -q '^E2E SAMPLED n=[0-9]* animated=false' "$log"; check "G the page sampled the bars, with no animation" $? "$(grep '^E2E SAMPLED' "$log")"
   local r; r=$(python3 "$HERE/beat.py" check "$OUT/g-app.wav" "$log" "$OUT/g-chart.png" 2>&1)

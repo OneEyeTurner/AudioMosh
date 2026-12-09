@@ -32,6 +32,12 @@
     await report("GUEST_JOINED");
     // Owners take turns after the playing head, so the guest's track lands behind the host's next one.
     const queueNow = async () => (await invoke("current_room")).room.queue;
+    // The line above the stage bar: the share of the song played (its fill), the time left it shows
+    // in seconds, the heard length the owner's slider spans, and the stage card for verify.sh's crops.
+    const played = () => Number(q("stage-line")?.querySelector(".fill")?.style.getPropertyValue("--f"));
+    const leftS = () => { const m = /\u2212(\d+):(\d\d)/.exec(q("stage-left")?.textContent ?? ""); return m ? Number(m[1]) * 60 + Number(m[2]) : NaN; };
+    const heardMs = () => Number(q("stage-seek")?.max);
+    const cardAt = () => { const c = q("stage-card").getBoundingClientRect(); return "card=" + [c.x, c.y, c.width, c.height].map((v) => Math.round(v * devicePixelRatio)).join(","); };
     let queue = await queueNow();
     for (let i = 0; i < 100 && !queue.some((e) => e.owner === 1); i++) { await sleep(100); queue = await queueNow(); }
     await report("ORDER " + queue.map((e) => e.owner).join(","));
@@ -41,10 +47,34 @@
     removeTheirs?.click();
     for (let i = 0; i < 50 && theirs && q("queue-entry-" + theirs.id); i++) await sleep(100);
     await report("HOST_REMOVED button=" + !!removeTheirs + " gone=" + !(theirs && q("queue-entry-" + theirs.id)));
+    // The shots show the stage playing, so wait for its first second of packets.
+    for (let i = 0; i < 30 && q("stage-card").dataset.state !== "playing"; i++) await sleep(100);
+    // The line runs: read 2 s apart, its fill grows by the time between and the time left counts
+    // down. The owner's slider spans the track's heard length. verify.sh screenshots the card after
+    // LINE_SHOWN, and checks that the guest prints the same length.
+    await wait("stage-line", 10000);
+    const first = (await queueNow())[0];
+    const f1 = played(), l1 = leftS(), t1 = performance.now();
+    await report("LINE_SHOWN " + cardAt());
+    await sleep(2000);
+    const f2 = played(), l2 = leftS(), dt = performance.now() - t1;
+    const grew = (f2 - f1) * heardMs();
+    await report("PROGRESS runs=" + (Math.abs(grew - dt) <= 500) + " counts=" + (l1 - l2 >= 1 && l1 - l2 <= 3) + " max=" + heardMs() +
+      " heard=" + Math.floor((first.durationMs * 100) / first.effects.speed) + " seekable=" + q("stage-line").classList.contains("seekable") +
+      " grew=" + Math.round(grew) + "ms/" + Math.round(dt) + "ms left=" + l1 + "s," + l2 + "s");
+    // The owner seeks with the keyboard: ArrowRight on the slider moves the track 5 s on. The line
+    // jumps at once, and the guest, still in the room, prints a `progress` line where it landed.
+    const slider = q("stage-seek");
+    slider.focus();
+    const from = played() * heardMs();
+    slider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+    await sleep(150);
+    const jump = played() * heardMs() - from;
+    slider.blur();
+    await report("SEEK key=ArrowRight jumped=" + (Math.abs(jump - 5000) <= 600) + " jump=" + Math.round(jump) + "ms to=" + Math.round(from + 5000));
+    await sleep(1500);
     // Loop the track on stage from the stage bar, then set the next entry to play 3 times with
     // Play again. Each press waits for the room, which counts from the repeat it last showed.
-    // The shot shows the stage playing, so wait for its first second of packets.
-    for (let i = 0; i < 30 && q("stage-card").dataset.state !== "playing"; i++) await sleep(100);
     await click("stage-loop");
     for (let i = 0; i < 50 && (await queueNow())[0].repeat.kind !== "loop"; i++) await sleep(100);
     await report("LOOP pressed=" + q("stage-loop").getAttribute("aria-pressed") + " head=" + (await queueNow())[0].repeat.kind);
@@ -75,17 +105,81 @@
     skip.click();
     await sleep(1500);
     await report("SKIPPED left=" + (await queueNow()).length);
+    // The scrubber on the next track: the keyboard on the slider opens the line, the pointer aims
+    // across it and the bubble names the time under it, then a click back at 30% seeks there.
+    // verify.sh records the card from SCRUB_START and screenshots it after SCRUB.
+    const scrub = await wait("stage-seek");
+    await report("SCRUB_START " + cardAt());
+    await sleep(500);
+    scrub.focus();
+    const rail = scrub.parentElement.getBoundingClientRect();
+    const aim = (p) => q("stage-line").dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: rail.left + p * rail.width, clientY: rail.top + rail.height / 2 }));
+    // 61.25% of 40 s is 24.5 s, half a second from either whole second, so a pixel either way reads the same.
+    for (let p = 0.1; p < 0.6; p += 0.05) { aim(p); await sleep(80); }
+    aim(0.6125);
+    await sleep(200);
+    const track = q("stage-line").querySelector(".track");
+    await report("SCRUB aiming=" + q("stage-line").classList.contains("aiming") + " open=" + getComputedStyle(track).height +
+      " thumb=" + getComputedStyle(q("stage-line").querySelector(".thumb")).opacity + " bubble=" + q("stage-line").querySelector(".bubble").textContent.trim() +
+      " left=" + q("stage-left").textContent.trim());
+    await sleep(2000);
+    for (let p = 0.55; p > 0.3; p -= 0.05) { aim(p); await sleep(60); }
+    const to = Math.round((0.3 * heardMs()) / 1000) * 1000;
+    aim(to / heardMs());
+    // A click on the line is the range input's input, then change, at that point.
+    scrub.value = String(to);
+    scrub.dispatchEvent(new Event("input", { bubbles: true }));
+    scrub.dispatchEvent(new Event("change", { bubbles: true }));
+    await sleep(800);
+    q("stage-line").dispatchEvent(new PointerEvent("pointerleave"));
+    scrub.blur();
+    await sleep(100); // Svelte draws the change on the next microtask
+    const landed = played() * heardMs();
+    await report("SCRUB_SEEK landed=" + (Math.abs(landed - to) <= 1500) + " to=" + to + " line=" + Math.round(landed) + " aiming=" + q("stage-line").classList.contains("aiming"));
     // Effects, once the guest has left with its recording, so its 660 Hz check hears none: the
     // Nightcore preset on the track on stage from the stage bar, its pitch set apart from its
     // speed, then Slowed + reverb on the next entry from its row. verify.sh screenshots each.
     // The stage chip holds its words for a screen reader too; the queue chip is all visible text.
     const chip = (id) => (id === "stage-effects" ? q(id)?.querySelector("span[aria-hidden]") : q(id))?.textContent.trim();
+    // The speed changes mid-song, so the line keeps its place while its length becomes 100/125 of
+    // what it was. A sampler watches the fill every 50 ms for a jump until the length changes. The
+    // time left over the share still to play is the length it counts against, before and after.
+    const was = { f: played(), left: leftS(), max: heardMs() };
+    let sampling = true, step = 0;
+    const sampler = (async () => {
+      for (let prev = was.f; sampling; await sleep(50)) {
+        const f = played();
+        if (Number.isNaN(f)) continue;
+        step = Math.max(step, Math.abs(f - prev));
+        prev = f;
+      }
+    })();
     await click("stage-effects-open");
     await click("stage-fx-preset-nightcore");
     for (let i = 0; i < 50 && chip("stage-effects") !== "Nightcore"; i++) await sleep(100);
+    for (let i = 0; i < 50 && heardMs() === was.max; i++) await sleep(100);
+    await sleep(300);
+    sampling = false;
+    await sampler;
+    const now = { f: played(), left: leftS(), max: heardMs() };
+    const fits = (s) => Math.abs(s.left / (1 - s.f) - s.max / 1000) <= 3;
+    await report("SPEED kept=" + (step <= 0.03) + " length=" + was.max + "," + now.max + " fits=" + (fits(was) && fits(now)) +
+      " played=" + was.f.toFixed(3) + "," + now.f.toFixed(3) + " step=" + step.toFixed(3) + " left=" + was.left + "s," + now.left + "s");
     const head = (await queueNow())[0];
     await report("STAGE_FX chip=" + chip("stage-effects") + " speed=" + head.effects.speed + " pressed=" + q("stage-fx-preset-nightcore")?.getAttribute("aria-pressed") + " open=" + q("stage-effects-open").getAttribute("aria-expanded"));
     await sleep(2500);
+    // The chip's tip, which every member sees: a click on the chip opens it. The panel closes first
+    // so verify.sh's screenshot after FX_TIP shows the tip alone, then opens again for the pitch.
+    await click("stage-effects-open");
+    await click("stage-effects");
+    const tip = q("stage-fx-tip");
+    for (let i = 0; i < 10 && getComputedStyle(tip).opacity !== "1"; i++) await sleep(100);
+    const cells = [...tip.querySelectorAll(".rows > span")].map((s) => s.textContent.trim());
+    const tipRows = cells.filter((_, i) => i % 2 === 0).map((name, i) => name + " " + cells[2 * i + 1]);
+    await report("FX_TIP shown=" + (getComputedStyle(tip).opacity === "1") + " preset=" + tip.querySelector("b")?.textContent.trim() + " rows=" + tipRows.join(",") + " " + cardAt());
+    await sleep(2500);
+    await click("stage-effects");
+    await click("stage-effects-open");
     // The pitch apart from the speed: untick "Pitch moves with speed", then raise the pitch 2
     // semitones as a slider let go of there would.
     await click("stage-fx-pitch-follows");
@@ -185,20 +279,22 @@
     await wait("youtube-enable");
     await report("YT_OFFER_AGAIN");
     // The Keep button. Save every download is still off, so the pasted song is a temporary
-    // download: its row offers Keep, Keep copies it into the library and the row says Kept.
+    // download. It plays at once, so its row and the stage bar both offer Keep. Keep in the stage
+    // bar copies it into the library, and both say Kept.
     const queueSize = async () => (await queueNow()).length;
     await type("queue-link-input", "__KEEP_LINK__");
     await click("queue-link-add");
     for (let i = 0; i < 300 && (await queueSize()) === 0; i++) await sleep(100);
     const mine = (await queueNow())[0];
-    const keepBtn = await wait("queue-keep-" + mine.id, 10000);
-    const keepFirst = keepBtn.dataset.state;
-    await click("queue-keep-" + mine.id);
-    for (let i = 0; i < 100 && q("queue-keep-" + mine.id)?.dataset.state !== "kept"; i++) await sleep(100);
-    const keepAfter = q("queue-keep-" + mine.id);
+    const keepFirst = (await wait("queue-keep-" + mine.id, 10000)).dataset.state;
+    const stageFirst = (await wait("stage-keep", 10000)).dataset.state;
+    q("stage-card").scrollIntoView({ block: "center" });
+    await click("stage-keep");
+    for (let i = 0; i < 100 && q("stage-keep")?.dataset.state !== "kept"; i++) await sleep(100);
+    const pressed = (b) => "state=" + b?.dataset.state + " pressed=" + b?.getAttribute("aria-pressed") + " disabled=" + b?.getAttribute("aria-disabled");
+    await shown("STAGE_KEEP first=" + stageFirst + " " + pressed(q("stage-keep")) + " " + cardAt());
     q("queue-panel").scrollIntoView({ block: "center" });
-    await report("KEEP_PRESSED first=" + keepFirst + " state=" + keepAfter?.dataset.state + " pressed=" + keepAfter?.getAttribute("aria-pressed") + " disabled=" + keepAfter?.getAttribute("aria-disabled"));
-    await sleep(2500); // verify.sh screenshots the queue after KEEP_PRESSED
+    await shown("KEEP_PRESSED first=" + keepFirst + " " + pressed(q("queue-keep-" + mine.id)));
     // The song ends and leaves the queue. The library holds it, its file there.
     for (let i = 0; i < 300 && (await queueSize()) > 0; i++) await sleep(100);
     const held = (await invoke("library_list")).entries;

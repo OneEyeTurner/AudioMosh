@@ -49,6 +49,10 @@ pub struct StageControls {
     /// The host accepts `Intent::SetEffects` for the entry on stage from this member: the same
     /// members as `repeat`.
     pub effects: bool,
+    /// This member can move the entry on stage to another point: it is the owner, whose machine
+    /// decodes the file (`Session::seek_queue`). No intent goes to the host, which only shows
+    /// the progress that follows.
+    pub seek: bool,
     /// The host forwards this member's press of Next, Previous or Play/Pause to the sharer
     /// (`remote::may_press`): a live share whose player can do it, pressed by the sharer, the
     /// host, or a guest the sharer lets in.
@@ -92,6 +96,7 @@ pub fn stage_controls(state: &RoomState, me: MemberIdx) -> Option<StageControls>
         // The entry's owner is the stage stream's member.
         repeat: entry.is_some() && (role == Role::Owner || me == state.host),
         effects: entry.is_some() && (role == Role::Owner || me == state.host),
+        seek: entry.is_some() && role == Role::Owner,
         next: may_press(state, me, key, MediaAction::Next).is_ok(),
         previous: may_press(state, me, key, MediaAction::Previous).is_ok(),
         play_pause: may_press(state, me, key, MediaAction::PlayPause).is_ok(),
@@ -181,6 +186,7 @@ mod tests {
                 volume: true,
                 repeat: false,
                 effects: false,
+                seek: false,
                 next: false,
                 previous: false,
                 play_pause: false,
@@ -274,6 +280,7 @@ mod tests {
                 (me != 2, me != 2),
                 "member {me}: only the owner and the host loop it or change its effects"
             );
+            assert_eq!(c.seek, me == 1, "member {me}: only the owner moves it");
         }
     }
 
@@ -308,8 +315,8 @@ mod tests {
         go(&mut s, 2, Intent::Vote(Some(key(1, SourceId::QUEUE.0))));
         let c = controls(&s, 2);
         assert_eq!(
-            (c.kind, c.entry, c.skip, c.repeat, c.effects),
-            (StageKind::Queued, None, false, false, false)
+            (c.kind, c.entry, c.skip, c.repeat, c.effects, c.seek),
+            (StageKind::Queued, None, false, false, false, false)
         );
     }
 
@@ -442,8 +449,11 @@ mod tests {
                         apply(&mut after, me, Intent::SetEffects { id: h, effects: nightcore }, now).is_ok()
                     });
                     prop_assert_eq!(c.effects, shaped, "effects offered and accepted differ");
+                    // Seek is offered exactly to the member whose file plays on stage.
+                    let owns = c.entry.is_some_and(|h| s.queue.iter().any(|e| e.id == h && e.owner == me));
+                    prop_assert_eq!(c.seek, owns, "Seek offered to a member who does not own the track");
                     if c.kind == StageKind::Live {
-                        prop_assert!(c.entry.is_none() && !c.skip && !c.repeat && !c.effects);
+                        prop_assert!(c.entry.is_none() && !c.skip && !c.repeat && !c.effects && !c.seek);
                     }
                     // The bar offers a media key exactly when the host's desk, with no press
                     // before, forwards it to the sharer.
