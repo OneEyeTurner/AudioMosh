@@ -75,13 +75,13 @@ hasline "redefines fails to load, naming its file and the helper" "$R" \
 lacks "redefines does not run" "$R" "redefines ran"
 has "redefines failed one check" "$V" "redefines${TAB}1"
 
-is "borrows fails once for each name it borrows" 7 "$(grep -c '^FAIL borrows writes only files that start with its name' "$R")"
-for n in fine-menu fine-app fine fine-card fine-window fine-clip fine-crop; do
+is "borrows fails once for each name it borrows" 8 "$(grep -c '^FAIL borrows writes only files that start with its name' "$R")"
+for n in fine-menu fine-app fine fine-card fine-window fine-clip fine-crop fine-box; do
   has "borrows is refused $n" "$R" "FAIL borrows writes only files that start with its name: $n is not borrows's"
 done
 has "borrows loads" "$R" "PASS borrows loads from journeys/borrows"
 is "borrows leaves fine's screenshot to fine" 1 "$(grep -c '' "$T/main/out/fine-menu.png")"
-has "borrows failed seven checks" "$V" "borrows${TAB}7"
+has "borrows failed eight checks" "$V" "borrows${TAB}8"
 
 has "clobbers writes its row under its own name" "$V" "clobbers${TAB}1"
 lacks "clobbers' name for itself has no row" "$V" "zz${TAB}"
