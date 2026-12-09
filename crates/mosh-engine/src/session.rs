@@ -936,20 +936,20 @@ impl Session {
             Some(_) => (self.sink.borrow().levels(), Meter::Mixer),
             None => (Reading::default(), Meter::None),
         };
-        let carry = |bits| {
-            Some(
-                CarriedBeats::from_bits(bits)
-                    .next(meter, reading.beats)
-                    .to_bits(),
-            )
+        let mut bits = self.stage_beats.load(Ordering::Relaxed);
+        let carried = loop {
+            let next = CarriedBeats::from_bits(bits).next(meter, reading.beats);
+            match self.stage_beats.compare_exchange_weak(
+                bits,
+                next.to_bits(),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break next,
+                Err(now) => bits = now,
+            }
         };
-        let before = self
-            .stage_beats
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, carry)
-            .unwrap_or_else(|b| b);
-        reading.beats = CarriedBeats::from_bits(before)
-            .next(meter, reading.beats)
-            .shown();
+        reading.beats = carried.shown();
         reading
     }
 
