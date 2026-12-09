@@ -4,7 +4,7 @@ When a member's click changes the room, their alien shoots a laser at the thing 
 
 Status: built. On 2026-12-09 the owner answered the four questions (see Decisions), then signed off on the rest: "I sign off on all the alien shoot lazer changes it makes, just finish the work and get it in with what it thinks is cool." The first round was a prototype in `docs/design/proposals/action-lasers/`, removed with the build; the Decisions section says where the build differs from it. ARCHITECTURE.md (Action lasers, Menu presence) holds the rules as built.
 
-#153's sky is not on main yet, so the build draws each laser from the shooter's alien wherever the room shows it: its avatar in the members list, or its flying alien while it is at a menu. Once #153 lands, its saucers carry the same `data-alien` mark and become the origin.
+Each laser starts at the shooter's alien wherever the room shows it: the alien at work while the member is at a menu, else the first that shows of its avatar in the members list and its saucer in #153's sky, which carries the same `data-alien` mark.
 
 ## Screens
 
@@ -143,7 +143,7 @@ Seven menus cover the room, and each counts: Settings, Library, the Share sheet,
 
 ```rust
 // crates/mosh-core/src/busy.rs
-pub enum Menu { Other, Settings, Library, Share, Invite, Sequencer, Temperament }   // a byte; an unknown one reads as Other
+pub enum Menu { Other, Settings, Library, Share, Invite, Sequencer, Temperament, Favorites }   // a byte; an unknown one reads as Other
 
 impl Board {
     pub fn set(&mut self, who: MemberIdx, menu: Option<Menu>, now_ms: u64);
