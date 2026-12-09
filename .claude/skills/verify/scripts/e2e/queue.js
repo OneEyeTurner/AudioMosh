@@ -438,6 +438,8 @@
       box = tiles()[0].getBoundingClientRect();
       const takenAt = await scorch(before);
       await report("SEAT_TAKEN aim=" + tiles()[0]?.dataset.aim + " landed=" + inside(takenAt, box) + " said=" + (await heard("on stage")));
+      await report("BO seat-level " + boIdx + " 0 40");
+      await report("SEAT_LEVEL said=" + (await heard("their seat to 40%")));
       await sleep(3000);
       await click("settings-button");
       await click("settings-tab-library");

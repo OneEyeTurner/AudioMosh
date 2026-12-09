@@ -571,6 +571,7 @@ PY
     wait_for 30 has_line "$log" "BO join-stage" && rec_window c-seat && printf 'join-stage\n' >&"$keys"
     wait_for 30 has_line "$log" SEAT_SHOWN && shot c-seat
     wait_for 30 has_line "$log" SEAT_TAKEN; rec_window_stop
+    wait_for 30 has_line "$log" "BO seat-level" && sed -n 's/^E2E BO \(seat-level .*\)$/\1/p' "$log" >&"$keys"
     wait_for 30 has_line "$log" FAVORITES && shot c-favorites
     wait_for 60 has_line "$log" HOST_ARM && rec_window c-host
     wait_for 30 has_line "$log" HOST_SHOWN && shot c-host
@@ -658,6 +659,8 @@ PY
   check "C bo leaves its seat: bo's laser lands where the seat was, and the line says so" $? "$(grep '^E2E SEAT_LEFT' "$log")"
   grep -q '^E2E SEAT_SHOWN shot=true$' "$log" && grep -q '^E2E SEAT_TAKEN aim=seat:[0-9]*/0 landed=true said=".*bo put .* on stage' "$log"
   check "C bo takes a seat again: bo's laser lands on its seat, and the line says so" $? "$(grep '^E2E SEAT_TAKEN' "$log")"
+  grep -q '^E2E SEAT_LEVEL said=".*bo set their seat to 40%' "$log"
+  check "C bo sets its seat's level right after taking it: the line says the level, not a second take" $? "$(grep '^E2E SEAT_LEVEL' "$log")"
   grep -Eq '^shot from "bo": seat:[0-9]+/0$' "$OUT/c-bo.err"
   check "C the host aims bo's seat changes at bo's seat" $? "$(grep '^shot from' "$OUT/c-bo.err" | paste -sd '|' -)"
   grep -q '^E2E FAVORITES mine=true spot=settings-button$' "$log" && grep -q '^at work: .*"ada" in favorites' "$OUT/c-bo.err"

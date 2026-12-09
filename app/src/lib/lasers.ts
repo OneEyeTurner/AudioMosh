@@ -472,6 +472,12 @@ export interface Witness {
   stageMs: number | null;
 }
 
+/** The seat a line from `from` at `a` has told of, by `keyOf`: its member's take, or its share, which
+ * takes a seat on its own in Multi. A later shot there from its member is a level, not a take. */
+export function toldSeat(from: number, a: Aim): string | null {
+  return (a.kind === "seat" || a.kind === "source") && a.member === from ? keyOf(a.member, a.source) : null;
+}
+
 /** The line a screen reader hears for a shot, or null: your own change, or one the room already
  * announces (a new host, the free stage). Peer text, so callers render it as text. */
 export function shotLine(from: number, a: Aim, view: RoomView, w: Witness): string | null {

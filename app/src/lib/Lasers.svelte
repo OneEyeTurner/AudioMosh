@@ -16,7 +16,7 @@
   import { motion } from "./motion.svelte";
   import {
     AIM, GHOST_MS, MARK_MS, MAX_BEAMS, MAX_MARKS, OUTLINE_MS, QUIET, WAIT_MS, FADE_MS, aimId, chain, flightMs, hear, innermost,
-    laserLookOf, parseShot, seekedPlay, shotLine, speak, speakAt, type Aim, type LaserLook, type Pt,
+    laserLookOf, parseShot, seekedPlay, shotLine, speak, speakAt, toldSeat, type Aim, type LaserLook, type Pt,
   } from "./lasers";
   import { aimed, alienAt, center, firstShown, pointOn, visibleBox, type Box } from "./screen";
   import Avatar from "./Avatar.svelte";
@@ -189,7 +189,10 @@
       stageMs: prog?.lengthMs ?? (np?.durationMs ? playMs(np.durationMs, np.effects) : null),
     });
     const a = w.aim;
-    if (a.kind === "queue-row" && v.queue.some((e) => e.id === a.id)) toldRows.set(w.from, a.id);
+    const told = toldRows.get(w.from) ?? firstRow;
+    if (a.kind === "queue-row" && v.queue.some((e) => e.id === a.id)) toldRows.set(w.from, Math.max(told, a.id));
+    const seat = toldSeat(w.from, a);
+    if (seat) seated.delete(seat);
     if (!line) return;
     herald = hear(herald, line);
     arm();

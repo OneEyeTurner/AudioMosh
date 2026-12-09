@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   AIM, DEFAULT_LOOK, LASER_IMPACTS, LASER_TYPES, QUIET, SAY_GAP_MS, aimId, chain, easeInOutCubic, easeOutCubic, flightMs, hear,
-  crowd, impactOf, innermost, laserLookOf, openMenu, parseAim, parseBusy, parseShot, route, seekedPlay, shotLine, speak, spread, traced,
+  crowd, impactOf, innermost, laserLookOf, openMenu, parseAim, parseBusy, parseShot, route, seekedPlay, shotLine, speak, spread, toldSeat, traced,
   typeOf,
 } from "./lasers.ts";
 
@@ -209,6 +209,14 @@ test("in Multi a screen reader hears who took, left or set a seat, and a stage c
   assert.equal(shotLine(2, { kind: "seat", member: 2, source: 0 }, multi, witness()), "cy left the stage", "a seat gone since");
   assert.equal(shotLine(0, { kind: "seat", member: 2, source: 0 }, room({ me: 1, mode: { kind: "multi" }, seats: [seat] }), witness()), "ada took cy off the stage");
   assert.equal(shotLine(2, { kind: "stage" }, multi, witness()), "cy changed who is on stage");
+  // One line tells of a take: the window drops the seat from `newSeats` once it has.
+  const at = { kind: "seat", member: 1, source: 0 } as const;
+  const fresh = new Set(["1:0"]);
+  assert.equal(shotLine(1, at, multi, witness({ newSeats: fresh })), "bo put Spotify on stage");
+  fresh.delete(toldSeat(1, at));
+  assert.equal(shotLine(1, at, multi, witness({ newSeats: fresh })), "bo set their seat to 25%", "bo's level right after its take");
+  assert.equal(toldSeat(1, { kind: "source", member: 1, source: 0 }), "1:0", "a share that took its seat on its own told of it");
+  assert.equal(toldSeat(0, at), null, "the host's level uses up nobody's take");
   assert.equal(shotLine(2, { kind: "stage" }, room({ nowPlaying: seat }), witness()), "cy put Spotify on stage");
 });
 
