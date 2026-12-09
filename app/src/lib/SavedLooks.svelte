@@ -82,6 +82,12 @@
     void saveSlots(remove(slots, i), `Deleted ${name}`, `saved-look-${i}`);
   }
 
+  /** A click outside the open place closes its menu. The path is read from the event, since the
+   * button that was clicked may already have left the page. */
+  function outside(e: MouseEvent) {
+    if (menu && !e.composedPath().some((n) => n instanceof Element && n.matches(".slot-wrap.open"))) menu = null;
+  }
+
   /** Up and Down walk a menu's items. */
   function walk(e: KeyboardEvent) {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -95,7 +101,7 @@
 
 <!-- Escape closes the menu, not the dialog around it. -->
 <svelte:window
-  onclick={(e) => { if (menu && !(e.target as Element).closest?.(".slot-wrap.open")) menu = null; }}
+  onclick={outside}
   onkeydown={(e) => { if (e.key === "Escape" && menu) { e.preventDefault(); e.stopPropagation(); close(); } }}
 />
 
@@ -190,7 +196,7 @@
     display: flex; flex-direction: column; gap: 2px;
     background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); box-shadow: var(--shadow);
   }
-  .menu button[role="menuitem"] { text-align: left; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; font-size: 12.5px; }
+  .menu button[role="menuitem"] { text-align: left; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font-size: 12.5px; }
   .menu button[role="menuitem"]:hover, .menu button[role="menuitem"]:focus-visible { background: var(--control); }
   .menu p { margin: 2px 6px 6px; font-size: 12px; color: var(--muted); }
   .menu .label { margin: 2px 6px 0; font-size: 12px; color: var(--muted); font-weight: 600; }

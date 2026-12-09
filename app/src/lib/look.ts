@@ -315,8 +315,10 @@ export const SHAPES: Record<ShapeSlot, readonly ShapeOption[]> = {
 const optionOf = (slot: ShapeSlot, id: string) => SHAPES[slot].find((x) => x.id === id) ?? SHAPES[slot][0];
 
 /** One maker part: the shape slots and the color it changes together, and the one lock over all of them. */
+export type PartKey = "head" | "eyes" | "mouth" | "top" | "extra" | "pattern" | "hat" | "glasses" | "neck" | "sky";
+
 export interface Part {
-  key: string;
+  key: PartKey;
   label: string;
   /** What the lock says it keeps: "Keep hat when randomizing". */
   noun: string;
@@ -327,7 +329,7 @@ export interface Part {
   groupLabels?: Partial<Record<ShapeSlot, string>>;
 }
 
-export const PARTS = [
+export const PARTS: readonly Part[] = [
   { key: "head", label: "Head", noun: "head", shapes: ["head"], color: "skin", colorLabel: "Skin" },
   { key: "eyes", label: "Eyes", noun: "eyes", shapes: ["eyes", "look"], color: "eyeColor", colorLabel: "Eye color", groupLabels: { eyes: "How many", look: "Style" } },
   { key: "mouth", label: "Mouth", noun: "mouth", shapes: ["mouth"] },
@@ -338,8 +340,7 @@ export const PARTS = [
   { key: "glasses", label: "Glasses", noun: "glasses", shapes: ["glasses"], color: "glassesColor", colorLabel: "Frame" },
   { key: "neck", label: "Neck", noun: "neck piece", shapes: ["neck"], color: "neckColor", colorLabel: "Color" },
   { key: "sky", label: "Background", noun: "background", shapes: ["sky"], color: "backdrop", colorLabel: "Color" },
-] as const satisfies readonly Part[];
-export type PartKey = (typeof PARTS)[number]["key"];
+];
 
 /* ------------------------------------------------------------------------------------------
  * The look as bytes, and from and to 0.4.0's avatar.
@@ -462,7 +463,7 @@ export function randomize(look: Look, lockedParts: ReadonlySet<PartKey>, rand: (
     next = { ...look };
     for (const part of free) {
       for (const slot of part.shapes) next[slot] = pickShape(slot, rand);
-      if ("color" in part) next[part.color] = pickColor(part.color, rand);
+      if (part.color) next[part.color] = pickColor(part.color, rand);
     }
   }
   if (sameLook(next, look)) {

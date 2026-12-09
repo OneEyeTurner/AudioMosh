@@ -78,7 +78,7 @@ test("every list starts with 0.4.0's options in wire order, and each new one nam
 });
 
 test("every part is a lock over its shapes and its color, and the parts cover every slot once", () => {
-  const seen = PARTS.flatMap((p) => [...p.shapes, ...("color" in p ? [p.color] : [])]);
+  const seen = PARTS.flatMap((p) => [...p.shapes, ...(p.color ? [p.color] : [])]);
   assert.deepEqual([...seen].sort(), [...SLOTS].sort());
   assert.equal(new Set(PARTS.map((p) => p.key)).size, PARTS.length);
 });
@@ -177,7 +177,7 @@ test("randomize keeps every locked part, and never gives the same look back", ()
     assert.notDeepEqual(next, look, `draw ${i} changed nothing`);
     for (const p of PARTS) {
       if (!locked.has(p.key)) continue;
-      for (const slot of [...p.shapes, ...("color" in p ? [p.color] : [])]) assert.equal(next[slot], look[slot], `${p.key} is kept`);
+      for (const slot of [...p.shapes, ...(p.color ? [p.color] : [])]) assert.equal(next[slot], look[slot], `${p.key} is kept`);
     }
     assert.deepEqual(decode(encode(next), DEFAULT_AVATAR), next, "a drawn look is valid");
     look = next;
