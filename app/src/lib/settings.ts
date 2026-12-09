@@ -5,6 +5,8 @@
 import type { Intent, StartMode } from "./api";
 import type { Avatar } from "./avatar";
 import type { BarStyle } from "./bars";
+import type { Visual } from "./visuals.ts";
+import { DEFAULT_TEMPERAMENT, DEFAULT_TINT, type Temperament, type Tint } from "./feelings.ts";
 
 export type Theme = "system" | "light" | "dark";
 export type Accent = "violet" | "blue" | "teal" | "rose";
@@ -14,6 +16,9 @@ export type TextSize = "normal" | "large";
 export type UpdateChannel = "stable" | "dev";
 /** How often your alien speaks on its own. `off` also hides the other aliens' quips and answers. */
 export type Chatter = "off" | "rare" | "lively";
+
+/** Which look the stage card shows: `bars`, drawn in the style `stageBars` names, or a canvas visual. */
+export type StageVisual = "bars" | Visual;
 
 /** As `get_settings` returns it. The Rust `Settings` struct, in camelCase. */
 export interface Settings {
@@ -34,8 +39,12 @@ export interface Settings {
   albumAccent: boolean;
   motion: Motion;
   textSize: TextSize;
-  /** How the stage card draws its bars on this device. */
+  /** How the stage card draws its bars on this device, when `stageVisual` is `bars`. */
   stageBars: BarStyle;
+  /** The look of the stage card on this device: the bars in `stageBars`, or a canvas visual. A
+   * field of its own, because older builds reset a `stageBars` they do not know. Halo + Ribbons
+   * by default. `visuals.ts` joins the two into one look. */
+  stageVisual: StageVisual;
   /** Show AudioMosh on my Discord profile. Off by default. */
   discordPresence: boolean;
   /** Let Discord friends ask to join, through an invite that always asks the host first. Only
@@ -53,6 +62,10 @@ export interface Settings {
   libraryCapGb: number | null;
   /** Rare by default. */
   chatter: Chatter;
+  /** How your alien behaves: five steps, 0 to 4. The middle step of each is what the app did before temperaments. The backend writes `chatter` from `temperament.chatty`. */
+  temperament: Temperament;
+  /** The finish and color around your bubbles. None, in your alien's color, by default. */
+  bubbleTint: Tint;
   /** Show typed words, quips and answers in bubbles. Reactions show either way. On by default. */
   bubbles: boolean;
   /** Let everyone in the room press Next, Previous and Play/Pause on the players I share while
@@ -80,6 +93,7 @@ export const DEFAULT_SETTINGS: Settings = {
   motion: "system",
   textSize: "normal",
   stageBars: "bars",
+  stageVisual: "haloRibbons",
   discordPresence: false,
   discordJoin: false,
   // The Rust side always sends a saved avatar; this stands in only until settings load. It is
@@ -89,6 +103,8 @@ export const DEFAULT_SETTINGS: Settings = {
   keepDownloads: false,
   libraryCapGb: null,
   chatter: "rare",
+  temperament: DEFAULT_TEMPERAMENT,
+  bubbleTint: DEFAULT_TINT,
   bubbles: true,
   roomControl: false,
   discordShareReminder: true,

@@ -9,6 +9,7 @@ use std::sync::Mutex;
 
 use mosh_core::avatar::{AVATAR_BYTES, Avatar};
 use mosh_core::chatter::Chatter;
+use mosh_core::temper::{Finish, Step, Temperament, Tint, TintColor};
 use mosh_core::wire::{MAX_TURN_MS, MIN_TURN_MS, valid_name};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -75,6 +76,24 @@ pub enum BarStyle {
     Wave,
 }
 
+/// Which look the stage card shows. `Bars` means the style in `Settings::stage_bars`; the others
+/// are the canvas visuals. A field of its own beside `stage_bars`, whose enum older builds read and
+/// reset when it holds a variant they do not know. This device's choice only, so it never goes on
+/// the wire.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StageVisual {
+    Bars,
+    Ribbons,
+    Halo,
+    Moons,
+    Sparks,
+    Aurora,
+    River,
+    #[default]
+    HaloRibbons,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -99,8 +118,11 @@ pub struct Settings {
     pub album_accent: bool,
     pub motion: Motion,
     pub text_size: TextSize,
-    /// How the stage card draws its bars.
+    /// How the stage card draws its bars, when `stage_visual` is `Bars`.
     pub stage_bars: BarStyle,
+    /// The look of the stage card: the bars in `stage_bars`, or one of the canvas visuals. A new
+    /// file shows Halo + Ribbons.
+    pub stage_visual: StageVisual,
     /// Whether Discord shows AudioMosh on the user's profile while they are in a room.
     pub discord_presence: bool,
     /// Whether a host lets Discord friends ask to join, through an ask-first invite. Only while
@@ -118,7 +140,15 @@ pub struct Settings {
     pub library_cap_gb: Option<u32>,
     /// How often your alien speaks on its own. Off also hides the other aliens' quips and
     /// answers here; typed words and reactions still show.
+    /// Written from `temperament.chatty` on every save, so older builds read how chatty this
+    /// alien is; on load a `chatter` that disagrees with the temperament wins (an older build
+    /// changed it).
     pub chatter: Chatter,
+    /// The five traits that change what your alien does: how chatty, excitable, easy to win over,
+    /// how hard it dances and how sassy.
+    pub temperament: Temperament,
+    /// How your bubbles are tinted. The feeling's own color always shows.
+    pub bubble_tint: Tint,
     /// Whether the room's speech bubbles show here: typed words, quips and answers. Reactions
     /// show either way.
     pub bubbles: bool,
@@ -150,6 +180,7 @@ impl Default for Settings {
             motion: Motion::default(),
             text_size: TextSize::default(),
             stage_bars: BarStyle::default(),
+            stage_visual: StageVisual::default(),
             discord_presence: false,
             discord_join: false,
             avatar: Avatar::default(),
@@ -157,6 +188,8 @@ impl Default for Settings {
             keep_downloads: false,
             library_cap_gb: None,
             chatter: Chatter::default(),
+            temperament: Temperament::default(),
+            bubble_tint: Tint::default(),
             bubbles: true,
             room_control: false,
             discord_share_reminder: true,
@@ -235,6 +268,7 @@ impl Settings {
         if !self.discord_presence {
             self.discord_join = false;
         }
+        self.chatter = self.temperament.chatter();
         Ok(self)
     }
 }
@@ -248,6 +282,42 @@ fn field<T: DeserializeOwned>(
     obj.get(key)
         .and_then(|v| T::deserialize(v).ok())
         .filter(|v| ok(v))
+}
+
+/// The temperament a file holds. Each trait is read on its own: a missing or bad one is the
+/// middle, and unknown keys are ignored. `chatty` follows `chatter` when the file lacks it, and
+/// when `chatter` names another level than `chatty` does, since an older build changed `chatter`
+/// alone and the file's last word on how chatty the alien is stands.
+fn read_temperament(obj: &Map<String, Value>, chatter: Option<Chatter>) -> Temperament {
+    let traits = obj.get("temperament").and_then(Value::as_object);
+    let step = |key: &str| traits.and_then(|t| field(t, key, |_: &Step| true));
+    let mut t = Temperament {
+        chatty: step("chatty").unwrap_or(Step::MID),
+        excitable: step("excitable").unwrap_or(Step::MID),
+        easy: step("easy").unwrap_or(Step::MID),
+        party: step("party").unwrap_or(Step::MID),
+        sass: step("sass").unwrap_or(Step::MID),
+    };
+    let chatty_known = traits.is_some_and(|o| field(o, "chatty", |_: &Step| true).is_some());
+    if let Some(c) = chatter
+        && (!chatty_known || c != t.chatter())
+    {
+        t.chatty = Temperament::from_chatter(c).chatty;
+    }
+    t
+}
+
+/// The bubble tint a file holds, each part read on its own.
+fn read_tint(obj: &Map<String, Value>) -> Tint {
+    let parts = obj.get("bubbleTint").and_then(Value::as_object);
+    Tint {
+        finish: parts
+            .and_then(|p| field(p, "finish", |_: &Finish| true))
+            .unwrap_or_default(),
+        color: parts
+            .and_then(|p| field(p, "color", |_: &TintColor| true))
+            .unwrap_or_default(),
+    }
 }
 
 /// A settings file as read.
@@ -285,6 +355,8 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         _ => d.last_apps,
     };
     let accent = field(&obj, "accent", |_: &Accent| true).unwrap_or(d.accent);
+    let stage_bars = field(&obj, "stageBars", |_: &BarStyle| true).unwrap_or(d.stage_bars);
+    let temperament = read_temperament(&obj, field(&obj, "chatter", |_: &Chatter| true));
     let settings = Settings {
         name: field(&obj, "name", |n: &String| name_ok(n.trim()))
             .map(|n| n.trim().to_owned())
@@ -303,7 +375,16 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
             .unwrap_or(accent == Accent::Violet),
         motion: field(&obj, "motion", |_: &Motion| true).unwrap_or(d.motion),
         text_size: field(&obj, "textSize", |_: &TextSize| true).unwrap_or(d.text_size),
-        stage_bars: field(&obj, "stageBars", |_: &BarStyle| true).unwrap_or(d.stage_bars),
+        stage_bars,
+        // Older builds never write this field. A file that chose a bar style other than the first
+        // keeps the bars it chose; every other file gets the new default.
+        stage_visual: field(&obj, "stageVisual", |_: &StageVisual| true).unwrap_or(
+            if stage_bars == BarStyle::Bars {
+                d.stage_visual
+            } else {
+                StageVisual::Bars
+            },
+        ),
         discord_presence,
         discord_join: discord_presence
             && field(&obj, "discordJoin", |_: &bool| true).unwrap_or(d.discord_join),
@@ -316,7 +397,9 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
             .unwrap_or(d.discord_share_reminder),
         stage_level: field(&obj, "stageLevel", |v: &u32| *v <= MAX_VOLUME).unwrap_or(d.stage_level),
         avatar: avatar.unwrap_or(fallback),
-        chatter: field(&obj, "chatter", |_: &Chatter| true).unwrap_or(d.chatter),
+        chatter: temperament.chatter(),
+        temperament,
+        bubble_tint: read_tint(&obj),
         bubbles: field(&obj, "bubbles", |_: &bool| true).unwrap_or(d.bubbles),
     };
     Some(Loaded {
@@ -515,6 +598,7 @@ pub async fn set_settings(
     crate::commands::apply_default_gain(&app);
     crate::commands::apply_stage_level(&app);
     crate::commands::apply_avatar(&app);
+    crate::commands::apply_looks(&app);
     crate::commands::apply_room_control(&app);
     crate::presence::show(&app, saved.discord_presence, saved.discord_join);
     Ok(saved)
@@ -527,6 +611,7 @@ pub async fn reset_settings(app: AppHandle, store: State<'_, SettingsStore>) -> 
     crate::commands::apply_default_gain(&app);
     crate::commands::apply_stage_level(&app);
     crate::commands::apply_avatar(&app);
+    crate::commands::apply_looks(&app);
     crate::commands::apply_room_control(&app);
     crate::presence::show(&app, saved.discord_presence, saved.discord_join);
     Ok(saved)
@@ -577,6 +662,7 @@ mod tests {
             motion: Motion::Reduce,
             text_size: TextSize::Large,
             stage_bars: BarStyle::Wave,
+            stage_visual: StageVisual::Moons,
             discord_presence: true,
             discord_join: true,
             avatar: Avatar::random([9, 9, 9, 9, 9, 9, 9, 9]),
@@ -584,6 +670,17 @@ mod tests {
             keep_downloads: true,
             library_cap_gb: Some(5),
             chatter: Chatter::Lively,
+            temperament: Temperament {
+                chatty: Step::new(4).unwrap(),
+                excitable: Step::new(3).unwrap(),
+                easy: Step::new(0).unwrap(),
+                party: Step::new(1).unwrap(),
+                sass: Step::new(4).unwrap(),
+            },
+            bubble_tint: Tint {
+                finish: Finish::Glow,
+                color: TintColor::Pink,
+            },
             bubbles: false,
             room_control: true,
             discord_share_reminder: false,
@@ -700,6 +797,73 @@ mod tests {
     }
 
     #[test]
+    fn the_temperament_and_tint_read_per_key_and_chatter_follows_chatty() {
+        let d = Settings::default();
+        assert_eq!(
+            (d.temperament, d.bubble_tint),
+            (Default::default(), Default::default())
+        );
+        // A missing or bad trait is the middle, an unknown key is ignored, the rest still load.
+        let s = parse(r#"{"temperament":{"excitable":4,"easy":9,"party":"x","mood":1},"bubbleTint":{"finish":"shine","color":"plaid"}}"#).unwrap();
+        let t = s.temperament;
+        let steps = [t.chatty, t.excitable, t.easy, t.party, t.sass].map(Step::get);
+        assert_eq!(steps, [2, 4, 2, 2, 2]);
+        assert_eq!(
+            s.bubble_tint,
+            Tint {
+                finish: Finish::Shine,
+                color: TintColor::Alien
+            }
+        );
+        for bad in ["null", "5", "\"x\"", "[]"] {
+            let s = parse(&format!(r#"{{"temperament":{bad},"bubbleTint":{bad}}}"#)).unwrap();
+            assert_eq!(
+                (s.temperament, s.bubble_tint),
+                (Default::default(), Default::default()),
+                "{bad}"
+            );
+        }
+        // An older file has only `chatter`: it sets how chatty the alien is.
+        for (c, chatty) in [("off", 0), ("rare", 2), ("lively", 4)] {
+            let s = parse(&format!(r#"{{"chatter":"{c}"}}"#)).unwrap();
+            assert_eq!(s.temperament.chatty.get(), chatty, "{c}");
+        }
+        // The two agree: the temperament's own step stays, though more than one step fits a level.
+        let s = parse(r#"{"chatter":"rare","temperament":{"chatty":1}}"#).unwrap();
+        assert_eq!((s.temperament.chatty.get(), s.chatter), (1, Chatter::Rare));
+        let s = parse(r#"{"chatter":"lively","temperament":{"chatty":3}}"#).unwrap();
+        assert_eq!(
+            (s.temperament.chatty.get(), s.chatter),
+            (3, Chatter::Lively)
+        );
+        // An older build set `chatter` alone: it wins for chatty, and the other traits stay.
+        let s = parse(r#"{"chatter":"off","temperament":{"chatty":3,"sass":0}}"#).unwrap();
+        assert_eq!(
+            (
+                s.temperament.chatty.get(),
+                s.temperament.sass.get(),
+                s.chatter
+            ),
+            (0, 0, Chatter::Off)
+        );
+        // `chatter` follows `chatty` on every save.
+        let saved = Settings {
+            chatter: Chatter::Off,
+            ..full()
+        }
+        .checked()
+        .unwrap();
+        assert_eq!(saved.chatter, Chatter::Lively);
+        let text = serde_json::to_value(&saved).unwrap();
+        assert_eq!(text["chatter"], "lively");
+        assert_eq!(text["temperament"]["chatty"], 4);
+        assert_eq!(
+            text["bubbleTint"],
+            serde_json::json!({"finish": "glow", "color": "pink"})
+        );
+    }
+
+    #[test]
     fn letting_discord_friends_ask_is_off_until_turned_on() {
         assert!(!Settings::fresh(DRAWN).discord_join);
         assert!(
@@ -786,6 +950,7 @@ mod tests {
             "motion": null,
             "textSize": "huge",
             "stageBars": "confetti",
+            "stageVisual": "confetti",
             "discordPresence": "on",
             "discordJoin": 1,
             "updateChannel": "nightly",
@@ -851,6 +1016,78 @@ mod tests {
             parse(r#"{"stageBars":4}"#).unwrap().stage_bars,
             BarStyle::Bars
         );
+    }
+
+    #[test]
+    fn each_stage_visual_loads_by_name_and_a_bad_one_takes_the_default_alone() {
+        assert_eq!(
+            Settings::fresh(DRAWN).stage_visual,
+            StageVisual::HaloRibbons
+        );
+        for (name, visual) in [
+            ("bars", StageVisual::Bars),
+            ("ribbons", StageVisual::Ribbons),
+            ("halo", StageVisual::Halo),
+            ("moons", StageVisual::Moons),
+            ("sparks", StageVisual::Sparks),
+            ("aurora", StageVisual::Aurora),
+            ("river", StageVisual::River),
+            ("haloRibbons", StageVisual::HaloRibbons),
+        ] {
+            let text = format!(r#"{{"stageVisual":"{name}","stageBars":"peaks","accent":"rose"}}"#);
+            let s = parse(&text).unwrap();
+            assert_eq!(
+                (s.stage_visual, s.stage_bars, s.accent),
+                (visual, BarStyle::Peaks, Accent::Rose),
+                "{name}"
+            );
+            let saved = serde_json::to_value(&s).unwrap();
+            assert_eq!(
+                saved["stageVisual"], name,
+                "{name} is saved under its own name"
+            );
+        }
+        // A name that is not one of the eight falls back alone, by the rule for a missing field.
+        let s = parse(r#"{"stageVisual":"Halo","accent":"rose","volume":50}"#).unwrap();
+        assert_eq!(
+            (s.stage_visual, s.accent, s.volume),
+            (StageVisual::HaloRibbons, Accent::Rose, 50)
+        );
+        assert_eq!(
+            parse(r#"{"stageVisual":4,"stageBars":"wave"}"#)
+                .unwrap()
+                .stage_visual,
+            StageVisual::Bars
+        );
+    }
+
+    #[test]
+    fn a_file_from_an_older_build_keeps_the_bar_style_its_owner_chose() {
+        // Older builds never write `stageVisual`. Mirror, Peaks and Wave were choices, so they stay.
+        for style in ["mirror", "peaks", "wave"] {
+            let s = parse(&format!(r#"{{"stageBars":"{style}"}}"#)).unwrap();
+            assert_eq!(s.stage_visual, StageVisual::Bars, "{style}");
+        }
+        // Bars is also what a member who never chose has, so the new default takes it.
+        for text in [
+            "{}",
+            r#"{"stageBars":"bars"}"#,
+            r#"{"stageBars":"confetti"}"#,
+        ] {
+            assert_eq!(
+                parse(text).unwrap().stage_visual,
+                StageVisual::HaloRibbons,
+                "{text}"
+            );
+        }
+        // A saved choice wins over the rule, whichever bar style sits beside it.
+        let s = parse(r#"{"stageVisual":"halo","stageBars":"wave"}"#).unwrap();
+        assert_eq!(
+            (s.stage_visual, s.stage_bars),
+            (StageVisual::Halo, BarStyle::Wave)
+        );
+        let s = parse(r#"{"stageVisual":"bars","stageBars":"bars"}"#).unwrap();
+        assert_eq!(s.stage_visual, StageVisual::Bars);
     }
 
     #[test]

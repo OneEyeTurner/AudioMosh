@@ -142,13 +142,19 @@ class Library {
     return ok;
   }
 
-  /** Queues an entry in this room, through the same path as files. */
-  async queue(e: LibraryEntry) {
+  /** Queues an entry in this room, through the same path as files. `say: false` leaves the
+   * "Queued" toast to the caller. Resolves true once it is queued. */
+  async queue(e: LibraryEntry, say = true): Promise<boolean> {
+    let ok = false;
     await this.#with([e.id], async () => {
       const failed = await api.libraryQueue([e.id]);
       if (failed.length) report(failed, "songs could not be queued");
-      else store.toast(`Queued ${e.title}.`, "info");
+      else {
+        ok = true;
+        if (say) store.toast(`Queued ${e.title}.`, "info");
+      }
     });
+    return ok;
   }
 
   keepFor(entry: number, keepKey: string | null): Keep | null {

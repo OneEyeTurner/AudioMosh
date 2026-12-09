@@ -12,7 +12,7 @@
   import FavoriteButton from "./FavoriteButton.svelte";
   import LevelSlider from "./LevelSlider.svelte";
 
-  let { seat, hero, multi, number, cover, compact = false, fresh = false }: { seat: SeatView; hero: boolean; multi: boolean; number: number; cover: number; compact?: boolean; fresh?: boolean } = $props();
+  let { seat, hero, number, cover, compact = false, fresh = false }: { seat: SeatView; hero: boolean; number: number; cover: number; compact?: boolean; fresh?: boolean } = $props();
 
   const v = $derived(store.view!);
   const id = $derived(keyOf(seat.key.member, seat.key.source));
@@ -37,18 +37,18 @@
 {/snippet}
 
 {#if owner}
-  <div class={["seat", hero ? "hero" : "tile", multi && "multi", compact && "compact", mine && "mine", fresh && "fresh"]} data-testid={multi ? `seat-${id}` : undefined} data-seat={number}>
-    {#if multi}<span class="seatno num" aria-hidden="true">{number}</span>{/if}
+  <div class={["seat", hero ? "hero" : "tile", compact && "compact", mine && "mine", fresh && "fresh"]} data-testid={`seat-${id}`} data-seat={number}>
+    <span class="seatno num" aria-hidden="true">{number}</span>
     <div class="row">
       {#if song?.art}
         <div class="art-glow" style:--cover="{cover}px"><img class="art" class:art-paused={paused} src={song.art} alt="" width={cover} height={cover} data-testid={seatTestId("stage-art")} /></div>
-      {:else if multi}
+      {:else}
         <div class="alien-cover" style:--cover="{cover}px"><Avatar avatar={owner.avatar} size={cover} seed={owner.idx} /></div>
       {/if}
       <div class="who">
         <p class="title" data-testid={seatTestId("stage-label")} title={title}><bdi>{title}</bdi></p>
         <p class="owner muted" data-testid={seatTestId("stage-owner")}><Icon name={seat.sourceKind} size={14} /><span class="trunc">{#if song?.artist}<bdi data-testid={seatTestId("stage-artist")}>{song.artist}</bdi>{" · "}{/if}<span class="owner-alien"><Avatar avatar={owner.avatar} size={16} seed={owner.idx} /></span><bdi>{owner.name}</bdi>{#if mine}{" (you)"}{/if}</span></p>
-        {#if hero}<StageBars sounding={playing && !paused} />{/if}
+        {#if hero}<StageBars />{/if}
       </div>
       {#if hero}
         <div class="side">
@@ -68,26 +68,24 @@
       {/if}
     </div>
     <StageBar np={seat} {song} ownerName={owner.name} {compact} />
-    {#if multi}
-      <div class="lvl" title={seat.canLevel ? undefined : seatLevelWhy(iso(owner.name))}>
-        <span class="lvlhead" title={compact ? note : undefined}>
-          <Icon name="users" size={13} /><b>Seat level</b><span class={["muted", compact && "sr-only"]}>· {note}</span>
-          {#if !compact}{@render leave()}{/if}
-        </span>
-        <LevelSlider
-          tone="shared"
-          value={shown}
-          max={100}
-          disabled={!seat.canLevel}
-          label={`Seat level for ${owner.name}, ${title}`}
-          valuetext={`${shown}%, ${note}`}
-          testid={seatTestId("seat-level")}
-          oninput={(l) => store.dragSeatLevel(seat.key, l)}
-          onchange={(l) => store.releaseSeatLevel(seat.key, l)}
-        />
-        {#if setBy}<span class="by" data-testid={seatTestId("seat-set-by")}>{setByText(setBy.name)}</span>{/if}
-      </div>
-    {/if}
+    <div class="lvl" title={seat.canLevel ? undefined : seatLevelWhy(iso(owner.name))}>
+      <span class="lvlhead" title={compact ? note : undefined}>
+        <Icon name="users" size={13} /><b>Seat level</b><span class={["muted", compact && "sr-only"]}>· {note}</span>
+        {#if !compact}{@render leave()}{/if}
+      </span>
+      <LevelSlider
+        tone="shared"
+        value={shown}
+        max={100}
+        disabled={!seat.canLevel}
+        label={`Seat level for ${owner.name}, ${title}`}
+        valuetext={`${shown}%, ${note}`}
+        testid={seatTestId("seat-level")}
+        oninput={(l) => store.dragSeatLevel(seat.key, l)}
+        onchange={(l) => store.releaseSeatLevel(seat.key, l)}
+      />
+      {#if setBy}<span class="by" data-testid={seatTestId("seat-set-by")}>{setByText(setBy.name)}</span>{/if}
+    </div>
   </div>
 {/if}
 

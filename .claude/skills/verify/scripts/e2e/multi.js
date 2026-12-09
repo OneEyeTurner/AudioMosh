@@ -1,4 +1,4 @@
-// R: a Multi stage. The app hosts "ada" and records what it hears, then picks Multi in the header.
+// R: a Multi stage. The app hosts "ada" and records what it hears, then picks Multi from the mode chip.
 // Two `mosh join` peers, bo sharing 440 Hz and cy sharing 660 Hz, join after that, and each share
 // takes a free seat on its own. The app, as host, drags bo's seat level to 25%, then drags Your level
 // to 50%, as a person does: input events a drag sends, then the change when the slider is let go.
@@ -14,11 +14,11 @@ const STEP_SHOT_MS = 5500;
     await type("name-input", "ada");
     await click("host-button");
     await wait("copy-invite", 30000);
-    await click("mode-multi");
+    await clickIn("mode-chip", "mode-multi");
     await wait("stage-chip");
     const text = (id) => q(id)?.textContent.trim().replace(/\s+/g, " ") ?? "none";
     const tiles = () => [...document.querySelectorAll("[data-seat]")];
-    await report("MODE pressed=" + q("mode-multi").getAttribute("aria-pressed") + " chip=" + text("stage-chip") +
+    await report("MODE mode=" + (q("room-mode")?.dataset.mode ?? "none") + " chip=" + text("stage-chip") +
       " empty=" + text("stage-empty") + " seats=" + tiles().length);
     await sleep(MODE_SHOT_MS);
     await report("TICKET " + (await invoke("e2e_invite_link", { approval: false })));

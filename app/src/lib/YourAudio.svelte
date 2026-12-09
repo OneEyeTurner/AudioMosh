@@ -2,22 +2,12 @@
   import type { HandoffPolicy } from "./api";
   import { store } from "./store.svelte";
   import type { MyShare } from "./shares";
-  import { QUEUE_SOURCE, findMember } from "./util";
   import { ownNote, rowState } from "./join";
   import Icon from "./Icon.svelte";
+  import HeldNote from "./HeldNote.svelte";
   import JoinButton from "./JoinButton.svelte";
-  import ShareSheet from "./ShareSheet.svelte";
 
   const ordered = $derived([...store.shares].sort((a, b) => Number(b.state === "live") - Number(a.state === "live") || a.id - b.id));
-
-  /** Who holds the stage, as the held note names it: a member's name, or the member's own queue. */
-  const holder = $derived.by<{ name: string } | "queue" | null>(() => {
-    const v = store.view;
-    if (!v?.stage) return null;
-    if (v.stage.member === v.me) return v.stage.source === QUEUE_SOURCE ? "queue" : null;
-    const m = findMember(v, v.stage.member);
-    return m ? { name: m.name } : null;
-  });
 
   function options(s: MyShare): { value: HandoffPolicy; label: string; disabled: boolean }[] {
     const sup = store.handoffFor(s.kind);
@@ -35,9 +25,9 @@
   }
 </script>
 
-<section class="pane audio">
+<section class="audio" aria-labelledby="audio-title">
   <div class="top">
-    <h2 class="card-title">Your audio</h2>
+    <h2 class="card-title" id="audio-title">Your audio</h2>
     <button class="btn btn-primary btn-sm" data-testid="share-button" onclick={() => (store.shareSheet = true)}><Icon name="upload" size={14} />Share</button>
   </div>
   {#if store.handoffExplain}
@@ -80,8 +70,7 @@
                   {#if multi}<span data-testid={`seat-note-${s.id}`}><bdi>{note}</bdi></span>
                   {:else if onStage}Not played back to you
                   {:else if h && h.held !== "nothing"}
-                    {@const verb = h.held === "paused" ? "paused" : "muted"}
-                    <span class="held" data-testid={`handoff-note-${s.id}`}>{#if s.kind === "system"}{`Your players ${verb}`}{:else}<bdi>{s.label}</bdi>{` ${verb}`}{/if}{#if holder === "queue"}{" while your queued track plays"}{:else if holder}{" while "}<bdi>{holder.name}</bdi>{" is on stage"}{/if}</span>
+                    <span class="held" data-testid={`handoff-note-${s.id}`}><HeldNote share={s} /></span>
                   {/if}
                 </span>
               {:else}
@@ -120,10 +109,8 @@
   {/if}
 </section>
 
-{#if store.shareSheet}<ShareSheet onclose={() => (store.shareSheet = false)} />{/if}
-
 <style>
-  .audio { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .audio { padding: 6px; display: flex; flex-direction: column; gap: 10px; }
   .top { display: flex; align-items: center; justify-content: space-between; }
   .shares { display: flex; flex-direction: column; gap: 6px; }
   .share { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--row); }

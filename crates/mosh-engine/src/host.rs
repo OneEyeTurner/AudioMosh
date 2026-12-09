@@ -8,33 +8,36 @@ use anyhow::{Result, bail};
 use iroh::Endpoint;
 use iroh::endpoint::{Accepting, Connection, RecvStream, SendStream};
 use mosh_core::avatar::{Avatar, Pace};
-use mosh_core::chatter::{Floor, Said, Say};
+use mosh_core::chatter::{Feeling, Floor, Said, Say, feeling_of};
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
 use mosh_core::invite::{
     Door, DoorList, Gate, InviteError, InviteId, InviteInfo, InvitePolicy, InviteToken, Knock,
     KnockId, Refusal,
 };
+use mosh_core::looks::Looks;
 use mosh_core::love::{self, Fans, Loves, Play};
 use mosh_core::migrate::{accepts_claim, yields};
 use mosh_core::playing::{self, Board, Playing, Shown};
 use mosh_core::progress::{self, Progress};
 use mosh_core::remote::{Answered, Desk, Forward, MediaAction, MediaResult};
 use mosh_core::room::{
-    Intent, Profile, Reject, RoomState, apply, away, expired, forget_former, join, leave,
-    move_host, move_target, tick,
+    Intent, Profile, Reject, RoomState, Start, StartWait, apply, away, check_start, expired,
+    forget_former, join, leave, move_host, move_target, tick, transfer,
 };
 use mosh_core::wire::{
     FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, Peer, Version,
     WireError, parse_datagram,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
 
 use crate::ctl::{finish_flush, read_msg, write_msg};
 use crate::guest::{self, Connected};
+use crate::looks::Table;
 use crate::net::SILENT_MS;
-use crate::room::{ON_KEY, Press, Shared};
+use crate::room::{ON_KEY, Press, Shared, TransferError};
 use crate::router::{Bucket, Out, Router, Sink};
-use crate::{Progresses, RoomEvent, RoomTicket, Timed, addr, now_ms_since};
+use crate::{Bubble, LooksTable, Progresses, RoomEvent, RoomTicket, Timed, addr, now_ms_since};
 
 /// A new connection must deliver its `Hello` or `Probe` within this time.
 pub(crate) const HELLO_DEADLINE: Duration = Duration::from_secs(4);
@@ -217,6 +220,14 @@ pub(crate) enum HostCmd {
         who: MemberIdx,
         session: u64,
         say: Say,
+        /// What the sender picked for typed words. The room shows a line's own feeling instead.
+        feeling: Feeling,
+    },
+    /// How a member's alien and bubbles look, for the table to pace and show.
+    Looks {
+        who: MemberIdx,
+        session: u64,
+        looks: Looks,
     },
     /// A member's word on whether the play on stage is one of its favorites. See
     /// [`mosh_core::love::Fans`].
@@ -237,6 +248,10 @@ pub(crate) enum HostCmd {
         session: u64,
     },
     Kick(MemberIdx),
+    Transfer {
+        to: MemberIdx,
+        reply: TransferReply,
+    },
     Invite {
         policy: InvitePolicy,
         label: Option<String>,
@@ -333,7 +348,9 @@ pub(crate) struct Actor {
     /// Guests' intent limits, by index and the peer that holds it. See `take_intent_token`.
     pub intent_buckets: HashMap<MemberIdx, (PeerId, Bucket)>,
     /// Each member's avatar pace, by index and the peer that holds it, like `intent_buckets`.
-    pub avatar_paces: HashMap<MemberIdx, (PeerId, Pace)>,
+    pub avatar_paces: HashMap<MemberIdx, (PeerId, Pace<Avatar>)>,
+    /// The members' looks, each paced like its avatar.
+    pub looks: Table,
     /// What the room's aliens may say. Each host starts its own: bubbles do not outlive it.
     pub floor: Floor,
     pub gate: Gate,
@@ -365,6 +382,28 @@ pub(crate) struct Actor {
     pub loved_mine: Loves,
     /// The play the members' `loves_current` flags are for.
     pub fans: Fans,
+    pub start_wait: Option<StartWait>,
+}
+
+type TransferReply = oneshot::Sender<Result<(), TransferError>>;
+
+/// Why `run`'s loop ended.
+enum Ending {
+    /// The handle dropped, or the room's stop signal fired.
+    Stopped,
+    /// A claimant let this host in as a guest of its room.
+    SteppedDown(Box<Connected>),
+    /// This member took the room from the host, who stays in it. The task closes the other
+    /// guests' connections once they have read the state that names it.
+    Transferred(MemberIdx, JoinHandle<()>),
+}
+
+pub(crate) enum Exit {
+    SteppedDown(Box<Connected>),
+    /// The endpoint must stay open until the task ends, or a guest may lose the state that
+    /// names the new host and fail over instead.
+    Transferred(RoomState, JoinHandle<()>),
+    Done,
 }
 
 /// When the host last heard a guest's connection: the datagrams it had received by then.
@@ -375,11 +414,7 @@ pub(crate) struct Heard {
 }
 
 impl Actor {
-    /// Runs until `stop` fires or its sender goes. Then the host hands the room to the next member
-    /// in line, or ends it for everyone when the handle asked for that or nobody can take over.
-    /// Returns the room this host joined instead when it lost every guest and found a host that
-    /// outranks it.
-    pub async fn run(mut self, stop: &mut oneshot::Receiver<()>) -> Option<Box<Connected>> {
+    pub async fn run(mut self, stop: &mut oneshot::Receiver<()>) -> Exit {
         self.publish_gate();
         let ctx = Arc::new(Ctx {
             door: self.door.subscribe(),
@@ -399,10 +434,13 @@ impl Actor {
         prober.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let (probed_tx, mut probed_rx) = mpsc::channel(MAX_MEMBERS * 2);
         let mut joining = false;
-        let joined = loop {
+        self.watch_start(None, None, now_ms_since(self.started));
+        let ending = loop {
+            let before = self.state.first_seat();
+            let mut handing = None;
             // Each arm reads the clock once it wakes: a wait can last a whole tick.
             tokio::select! {
-                _ = &mut *stop => break None,
+                _ = &mut *stop => break Ending::Stopped,
                 _ = ticker.tick() => {
                     let now_ms = now_ms_since(self.started);
                     self.tick(now_ms);
@@ -417,7 +455,7 @@ impl Actor {
                             tokio::spawn(self.join_claimant(peer, addr, term, probed_tx.clone()));
                         }
                     }
-                    Probed::Joined(c) if self.alone() => break Some(c),
+                    Probed::Joined(c) if self.alone() => break Ending::SteppedDown(c),
                     Probed::Joined(c) => {
                         joining = false;
                         // The claimant let us in already: leave, so it keeps no ghost.
@@ -426,27 +464,37 @@ impl Actor {
                     Probed::Failed => joining = false,
                 },
                 incoming = self.endpoint.accept() => {
-                    let Some(incoming) = incoming else { break None };
+                    let Some(incoming) = incoming else { break Ending::Stopped };
                     let Ok(accepting) = incoming.accept() else { continue };
                     tokio::spawn(handshake(accepting, ctx.clone(), slots.take()));
                 }
                 cmd = self.cmd_rx.recv() => {
-                    let Some(cmd) = cmd else { break None };
-                    self.handle(cmd, now_ms_since(self.started));
+                    let Some(cmd) = cmd else { break Ending::Stopped };
+                    handing = self.command(cmd, now_ms_since(self.started));
                 }
                 cmd = self.local_rx.recv() => {
-                    let Some(cmd) = cmd else { break None };
-                    self.handle(cmd, now_ms_since(self.started));
+                    let Some(cmd) = cmd else { break Ending::Stopped };
+                    handing = self.command(cmd, now_ms_since(self.started));
                 }
             }
+            if let Some((to, reply)) = handing {
+                let taken = self.hand_over(to).await;
+                let _ = reply.send(taken.as_ref().map(|_| ()).ok_or(TransferError::NotTaken));
+                if let Some(closing) = taken {
+                    break Ending::Transferred(to, closing);
+                }
+            }
+            self.watch_start(None, before, now_ms_since(self.started));
             self.board.retain(&self.state);
             self.progress.retain(&self.state);
+            self.looks.retain(&self.state);
             let songs = &self.board;
             self.progress.tick(|k| songs.holds(k));
             self.follow_play();
             self.publish();
             self.publish_playing();
             self.publish_progress();
+            self.publish_looks();
             self.publish_gate();
         };
         probed_rx.close();
@@ -455,17 +503,19 @@ impl Actor {
                 c.conn.close(CLOSE_LEFT.into(), b"left");
             }
         }
-        let moved = match (&joined, self.shared.ends_on_leave()) {
-            (Some(_), _) | (None, true) => None,
-            (None, false) => self.hand_off().await,
+        let moved = match &ending {
+            Ending::Transferred(to, _) => Some(*to),
+            Ending::SteppedDown(_) => None,
+            Ending::Stopped if self.shared.ends_on_leave() => None,
+            Ending::Stopped => self.hand_off().await,
         };
-        if moved.is_none() && joined.is_none() {
+        if moved.is_none() && matches!(ending, Ending::Stopped) {
             self.end().await;
         }
         // A guest that is knocking or still waiting for its Welcome has no state to follow, so
         // it stops. The close code tells it why: the new host, a host that stepped down, or the
         // end of the room.
-        let stepped_down = joined.is_some();
+        let stepped_down = matches!(ending, Ending::SteppedDown(_));
         let close = |c: &Connection| match moved {
             Some(to) => c.close(CLOSE_MOVED.into(), &[to.0]),
             None if stepped_down => c.close(CLOSE_MOVED.into(), b""),
@@ -489,7 +539,11 @@ impl Actor {
         }
         // This member no longer hosts, so it has no invites or knocks to show.
         self.gate_view.send_replace(GateView::default());
-        joined
+        match ending {
+            Ending::Transferred(_, closing) => Exit::Transferred(self.state.clone(), closing),
+            Ending::SteppedDown(c) => Exit::SteppedDown(c),
+            Ending::Stopped => Exit::Done,
+        }
     }
 
     /// Whether no guest is connected: this host lost the room, or has not been found yet.
@@ -522,10 +576,42 @@ impl Actor {
             self.lost.pop_front();
         }
         tick(&mut self.state, now_ms);
+        self.check_start(now_ms);
         for late in self.desk.expire(&self.state, now_ms) {
             self.tell_presser(late);
         }
         self.release_avatars(now_ms);
+        self.looks.release(&self.state, now_ms);
+    }
+
+    fn watch_start(&mut self, by: Option<MemberIdx>, before: Option<StreamKey>, now_ms: u64) {
+        let stage = self.state.first_seat();
+        if stage != before && self.start_wait.is_none_or(|w| Some(w.key) != stage) {
+            self.start_wait = StartWait::after_move(&self.state, by, before, now_ms);
+        }
+    }
+
+    fn version_of(&self, who: MemberIdx) -> Version {
+        match self.router.sinks.read().unwrap().get(&who).map(|s| &s.out) {
+            Some(Out::Conn(c)) => crate::net::version(c),
+            _ => Version::NEWEST,
+        }
+    }
+
+    fn check_start(&mut self, now_ms: u64) {
+        let Some(wait) = self.start_wait else {
+            return;
+        };
+        match check_start(&mut self.state, wait, now_ms) {
+            Start::Waits => {}
+            Start::Over => self.start_wait = None,
+            Start::Late => {
+                self.start_wait = None;
+                if let Some(by) = wait.by {
+                    self.reject(by, Reject::UnknownStream(wait.key));
+                }
+            }
+        }
     }
 
     /// Passes a press the desk let through to its sharer only: this member's own sharer task, or
@@ -721,15 +807,66 @@ impl Actor {
     }
 
     /// Hands the room to the first connected member of the line. Every guest gets the snapshot
-    /// that names the new host and closes once it has read it, since a close from this side could
-    /// discard a snapshot the guest has not read yet. A guest that has not closed after
-    /// `MOVE_WAIT` is closed with `CLOSE_MOVED` and the new host's index. Returns the new host, or
-    /// `None` when nobody can take over.
+    /// that names the new host, and `close_moved` gives each `MOVE_WAIT` to read it. Returns the
+    /// new host, or `None` when nobody can take over.
     async fn hand_off(&mut self) -> Option<MemberIdx> {
         let to = move_target(&self.state)?;
         move_host(&mut self.state, to).ok()?;
-        let conns: Vec<Connection> = self
-            .router
+        let conns = self.guest_conns();
+        self.publish();
+        close_moved(conns, to, tokio::time::Instant::now() + MOVE_WAIT).await;
+        Some(to)
+    }
+
+    /// Gives the room to `to`, whom `self.state` already names as host. `to` gets that state
+    /// first and alone: a guest closes with `moved` once it reads a state naming another host,
+    /// and only that close shows `to` holds the room. Then the others get the state, and the
+    /// task returned gives them `MOVE_WAIT` (`close_moved`). When `to` closes any other way, or
+    /// not within `MOVE_WAIT`, nobody else has seen the state: this member takes the room back at
+    /// a higher term, so even a `to` that read it late yields, and returns `None`.
+    async fn hand_over(&mut self, to: MemberIdx) -> Option<JoinHandle<()>> {
+        let target =
+            self.router
+                .sinks
+                .read()
+                .unwrap()
+                .get(&to)
+                .and_then(|s| match (&s.out, &s.ctrl) {
+                    (Out::Conn(c), Some(ctrl)) => Some((c.clone(), ctrl.clone())),
+                    _ => None,
+                });
+        let deadline = tokio::time::Instant::now() + MOVE_WAIT;
+        if let Some((conn, ctrl)) = &target {
+            let state = HostMsg::State(self.state.clone());
+            if let Ok(Ok(())) = tokio::time::timeout_at(deadline, ctrl.send(state)).await {
+                let _ = tokio::time::timeout_at(deadline, conn.closed()).await;
+            }
+            if read_the_move(conn) {
+                let conns = self.guest_conns();
+                // `run` drains the sinks and the router may go once it returns. Each writer
+                // needs its sender and the state's watch until its guest has read the state.
+                let writers: Vec<_> = (self.router.sinks.read().unwrap().values())
+                    .filter_map(|s| s.ctrl.clone())
+                    .collect();
+                let router = self.router.clone();
+                self.publish();
+                let others = tokio::time::Instant::now() + MOVE_WAIT;
+                return Some(tokio::spawn(async move {
+                    close_moved(conns, to, others).await;
+                    drop((writers, router));
+                }));
+            }
+        }
+        transfer(&mut self.state, self.me).expect("this member hosted a moment ago");
+        // A connection that ended has a reader that reports it: a leave or a loss.
+        if target.is_some_and(|(c, _)| c.close_reason().is_none()) {
+            self.lose(to, now_ms_since(self.started));
+        }
+        None
+    }
+
+    fn guest_conns(&self) -> Vec<Connection> {
+        self.router
             .sinks
             .read()
             .unwrap()
@@ -738,18 +875,7 @@ impl Actor {
                 Out::Conn(c) => Some(c.clone()),
                 Out::Local(_) => None,
             })
-            .collect();
-        self.publish();
-        let deadline = tokio::time::Instant::now() + MOVE_WAIT;
-        for c in &conns {
-            let _ = tokio::time::timeout_at(deadline, c.closed()).await;
-        }
-        for c in &conns {
-            if c.close_reason().is_none() {
-                c.close(CLOSE_MOVED.into(), &[to.0]);
-            }
-        }
-        Some(to)
+            .collect()
     }
 
     /// States are ordered by (term, epoch): a new host's epoch can be lower than its last host's.
@@ -769,6 +895,19 @@ impl Actor {
         self.router
             .playing
             .send_if_modified(|s| replace_if_changed(s, self.board.shown().clone()));
+    }
+
+    /// The members' looks, after `publish`: a member that left has no entry, and a writer sends
+    /// the whole table whenever it changes.
+    pub(crate) fn publish_looks(&self) {
+        let table = self.looks.view();
+        self.router.looks.send_if_modified(|shown| {
+            let changed = *shown != table;
+            if changed {
+                *shown = table;
+            }
+            changed
+        });
     }
 
     /// After `publish`, as songs are. Each progress is stamped with when it arrived, so a writer
@@ -840,6 +979,21 @@ impl Actor {
     fn answer_knock(&mut self, id: KnockId, answer: Answer) {
         if let Some(w) = self.waiting.remove(&id) {
             let _ = w.reply.send(answer);
+        }
+    }
+
+    /// Runs `cmd`. A transfer the rules accept comes back for `hand_over`, which answers it.
+    fn command(&mut self, cmd: HostCmd, now_ms: u64) -> Option<(MemberIdx, TransferReply)> {
+        let HostCmd::Transfer { to, reply } = cmd else {
+            self.handle(cmd, now_ms);
+            return None;
+        };
+        match transfer(&mut self.state, to) {
+            Ok(()) => Some((to, reply)),
+            Err(r) => {
+                let _ = reply.send(Err(TransferError::Refused(r)));
+                None
+            }
         }
     }
 
@@ -927,7 +1081,12 @@ impl Actor {
                 self.publish_gate();
                 let _ = done.send(());
             }
-            HostCmd::Say { who, session, say } => {
+            HostCmd::Say {
+                who,
+                session,
+                say,
+                feeling,
+            } => {
                 if !self.is_current(who, session) {
                     return;
                 }
@@ -938,9 +1097,23 @@ impl Actor {
                 match self.floor.offer(who, peer, say, now_ms) {
                     // Nobody may be listening yet, which is fine: a bubble is of the moment.
                     Ok(said) => {
-                        let _ = self.router.bubbles.send(said);
+                        let feeling = feeling_of(&said.say, feeling);
+                        let _ = self.router.bubbles.send(Bubble { said, feeling });
                     }
                     Err(_) => self.router.count_hushed(),
+                }
+            }
+            HostCmd::Looks {
+                who,
+                session,
+                looks,
+            } => {
+                if !self.is_current(who, session) {
+                    return;
+                }
+                // The sender is the connection's member, never a field of the message.
+                if let Some(peer) = self.state.members.get(&who).map(|m| m.peer) {
+                    self.looks.offer(who, peer, looks, now_ms);
                 }
             }
             HostCmd::Intent {
@@ -962,8 +1135,18 @@ impl Actor {
                     },
                     intent => intent,
                 };
-                if let Err(reject) = apply(&mut self.state, who, intent, now_ms) {
-                    self.reject(who, reject);
+                // An app before `audiomosh/24` plays no queue in Elected, so its queue takes no
+                // vote.
+                if let Intent::Vote(Some(k)) = intent
+                    && k.source == SourceId::QUEUE
+                    && self.version_of(k.member) < Version::V24
+                {
+                    return self.reject(who, Reject::UnknownStream(k));
+                }
+                let before = self.state.first_seat();
+                match apply(&mut self.state, who, intent, now_ms) {
+                    Err(reject) => self.reject(who, reject),
+                    Ok(()) => self.watch_start(Some(who), before, now_ms),
                 }
             }
             HostCmd::Subscribe { who, session, keys } => {
@@ -1081,19 +1264,10 @@ impl Actor {
             }
             HostCmd::Lost { who, session } => {
                 if self.is_current(who, session) {
-                    let until = now_ms.saturating_add(AWAY_GRACE.as_millis() as u64);
-                    away(&mut self.state, who, until);
-                    let sink = self.router.sinks.write().unwrap().remove(&who);
-                    self.router.forget_member(who);
-                    if let Some(Sink {
-                        out: Out::Conn(conn),
-                        ..
-                    }) = sink
-                    {
-                        conn.close(0u32.into(), b"lost");
-                    }
+                    self.lose(who, now_ms);
                 }
             }
+            HostCmd::Transfer { .. } => unreachable!("`command` takes a transfer"),
             HostCmd::Kick(who) => {
                 if who == self.me {
                     return;
@@ -1165,6 +1339,21 @@ impl Actor {
         }
         for (who, avatar) in due {
             let _ = apply(&mut self.state, who, Intent::SetAvatar(avatar), now_ms);
+        }
+    }
+
+    /// `who`'s connection is gone: it is away for `AWAY_GRACE`, and may come back to its index.
+    fn lose(&mut self, who: MemberIdx, now_ms: u64) {
+        let until = now_ms.saturating_add(AWAY_GRACE.as_millis() as u64);
+        away(&mut self.state, who, until);
+        let sink = self.router.sinks.write().unwrap().remove(&who);
+        self.router.forget_member(who);
+        if let Some(Sink {
+            out: Out::Conn(conn),
+            ..
+        }) = sink
+        {
+            conn.close(0u32.into(), b"lost");
         }
     }
 
@@ -1612,6 +1801,7 @@ async fn enter(greeted: Greeted, ctx: Arc<Ctx>) {
         playing: ctx.router.playing.subscribe(),
         progress: ctx.router.progress.subscribe(),
         bubbles: ctx.router.bubbles.subscribe(),
+        looks: ctx.router.looks.subscribe(),
     };
     control_writer(conn, &mut send, version, idx, watches, ctrl_rx).await;
 }
@@ -1758,7 +1948,23 @@ async fn control_reader(
                 }
             }
             Ok(Some(GuestMsg::Subscribe(keys))) => HostCmd::Subscribe { who, session, keys },
-            Ok(Some(GuestMsg::Say(say))) => HostCmd::Say { who, session, say },
+            Ok(Some(GuestMsg::Say(say))) => HostCmd::Say {
+                who,
+                session,
+                say,
+                feeling: Feeling::Plain,
+            },
+            Ok(Some(GuestMsg::SayFelt(words, feeling))) => HostCmd::Say {
+                who,
+                session,
+                say: Say::Typed(words),
+                feeling,
+            },
+            Ok(Some(GuestMsg::Looks(looks))) => HostCmd::Looks {
+                who,
+                session,
+                looks,
+            },
             Ok(Some(GuestMsg::Playing(source, playing))) => {
                 match songs.offer(source, Word::Song(playing), Instant::now()) {
                     Some((source, word)) => word.into_cmd(who, session, source),
@@ -1892,6 +2098,30 @@ impl Songs {
     }
 }
 
+/// Gives each guest until `deadline` to read the state that names `to` and close, then closes
+/// the rest with `CLOSE_MOVED` and `to`'s index. A close from this side could discard a state
+/// the guest has not read.
+async fn close_moved(conns: Vec<Connection>, to: MemberIdx, deadline: tokio::time::Instant) {
+    for c in &conns {
+        let _ = tokio::time::timeout_at(deadline, c.closed()).await;
+    }
+    for c in &conns {
+        if c.close_reason().is_none() {
+            c.close(CLOSE_MOVED.into(), &[to.0]);
+        }
+    }
+}
+
+/// Whether the guest closed because it read a state that names another host, as every version
+/// since 0.4.0 does.
+fn read_the_move(conn: &Connection) -> bool {
+    matches!(
+        conn.close_reason(),
+        Some(iroh::endpoint::ConnectionError::ApplicationClosed(c))
+            if c.error_code == 0u32.into() && &c.reason[..] == b"moved"
+    )
+}
+
 /// Whether the guest closed the connection because it left the room.
 fn left(conn: &Connection) -> bool {
     matches!(
@@ -1916,7 +2146,8 @@ struct Watches {
     state: watch::Receiver<RoomState>,
     playing: watch::Receiver<Shown>,
     progress: watch::Receiver<Progresses>,
-    bubbles: broadcast::Receiver<Said>,
+    bubbles: broadcast::Receiver<Bubble>,
+    looks: watch::Receiver<LooksTable>,
 }
 
 /// The songs a guest was sent, by allocation. A `Weak` keeps the allocation's address, so no new
@@ -2043,6 +2274,25 @@ async fn write_turns(
     true
 }
 
+/// The message that shows a bubble: typed words with a feeling go as `SaidFelt`, everything else
+/// as `Said`. `write_msg` sends a guest on an older version the plain `Said`.
+fn said_msg(Bubble { said, feeling }: Bubble) -> HostMsg {
+    match said.say {
+        Say::Typed(words) if feeling != Feeling::Plain => HostMsg::SaidFelt {
+            id: said.id,
+            from: said.from,
+            words,
+            feeling,
+        },
+        say => HostMsg::Said(Said { say, ..said }),
+    }
+}
+
+/// The message that sends the whole table of looks.
+fn looks_msg(table: LooksTable) -> HostMsg {
+    HostMsg::Looks(table.into_iter().collect())
+}
+
 /// What a writer sends next: one message, or the songs or progress that changed.
 enum Next {
     Msg(HostMsg),
@@ -2067,6 +2317,7 @@ async fn control_writer(
         playing: mut playing_rx,
         progress: mut progress_rx,
         bubbles: mut bubbles_rx,
+        looks: mut looks_rx,
     } = w;
     let peer = Peer::new(version).member(you);
     let welcome = HostMsg::Welcome {
@@ -2092,6 +2343,12 @@ async fn control_writer(
     if !write_turns(send, peer, keys, &mut state_rx, turns).await {
         return;
     }
+    // Then every member's looks, which `write_msg` drops for a guest on `audiomosh/22` or older.
+    // A table with nothing in it has nothing to say to a guest that starts with none.
+    let table = looks_rx.borrow_and_update().clone();
+    if !table.is_empty() && write_msg(send, &looks_msg(table), version).await.is_err() {
+        return;
+    }
     loop {
         let next = tokio::select! {
             changed = state_rx.changed() => {
@@ -2112,10 +2369,14 @@ async fn control_writer(
                 if changed.is_err() { break }
                 Next::Progress(progress_to_send(&told, &progress_rx.borrow_and_update()))
             }
+            changed = looks_rx.changed() => {
+                if changed.is_err() { break }
+                Next::Msg(looks_msg(looks_rx.borrow_and_update().clone()))
+            }
             // A guest that reads slowly misses bubbles rather than queueing them: they are of
             // the moment. The sender outlives every writer, since the room handle holds it.
             said = bubbles_rx.recv() => match said {
-                Ok(said) => Next::Msg(HostMsg::Said(said)),
+                Ok(bubble) => Next::Msg(said_msg(bubble)),
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => break,
             },
@@ -2172,6 +2433,7 @@ mod tests {
             watch::channel(Shown::new()).0,
             watch::channel(Progresses::new()).0,
             broadcast::channel(4).0,
+            watch::channel(LooksTable::new()).0,
         ))
     }
 
@@ -2668,6 +2930,7 @@ mod tests {
                 watch::channel(Shown::new()).0,
                 watch::channel(Progresses::new()).0,
                 broadcast::channel(4).0,
+                watch::channel(LooksTable::new()).0,
             )),
             host,
             me,
@@ -2683,6 +2946,7 @@ mod tests {
             next_session: 1,
             intent_buckets: Default::default(),
             avatar_paces: Default::default(),
+            looks: Default::default(),
             floor: Floor::new(),
             gate: Gate::default(),
             clock: Arc::new(|| 0),
@@ -2700,6 +2964,7 @@ mod tests {
             loves: Loves::default(),
             loved_mine: Loves::default(),
             fans: Fans::default(),
+            start_wait: None,
         }
     }
 

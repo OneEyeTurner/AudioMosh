@@ -4,7 +4,7 @@
 // to quip at every new song and to answer every quip, and only the host's floor and each alien's
 // own gaps keep the room quiet. The app
 // queues a short tone __TRACKS__ times in Queue mode, so the song changes every few seconds.
-// A watcher logs each song change, and each bubble and reaction the member list shows, with its
+// A watcher logs each song change, and each bubble and reaction the room shows, with its
 // time in ms since the script started; timeline.py draws them. It never logs what a bubble says.
 // verify.sh replaces __TRACK__ with the tone's path and __TRACKS__ with how many to queue.
 (async () => {
@@ -21,16 +21,21 @@
     if (await refuseDuringDiscordShare()) return;
     await report("LOBBY");
     await sleep(1500);
-    // Settings, Your alien: Lively quips at most once in 2 minutes, Rare once in 5.
+    // Settings, Profile, the temperament sheet: Chatty at Lively quips at most once in 2 minutes,
+    // Rare once in 5.
     await click("settings-button");
     await click("settings-tab-profile");
-    const lively = await wait("settings-chatter-lively");
-    lively.closest("fieldset").scrollIntoView({ block: "center" });
-    lively.click();
+    await click("settings-temper-open");
+    const chatty = await wait("temper-trait-chatty");
+    await type("temper-trait-chatty", "4");
     let s = (await invoke("get_settings")).settings;
     for (let i = 0; i < 50 && s.chatter !== "lively"; i++) { await sleep(100); s = (await invoke("get_settings")).settings; }
-    await report("CHATTER level=" + s.chatter + " bubbles=" + s.bubbles + " checked=" + lively.checked);
+    await report("CHATTER level=" + s.chatter + " bubbles=" + s.bubbles + " chatty=" + s.temperament.chatty + " slider=" + chatty.value);
     await sleep(2500);
+    // Escape, as the browser does it on a modal dialog: `cancel`, then close.
+    const sheet = q("temper-sheet");
+    if (sheet.dispatchEvent(new Event("cancel", { cancelable: true })) && sheet.open) sheet.close();
+    await sleep(300);
     await click("settings-close");
     await type("name-input", "ada");
     await click("host-button");
@@ -38,7 +43,6 @@
     // This link lets the guests straight in.
     await report("TICKET " + (await invoke("e2e_invite_link", { approval: false })));
 
-    // What the member list shows, every 100 ms. Bubbles and reactions carry the room's id.
     const seen = new Set();
     const look = () => {
       for (const b of document.querySelectorAll('[data-testid^="bubble-"][data-id]')) {
@@ -69,13 +73,14 @@
       } finally { busy = false; }
     }, 250));
 
-    await wait("member-2", 60000);
+    await openIn("crew-button", "member-2", 60000);
     const room = (await invoke("current_room")).room;
     await report("MEMBERS " + room.members.map((m) => m.idx + ":" + m.name).join(","));
     await sleep(3000);
     const failed = await invoke("enqueue_files", { paths: Array(__TRACKS__).fill("__TRACK__") });
     await report("QUEUED failed=" + failed.length);
-    await click("mode-queue");
+    await clickIn("mode-chip", "mode-queue");
+    await openIn("crew-button", "member-1");
 
     // verify.sh screenshots the window after each of these lines.
     const shown = (sel) => document.querySelector(sel);
@@ -84,7 +89,6 @@
     const reply = await until(() => shown('[data-testid^="bubble-"][data-kind="reply"]'), 20000);
     await report("REPLY from=" + reply.dataset.testid.slice(7));
     await sleep(2500);
-    // Words from the say box under the app's own row.
     await type("say-input", "hello from ada 👋");
     await click("say-send");
     const words = await until(() => shown('[data-testid="bubble-0"][data-kind="words"]'), 5000);
@@ -106,12 +110,13 @@
     document.activeElement.click();
     await until(() => shown('[data-testid="pop-0"][data-reaction="tractorBeam"]'), 5000);
     await sleep(700);
-    await report("BEAM lifted=" + !!q("member-0").querySelector(".avatar.beamed") + " picker=" + !!q("reaction-picker") + " focus=" + document.activeElement?.dataset.testid);
+    await report("BEAM lifted=" + !!document.querySelector('[data-testid^="source-0-"] .avatar.beamed, [data-testid="member-0"] .avatar.beamed') + " picker=" + !!q("reaction-picker") + " focus=" + document.activeElement?.dataset.testid);
     await sleep(3000);
     await click("react-open");
     await click("react-comet");
     await until(() => shown('[data-testid="pop-0"][data-reaction="comet"]'), 5000);
     await report("COMET");
+    await openIn("crew-button", "member-1");
 
     // The rest of the queue, then time for an answer to anything said last.
     await until(() => emptied, 150000);

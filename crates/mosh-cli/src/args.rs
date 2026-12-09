@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use mosh_audio::capture::{AppMatch, CaptureTarget, default_exclusions};
-use mosh_core::chatter::{Chatter, Reaction, Words};
+use mosh_core::chatter::{Chatter, Feeling, Reaction, Words};
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::remote::MediaAction;
 use mosh_core::room::{ModeKind, SourceKind};
@@ -112,6 +112,11 @@ pub struct Common {
     /// they play now, in order. The stage is left free for anyone when they run out.
     #[arg(long, requires = "queue")]
     pub play_queue: bool,
+    /// In Elected mode, vote once joined: `queue` for your own queue, once the host lists your
+    /// `--queue` tracks, or `<member>:<source>` for that stream. The host refuses a vote for a
+    /// stream that cannot win, such as one nobody shares.
+    #[arg(long, value_parser = parse_vote)]
+    pub vote: Option<VoteFor>,
     /// stage, solo:<member>:<source> or mix.
     #[arg(long, value_parser = parse_listen, default_value = "stage")]
     pub listen: Listen,
@@ -146,6 +151,12 @@ pub struct Common {
         allow_hyphen_values = true
     )]
     pub say: Vec<String>,
+    /// The feeling every `--say` goes out in: plain, excited, chill, smug, confused, wholesome or
+    /// weird. As `--feel=confused`, with the `=`, so a missing name never swallows the next
+    /// argument, which clap would echo. Checked by `parse_feel`, which names this flag and never
+    /// the text it was given.
+    #[arg(long, value_name = "NAME", require_equals = true)]
+    pub feel: Option<String>,
     /// A reaction to pop over this member's alien once joined: alien, ufo, planet, comet,
     /// galaxy, invader, telescope, potion, tractorBeam or flyby. Repeatable.
     #[arg(long, value_name = "NAME", value_parser = parse_reaction)]
@@ -251,6 +262,18 @@ pub fn parse_says(says: &[String]) -> Result<Vec<Words>> {
         .collect()
 }
 
+/// The feeling `--feel` names, plain when it is not given. An unknown name is refused by the
+/// flag, never echoed.
+pub fn parse_feel(feel: Option<&str>) -> Result<Feeling> {
+    let Some(name) = feel else {
+        return Ok(Feeling::Plain);
+    };
+    Feeling::named(name).with_context(|| {
+        let names: Vec<&str> = Feeling::ALL.iter().map(|f| f.name()).collect();
+        format!("--feel: expected one of {}", names.join(", "))
+    })
+}
+
 pub fn parse_reaction(s: &str) -> Result<Reaction> {
     Reaction::named(s).with_context(|| {
         let names: Vec<&str> = Reaction::ALL.iter().map(|r| r.name()).collect();
@@ -330,6 +353,23 @@ pub fn parse_listen(s: &str) -> Result<Listen> {
             source: SourceId(source.parse().context("solo source is a number 0 to 255")?),
         }),
         _ => bail!("listen is stage, solo:<member>:<source> or mix"),
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoteFor {
+    OwnQueue,
+    Stream(StreamKey),
+}
+
+pub fn parse_vote(s: &str) -> Result<VoteFor> {
+    Ok(match s.split(':').collect::<Vec<_>>()[..] {
+        ["queue"] => VoteFor::OwnQueue,
+        [member, source] => VoteFor::Stream(StreamKey {
+            member: MemberIdx(member.parse().context("vote member is a number 0 to 255")?),
+            source: SourceId(source.parse().context("vote source is a number 0 to 255")?),
+        }),
+        _ => bail!("vote is queue or <member>:<source>"),
     })
 }
 
@@ -520,6 +560,23 @@ mod tests {
         let e = format!("{:#}", parse_says(&says).unwrap_err());
         assert!(e.contains("--say number 2") && !e.contains("secret"), "{e}");
         assert_eq!(parse_says(&says[..1]).unwrap()[0].as_str(), "hi");
+        // A feeling is named by one of the seven, and a refusal names the flag, never the text.
+        assert_eq!(parse_feel(None).unwrap(), Feeling::Plain);
+        for f in Feeling::ALL {
+            assert_eq!(parse_feel(Some(f.name())).unwrap(), f);
+        }
+        let e = format!("{:#}", parse_feel(Some("hush-hush plans")).unwrap_err());
+        assert!(e.contains("--feel") && e.contains("wholesome"), "{e}");
+        assert!(!e.contains("hush"), "{e}");
+        let cli = Cli::try_parse_from(["mosh", "join", "-", "--say=hi", "--feel=weird"]);
+        let Cmd::Join { common, .. } = cli.unwrap().cmd else {
+            panic!("not a join")
+        };
+        assert_eq!(common.feel.as_deref(), Some("weird"));
+        let e = Cli::try_parse_from(["mosh", "join", "--feel", "weird", "TICKETxyz"])
+            .unwrap_err()
+            .to_string();
+        assert!(!e.contains("TICKETxyz"), "{e}");
         // A line that starts like a flag is still a line, never an "unexpected argument".
         let cli = Cli::try_parse_from(["mosh", "join", "-", "--say=-psecret", "--say=--x"]);
         let Cmd::Join { common, .. } = cli.unwrap().cmd else {
@@ -617,6 +674,19 @@ mod tests {
             "mix:1",
         ] {
             assert!(parse_listen(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn votes() {
+        let k = StreamKey {
+            member: MemberIdx(0),
+            source: SourceId(0),
+        };
+        assert_eq!(parse_vote("queue").unwrap(), VoteFor::OwnQueue);
+        assert_eq!(parse_vote("0:0").unwrap(), VoteFor::Stream(k));
+        for bad in ["", "queue:1", "0", "0:", "x:0", "256:0", "0:0:0"] {
+            assert!(parse_vote(bad).is_err(), "{bad}");
         }
     }
 

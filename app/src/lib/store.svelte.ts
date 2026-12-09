@@ -21,6 +21,7 @@ import {
 import type { RecentRoom } from "./recent";
 import { loveKey, matchingKeys, stageSong, type FavoriteView, type StageSong } from "./favorites";
 import { Cheers } from "./fans";
+import { wonOver, type FeelingName, type Temperament, type Tint } from "./feelings";
 import { DONE_MS, PRESS_WAIT_MS, answered, hostLeft, settled, started, type MediaKey, type Press } from "./presses";
 
 /** A button on a toast; the toast closes after it runs. `aria` says what a press does, and is read
@@ -141,6 +142,12 @@ class RoomStore {
   /** Why the say box or the reaction picker cannot send yet, or "". */
   sayError = $state("");
 
+  /** The temperament sheet is open. `App` shows it, over Settings when that is open. */
+  temperOpen = $state(false);
+  /** What opened the sheet, so closing it gives focus back: the status bar's button or Settings'.
+   * Null once it is gone from the page, when the test id below is tried instead. */
+  temperFrom: HTMLElement | null = null;
+
   /** Settings is open. `App` shows it, so it stays open when the user enters or leaves a room. */
   settingsOpen = $state(false);
   /** Where Settings opened: the lobby's alien, Library's link, or a gear (null). */
@@ -237,7 +244,9 @@ class RoomStore {
       hostChanged: (e) => {
         if (this.phase !== "room") return;
         this.reconnecting = false;
-        this.toast(e.toMe ? `${hostChangedText(e)} Copy an invite link to bring someone in.` : hostChangedText(e), "info");
+        const text = hostChangedText(e);
+        if (e.toMe && e.how === "stayed") this.toast(text, "info", { label: "Copy invite link", aria: () => "Copy invite link", run: () => void this.copyInvite() });
+        else this.toast(e.toMe ? `${text} Copy an invite link to bring someone in.` : text, "info");
         // Settings for new links start over with the new host.
         if (e.toMe) this.linkSettings = { ...DEFAULT_LINK_SETTINGS };
         // The last host's answer to a press in flight never comes.
@@ -388,6 +397,31 @@ class RoomStore {
     }
   }
 
+  /** True when the room has won `m`'s alien over: enough of the other members love the song on
+   * stage, by `m`'s Easy to win step, for it to bob along though `m` does not love it. */
+  wonOver(m: MemberView): boolean {
+    const v = this.view;
+    if (!v || m.lovesCurrent) return false;
+    const others = v.members.filter((o) => o.idx !== m.idx);
+    return wonOver(m.temperament?.easy ?? 2, others.filter((o) => o.lovesCurrent).length, others.length);
+  }
+
+  /** Opens the temperament sheet, which gives focus back to `from` on close. */
+  openTemper(from: HTMLElement | null) {
+    this.temperFrom = from;
+    this.temperOpen = true;
+  }
+
+  /** Saves your temperament. Each change saves at once, as the alien maker does. */
+  saveTemperament(temperament: Temperament): Promise<string | null> {
+    return this.saveSettings({ temperament });
+  }
+
+  /** Saves the tint around your bubbles. */
+  saveTint(bubbleTint: Tint): Promise<string | null> {
+    return this.saveSettings({ bubbleTint });
+  }
+
   #lovesSent = "";
   #cheers = new Cheers();
   /** True once per member and song on stage, when the member starts to love it: its alien cheers. */
@@ -422,17 +456,6 @@ class RoomStore {
       this.#fail(e);
     } finally {
       this.favoriteBusy = false;
-    }
-  }
-
-  /** Settings' remove button. Resolves false when it failed, after a toast. */
-  async removeFavorite(key: string): Promise<boolean> {
-    try {
-      this.favorites = await api.removeFavorites([key]);
-      return true;
-    } catch (e) {
-      this.#fail(e);
-      return false;
     }
   }
 
@@ -505,14 +528,15 @@ class RoomStore {
   }
 
   /** A toast with an action stays until it is dismissed or its offer ends, so its button has no
-   * time limit. */
-  toast(text: string, kind: Toast["kind"] = "error", action?: ToastAction) {
+   * time limit. Returns its id, for `dismissToast`. */
+  toast(text: string, kind: Toast["kind"] = "error", action?: ToastAction): number {
     const id = ++this.#toastId;
     const others = this.toasts.filter((t) => !isOffer(t.kind));
     const room = isOffer(kind) ? MAX_PLAIN_TOASTS : MAX_PLAIN_TOASTS - 1;
     const drop = new Set(others.slice(0, Math.max(0, others.length - room)).map((t) => t.id));
     this.toasts = [...this.toasts.filter((t) => !drop.has(t.id)), { id, text, kind, action }];
     if (!action) setTimeout(() => this.dismissToast(id), 7000);
+    return id;
   }
   dismissToast(id: number) {
     this.toasts = this.toasts.filter((t) => t.id !== id);
@@ -784,8 +808,9 @@ class RoomStore {
     }, Math.max(0, next - performance.now()) + 20);
   }
 
-  /** Has your alien say `text`. False, with the reason in `sayError`, when it cannot yet. */
-  async say(text: string): Promise<boolean> {
+  /** Has your alien say `text` with `feeling`. False, with the reason in `sayError`, when it
+   * cannot yet. */
+  async say(text: string, feeling: FeelingName = "plain"): Promise<boolean> {
     const now = performance.now();
     if (!wordsOk(text)) {
       this.sayError = `Say 1 to ${MAX_WORDS} characters.`;
@@ -800,7 +825,7 @@ class RoomStore {
     this.#limits = typed(before, now);
     this.sayError = "";
     try {
-      await api.say(text);
+      await api.say(text, feeling);
       return true;
     } catch (e) {
       // Nothing reached the host, so nothing was used up.
@@ -1025,6 +1050,16 @@ class RoomStore {
     if (c.kind === "share") void this.takeStage(v.me, c.source);
     else if (c.kind === "queue") void this.takeStage(v.me, QUEUE_SOURCE);
     else this.shareSheet = true;
+  }
+  /** Host only: gives the room to `member` and stays in it. Resolves false, after a toast, when the host refused or the call failed. */
+  async transferHost(member: number): Promise<boolean> {
+    try {
+      await api.transferHost(member);
+      return true;
+    } catch (e) {
+      this.#fail(e);
+      return false;
+    }
   }
   /** Host only: who takes over when the host leaves. Null goes back to join order. */
   setHeir = (member: number | null) => this.intent({ kind: "setHeir", member });
@@ -1256,13 +1291,21 @@ class RoomStore {
     localStorage.setItem(HANDOFF_EXPLAINED_KEY, "1");
   }
   /** Resolves true once the link is queued. */
-  async enqueueUrl(url: string): Promise<boolean> {
+  enqueueUrl(url: string): Promise<boolean> {
+    return this.#fetch(() => api.enqueueUrl(url));
+  }
+  /** Queues a favorite's own link. It shares the paste box's progress, Cancel and answer, so one
+   * link downloads at a time. Resolves true once it is queued. */
+  queueFavorite(key: string): Promise<boolean> {
+    return this.#fetch(() => api.queueFavorite(key));
+  }
+  async #fetch(run: () => Promise<string>): Promise<boolean> {
     if (this.fetching) return false;
     const seq = ++this.#fetchSeq;
     this.fetching = { title: null, bytes: 0 };
     this.linkError = this.linkAdded = "";
     try {
-      const title = await api.enqueueUrl(url);
+      const title = await run();
       if (seq !== this.#fetchSeq) return false;
       this.linkAdded = title;
       return true;
