@@ -15,7 +15,7 @@
   import { library } from "./library.svelte";
   import { AIM } from "./lasers";
   import { Reorder } from "./reorder.svelte";
-  import { MOVE_SINCE, targets as moveTargets } from "./reorder";
+  import { MOVE_SINCE, pinned, targets as moveTargets } from "./reorder";
 
   const v = $derived(store.view!);
   const live = $derived(v.mode.kind === "queue");
@@ -30,10 +30,12 @@
   const label = $derived(live ? "Queue" : "Your queue");
   const open = $derived(pop.open === "queue");
   const hostTakesMove = $derived(v.hostSpeaks >= MOVE_SINCE);
+  const pinnedIds = $derived(pinned(v));
   const reorder = new Reorder(() => ({
     list: tracks,
     queue: v.queue,
-    targets: (id) => moveTargets(tracks, id, v.me, v.host, playing),
+    targets: (id) => moveTargets(tracks, id, v.me, v.host, pinnedIds),
+    refusals: store.refusals,
     title: (id) => v.queue.find((e) => e.id === id)?.title ?? "that song",
     send: (id, to) => void store.intent({ kind: "moveQueued", id, to }),
   }));
@@ -105,7 +107,7 @@
             {@const owner = findMember(v, q.owner)}
             {@const current = q.id === playingHere}
             {@const keep = library.keepFor(q.id, q.keepKey)}
-            {@const grip = hostTakesMove && !current && moveTargets(tracks, q.id, v.me, v.host, playing).length > 1}
+            {@const grip = hostTakesMove && moveTargets(tracks, q.id, v.me, v.host, pinnedIds).length > 1}
             <li class:current class:lifted={reorder.lifted === q.id} data-entry={q.id} data-testid={`queue-entry-${q.id}`} data-aim={AIM.row(q.id)} aria-current={current ? "true" : undefined}>
               {#if grip}
                 <button

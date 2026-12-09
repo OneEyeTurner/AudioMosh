@@ -14,8 +14,7 @@
   import { AIM } from "./lasers";
   import { pop } from "./popovers.svelte";
   import { Reorder } from "./reorder.svelte";
-  import { MOVE_SINCE, targets as moveTargets } from "./reorder";
-  import { playingTracks } from "./spotlight";
+  import { MOVE_SINCE, pinned, targets as moveTargets } from "./reorder";
 
   let { row, first, heading }: { row: Row; first: boolean; heading: HTMLElement | undefined } = $props();
 
@@ -52,12 +51,13 @@
     if (!foldable || queueListOpen) open = false;
   });
 
-  const playingIds = $derived(playingTracks(view));
+  const pinnedIds = $derived(pinned(view));
   const canMove = $derived(view.hostSpeaks >= MOVE_SINCE && (mine || (view.me === view.host && view.mode.kind === "queue")));
   const reorder = new Reorder(() => ({
     list: songs,
     queue: view.queue,
-    targets: (id) => moveTargets(songs, id, view.me, view.host, playingIds),
+    targets: (id) => moveTargets(songs, id, view.me, view.host, pinnedIds),
+    refusals: store.refusals,
     title: (id) => view.queue.find((e) => e.id === id)?.title ?? "that song",
     send: (id, to) => void store.intent({ kind: "moveQueued", id, to }),
   }));
@@ -77,11 +77,8 @@
     if (stays && neighbour) rowEl.querySelector<HTMLElement>(`[data-testid="fold-remove-${neighbour.id}"]`)?.focus();
     else {
       await tick();
-      focusRowOnceFoldCloses();
+      (rowEl.querySelector<HTMLElement>(".play button:not(:disabled)") ?? heading)?.focus();
     }
-  }
-  function focusRowOnceFoldCloses() {
-    (rowEl.querySelector<HTMLElement>(".play button:not(:disabled)") ?? heading)?.focus();
   }
 </script>
 
@@ -197,7 +194,7 @@
         {#each shown as s, i (s.id)}
           {@const playing = i === 0 && onStage}
           {@const fx = effectsLabel(s.entry.effects)}
-          {@const grip = canMove && !playingIds.includes(s.id) && moveTargets(songs, s.id, view.me, view.host, playingIds).length > 1}
+          {@const grip = canMove && moveTargets(songs, s.id, view.me, view.host, pinnedIds).length > 1}
           <li class="fsong" class:current={playing} class:lifted={reorder.lifted === s.id} data-entry={s.id} data-aim={AIM.row(s.id)}>
             {#if grip}
               <button

@@ -2,7 +2,7 @@
 // namespace, parameter property or import alias) and imports with the .ts extension.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MOVE_SINCE, moved, targets } from "./reorder.ts";
+import { MOVE_SINCE, moved, pinned, targets } from "./reorder.ts";
 
 // The Rust fixture: entries 0 to 4 for members 1, 2, 1, 2, 1, so the rounds run 1 2 1 2 1.
 const rounds = [0, 1, 2, 3, 4].map((id) => ({ id, owner: [1, 2, 1, 2, 1][id] }));
@@ -84,4 +84,34 @@ test("every target is a move the room takes: ids kept, owners kept for a move be
       }
     }
   }
+});
+
+// The reviewer's room: Queue mode, member 2's live share holds the stage, and the queue is a (1),
+// b (2), c (1). The head waits for member 1 to start it, so no seat names it.
+const waiting = {
+  me: 1,
+  mode: { kind: "queue" },
+  stage: { member: 2, source: 0 },
+  seats: [{ key: { member: 2, source: 0 }, entry: null }],
+  members: [],
+  queue: [
+    { id: 10, owner: 1, title: "a" },
+    { id: 11, owner: 2, title: "b" },
+    { id: 12, owner: 1, title: "c" },
+  ],
+};
+
+test("in Queue mode the head is pinned while it waits off stage, as the room's playing_tracks has it", () => {
+  assert.deepEqual(pinned(waiting), [10]);
+  const list = waiting.queue;
+  assert.deepEqual(targets(list, 12, 1, 0, pinned(waiting)), [12], "the owner's c may not take a's place");
+  assert.deepEqual(targets(list, 10, 1, 0, pinned(waiting)), [], "nor a move");
+  assert.deepEqual(targets(list, 11, 0, 0, pinned(waiting)), [11, 12], "the host's b goes only behind a");
+});
+
+test("outside Queue mode the pinned entries are the seats' entries", () => {
+  const open = { ...waiting, mode: { kind: "open" }, seats: [{ key: { member: 1, source: 255 }, entry: 10 }] };
+  assert.deepEqual(pinned(open), [10]);
+  assert.deepEqual(pinned({ ...open, seats: [] }), []);
+  assert.deepEqual(pinned({ ...waiting, queue: [] }), []);
 });

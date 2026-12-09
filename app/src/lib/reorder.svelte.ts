@@ -10,6 +10,8 @@ interface Source {
   targets: (id: number) => number[];
   title: (id: number) => string;
   send: (id: number, to: number) => void;
+  /** A count of the host's refusals of my intents: a new one ends the move shown meanwhile. */
+  refusals: number;
 }
 
 /** One list's drag-and-keyboard reorder: the entry picked up, the place it would take, and the
@@ -21,7 +23,7 @@ export class Reorder {
   to = $state<number | null>(null);
   /** What a screen reader hears, for an assertive live region. */
   said = $state("");
-  #sent = $state<{ against: number[]; shows: number[] } | null>(null);
+  #sent = $state<{ against: number[]; shows: number[]; refusals: number } | null>(null);
   #timer: ReturnType<typeof setTimeout> | undefined;
   #get: () => Source;
   #undrag: (() => void) | undefined;
@@ -32,10 +34,10 @@ export class Reorder {
 
   /** The list as the preview shows it: the room's queue after the move, cut to `list`. */
   order<T extends Movable>(list: T[]): T[] {
-    const { queue } = this.#get();
+    const { queue, refusals } = this.#get();
     let after: number[] | null = null;
     if (this.lifted !== null && this.to !== null) after = moved(queue, this.lifted, this.to).map((e) => e.id);
-    else if (this.#sent && sameIds(this.#sent.against, queue)) after = this.#sent.shows;
+    else if (this.#sent && this.#sent.refusals === refusals && sameIds(this.#sent.against, queue)) after = this.#sent.shows;
     if (!after) return list;
     const rank = new Map(after.map((id, i) => [id, i]));
     return list.slice().sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0));
@@ -156,13 +158,13 @@ export class Reorder {
     this.lifted = null;
     this.to = null;
     if (id === null || to === null) return;
-    const { queue, title, send } = this.#get();
+    const { queue, title, send, refusals } = this.#get();
     if (to === id) {
       this.said = `${title(id)} put back.`;
       return;
     }
     const after = moved(queue, id, to);
-    this.#sent = { against: queue.map((e) => e.id), shows: after.map((e) => e.id) };
+    this.#sent = { against: queue.map((e) => e.id), shows: after.map((e) => e.id), refusals };
     clearTimeout(this.#timer);
     this.#timer = setTimeout(() => (this.#sent = null), ANSWER_WAIT_MS);
     this.said = `${title(id)} moved to ${this.#where(id, after)}.`;

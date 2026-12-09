@@ -1,6 +1,14 @@
+import { playingTracks, type SpotView } from "./spotlight.ts";
+
 /** The first protocol whose host takes `MoveQueued`: `audiomosh/29`. A page on an older host
  * shows no grips (`RoomView.hostSpeaks`). */
 export const MOVE_SINCE = 29;
+
+/** The entries no move may touch, as the host's `playing_tracks` has them: in Queue mode the head,
+ * seated or still waiting for its owner to start it, and in the other modes each seat's entry. */
+export function pinned(v: SpotView): number[] {
+  return v.mode.kind === "queue" ? v.queue.slice(0, 1).map((e) => e.id) : playingTracks(v);
+}
 
 export interface Movable { id: number; owner: number }
 
