@@ -28,7 +28,8 @@ use crate::host::{
 };
 use crate::room::{Press, Shared};
 use crate::{
-    AtWork, AudioIn, Bubble, LooksTable, Progresses, RoomEvent, RoomTicket, Timed, turns_clock_ms,
+    AtWork, AudioIn, Bubble, Delays, LooksTable, Progresses, RoomEvent, RoomTicket, Timed,
+    turns_clock_ms,
 };
 
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -299,6 +300,7 @@ pub(crate) struct Task<'a> {
     pub looks_tx: &'a watch::Sender<LooksTable>,
     pub shots_tx: &'a broadcast::Sender<Shot>,
     pub at_work_tx: &'a watch::Sender<AtWork>,
+    pub delays_tx: &'a watch::Sender<Delays>,
     /// For the menu this member works in, which the task says again every `RESTATE_MS`.
     pub shared: &'a Shared,
     pub cmd_rx: mpsc::Receiver<GuestMsg>,
@@ -318,6 +320,7 @@ impl Task<'_> {
             looks_tx,
             shots_tx,
             at_work_tx,
+            delays_tx,
             shared,
             mut cmd_rx,
             events,
@@ -435,6 +438,13 @@ impl Task<'_> {
                     }
                     Ok(Some(HostMsg::Busy(at_work))) => {
                         show_at_work(at_work_tx, at_work);
+                    }
+                    Ok(Some(HostMsg::Delays(table))) => {
+                        delays_tx.send_if_modified(|d| {
+                            let changed = *d != table;
+                            *d = table;
+                            changed
+                        });
                     }
                     Ok(Some(HostMsg::Progress(key, progress))) => {
                         show_progress(progress_tx, &state_tx.borrow(), key, progress);

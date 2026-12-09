@@ -15,7 +15,7 @@ use mosh_core::shot::Shot;
 use mosh_core::wire::{AudioHeader, DATAGRAM_HEADER_LEN, HostMsg, encode_datagram};
 use tokio::sync::{broadcast, mpsc, watch};
 
-use crate::{AtWork, AudioIn, Bubble, LooksTable, Progresses};
+use crate::{AtWork, AudioIn, Bubble, Delays, LooksTable, Progresses};
 
 pub(crate) const RATE_PER_SEC: f64 = 100.0;
 pub(crate) const BURST: f64 = 20.0;
@@ -104,6 +104,8 @@ pub(crate) struct Router {
     pub shots: broadcast::Sender<Shot>,
     /// Who works in which menu, as the host's board shows it.
     pub at_work: watch::Sender<AtWork>,
+    /// Each guest's delay to the host, as the host's board shows it.
+    pub delays: watch::Sender<Delays>,
     pub sinks: RwLock<HashMap<MemberIdx, Sink>>,
     buckets: Mutex<HashMap<StreamKey, Bucket>>,
     drops: Counters,
@@ -120,6 +122,7 @@ impl Router {
         looks: watch::Sender<LooksTable>,
         shots: broadcast::Sender<Shot>,
         at_work: watch::Sender<AtWork>,
+        delays: watch::Sender<Delays>,
     ) -> Self {
         Self {
             state,
@@ -129,6 +132,7 @@ impl Router {
             looks,
             shots,
             at_work,
+            delays,
             sinks: RwLock::default(),
             buckets: Mutex::default(),
             drops: Counters::default(),
