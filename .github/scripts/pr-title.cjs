@@ -38,8 +38,9 @@ const IMPERATIVE_OK = new Set(["need", "embed", "feed", "seed", "speed", "shed",
 const BASES = new Set(["add", "fix", "update", "remove", "change", "improve", "make", "move", "rename", "refactor", "bump", "create", "enable", "disable", "drop", "use", "ensure", "allow", "handle", "replace", "support", "show", "give", "take", "keep", "run", "build", "write", "switch", "split", "merge", "return", "stop", "start", "pass", "read", "delete", "clean", "implement", "introduce", "convert", "extract", "simplify", "tighten", "harden", "guard", "forget", "carry", "send", "play", "check", "limit", "load", "fail", "skip", "wait", "open", "close", "tell", "find", "prevent", "reduce", "avoid", "set", "get", "let", "put"]);
 const IRREGULAR = { made: "make", took: "take", gave: "give", ran: "run", built: "build", wrote: "write", kept: "keep", began: "begin", sent: "send", found: "find", got: "get", told: "tell", forgot: "forget" };
 
-// C0 and C1 controls, and the zero-width, bidi and line-separator characters that could disguise text.
-const RANGES = [[0x0, 0x1f], [0x7f, 0x9f], [0x61c, 0x61c], [0x200b, 0x200f], [0x2028, 0x202e], [0x2066, 0x2069], [0xfeff, 0xfeff]];
+// C0 and C1 controls, the soft hyphen, and the zero-width, invisible-operator, bidi and line-separator
+// characters that could disguise text.
+const RANGES = [[0x0, 0x1f], [0x7f, 0x9f], [0xad, 0xad], [0x61c, 0x61c], [0x200b, 0x200f], [0x2028, 0x202e], [0x2060, 0x2064], [0x2066, 0x2069], [0xfeff, 0xfeff]];
 const CLASS = RANGES.map(([a, b]) => `${String.fromCharCode(a)}-${String.fromCharCode(b)}`).join("");
 const STRIP = new RegExp(`[${CLASS}]`, "g");
 const CONTROL = new RegExp(`[${CLASS}]`);
