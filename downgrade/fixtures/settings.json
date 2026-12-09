@@ -33,5 +33,6 @@
   "chatter": "lively",
   "bubbles": false,
   "roomControl": true,
-  "discordShareReminder": false
+  "discordShareReminder": false,
+  "stageLevel": 150
 }

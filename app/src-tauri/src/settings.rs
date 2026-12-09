@@ -129,6 +129,9 @@ pub struct Settings {
     /// broadcast AudioMosh's playback. AudioMosh cannot tell on macOS whether one is live.
     /// Closing the reminder turns this off. On by default.
     pub discord_share_reminder: bool,
+    /// This device's level for the whole Multi stage, in percent, 0 to [`MAX_VOLUME`]. It never
+    /// goes on the wire. A field of its own, so older builds, which know no Multi stage, ignore it.
+    pub stage_level: u32,
 }
 
 impl Default for Settings {
@@ -157,6 +160,7 @@ impl Default for Settings {
             bubbles: true,
             room_control: false,
             discord_share_reminder: true,
+            stage_level: 100,
         }
     }
 }
@@ -192,6 +196,11 @@ impl Settings {
         self.volume as f32 / 100.0
     }
 
+    /// This device's level for the Multi stage, as the mixer takes it.
+    pub fn stage_gain(&self) -> f32 {
+        self.stage_level as f32 / 100.0
+    }
+
     /// Checks settings the UI sends, and trims the name. Says what is wrong with the first bad
     /// field.
     pub fn checked(mut self) -> Res<Settings> {
@@ -206,6 +215,9 @@ impl Settings {
         }
         if self.volume > MAX_VOLUME {
             return Err(format!("The volume must be 0 to {MAX_VOLUME}%."));
+        }
+        if self.stage_level > MAX_VOLUME {
+            return Err(format!("Your level must be 0 to {MAX_VOLUME}%."));
         }
         if !turn_ok(self.turn_sec) {
             return Err(format!(
@@ -303,6 +315,7 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         room_control: field(&obj, "roomControl", |_: &bool| true).unwrap_or(d.room_control),
         discord_share_reminder: field(&obj, "discordShareReminder", |_: &bool| true)
             .unwrap_or(d.discord_share_reminder),
+        stage_level: field(&obj, "stageLevel", |v: &u32| *v <= MAX_VOLUME).unwrap_or(d.stage_level),
         avatar: avatar.unwrap_or(fallback),
         chatter: field(&obj, "chatter", |_: &Chatter| true).unwrap_or(d.chatter),
         bubbles: field(&obj, "bubbles", |_: &bool| true).unwrap_or(d.bubbles),
@@ -501,6 +514,7 @@ pub async fn set_settings(
 ) -> Res<Settings> {
     let saved = store.set(settings)?;
     crate::commands::apply_default_gain(&app);
+    crate::commands::apply_stage_level(&app);
     crate::commands::apply_avatar(&app);
     crate::commands::apply_room_control(&app);
     crate::presence::show(&app, saved.discord_presence, saved.discord_join);
@@ -512,6 +526,7 @@ pub async fn set_settings(
 pub async fn reset_settings(app: AppHandle, store: State<'_, SettingsStore>) -> Res<Settings> {
     let saved = store.set(Settings::fresh(rand::random()))?;
     crate::commands::apply_default_gain(&app);
+    crate::commands::apply_stage_level(&app);
     crate::commands::apply_avatar(&app);
     crate::commands::apply_room_control(&app);
     crate::presence::show(&app, saved.discord_presence, saved.discord_join);
@@ -573,6 +588,7 @@ mod tests {
             bubbles: false,
             room_control: true,
             discord_share_reminder: false,
+            stage_level: 150,
         }
     }
 
@@ -614,6 +630,26 @@ mod tests {
         assert!(!parse("{}").unwrap().room_control);
         assert!(!parse(r#"{"roomControl":"yes"}"#).unwrap().room_control);
         assert!(parse(r#"{"roomControl":true}"#).unwrap().room_control);
+    }
+
+    #[test]
+    fn your_level_for_the_multi_stage_starts_full_and_stays_in_range() {
+        assert_eq!(Settings::default().stage_level, 100);
+        assert_eq!(Settings::default().stage_gain(), 1.0);
+        assert_eq!(parse("{}").unwrap().stage_level, 100);
+        assert_eq!(parse(r#"{"stageLevel":35}"#).unwrap().stage_level, 35);
+        assert_eq!(parse(r#"{"stageLevel":201}"#).unwrap().stage_level, 100);
+        assert_eq!(parse(r#"{"stageLevel":-1}"#).unwrap().stage_level, 100);
+        let loud = Settings {
+            stage_level: 201,
+            ..Settings::default()
+        };
+        assert!(loud.checked().is_err());
+        let ok = Settings {
+            stage_level: 200,
+            ..Settings::default()
+        };
+        assert_eq!(ok.checked().unwrap().stage_gain(), 2.0);
     }
 
     #[test]
