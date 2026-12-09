@@ -35,7 +35,10 @@
   // art off, or no cover on stage, it is the default ground.
   const theme = $derived(resolveTheme(store.settings.theme, systemLight));
   const motion = $derived(resolveMotion(store.settings.motion, systemReduce));
-  const room = $derived(look(store.settings.albumAccent ? album.art : null, theme));
+  // Every saved setting replaces `store.settings`, but `art` keeps its value through those saves, so
+  // the look, and the backdrop's fade, run again only when the art or the theme changes.
+  const art = $derived(store.settings.albumAccent ? album.art : null);
+  const room = $derived(look(art, theme));
   // The root's custom properties the look sets, so the next run can take back the ones it no longer
   // sets (a cover's accent when the cover goes). This effect is the only writer of them.
   let lookSet: string[] = [];
@@ -49,7 +52,7 @@
     for (const k of lookSet) if (!(k in tokens)) root.style.removeProperty(k);
     for (const [k, v] of Object.entries(tokens)) root.style.setProperty(k, v);
     lookSet = Object.keys(tokens);
-    if (store.settings.albumAccent && album.art?.palette) root.dataset.mood = "album";
+    if (art?.palette) root.dataset.mood = "album";
     else delete root.dataset.mood;
   });
   const zoom = $derived(ZOOM[store.settings.textSize]);
