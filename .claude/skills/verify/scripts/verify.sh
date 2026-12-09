@@ -1023,7 +1023,7 @@ PY
   kill -INT "$bo" "$cy" 2>/dev/null; wait "$bo" "$cy" 2>/dev/null
   sleep 0.5
   check "S app exit 0" "$rc" "exit $rc"
-  app_errors "$rc" "$OUT/s-app.err"
+  app_errors_to_job_log "$rc" "$OUT/s-app.err"
   check "S mosh join dee left cleanly" "$drc" "exit $drc"
   grep -q '^E2E MEMBERS 0:ada,1:bo,2:cy queues=5,3,2$' "$log"; check "S ada, bo and cy joined with their queues" $? "$(grep '^E2E MEMBERS' "$log")"
   grep -q '^E2E ROUND1 round=1 slots=ada:now bo:plan cy:plan chip=Round robin · ABAB · 1 song status=Round 1\. ada.s turn, song 1 of 1\. Next: bo\. turns=0=Turn 1 1=Turn 2 2=Turn 3 3=-$' "$log"
