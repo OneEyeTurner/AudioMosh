@@ -1443,6 +1443,90 @@ run_app_shows_marks() {
   fi
 }
 
+# S: the saucers. The app picks its saucer in Settings, hosts, and 15 `mosh join` guests make a room
+# of 16: dj puts a beat on stage from its queue, eleven more and old, the last stable release's
+# `mosh` on audiomosh/20, love it and dance, and rex pops a headbang last. The page forces the mosh
+# pit and a showpiece through its debug-only e2e events, then parks the saucers under Motion: Reduced.
+run_app_flies_saucers() {
+  say "--- S: the app picks its saucer, then 16 saucers swarm over the room to a beat, with a guest's headbang, the mosh pit, a showpiece, reduced motion and a 0.4.0 guest"
+  local log=$OUT/s-app.log; : >"$log"
+  local old_built=1; build_last_stable && old_built=0
+  if [ -z "$CI_MODE" ]; then
+    check "S the last stable release's mosh is built" "$old_built" "$MOSH_OLD (build log: $OUT/last-stable.log)"
+  elif [ "$old_built" != 0 ]; then
+    say "S CI has no last stable mosh: old runs this build, and the 0.4.0 check is skipped"
+  fi
+  local beat=$OUT/s-beat.wav
+  python3 "$HERE/beat.py" make "$beat"; check "S beat fixture" $?
+  cat "$E2E/lib.js" "$E2E/saucers.js" >"$OUT/s-script.js"
+  rec_start s
+  APP_TIMEOUT=240 launch_app none "$OUT/s-script.js" "$SECRET/s-app.key" "$OUT/s-app.fifo" "$OUT/s-app.err"
+  local app=$LAUNCHED
+  wait_for 60 has_line "$log" MAKER && shot s-maker
+  grep -q '"hull": "ringed"' "$SECRET/s-app.key.settings.json" 2>/dev/null
+  check "S settings.json holds the saucer" $? "$(tr -d '\n ' <"$SECRET/s-app.key.settings.json" 2>/dev/null | grep -o '"saucer":{[^}]*}')"
+  wait_for 60 has_file "$SECRET/s.ticket"; check "S app hosted (ticket issued)" $?
+  [ -s "$SECRET/s.ticket" ] || { kill "$app" 2>/dev/null; rec_stop; return; }
+  local guests=() g
+  launch_mosh none "$SECRET/s.ticket" /dev/null "$OUT/s-dj.err" \
+    join - --name dj --identity "$SECRET/s-dj.key" --relays disabled --duration 200 --listen solo:0:0 --love --queue "$beat" --play-queue
+  guests+=("$LAUNCHED")
+  for g in bo cy di ed fe gu hu io ju ko lu; do
+    launch_mosh none "$SECRET/s.ticket" /dev/null "$OUT/s-$g.err" \
+      join - --name "$g" --identity "$SECRET/s-$g.key" --relays disabled --duration 200 --listen solo:0:0 --love
+    guests+=("$LAUNCHED")
+  done
+  local old=
+  if [ "$old_built" = 0 ]; then
+    "$MOSH_OLD" join - --name old --identity "$SECRET/s-old.key" --relays disabled --duration 200 --output none \
+      --listen solo:0:0 --love <"$SECRET/s.ticket" >/dev/null 2>"$OUT/s-old.err" &
+    old=$!; PIDS+=("$old")
+  else
+    launch_mosh none "$SECRET/s.ticket" /dev/null "$OUT/s-old.err" \
+      join - --name old --identity "$SECRET/s-old.key" --relays disabled --duration 200 --listen solo:0:0 --love
+    old=$LAUNCHED
+  fi
+  wait_for 120 has_line "$log" SWARM && rec_window s-dance
+  wait_for 30 has_line "$log" READY_REX
+  rec_window_stop; rec_window s-react
+  launch_mosh none "$SECRET/s.ticket" /dev/null "$OUT/s-rex.err" \
+    join - --name rex --identity "$SECRET/s-rex.key" --relays disabled --duration 200 --listen solo:0:0 --love --react headbang
+  guests+=("$LAUNCHED")
+  wait_for 60 has_line "$log" REACT && shot s-react
+  sleep 3; rec_window_stop
+  wait_for 30 has_line "$log" CROWD && shot s-swarm
+  wait_for 30 has_line "$log" MOSHING && rec_window s-mosh
+  wait_for 30 has_line "$log" "MOSH " && { rec_window_stop; shot s-mosh; }
+  wait_for 30 has_line "$log" MOVE && shot s-move
+  wait_for 30 has_line "$log" STILL && shot s-still
+  wait "$app"; local rc=$?
+  rec_stop
+  local old_alive=1; kill -0 "$old" 2>/dev/null && old_alive=0
+  kill -INT "${guests[@]}" "$old" 2>/dev/null; wait "${guests[@]}" "$old" 2>/dev/null
+  sleep 0.5
+  check "S app exit 0" "$rc" "exit $rc"
+  grep -q '^E2E MAKER saved=ringed/cherry/rainbow focus=true said="Saved: [^"]*" randomize=true errors=0$' "$log"
+  check "S the saucer maker saves each pick at once, keeps the focus on it and says it, and the page throws nothing" $? "$(grep '^E2E MAKER' "$log")"
+  grep -q '^E2E SWARM saucers=15 dancing=1[0-9] pattern=[a-z]* hidden=true pointer=none listed=15 mine=true errors=0$' "$log"
+  check "S 15 saucers fly, the guests' aliens dance, the sky takes no pointer and is hidden from screen readers, and its list names all 15" $? "$(grep '^E2E SWARM' "$log")"
+  grep -q '^E2E REACT member=rex react=headbang seen=true saucers=16 errors=0$' "$log"
+  check "S rex, the 16th, pops a headbang and its saucer plays it" $? "$(grep '^E2E REACT' "$log")"
+  grep -qE '^E2E CROWD saucers=16 pattern=[a-z]+ crowded=([0-4]\.[0-9])%$' "$log"
+  check "S with 16 saucers, under 5% of them cover another's art by a tenth" $? "$(grep '^E2E CROWD' "$log")"
+  grep -qE '^E2E MOSH pattern=mosh rushed=[1-9][0-9]* crashed=[0-9]+ errors=0$' "$log"
+  check "S in the mosh pit saucers rush" $? "$(grep '^E2E MOSH' "$log")"
+  grep -q '^E2E MOVE member=dj move=cow seen=true errors=0$' "$log"
+  check "S dj's saucer plays Cow Lift" $? "$(grep '^E2E MOVE' "$log")"
+  grep -qE '^E2E STILL motion=reduce still=true saucers=16 held=true running=0 crowded=0\.0% errors=0$' "$log"
+  check "S with Motion set to Reduced all 16 saucers park apart, hold still and run no animation" $? "$(grep '^E2E STILL' "$log")"
+  grep -qE '^E2E OLD here=true saucer=true hull=[a-z]+ errors=0$' "$log"
+  check "S old is still in the room, in a saucer drawn from its alien" $? "$(grep '^E2E OLD' "$log")"
+  if [ "$old_built" = 0 ]; then
+    [ "$old_alive" = 0 ] && ! grep -qiE 'protocol|refused|error' "$OUT/s-old.err"
+    check "S the guest on 0.4.0 stays in the room through the headbang it is never sent" $? "$(grep -iE 'protocol|refused|error|left' "$OUT/s-old.err" | head -n1)"
+  fi
+}
+
 mode=${1:-run}
 case $mode in doctor | run) ;; *) echo "usage: verify.sh [doctor|run]" >&2; exit 2 ;; esac
 mkdir -p "$OUT"; chmod 700 "$OUT"
@@ -1464,7 +1548,7 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app n-app; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app n-app s-app; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
@@ -1481,6 +1565,7 @@ strip "$SECRET/k.ticket" "$OUT/k-app.log" <"$OUT/k-app.fifo" & PIDS+=($!)
 strip "$SECRET/k.ticket" "$OUT/k-restart.log" <"$OUT/k-restart.fifo" & PIDS+=($!)
 strip "$SECRET/l.ticket" "$OUT/l-app.log" <"$OUT/l-app.fifo" & PIDS+=($!)
 strip "$SECRET/n.ticket" "$OUT/n-app.log" <"$OUT/n-app.fifo" & PIDS+=($!)
+strip "$SECRET/s.ticket" "$OUT/s-app.log" <"$OUT/s-app.fifo" & PIDS+=($!)
 
 run_app_hosts
 run_app_joins
@@ -1495,6 +1580,7 @@ run_app_offers_keys
 run_app_closes_reminder
 run_app_tempers
 run_app_shows_marks
+run_app_flies_saucers
 rec_stop
 
 cleanup

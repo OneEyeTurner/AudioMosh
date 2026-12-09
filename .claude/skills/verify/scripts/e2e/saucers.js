@@ -1,0 +1,151 @@
+// S: saucers. The app picks a ringed, cherry saucer with rainbow lights in Settings, Profile, then
+// hosts. A `mosh join` guest, dj, puts a beat on stage from its queue, eleven more guests and the
+// last stable release's `mosh` (old, on `audiomosh/20`) join, and every guest loves the song, so
+// their aliens dance in their saucers over the room. Then rex joins, the 16th member, and pops a
+// headbang: its saucer plays it, while old is never sent it and stays. The swarm goes to the mosh
+// pit and back to Auto, dj's saucer plays a showpiece, and Motion goes to Reduced, which parks
+// every saucer, and back.
+// The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
+(async () => {
+  // Every error the page throws, from the start: the journey counts them.
+  const errors = [];
+  window.addEventListener("error", (e) => errors.push(String(e.message)));
+  window.addEventListener("unhandledrejection", (e) => errors.push(String(e.reason?.message ?? e.reason)));
+  const thrown = () => errors.length + (errors.length ? ` (${errors[0].slice(0, 120)})` : "");
+  try {
+    await wait("name-input");
+    if (await refuseDuringDiscordShare()) return;
+    await report("LOBBY");
+    const root = document.documentElement;
+    const saved = async () => (await invoke("get_settings")).settings;
+    const sky = () => q("sky");
+    const saucers = () => [...document.querySelectorAll('[data-testid="saucer"]')];
+    const saucerOf = (idx) => document.querySelector(`[data-testid="saucer"][data-member="${idx}"]`);
+    const until = async (ok, ms = 30000) => {
+      const end = Date.now() + ms;
+      while (Date.now() < end && !ok()) await sleep(100);
+      return ok();
+    };
+    const members = async () => (await invoke("current_room")).room.members;
+    const idxOf = async (name) => (await members()).find((m) => m.name === name)?.idx;
+    const art = (el) => (el.querySelector("svg") ?? el).getBoundingClientRect();
+    // The share of saucers whose art another saucer covers by more than a tenth of the smaller of
+    // the two, sampled every 100 ms for `ms`; a pair that is crashing is left out.
+    const crowding = async (ms) => {
+      let crowded = 0, seen = 0;
+      for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
+        const all = saucers().map((el) => ({ box: art(el), crash: el.dataset.crash === "true" }));
+        for (const a of all) {
+          seen++;
+          const hit = all.some((b) => {
+            if (a === b || (a.crash && b.crash)) return false;
+            const w = Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left);
+            const h = Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top);
+            const small = Math.min(a.box.width * a.box.height, b.box.width * b.box.height);
+            return w > 0 && h > 0 && (w * h) / small > 0.1;
+          });
+          if (hit) crowded++;
+        }
+      }
+      return seen ? ((100 * crowded) / seen).toFixed(1) : "none";
+    };
+    // Each saucer's place, to see whether they move.
+    const places = () => saucers().map((el) => { const b = art(el); return `${Math.round(b.x)},${Math.round(b.y)}`; }).join(" ");
+
+    // 1. Settings, Profile: the saucer maker. Each pick is a radio focused and checked, as an
+    // arrow key does in a radio group (a script cannot send a trusted key).
+    await click("settings-button");
+    await click("settings-tab-profile");
+    const maker = await wait("saucer-maker");
+    const pick = async (part, value) => {
+      const r = maker.querySelector(`[data-testid="saucer-${part}"] input[value="${value}"]`);
+      if (!r) throw new Error(`no ${part} ${value} in the saucer maker`);
+      r.focus();
+      r.click();
+      await sleep(250);
+      return document.activeElement === r;
+    };
+    const focus = [await pick("hull", "ringed"), await pick("paint", "cherry"), await pick("lights", "rainbow")];
+    let s = await saved();
+    for (let i = 0; i < 50 && s.saucer?.lights !== "rainbow"; i++) { await sleep(100); s = await saved(); }
+    maker.scrollIntoView({ block: "center" });
+    await report("MAKER saved=" + [s.saucer?.hull, s.saucer?.paint, s.saucer?.lights].join("/") + " focus=" + focus.every(Boolean) +
+      " said=" + JSON.stringify(q("saucer-said")?.textContent.trim() ?? "") + " randomize=" + !!q("saucer-randomize") + " errors=" + thrown());
+    await sleep(2500); // verify.sh screenshots s-maker
+    await click("settings-close");
+
+    // 2. Host. dj's beat takes the stage from its queue, and the guests join and love it.
+    await type("name-input", "ada");
+    await click("host-button");
+    await wait("copy-invite", 30000);
+    await report("TICKET " + (await invoke("e2e_invite_link", { approval: false })));
+    await until(() => saucers().length >= 15, 90000);
+    await until(() => q("stage-card")?.dataset.state === "playing", 60000);
+    await until(() => saucers().filter((el) => el.dataset.dancing === "true").length >= 10, 30000);
+    const mine = saucerOf(0);
+    await report("SWARM saucers=" + saucers().length + " dancing=" + saucers().filter((el) => el.dataset.dancing === "true").length +
+      " pattern=" + sky()?.dataset.pattern + " hidden=" + (sky()?.getAttribute("aria-hidden") === "true") +
+      " pointer=" + getComputedStyle(sky()).pointerEvents + " listed=" + (q("sky-list")?.querySelectorAll("li").length ?? 0) +
+      " mine=" + !!mine + " errors=" + thrown());
+    await sleep(5000); // verify.sh records s-dance
+
+    // 3. rex, the 16th, pops a headbang.
+    await report("READY_REX");
+    await until(() => saucers().length >= 16, 60000);
+    const rex = await idxOf("rex");
+    const banged = await until(() => saucerOf(rex)?.dataset.react === "headbang", 30000);
+    await report("REACT member=rex react=" + saucerOf(rex)?.dataset.react + " seen=" + banged + " saucers=" + saucers().length + " errors=" + thrown());
+    await sleep(600); // verify.sh screenshots s-react mid-headbang
+    await sleep(3000);
+    await report("CROWD saucers=" + saucers().length + " pattern=" + sky()?.dataset.pattern + " crowded=" + (await crowding(3000)) + "%");
+    await sleep(300); // verify.sh screenshots s-swarm
+
+    // 4. The mosh pit, forced as the review page's Swarm switch did, then Auto again.
+    window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: "mosh" }));
+    await until(() => sky()?.dataset.pattern === "mosh", 10000);
+    await report("MOSHING");
+    const rushed = new Set(), crashed = new Set();
+    for (const end = Date.now() + 8000; Date.now() < end; await sleep(50)) {
+      for (const el of saucers()) {
+        if (el.dataset.rush === "true") rushed.add(el.dataset.member);
+        if (el.dataset.crash === "true") crashed.add(el.dataset.member);
+      }
+    }
+    await report("MOSH pattern=" + sky()?.dataset.pattern + " rushed=" + rushed.size + " crashed=" + crashed.size + " errors=" + thrown());
+    await sleep(2500); // verify.sh screenshots s-mosh
+    window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: null }));
+    await sleep(500);
+
+    // 5. dj, on stage, plays a showpiece: its stage mark's body hides while it plays.
+    const dj = await idxOf("dj");
+    window.dispatchEvent(new CustomEvent("mosh-e2e:move", { detail: { member: dj, move: "cow" } }));
+    const moved = await until(() => !!saucerOf(dj)?.dataset.move, 5000);
+    await report("MOVE member=dj move=" + saucerOf(dj)?.dataset.move + " seen=" + moved + " errors=" + thrown());
+    await sleep(400); // verify.sh screenshots s-move
+
+    // 6. Motion: Reduced parks every saucer and runs no animation.
+    await click("settings-button");
+    await click("settings-tab-appearance");
+    await click("settings-motion-reduce");
+    await click("settings-close");
+    await until(() => root.dataset.motion === "reduce" && sky()?.dataset.still === "true", 10000);
+    await sleep(1500);
+    const p1 = places();
+    await sleep(1000);
+    const running = document.getAnimations().filter((a) => a.playState === "running" && sky()?.contains(a.effect?.target)).length;
+    await report("STILL motion=" + root.dataset.motion + " still=" + sky()?.dataset.still + " saucers=" + saucers().length +
+      " held=" + (p1 === places()) + " running=" + running + " crowded=" + (await crowding(500)) + "% errors=" + thrown());
+    await sleep(2500); // verify.sh screenshots s-still
+    await click("settings-button");
+    await click("settings-tab-appearance");
+    await click("settings-motion-full");
+    await click("settings-close");
+    await until(() => root.dataset.motion === "full", 5000);
+
+    // 7. old, on 0.4.0, is still here with a saucer drawn from its alien.
+    const old = await idxOf("old");
+    const view = (await members()).find((m) => m.idx === old);
+    await report("OLD here=" + (old !== undefined) + " saucer=" + !!saucerOf(old) + " hull=" + view?.saucer?.hull + " errors=" + thrown());
+    await report("EXIT 0");
+  } catch (e) { await report("FAIL " + e.message); await report("EXIT 1"); }
+})();

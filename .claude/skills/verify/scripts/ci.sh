@@ -87,6 +87,7 @@ JOURNEYS=(
   "K 0 - - the app shows what macOS shows: it closes the Discord reminder by click and by keyboard, turns it on again in Settings, and a closed reminder stays closed in the next room and after a restart"
   "L 0 - l-feeling the app's temperament from Settings and the status bar, a guest's words in a feeling, the bubble tint, reduced motion, and a 0.4.0 guest that sees plain words"
   "N 0 - - the app picks Party hat as its on-stage mark, draws a mosh guest's moon while its share is on stage, holds it still under reduced motion, and draws the ring on a 0.4.0 guest"
+  "S 0 - s-swarm the app picks its saucer, then 16 saucers swarm over the room to a beat, with a guest's headbang, the mosh pit, a showpiece, reduced motion and a 0.4.0 guest"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -167,6 +168,11 @@ SHOTS=(
   "N n-room the guest's tone on stage: its alien wears its Little moon in In the room and on the stage card's owner line"
   "N n-still the same with Motion set to Reduced: the moon holds its still pose"
   "N n-old a 0.4.0 guest on stage: it stays in the room and wears the Spotlight ring"
+  "S s-maker Settings, Profile: Your saucer, a ringed cherry saucer with rainbow lights picked"
+  "S s-react rex, the 16th member, pops a headbang: its alien bangs its head in its saucer, horns up"
+  "S s-mosh the swarm forced to the mosh pit: saucers rush each other with speed lines and bounce off"
+  "S s-move dj, on stage, plays Cow Lift: its saucer beams up a cow, and its stage mark's body hides"
+  "S s-still Motion set to Reduced: all 16 saucers parked apart, still"
 )
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
@@ -178,6 +184,9 @@ CLIPS=(
   "G g-mirror 20,15,10 the Mirror style: each bar grows from the middle with its band"
   "G g-peaks 20,15,10 the Peaks style: a cap rides above each bar and falls slowly"
   "G g-wave 20,15,10 the Wave style: a smooth curve through the seven bands"
+  "S s-dance 8,6,4,3,2 15 saucers over the room while the beat plays: the guests' aliens dance in their saucers"
+  "S s-react 8,6,4,3,2 rex joins as the 16th member and pops a headbang"
+  "S s-mosh 8,6,4,3,2 the mosh pit: saucers rush each other and crash"
 )
 
 # add <file> <caption>: list a gallery file in the journey's `files`, if it was made.
