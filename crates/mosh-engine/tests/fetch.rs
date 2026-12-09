@@ -293,6 +293,33 @@ echo 'audiomosh-meta {"title": "Stub Song \u202e", "duration": 3.25, "ext": "wav
         assert!(!stub.path().join("pwned").exists());
     }
 
+    /// A short download can close stdout before yt-dlp writes its metadata line. The title still
+    /// reaches the progress callback, once the line is read.
+    #[tokio::test]
+    async fn ytdlp_reports_a_title_that_comes_after_the_media() {
+        let stub = Stub::new(
+            r#"cat "$D/tone.wav"
+exec >&-
+sleep 0.2
+echo 'audiomosh-meta {"title": "Late Song", "ext": "wav"}' >&2"#,
+        );
+        let mut seen = Vec::new();
+        let f = fetch(
+            &MediaUrl::parse("https://example.com/late").unwrap(),
+            &stub.opts(),
+            |p| seen.push((p.title.clone(), p.bytes)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(f.title(), Some("Late Song"));
+        let last = seen.last().cloned();
+        assert_eq!(
+            last,
+            Some((Some("Late Song".into()), wav(4800).len() as u64)),
+            "{seen:?}"
+        );
+    }
+
     fn parsed_url(s: &str) -> String {
         url::Url::parse(s).unwrap().to_string()
     }
