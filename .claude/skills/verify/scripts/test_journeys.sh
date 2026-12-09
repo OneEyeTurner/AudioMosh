@@ -75,13 +75,23 @@ hasline "redefines fails to load, naming its file and the helper" "$R" \
 lacks "redefines does not run" "$R" "redefines ran"
 has "redefines failed one check" "$V" "redefines${TAB}1"
 
-is "borrows fails once for each name it borrows" 3 "$(grep -c '^FAIL borrows writes only files that start with its name' "$R")"
-for n in fine-menu fine-app fine; do
+is "borrows fails once for each name it borrows" 7 "$(grep -c '^FAIL borrows writes only files that start with its name' "$R")"
+for n in fine-menu fine-app fine fine-card fine-window fine-clip fine-crop; do
   has "borrows is refused $n" "$R" "FAIL borrows writes only files that start with its name: $n is not borrows's"
 done
 has "borrows loads" "$R" "PASS borrows loads from journeys/borrows"
 is "borrows leaves fine's screenshot to fine" 1 "$(grep -c '' "$T/main/out/fine-menu.png")"
-has "borrows failed three checks" "$V" "borrows${TAB}3"
+has "borrows failed seven checks" "$V" "borrows${TAB}7"
+
+has "clobbers writes its row under its own name" "$V" "clobbers${TAB}1"
+lacks "clobbers' name for itself has no row" "$V" "zz${TAB}"
+
+has "exittrap fails for the trap it set" "$R" "FAIL exittrap leaves the EXIT trap to verify.sh"
+has "exittrap failed one check" "$V" "exittrap${TAB}1"
+has "a journey after exittrap still runs" "$R" "PASS screenshot fine-menu"
+lacks "exittrap's trap never runs" "$R" "exittrap trap ran"
+if [ -e "$T/main/out/.secret" ]; then fail "the cleanup of verify.sh runs at exit after exittrap" "no $T/main/out/.secret"
+else pass "the cleanup of verify.sh runs at exit after exittrap"; fi
 
 hasline "claims fails to load for its gallery line 3" "$R" '^FAIL claims loads from journeys/claims: gallery line 3'
 lacks "claims does not run" "$R" "claims ran"
@@ -92,6 +102,23 @@ lacks "x does not run" "$R" "x ran"
 lacks "x has no row" "$V" "x${TAB}"
 lacks "the report names no temp folder" "$R" "$T"
 lacks "the report names no checkout" "$R" "$ROOT"
+
+LJ=$T/links/journeys
+mkdir -p "$LJ/filelink" "$T/links/far"
+cp -r "$FIX/fine" "$LJ/"
+printf 'run() { say "far ran"; }\n' >"$T/links/far/run.sh"
+printf 'what  a journey kept outside journeys\n' >"$T/links/far/gallery"
+printf '# far\n' >"$T/links/far/README.md"
+ln -s "$T/links/far" "$LJ/linked"
+cp "$T/links/far/gallery" "$T/links/far/README.md" "$LJ/filelink/"
+ln -s "$T/links/far/run.sh" "$LJ/filelink/run.sh"
+load links "$LJ"
+R=$T/links/out/report.txt
+has "a folder that is a link is one failed check" "$R" "FAIL journey folders are named for a journey: journeys/linked: a link, not a folder"
+has "a run.sh that is a link does not load" "$R" "FAIL filelink loads from journeys/filelink: journeys/filelink/run.sh is missing or a link"
+lacks "nothing is sourced through a link" "$R" "far ran"
+has "a journey beside the links still loads" "$R" "PASS fine loads from journeys/fine"
+lacks "a linked folder has no row" "$T/links/out/journeys.tsv" "linked${TAB}"
 
 mkdir -p "$T/empty"
 load none "$T/empty"
@@ -133,7 +160,7 @@ lettered=$(q '.journeys | length')
 cp -r "$FIX/." "$S/journeys/"
 gallery; is "ci.sh gallery exits 0" 0 "$?"
 is "the lettered journeys come first, each as it is with no folder journey" "$alone" "$(q ".journeys[:$lettered] | tojson")"
-is "the folder journeys follow, by name" "borrows claims fine redefines" "$(q ".journeys[$lettered:] | map(.id) | join(\" \")")"
+is "the folder journeys follow, by name" "borrows claims clobbers exittrap fine redefines" "$(q ".journeys[$lettered:] | map(.id) | join(\" \")")"
 is "A passes on its grep" true "$(q '.journeys[] | select(.id == "A") | .pass')"
 is "B fails on its grep" false "$(q '.journeys[] | select(.id == "B") | .pass')"
 is "fine's what is its gallery's" "a folder journey that does everything right" "$(q '.journeys[] | select(.id == "fine") | .what')"
@@ -218,16 +245,48 @@ refuses "a clip with no caption" $'what w\nclip tt-x 20' "gallery line 2" "tt-x"
 mkdir -p "$P3/journeys/nogallery"
 gallery_lines nogallery >/dev/null 2>"$T/g.err"; is "a missing gallery returns 1" 1 "$?"
 has "a missing gallery says so" "$T/g.err" "gallery: no such file"
+ln -s "$P3/journeys/tt/gallery" "$P3/journeys/nogallery/gallery"
+gallery_lines nogallery >/dev/null 2>"$T/g.err"; is "a gallery that is a link returns 1" 1 "$?"
+has "a gallery that is a link is no file of the journey's" "$T/g.err" "gallery: no such file"
+
+COMMAND_START='(^|[;&|({]|\$\(|(then|do|else|!)[[:space:]])[[:space:]]*'
+WRAPPERS='(([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*|env|timeout|nice|nohup|setsid|exec|stdbuf|-[^[:space:]]*|[0-9]+[smhd]?|"\$\{[A-Za-z_][A-Za-z0-9_]*\[@\]\}")[[:space:]]+)*'
+PLAYER='(mpv|pw-play|pw-cat|paplay|aplay|ffplay|"?\$\{?(APP|MOSH)\}?"?)'
+WORD_END='([[:space:];&|)>]|$)'
+STARTS=$COMMAND_START$WRAPPERS$PLAYER$WORD_END
+lint_journeys() {
+  local JOURNEYS_DIR=$1 n f
+  {
+    find "$1" -mindepth 1 -type l | sed 's|$|: a link|'
+    journey_names 2>&1 >/dev/null
+    for n in $(journey_names 2>/dev/null); do
+      for f in run.sh gallery README.md; do own_file "$n" "$f" || echo "$n: no $f"; done
+      bash -n "$1/$n/run.sh" 2>&1 | sed "s/^/$n: /"
+      gallery_lines "$n" 2>&1 >/dev/null | sed "s/^/$n: /"
+    done
+    for f in "$1"/*/*.sh; do
+      [ -f "$f" ] || continue
+      grep -nE "$STARTS" "$f" | grep -vE '^[0-9]+:[[:space:]]*#' | sed "s|^|$f:|; s|:\([0-9]*\):|:\1: starts a player, the app or mosh; use launch_player, launch_tone, launch_app or launch_mosh: |"
+    done
+  } | sed "s|$1/|journeys/|g"
+}
 
 JOURNEYS_DIR=$REAL
-real=$(
-  journey_names 2>&1 >/dev/null
-  for n in $(journey_names 2>/dev/null); do
-    for f in run.sh gallery README.md; do [ -f "$REAL/$n/$f" ] || echo "$n: no $f"; done
-    bash -n "$REAL/$n/run.sh" 2>&1 | sed "s/^/$n: /"
-    gallery_lines "$n" 2>&1 >/dev/null | sed "s/^/$n: /"
-  done
-)
-is "each folder of the real journeys/ is a whole journey" "" "${real//$ROOT\//}"
+LD=$T/lint/journeys
+mkdir -p "$T/lint/far"
+cp -r "$HERE/testdata/lint/journeys" "$T/lint/"
+printf 'print("far")\n' >"$T/lint/far/test_far.py"
+ln -s "$T/lint/far" "$LD/linked"
+ln -s "$T/lint/far/test_far.py" "$LD/starts/test_far.py"
+lint_journeys "$LD" >"$T/lint.out" 2>&1
+has "the lint refuses a folder that is a link" "$T/lint.out" "journeys/linked: a link"
+has "the lint refuses a file that is a link" "$T/lint.out" "journeys/starts/test_far.py: a link"
+is "the lint refuses each line of starts/direct.sh, which starts a player, the app or mosh" \
+  "$(seq -s' ' "$(grep -c '' "$LD/starts/direct.sh")")" \
+  "$(sed -n 's|^journeys/starts/direct\.sh:\([0-9]*\): starts a player.*|\1|p' "$T/lint.out" | tr '\n' ' ' | sed 's/ $//')"
+lacks "the lint allows each line of starts/run.sh, which starts none" "$T/lint.out" "journeys/starts/run.sh:"
+lacks "the lint names no temp folder" "$T/lint.out" "$T"
+
+is "each folder of the real journeys/ is a whole journey" "" "$(lint_journeys "$REAL")"
 
 if [ "$BAD" = 0 ]; then echo "all assertions held"; else echo "$BAD assertions failed"; exit 1; fi
