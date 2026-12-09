@@ -306,3 +306,81 @@ async fn its_queue_is_no_turn_while_its_live_share_plays(
     wait_state(&host, on_stage(key(new_me, QUEUE.0))).await;
     let _ = (drain(&mut old).await, drain(&mut new).await);
 }
+
+/// Host A hands the room to its heir C during A's own turn, with B's queue next in the row
+/// A, B, C. Returns C's state once it hosts and B is away, B's index, C's index, and, when B runs
+/// this build, how long B waited from the moved state to the turns behind it.
+async fn hand_off_on_the_hosts_turn(
+    b_old: bool,
+) -> (RoomState, MemberIdx, MemberIdx, Option<Duration>) {
+    let (a, ticket) = host().await;
+    let mut b = match b_old {
+        true => RawGuest::join_old(&ticket, "bo").await,
+        false => RawGuest::join(&ticket, "bo").await,
+    };
+    let c = guest(&ticket, "cy").await;
+    let (ai, bi, ci) = (a.me(), b.me, c.me());
+    b.send_msg(&GuestMsg::Intent(Intent::Enqueue {
+        title: "song".into(),
+        duration_ms: Some(180_000),
+    }))
+    .await;
+    a.intent(info());
+    c.intent(info());
+    a.intent(Intent::SetHeir(Some(ci)));
+    wait_state(&a, |s| {
+        s.queue.len() == 1 && s.is_published(key(ai, 1)) && s.is_published(key(ci, 1))
+    })
+    .await;
+    start_turns(&a, &[ai, bi, ci]);
+    wait_state(&c, |s| {
+        s.heir == Some(ci) && s.turns.as_ref().is_some_and(|t| t.on_stage() == Some(ai))
+    })
+    .await;
+    let _ = drain(&mut b).await;
+    a.leave().await;
+    let mut gap = None;
+    if !b_old {
+        while let Some(msg) = b.next_msg().await {
+            if matches!(&msg, HostMsg::State(s) if s.host == ci) {
+                let moved = std::time::Instant::now();
+                let next = b.next_msg().await;
+                assert!(matches!(next, Some(HostMsg::Turns(Some(_)))), "{next:?}");
+                gap = Some(moved.elapsed());
+                break;
+            }
+        }
+    }
+    let s = wait_state(&c, |s| {
+        s.host == ci && s.members.get(&bi).is_some_and(|m| m.is_away())
+    })
+    .await;
+    (s, bi, ci, gap)
+}
+
+#[tokio::test]
+async fn a_new_host_keeps_the_turn_of_a_member_on_this_build_after_a_hand_off() {
+    let (s, bi, _, gap) = hand_off_on_the_hosts_turn(false).await;
+    let gap = gap.expect("bo read the moved state");
+    eprintln!("the turns came {gap:?} after the moved state");
+    assert!(
+        gap < Duration::from_millis(500),
+        "within the new host's wait: {gap:?}"
+    );
+    assert_eq!(
+        s.turns.as_ref().unwrap().on_stage(),
+        Some(bi),
+        "bo keeps its turn"
+    );
+}
+
+#[tokio::test]
+async fn a_new_host_passes_the_turn_of_a_0_4_0_member_after_a_hand_off() {
+    let (s, bi, ci, _) = hand_off_on_the_hosts_turn(true).await;
+    assert_eq!(
+        s.turns.as_ref().unwrap().on_stage(),
+        Some(ci),
+        "no silent turn on bo's queue"
+    );
+    assert_eq!(marks_of(&s, bi), [Mark::Absent]);
+}

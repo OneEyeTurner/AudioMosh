@@ -4,7 +4,8 @@
 // their aliens dance in their saucers over the room. Then rex joins, the 16th member, and pops a
 // headbang: its saucer plays it, while old is never sent it and stays. The swarm goes to the mosh
 // pit and back to Auto, dj's saucer plays a showpiece, and Motion goes to Reduced, which parks
-// every saucer, and back.
+// every saucer, and back. In flight, during the showpiece and parked, the page pins where dj's
+// alien is drawn and where it belongs, and verify.sh measures the two in a screenshot.
 // The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
 (async () => {
   // Every error the page throws, from the start: the journey counts them.
@@ -29,6 +30,51 @@
     const members = async () => (await invoke("current_room")).room.members;
     const idxOf = async (name) => (await members()).find((m) => m.name === name)?.idx;
     const art = (el) => (el.querySelector("svg") ?? el).getBoundingClientRect();
+    // How far the hull leans, in degrees: its bank in flight with any dance tilt.
+    const tiltOf = (el) => {
+      const deg = Number(/rotate\((-?[\d.]+)deg\)/.exec(el.querySelector("svg.ship")?.style.transform ?? "")?.[1] ?? 0);
+      return Math.abs((((deg % 360) + 540) % 360) - 180);
+    };
+    const marked = (el) => !!el?.querySelector('[data-testid="stage-mark"]');
+    // Marks where `who`'s alien is drawn and where it belongs, in colors nothing else on screen
+    // uses, and holds them while verify.sh screenshots t-seat-<phase>: a magenta dot at the centre
+    // of the alien's own SVG, and a green square around its seat, drawn last in the rider, over its
+    // arms. WebKit lays out HTML in a foreignObject where it belongs and may paint it elsewhere, so
+    // only the pixels tell. While it holds, dj's saucer flies over the others at full opacity, and
+    // the bubbles' layer and the dome's front glass hide, so nothing covers or fades the two. Waits up to 10 s for the pose `ready` asks for.
+    // With `out`, the rider is put out as at work in a menu (Saucer's `out`, which T's MENU step sees
+    // on mo), and verify.sh looks for the dot in the whole window: the empty dome shows no alien.
+    const pin = async (who, phase, ready, out = false) => {
+      await until(() => !!saucerOf(who) && ready(saucerOf(who)), 10000);
+      const el = saucerOf(who), a = el?.querySelector("svg.alien"), g = el?.querySelector(".rider")?.firstElementChild;
+      if (!a || !g) return report(`SEATSHOT phase=${phase} found=false`);
+      const tilt = tiltOf(el); // as the pose was when pinned: it eases on while the shot is taken
+      const rect = (parent, attrs) => {
+        const r = parent.appendChild(document.createElementNS("http://www.w3.org/2000/svg", "rect"));
+        for (const [k, v] of Object.entries(attrs)) r.setAttribute(k, String(v));
+        return r;
+      };
+      const h = a.width.baseVal.value / 2;
+      const dot = rect(a, { x: 40, y: 40, width: 20, height: 20, fill: "#f0f" });
+      const rider = g.parentElement, seat = g.getAttribute("transform");
+      const square = rect(rider, { x: h - 13, y: h - 13, width: 26, height: 26, fill: "none", stroke: "#0f0", "stroke-width": 4, transform: seat });
+      const talk = document.querySelector(".talk"), glass = rider.parentElement.nextElementSibling;
+      const front = glass?.querySelector('path[d^="M29 66"]') ? glass : null;
+      if (out) rider.classList.add("out");
+      Object.assign(el.style, { opacity: "1", zIndex: "1" });
+      for (const x of [talk, front]) if (x) x.style.visibility = "hidden";
+      await sleep(300);
+      if (out) await until(() => getComputedStyle(rider).opacity === "0", 2000); // its fade ends
+      const b = out ? { left: 0, top: 0, width: innerWidth, height: innerHeight } : art(el), pad = out ? 0 : 80;
+      await report(`SEATSHOT phase=${phase} marked=${marked(el)} move=${el.dataset.move || "-"} tilt=${tilt.toFixed(0)} rider=${getComputedStyle(rider).opacity}` +
+        ` view=${innerWidth}x${innerHeight}@${devicePixelRatio} near=${[b.left - pad, b.top - pad, b.width + 2 * pad, b.height + 2 * pad].map(Math.round).join(",")}`);
+      await sleep(2500);
+      dot.remove();
+      square.remove();
+      if (out) rider.classList.remove("out");
+      Object.assign(el.style, { opacity: "", zIndex: "" });
+      for (const x of [talk, front]) if (x) x.style.visibility = "";
+    };
     // The share of saucers whose art another saucer covers by more than a tenth of the smaller of
     // the two, sampled every 100 ms for `ms`; a pair that is crashing is left out.
     const crowding = async (ms) => {
@@ -136,14 +182,16 @@
     await report("MOSH pattern=" + sky()?.dataset.pattern + " rushed=" + rushed.size + " crashed=" + crashed.size + " errors=" + thrown());
     await sleep(2500); // verify.sh screenshots t-mosh
     window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: null }));
-    await sleep(500);
-
-    // 5. dj, on stage, plays a showpiece: its stage mark's body hides while it plays.
     const dj = await idxOf("dj");
+    await pin(dj, "flight", (el) => tiltOf(el) >= 6 && !el.dataset.move);
+    await pin(dj, "out", (el) => !el.dataset.move, true);
+
+    // 5. dj, on stage, plays a showpiece. Its party hat, a head mark, stays on while it plays.
     window.dispatchEvent(new CustomEvent("mosh-e2e:move", { detail: { member: dj, move: "cow" } }));
     const moved = await until(() => saucerOf(dj)?.dataset.move === "cow", 5000);
     await report("MOVE member=dj move=" + saucerOf(dj)?.dataset.move + " seen=" + moved + " errors=" + thrown());
-    await sleep(400); // verify.sh screenshots t-move
+    await sleep(1000); // verify.sh screenshots t-move
+    await pin(dj, "move", (el) => el.dataset.move === "cow");
 
     // 6. Motion: Reduced parks every saucer and runs no animation.
     await click("settings-button");
@@ -164,7 +212,8 @@
     const running = document.getAnimations().filter((a) => a.playState === "running" && sky()?.contains(a.effect?.target)).length;
     await report("STILL motion=" + root.dataset.motion + " still=" + sky()?.dataset.still + " saucers=" + saucers().length +
       " held=" + held + " running=" + running + " crowded=" + (await crowding(500)) + "% errors=" + thrown() + shifted);
-    await sleep(2500); // verify.sh screenshots t-still
+    await sleep(1500); // verify.sh screenshots t-still
+    await pin(dj, "rest", () => true);
     await click("settings-button");
     await click("settings-tab-appearance");
     await click("settings-motion-full");
