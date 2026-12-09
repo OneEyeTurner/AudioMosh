@@ -21,12 +21,15 @@
 </script>
 
 <div class="lobby">
-  <form class="card panel" onsubmit={(e) => { e.preventDefault(); if (!busy) void store.join(ticket); }}>
+  <header class="top">
     <div class="brand">
-      <Wordmark large />
+      <Wordmark />
       {#if devBuild(updater.version)}<span class="chip dev" data-testid="dev-badge" title={`A dev build of main. ${DEV_HELP}`}>Dev</span>{/if}
-      <span class="gear"><LibraryButton icon /><SettingsButton /></span>
     </div>
+    <span class="gear"><LibraryButton icon /><SettingsButton /></span>
+  </header>
+  <div class="mid">
+  <form class="pane panel" onsubmit={(e) => { e.preventDefault(); if (!busy) void store.join(ticket); }}>
     <p class="tag muted">Share live computer audio with your friends. Keep talking in Discord.</p>
 
     <div class="you">
@@ -118,40 +121,41 @@
     {#if store.lobbyError}<p class="inline-error" role="alert" data-testid="lobby-error"><bdi>{store.lobbyError}</bdi></p>{/if}
     {#if store.knockAgain && store.phase === "lobby"}<button type="button" class="btn" data-testid="knock-again" onclick={() => void store.knockAgainNow()}>Knock again</button>{/if}
     {#if store.lobbyNotice}<p class="notice" role="status" data-testid="lobby-notice">{store.lobbyNotice}{#if store.lobbyDetail}: <bdi>{store.lobbyDetail}</bdi>{/if}</p>{/if}
-    {#if updater.version}<p class="version muted" data-testid="app-version">Version {updater.version}</p>{/if}
   </form>
+  </div>
+  {#if updater.version}<p class="version muted" data-testid="app-version">Version {updater.version}</p>{/if}
 </div>
 
 <style>
-  .lobby {
-    height: 100%; display: grid; place-items: center; padding: 24px; overflow: auto;
-    background:
-      radial-gradient(600px 400px at 15% 10%, var(--glow), transparent 70%),
-      radial-gradient(600px 400px at 90% 95%, rgba(34, 211, 238, 0.12), transparent 70%);
-  }
-  .panel { width: min(400px, 100%); padding: 28px; display: flex; flex-direction: column; gap: 14px; box-shadow: var(--shadow); }
+  .lobby { height: 100%; display: flex; flex-direction: column; }
+  .top { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; }
+  .top :global(.wordmark) { font-size: 18px; font-weight: 800; }
+  /* The form sits in the middle of the page, with no card around it. Its margin centers it while
+     it fits, and lets the page scroll once it does not. */
+  .mid { flex: 1; min-height: 0; display: flex; overflow: auto; padding: 8px 24px; }
+  .panel { width: min(400px, 100%); margin: auto; padding: 8px 0; display: flex; flex-direction: column; gap: 14px; }
   .tag { margin-top: -4px; }
   .field { display: flex; flex-direction: column; gap: 6px; font-weight: 500; font-size: 13px; }
   .you { display: flex; align-items: flex-end; gap: 12px; }
   .you .field { flex: 1; min-width: 0; }
   .alien {
     position: relative; flex: none; width: 48px; height: 48px; padding: 2px; border: 0; border-radius: 50%;
-    background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--border);
+    background: var(--control);
   }
-  .alien:hover { box-shadow: inset 0 0 0 1px var(--accent); }
+  .alien:hover { background: var(--control-hover); }
   .pen {
     position: absolute; right: -4px; bottom: -4px; display: grid; place-items: center; width: 20px; height: 20px;
-    border-radius: 50%; font-size: 11px; color: #fff; background: var(--accent-strong); box-shadow: 0 0 0 2px var(--surface);
+    border-radius: 50%; font-size: 11px; color: #fff; background: var(--accent-strong); box-shadow: 0 0 0 2px var(--bg);
   }
   .big { min-height: 40px; }
   .mono { font-family: var(--mono); }
-  .version { font-size: 12px; text-align: center; }
+  .version { padding: 10px 16px; font-size: 12px; text-align: center; }
   .brand { display: flex; align-items: center; gap: 10px; }
-  .gear { margin-left: auto; display: flex; gap: 4px; }
-  .dev { color: var(--amber-text); border-color: var(--amber); background: var(--amber-bg); }
+  .gear { display: flex; gap: 4px; }
+  .dev { color: var(--amber-text); background: var(--amber-bg); }
   .or { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; margin: 4px 0; }
-  .or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--border); }
-  .waiting { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: var(--radius-sm); border: 1px solid var(--border); font-size: 13px; }
+  .or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--hairline); }
+  .waiting { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: var(--radius-sm); background: var(--row); font-size: 13px; }
   .waiting p { margin: 0; }
   .waiting .ask { font-weight: 600; }
   .waiting code { white-space: nowrap; }
@@ -162,7 +166,7 @@
   .small { font-size: 12px; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; }
   .recent { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-  .recent li { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border); }
+  .recent li { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--row); }
   .recent .who { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
   .recent .title { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .recent .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
