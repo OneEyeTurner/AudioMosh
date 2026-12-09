@@ -5,6 +5,7 @@
 use mosh_core::avatar::Avatar;
 use mosh_core::controls::{Role, StageKind, stage_controls};
 use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
+use mosh_core::look::Look;
 use mosh_core::remote::{MediaAction, MediaResult};
 use mosh_core::room::{
     Effects, Mode, ModeKind, Reject, Repeat, RoomState, SourceKind, move_target,
@@ -64,6 +65,8 @@ pub struct MemberView {
     pub away: bool,
     /// The member's alien, as named options. The UI draws it from these alone.
     pub avatar: Avatar,
+    /// The member's look as its 19 bytes. Until the wire carries looks, the nearest to `avatar`.
+    pub look: Look,
     /// The song on stage is one of this member's favorites.
     pub loves_current: bool,
 }
@@ -383,6 +386,7 @@ pub fn room_view(s: &RoomState, me: MemberIdx) -> RoomView {
                 vote: m.vote.map(Into::into),
                 away: m.is_away(),
                 avatar: m.avatar,
+                look: Look::from_old(m.avatar),
                 loves_current: m.loves_current,
             })
             .collect(),
