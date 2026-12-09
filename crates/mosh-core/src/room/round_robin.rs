@@ -205,7 +205,10 @@ impl RoomState {
     /// A state read off the wire holds no turns. A guest keeps those it has while this state is
     /// round robin too: members this state lacks have left (as when the host hands off, and its
     /// own member goes), so each gets `Left` in the kept turns, as [`remove`] does on the host.
-    /// The host sends new turns when they change. `now_ms` is the guest's clock.
+    /// The host sends new turns when they change. When this state names a new host, the guest
+    /// closes on it before those turns come, and only the new host is ready: it is the one member
+    /// connected to itself, and [`promote`] marks the rest away, so no turn passes to a member
+    /// whose build may not play its queue. `now_ms` is the guest's clock.
     pub fn keep_turns_of(&mut self, old: &RoomState, now_ms: u64) {
         if !matches!(self.mode, Mode::RoundRobin { .. }) || self.turns.is_some() {
             return;
@@ -213,7 +216,11 @@ impl RoomState {
         let Some(mut turns) = old.turns.as_deref().cloned() else {
             return;
         };
-        let roster = roster(self);
+        let moved = self.host != old.host;
+        let roster: Vec<(MemberIdx, bool)> = roster(self)
+            .into_iter()
+            .map(|(i, ready)| (i, ready && (!moved || i == self.host)))
+            .collect();
         for gone in old.members.keys().filter(|i| !self.members.contains_key(i)) {
             turns.step(Event::Left(*gone), &roster, now_ms);
         }
@@ -1144,6 +1151,35 @@ mod tests {
             "round 1 starts on nobody who has not reconnected"
         );
         assert_ne!(turns(&s).on_stage(), Some(MemberIdx(1)));
+    }
+
+    #[test]
+    fn a_hand_off_on_the_hosts_own_turn_starts_no_turn_on_a_member_still_away() {
+        let mut host = room(3);
+        enqueue(&mut host, 0, "a");
+        enqueue(&mut host, 1, "b");
+        legacy(&mut host, 1);
+        play(&mut host, row(&[(0, 1), (1, 1), (2, 1)]));
+        assert_eq!(title_on_stage(&host).as_deref(), Some("a"));
+        // C's copy, with the turns the host last sent.
+        let mut copy: RoomState =
+            postcard::from_bytes(&postcard::to_stdvec(&host).unwrap()).unwrap();
+        copy.keep_turns_of(&host, 90);
+        // A leaves on its own turn and hands the room to C, which closes on the moved state
+        // before the `Turns` behind it, so it steps A's `Left` on its own copy.
+        move_host(&mut host, MemberIdx(2)).unwrap();
+        let mut state: RoomState =
+            postcard::from_bytes(&postcard::to_stdvec(&host).unwrap()).unwrap();
+        state.keep_turns_of(&copy, 100);
+        assert_ne!(
+            turns(&state).on_stage(),
+            Some(MemberIdx(1)),
+            "B has not reconnected to C"
+        );
+        promote(&mut state, MemberIdx(2), 500, 5_500).unwrap();
+        assert_ne!(turns(&state).on_stage(), Some(MemberIdx(1)));
+        assert_ne!(state.first_seat(), Some(queue_of(1)));
+        assert_eq!(crate::wire::validate_state(&state), Ok(()));
     }
 
     #[test]

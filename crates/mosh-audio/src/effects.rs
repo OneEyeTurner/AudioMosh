@@ -393,32 +393,41 @@ impl Path {
                 stretch.preset_default(CHANNELS, SAMPLE_RATE as f32, false);
                 let pitch = fx.pitch.unwrap_or(0);
                 stretch.set_transpose_semitones(f32::from(pitch), 0.0);
-                // The stretcher reads ahead of what it plays: its seek takes that much input from
-                // `at` on, and then plays from `at`.
-                let len = stretch.output_seek_length(rate(fx.speed));
-                input.fill(at + len as i64, read);
-                input.copy(at, len, scratch);
-                stretch.output_seek(&Frames(scratch), len);
+                // The stretcher plays its input latency behind what it has read, so it reads up
+                // to `to` to play from `at`. Its seek takes a whole analysis block of the track
+                // before `to`, so it starts on the track as it goes. `output_seek` would start it
+                // as if the track began at `at`, silent before, and a pitch shift would step as it
+                // settles, up to 60 ms in.
+                let to = at + stretch.input_latency() as i64;
+                let len = stretch.seek_length();
+                input.fill(to, read);
+                input.copy(to - len as i64, len, scratch);
+                stretch.seek(&Frames(scratch), len, f64::from(rate(fx.speed)));
                 debug_assert_eq!(stretch.output_latency(), HELD * FRAME_SAMPLES);
-                // What the seek read past its input latency counts as the frames it holds.
-                let ahead = len - stretch.input_latency();
-                let mut held = [ahead / HELD; HELD];
-                held[HELD - 1] += ahead % HELD;
                 let kind = Kind::Stretched {
                     stretch,
                     pitch,
                     carry: 0,
-                    held,
+                    held: [0; HELD],
                 };
-                (kind, at + len as i64)
+                (kind, to)
             }
         };
-        Self {
+        let mut path = Self {
             way,
             kind,
             speed: fx.speed,
             cursor,
+        };
+        if way == Way::Stretch {
+            // A stretcher's first frames after a seek rise from silence over its output
+            // latency. They play here unheard, and the path goes on from `at`.
+            let mut unheard = vec![0.0; FRAME_LEN];
+            for _ in 0..HELD {
+                path.render(input, read, scratch, &mut unheard);
+            }
         }
+        path
     }
 
     /// Whether it plays `fx` as they are now. A stretcher follows a new speed and pitch in place.
@@ -713,7 +722,10 @@ impl Chain {
             };
             let wet = match &mut self.reverb {
                 Some(rev) if was.reverb > 0 || self.fx.reverb > 0 => {
-                    let (l, r) = blend(then, now, t);
+                    // A reverb just turned on takes the track in from silence, so its combs'
+                    // first echoes rise from nothing instead of starting with a step.
+                    let fed = if was.reverb > 0 { then } else { (0.0, 0.0) };
+                    let (l, r) = blend(fed, now, t);
                     rev.run(l, r)
                 }
                 _ => (0.0, 0.0),
@@ -1498,27 +1510,43 @@ mod mid_track_changes {
         }
     }
 
-    /// The largest step between two samples of the left channel of a tone, over the 20 frames
-    /// before a change made at frame 50, over the change, and over 20 frames well after it. The
-    /// tone is at `phase` when the change comes.
-    fn steps(start: Effects, change: Effects, hz: f64, amp: f32, phase: f64) -> (f32, f32, f32) {
+    /// The left channel of a tone at `amp` through a chain over `frames` frames, changed from
+    /// `start` to `change` at frame 50, when the tone is at `phase`.
+    fn played(
+        start: Effects,
+        change: Effects,
+        hz: f64,
+        amp: f32,
+        phase: f64,
+        frames: usize,
+    ) -> Vec<f32> {
         let mut chain = Chain::new(start);
         let mut read =
             source(move |t| ((std::f64::consts::TAU * hz * t) + phase).sin() as f32 * amp);
         let mut frame = vec![0.0; FRAME_LEN];
         let mut left = Vec::new();
-        for n in 0..100 {
+        for n in 0..frames {
             if n == 50 {
                 chain.set(change);
             }
             assert!(chain.frame(&mut read, &mut frame));
             left.extend(frame.iter().step_by(2).copied());
         }
-        let step = |x: &[f32]| {
-            x.windows(2)
-                .map(|w| (w[1] - w[0]).abs())
-                .fold(0.0f32, f32::max)
-        };
+        left
+    }
+
+    /// The largest step between two samples.
+    fn step(x: &[f32]) -> f32 {
+        x.windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f32, f32::max)
+    }
+
+    /// The largest step between two samples of the left channel of a tone, over the 20 frames
+    /// before a change made at frame 50, over the change, and over 20 frames well after it. The
+    /// tone is at `phase` when the change comes.
+    fn steps(start: Effects, change: Effects, hz: f64, amp: f32, phase: f64) -> (f32, f32, f32) {
+        let left = played(start, change, hz, amp, phase, 100);
         let at = 50 * FRAME_SAMPLES;
         (
             step(&left[at - 20 * FRAME_SAMPLES..at - 1]),
@@ -1622,5 +1650,84 @@ mod mid_track_changes {
                 "{what}: a step of {at_change:.4} at the change against {steady:.4} around it"
             );
         }
+    }
+
+    /// A change made at the peak of a 60 Hz tone at `amp`, 1 s in: the steady step before it,
+    /// the largest step from the change to 100 ms after it and how many ms after the change it
+    /// comes, and the steady step of the new settings once they settle, 1.6 to 2 s after it.
+    fn start_step(start: Effects, change: Effects, amp: f32) -> (f32, f32, f64, f32) {
+        let left = played(start, change, 60.0, amp, std::f64::consts::FRAC_PI_2, 150);
+        let at = 50 * FRAME_SAMPLES;
+        // Step `i` lands on sample `at + i`, `i` samples after the change.
+        let (i, largest) = left[at - 1..at + 5 * FRAME_SAMPLES]
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .enumerate()
+            .fold((0, 0.0f32), |m, (i, s)| if s > m.1 { (i, s) } else { m });
+        (
+            step(&left[at - 20 * FRAME_SAMPLES..at - 1]),
+            largest,
+            i as f64 * 1000.0 / RATE,
+            step(&left[130 * FRAME_SAMPLES..]),
+        )
+    }
+
+    /// Plays each change at the peak of a 60 Hz tone at 0.3 and at 0.98, and fails on a step in
+    /// the 100 ms after it past 1.5 times the steady steps around it: the tone's before the
+    /// change, and the new settings' once they settle.
+    fn no_start_steps(cases: &[(Effects, Effects, &str)]) {
+        let mut starts = Vec::new();
+        for amp in [0.3, 0.98] {
+            for &(start, change, what) in cases {
+                let (before, largest, ms, settled) = start_step(start, change, amp);
+                println!(
+                    "{what} at {amp}: steady step {before:.4} before and {settled:.4} settled, \
+                     largest {largest:.4} at {ms:.1} ms after the change"
+                );
+                starts.push((what, amp, before.max(settled), largest, ms));
+            }
+        }
+        for (what, amp, steady, largest, ms) in starts {
+            assert!(
+                largest < steady * 1.5,
+                "{what} at {amp}: a step of {largest:.4} {ms:.1} ms after the change against \
+                 {steady:.4} around it"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reverb_turned_on_starts_its_echoes_from_silence() {
+        // Each comb's first echo is what the reverb took in first, 25 to 37 ms later, and the
+        // allpasses spread it over another 35 ms. Taken in at the tone's peak, it is a step.
+        no_start_steps(&[
+            (Effects::NONE, fx(100, None, 0, 100), "None to reverb 100"),
+            (Effects::NONE, fx(100, None, 0, 40), "None to reverb 40"),
+            (
+                Effects::NONE,
+                fx(85, None, 0, 40),
+                "None to Slowed + reverb",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_pitch_shift_starts_without_a_step() {
+        // Started as if the track began at the change, a pitch shift steps as it settles, up to
+        // 60 ms later: at +12 by about ten times the tone's own step.
+        no_start_steps(&[
+            (Effects::NONE, fx(100, Some(3), 0, 0), "None to pitch +3"),
+            (
+                fx(125, None, 0, 0),
+                fx(100, Some(3), 0, 0),
+                "Nightcore to pitch +3",
+            ),
+            (Effects::NONE, fx(100, Some(12), 0, 0), "None to pitch +12"),
+            (
+                Effects::NONE,
+                fx(50, Some(3), 0, 0),
+                "None to 50 % at pitch +3",
+            ),
+        ]);
     }
 }
