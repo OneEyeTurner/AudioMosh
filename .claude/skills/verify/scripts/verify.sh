@@ -1000,14 +1000,15 @@ mpv_is() { [ "$(mpv_get "$1" "$2")" = "$3" ]; }
 
 # mpris_keys <mpv pid>: the stage bar's keys that mpv says over MPRIS it takes now, in the bar's
 # order. Play/Pause reads CanPause, since mpv plays throughout. mpv-mpris adds an instance suffix
-# when the name is taken, so the name is the one that pid owns.
+# when the name is taken, so the name is the one that pid owns. Each busctl call is capped at 5 s,
+# as sd-bus would wait 25 s on a player that does not answer.
 mpris_keys() {
   local name k out=()
-  name=$(busctl --user list --no-legend 2>/dev/null |
+  name=$(timeout 5 busctl --user list --no-legend 2>/dev/null |
     awk -v pid="$1" '$1 ~ /^org\.mpris\.MediaPlayer2\.mpv/ && $2 == pid { print $1; exit }')
   [ -n "$name" ] || { echo "no MPRIS name for pid $1"; return 1; }
   for k in CanGoPrevious:previous CanPause:playPause CanGoNext:next; do
-    [ "$(busctl --user get-property "$name" /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player "${k%%:*}" 2>/dev/null)" = "b true" ] &&
+    [ "$(timeout 5 busctl --user get-property "$name" /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player "${k%%:*}" 2>/dev/null)" = "b true" ] &&
       out+=("${k#*:}")
   done
   local IFS=,; echo "${out[*]}"

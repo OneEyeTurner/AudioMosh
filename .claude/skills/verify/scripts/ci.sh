@@ -50,15 +50,35 @@ display() {
   for _ in $(seq 50); do [ -S "/tmp/.X11-unix/X${DISP#:}" ] && break; sleep 0.2; done
 }
 
+# lit <mkv>: the input options "-ss A -to B" that leave out the black frames a recording starts with
+# before the window paints and ends with after it closes, as blackdetect finds them: at least 0.1 s
+# where 98% of the pixels are within 1% of black. Prints nothing when there are none, or when less
+# than a second would be left, so a dark recording keeps every frame.
+lit() {
+  local src=$1 dur from=0 to s e
+  dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$src") && [ -n "$dur" ] || return 0
+  to=$dur
+  while read -r s e; do
+    awk -v s="$s" 'BEGIN { exit !(s < 0.05) }' && from=$e
+    awk -v e="$e" -v d="$dur" 'BEGIN { exit !(e > d - 0.05) }' && to=$s
+  done < <(ffmpeg -nostdin -i "$src" -vf blackdetect=d=0.1:pix_th=0.01 -an -f null - 2>&1 |
+    sed -n 's/.*black_start:\([0-9.]*\) black_end:\([0-9.]*\).*/\1 \2/p')
+  awk -v f="$from" -v t="$to" -v d="$dur" 'BEGIN { exit !(t - f >= 1 && (f > 0 || t < d)) }' &&
+    echo "-ss $from -to $to"
+}
+
 # gif <mkv> <out> [fps...]: two-pass palette GIF in real time at the recording's full size, at each
-# frame rate in turn (default 8 6 4 3 2) until it fits GIF_MAX. It never shrinks the picture, so
-# proof-scan.sh reads text at the size its canary proves. On failure it leaves no GIF behind.
+# frame rate in turn (default 8 6 4 3 2) until it fits GIF_MAX, without the black frames at either
+# end (lit). It never shrinks the picture, so proof-scan.sh reads text at the size its canary
+# proves. On failure it leaves no GIF behind.
 gif() {
-  local src=$1 dst=$2 fps pal=$OUT/palette.png
+  local src=$1 dst=$2 fps pal=$OUT/palette.png cut
   shift 2; [ $# -gt 0 ] || set -- 8 6 4 3 2
+  cut=$(lit "$src")
   for fps in "$@"; do
-    if ! { ffmpeg -nostdin -loglevel error -i "$src" -vf "fps=$fps,palettegen=stats_mode=diff" -y "$pal" &&
-      ffmpeg -nostdin -loglevel error -i "$src" -i "$pal" \
+    # $cut is unquoted on purpose: it is zero or four words.
+    if ! { ffmpeg -nostdin -loglevel error $cut -i "$src" -vf "fps=$fps,palettegen=stats_mode=diff" -y "$pal" &&
+      ffmpeg -nostdin -loglevel error $cut -i "$src" -i "$pal" \
         -lavfi "fps=$fps[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" -y "$dst"; }; then
       break
     fi
