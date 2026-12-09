@@ -204,3 +204,54 @@ async fn heard(mut own: RawGuest) -> Vec<(MemberIdx, Play, bool)> {
     .await;
     loves
 }
+
+/// Ten members heart own's queued track while own is away: more loves than own's control channel
+/// has room for before its writer starts. Own hears each of them once it is back.
+#[tokio::test]
+async fn every_love_held_while_the_owner_is_away_reaches_it() {
+    let (host, ticket) = host().await;
+    let ep = endpoint().await;
+    let mut own = RawGuest::join_on(ep.clone(), &ticket, "own").await;
+    host.intent(Intent::SetMode(ModeKind::Queue));
+    wait_state(&host, |s| s.mode == Mode::Queue).await;
+    own.send_msg(&GuestMsg::Intent(Intent::Enqueue {
+        title: "Night".into(),
+        duration_ms: Some(600_000),
+    }))
+    .await;
+    let info = SourceInfo {
+        label: "queue".into(),
+        kind: SourceKind::File,
+        remote: Default::default(),
+    };
+    own.send_msg(&GuestMsg::Intent(Intent::Publish(SourceId::QUEUE, info)))
+        .await;
+    let play = on_stage(&host, |p| matches!(p, Play::Queued { .. })).await;
+    let mut fans = Vec::new();
+    for i in 0..10 {
+        fans.push(RawGuest::join(&ticket, &format!("fan{i}")).await);
+    }
+
+    let who = own.me;
+    own.conn.close(0u32.into(), b"wifi");
+    drop(own);
+    wait_state(&host, |s| s.members.get(&who).is_some_and(|m| m.is_away())).await;
+    for fan in &mut fans {
+        fan.send_msg(&GuestMsg::Love(play)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let own = RawGuest::join_on(ep, &ticket, "own").await;
+    assert_eq!(own.me, who);
+
+    let mut loves = heard(own).await;
+    loves.sort();
+    let mut want: Vec<_> = fans.iter().map(|f| (f.me, play, true)).collect();
+    want.sort();
+    assert_eq!(
+        loves,
+        want,
+        "own heard {} of {} loves",
+        loves.len(),
+        want.len()
+    );
+}

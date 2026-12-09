@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """stages.py [elected] <timeline.json> <join.wav> <chart.png>: journey H's stage timeline, or with
-`elected` journey L's, and its chart.
+`elected` journey M's, and its chart.
 stages.py fixture <dir>: H's two queued tracks, h-one.wav (440 Hz) and h-two.wav (660 Hz), TRACK_S
 seconds each at amplitude 0.5, 48 kHz stereo float. L queues the same two.
 
@@ -54,7 +54,7 @@ JOURNEYS = {
     },
     "elected": {
         "want": ["0:0", "1:255", "0:0"],
-        "title": "L: a queue wins the vote in Elected mode, then falls to the next vote",
+        "title": "M: a queue wins the vote in Elected mode, then falls to the next vote",
         "story": "and ada's share, the next most voted, took the stage back when the queue ran out.",
     },
 }

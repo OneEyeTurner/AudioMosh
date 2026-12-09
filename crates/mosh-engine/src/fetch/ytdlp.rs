@@ -415,12 +415,15 @@ pub(super) async fn download(
     let status = child.wait().await?;
     tree.exited();
     let (error, warning) = stderr_task.await.unwrap_or_default();
-    // A short download can end before its metadata line was read.
+    // A short download can end before its metadata line was read. Its title still reaches the
+    // progress callback, as it would have during the download.
     if let Ok(m) = meta_rx.try_recv() {
+        check(&m, opts.max_bytes)?;
+        progress(&Progress {
+            title: m.title.clone(),
+            bytes,
+        });
         meta = Some(m);
-    }
-    if let Some(m) = &meta {
-        check(m, opts.max_bytes)?;
     }
     if !status.success() || bytes == 0 {
         if status.success() && error.is_none() {

@@ -467,7 +467,7 @@ mod tests {
                 let rows = states.iter().map(|s| (EDGE.into(), Some(*s), true));
                 Tabs(Rc::new(RefCell::new(rows.collect())), Cell::new(false))
             }
-            /// SMTC's listing fails, as a `GetSessions` that timed out does.
+            /// SMTC's listing fails, as a failed `GetSessions` or `Size` does.
             fn listing_fails(&self, fails: bool) {
                 self.1.set(fails);
             }
@@ -709,6 +709,23 @@ mod tests {
                 Some(Playing),
                 "out of tries, the new one plays"
             );
+        }
+
+        /// A resume that finishes after a newer pause, as one that timed out can: the hand-off
+        /// paused tab 0, its resume sent a play, and the room paused tab 1 before the play
+        /// answered. Whether that play failed or started, tab 1 stays kept for the next play.
+        #[test]
+        fn a_late_resume_leaves_a_newer_pause_alone() {
+            let tabs = Tabs::edge(&[Status::Paused, Status::Paused]);
+            let ours: Ours<Tab> = Ours::new();
+            let tab = |i| Tab(tabs.0.clone(), i);
+            let kept = || ours.paused(EDGE).iter().map(|t| t.1).collect::<Vec<_>>();
+            ours.set(EDGE, vec![tab(0)]);
+            ours.set(EDGE, vec![tab(1)]);
+            ours.played(EDGE, [(tab(0), false)]);
+            assert_eq!(kept(), [1], "a late play that failed");
+            ours.played(EDGE, [(tab(0), true)]);
+            assert_eq!(kept(), [1], "a late play that started");
         }
 
         /// The hand-off paused the tab. Then SMTC's listing fails: the check keeps the pause and
