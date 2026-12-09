@@ -1860,7 +1860,7 @@ PY
   check "R the app's CPU, percent of one core over 3 s" $? "one seat: ${cpu[one]:-?} with bars, ${cpu[one_still]:-?} under reduced motion; four seats: ${cpu[four]:-?} with bars, ${cpu[four_still]:-?} under reduced motion"
   grep -q '^E2E LEFT gone=true seats=1 shrank=true outro=true said=cy left the stage\. ' "$log"
   check "R the host takes cy off the stage, cy's tile shrinks and fades out before it goes, and a screen reader hears that cy left" $? "$(grep '^E2E LEFT' "$log" | cut -c1-400)"
-  grep -q '^E2E THREE chip=Multi · 3 of 4 seats=3 layout=c3 .* owners=bo,dee,ada on=true,true,true bars=[0-9:]*:3:[0-9.]*,[0-9:]*:1:[0-9.]*,[0-9:]*:5:[0-9.]* hearts=[0-9:]*:none,[0-9:]*:true:Favorite Low tide,[0-9:]*:false:Favorite High wire said=You joined the stage\.$' "$log"
+  grep -q '^E2E THREE chip=Multi · 3 of 4 seats=3 layout=c3 .* owners=bo,dee,ada (you) on=true,true,true bars=[0-9:]*:3:[0-9.]*,[0-9:]*:1:[0-9.]*,[0-9:]*:5:[0-9.]* hearts=[0-9:]*:none,[0-9:]*:true:Favorite Low tide,[0-9:]*:false:Favorite High wire said=You joined the stage\.$' "$log"
   check "R three seats, bo's tone, dee's queue and the app's queue: each seat's bars stand at its own band, 3, 1 and 5, each seat with a song has a heart, dee's pressed, and a screen reader hears the app join" $? "$(grep '^E2E THREE' "$log")"
   grep -q '^fans: "ada"$' "$OUT/r-dee.err"
   check "R dee sees the app love its song on the second seat" $? "$(grep '^fans:' "$OUT/r-dee.err" | head -3 | paste -sd '|' -)"
