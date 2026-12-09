@@ -29,13 +29,22 @@
     }
     throw new Error(`timeout waiting for a ${kind} toast`);
   }
+  // "Your audio" is the audio bar's popover, and the guest's alien is in "Everyone here". Open the
+  // popover that holds what a read needs, read, and shut it, so no shot shows one by chance.
+  const mineRead = async (read) => {
+    await openIn("audio-toggle", "my-share-0");
+    const seen = read();
+    await closeIn("audio-toggle");
+    return seen;
+  };
+  const crewOpen = () => openIn("crew-button", "alien-1");
   const song = async () =>
-    `title=${text("stage-label")} artist=${text("stage-artist")} art=${await art()} bar=${!!q("stage-bar")} barSong=${text("stage-song") || "none"} mine=${text("my-song-0")} ${text("my-stage-0")}`;
+    `title=${text("stage-label")} artist=${text("stage-artist")} art=${await art()} bar=${!!q("stage-bar")} barSong=${text("stage-song") || "none"} mine=${await mineRead(() => text("my-song-0") + " " + text("my-stage-0"))}`;
   // The stage card, the share's row in the room and "Your audio" while mpv holds its song paused.
   const held = async () =>
     `state=${text("stage-state")} ${await song()} dim=${q("stage-art").classList.contains("art-paused")}` +
     ` row=${q("source-song-0-0")?.querySelector(".song")?.textContent.trim() ?? ""} rowPaused=${!!q("source-paused-0-0")}` +
-    ` minePaused=${!!q("my-paused-0")} bars=${q("stage-eq").classList.contains("on") ? "on" : "idle"}`;
+    ` minePaused=${await mineRead(() => !!q("my-paused-0"))} bars=${q("stage-eq").classList.contains("on") ? "on" : "idle"}`;
   // The root's accent, in the page's own words: what `--accent` and the two mood colors compute to,
   // and the contrast of white text on `--accent-strong`, which must be at least 4.5.
   const root = document.documentElement;
@@ -83,9 +92,9 @@
     // Nothing may pause mpv while the journey reads it.
     await click("handoff-off");
     await click("share-submit");
-    const mine = await wait("my-share-0", 10000);
+    const mine = await openIn("audio-toggle", "my-share-0", 10000);
     await report("SHARED state=" + mine.dataset.state);
-    await wait("member-1", 30000);
+    await openIn("crew-button", "member-1", 30000);
     await report("GUEST_JOINED");
     await click("stage-0-0");
     await waitText("stage-label", "Night Drive", 20000);
@@ -108,6 +117,7 @@
       return false;
     })();
     heart.click();
+    await crewOpen(); // the click shut the popover that shows the guest's alien
     for (let i = 0; i < 50 && q("stage-favorite")?.dataset.state !== "on"; i++) await sleep(100);
     const saved = (await invoke("favorites")).favorites.map((f) => `${f.title} · ${f.artist}`).join(",");
     await report(`HEART before=${before} had=${had} after=${q("stage-favorite").dataset.state} pressed=${q("stage-favorite").getAttribute("aria-pressed")} saved=${saved}`);
@@ -139,6 +149,7 @@
     // Second Wind is not a favorite, so its heart is empty.
     await report("HEART2 state=" + q("stage-favorite")?.dataset.state);
     // The new song cleared both flags. mosh join loves this one too, so its alien dances again.
+    await crewOpen();
     for (let i = 0; i < 100 && !(mood(0) === "idle" && loving(mood(1))); i++) await sleep(100);
     await report(`FANS2 me=${mood(0)} guest=${mood(1)}`);
     await report("THEME2 " + (await theme(t1.accent)).line);
@@ -164,7 +175,7 @@
     await report(`APPEARANCE accent=${document.querySelector("input[name='settings-accent']:checked")?.value} mood=${root.dataset.mood}`);
     await sleep(3000);
     await click("settings-close");
-    q("show-playing-0").click();
+    (await openIn("audio-toggle", "show-playing-0")).click();
     await waitText("stage-label", "mpv", 10000);
     await report("CLEARED art=" + !!q("stage-art") + " mine=" + !!q("my-song-0") + " switch=" + q("show-playing-0").checked);
     const policy = await wait("handoff-select-0");
@@ -172,7 +183,8 @@
     policy.dispatchEvent(new Event("change", { bubbles: true }));
     const unqueued = await invoke("enqueue_files", { paths: ["__TRACK__"] });
     await click("stage-0-255");
-    const hint = await wait("handoff-explain", 20000);
+    // The first hand-off opens the audio popover by itself, and the note is in it.
+    const hint = await openIn("audio-toggle", "handoff-explain", 20000);
     for (let i = 0; i < 50 && !q("handoff-note-0"); i++) await sleep(100);
     const card = q("share-button").closest("section").getBoundingClientRect();
     await report("HINT failed=" + unqueued.length + " role=" + hint.getAttribute("role") + " lead=" + (hint.querySelector("strong")?.textContent.trim() ?? "none") +

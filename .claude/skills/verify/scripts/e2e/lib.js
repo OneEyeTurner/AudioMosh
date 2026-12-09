@@ -8,6 +8,21 @@ async function wait(id, ms = 15000) {
   while (Date.now() < end) { const e = q(id); if (e) return e; await sleep(100); }
   throw new Error("timeout waiting for " + id);
 }
+// The top bar keeps the mode, the audio details and the members in popovers, and the queue's list
+// drops down from its bar. `openIn` opens the one that holds `id`, unless it is open, and returns
+// the element. A click anywhere else shuts a popover, so open it again before each read.
+async function openIn(toggle, id, ms = 15000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (q(id)) return q(id);
+    if (q(toggle)?.getAttribute("aria-expanded") === "false") { q(toggle).click(); await sleep(250); } else await sleep(100);
+  }
+  throw new Error("timeout waiting for " + id + " in " + toggle);
+}
+async function clickIn(toggle, id) { const e = await openIn(toggle, id); await sleep(150); e.click(); await sleep(150); }
+async function closeIn(toggle) { if (q(toggle)?.getAttribute("aria-expanded") === "true") { q(toggle).click(); await sleep(250); } }
+// How many members the crew button counts, with the list shut.
+const crewCount = () => Number(/(\d+) member/.exec(q("crew-button")?.getAttribute("aria-label") ?? "")?.[1] ?? 0);
 async function click(id) { const e = await wait(id); await sleep(150); e.click(); await sleep(150); }
 async function type(id, value) {
   const e = await wait(id);

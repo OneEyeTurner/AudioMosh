@@ -200,12 +200,13 @@ rec_window_stop() {
   kill -INT "$CLIP_PID" 2>/dev/null; wait "$CLIP_PID" 2>/dev/null; CLIP_PID=
 }
 
-# CI only: a few seconds of the member list, the window's top left, for the proof gallery, which
-# makes it a GIF. A no-op locally. clip <name> <seconds>
+# CI only: a few seconds of the whole window, for the proof gallery, which makes it a GIF. The
+# aliens that dance are on the share's row and in the "Everyone here" popover, so no crop holds
+# them all. A no-op locally. clip <name> <seconds>
 clip() {
   [ -n "$CI_MODE" ] || return 0
   ffmpeg -nostdin -loglevel error -f x11grab -draw_mouse 0 -framerate 15 -video_size "$REC_SIZE" -i "$DISP" \
-    -t "$2" -vf "crop=320:350:0:100" -c:v libx264 -preset ultrafast -qp 0 -y "$OUT/$1.mkv" 2>"$OUT/$1.rec.err"
+    -t "$2" -c:v libx264 -preset ultrafast -qp 0 -y "$OUT/$1.mkv" 2>"$OUT/$1.rec.err"
 }
 
 tone() { # tone <name> <wav> <hz>
@@ -345,7 +346,7 @@ PY
   grep -q '^E2E ALIENS 8 focus=lobby-alien' "$log"; check "A eight Randomize presses, and closing Settings returns focus to the lobby's alien" $? "$(grep '^E2E ALIENS' "$log")"
   # The CLI guest has the default alien: lime skin on the night background.
   grep -q '^E2E ROOM_ALIENS mine=true guest=#a3e635/#1e1b4b' "$log"
-  check "A the member list draws the app's alien as saved and the guest's default alien" $? "$(grep '^E2E ROOM_ALIENS' "$log")"
+  check "A the Everyone here list draws the app's alien as saved and the guest's default alien" $? "$(grep '^E2E ROOM_ALIENS' "$log")"
   local alien; alien=$(sed -n 's/^E2E ALIEN //p' "$log" | tail -n1)
   [ -n "$alien" ] && grep -qF "\"ada\"=$alien" "$OUT/a-join.err"; check "A mosh join sees the app's alien" $? "$alien"
   grep '^E2E STATS' "$log" | grep -q '"tx":[1-9]'; check "A app sent packets" $? "$(grep '^E2E STATS' "$log")"
@@ -354,15 +355,15 @@ PY
   [ "${w:-0}" -ge 1000 ] && grep -q '^E2E SOLO_2COL width=8[4-7][0-9]$' "$log" && grep -q '^E2E SOLO_1COL width=6[2-5][0-9]$' "$log"
   check "A the zoom draws the room about 860 and 640 px wide" $? "$(grep -E '^E2E SOLO(_[12]COL)? ' "$log" | tr '\n' ' ')"
   grep -q '^E2E SOLO_2COL_AUDIO seen=true mine=On stage$' "$log" && grep -q '^E2E SOLO_1COL_AUDIO seen=true mine=On stage$' "$log" && grep -q '^E2E SOLO_1COL_ROOM seen=true room=open$' "$log"
-  check "A the narrow shots reach Your audio, which marks the share On stage, and In the room, which names the mode" $? "$(grep -E '^E2E SOLO_.COL_' "$log" | tr '\n' ' ')"
+  check "A the narrow shots draw the audio popover whole, whose Your audio marks the share On stage, and Ready to play, which names the mode" $? "$(grep -E '^E2E SOLO_.COL_' "$log" | tr '\n' ' ')"
   grep -q '^E2E SOLO width=[0-9]* note=You hear only guest / tone 330 Hz\. Pick Stage to hear the room again\.$' "$log"
   check "A the stage card says Solo plays only the guest's tone" $? "$(grep '^E2E SOLO ' "$log")"
-  grep -q '^E2E MIX row=true queue=false$' "$log"; check "A Mix puts the guest's volume on its source in In the room, and none on its unpublished queue" $? "$(grep '^E2E MIX' "$log")"
-  grep -q "^E2E QUEUE_CARD row=Queue, 1 track next=Next: a-track stage=true panel=0 note=Queue songs, then take the stage to play them\.$" "$log"
+  grep -q '^E2E MIX row=true queue=false$' "$log"; check "A Mix puts the guest's volume on its source in Ready to play, and none on its unpublished queue" $? "$(grep '^E2E MIX' "$log")"
+  grep -q "^E2E QUEUE_CARD row=Queue next=a-track stage=true panel=0 note=Queue songs, then take the stage to play them\.$" "$log"
   check "A in Open mode the guest's queued track waits on its card, with no stage button, and not in the app's queue" $? "$(grep '^E2E QUEUE_CARD' "$log")"
   grep -q '^E2E ELECTED_OTHER owner=guest room=elected bar=true mine=none ' "$log" && grep -q '^E2E ELECTED_ME owner=ada (you) ' "$log"
-  check "A in Elected the host's vote moves the stage, and In the room names the mode" $? "$(grep '^E2E ELECTED' "$log" | tr '\n' ' ')"
-  grep -q "^E2E ELECTED_OTHER .* row=Queue, 1 track next=Next: a-track stage=false panel=0 note=Queue songs, and they play when your queue wins the vote\. vote=Vote for guest's queue tally=0 votes$" "$log"
+  check "A in Elected the host's vote moves the stage, and Ready to play names the mode" $? "$(grep '^E2E ELECTED' "$log" | tr '\n' ' ')"
+  grep -q "^E2E ELECTED_OTHER .* row=Queue next=a-track stage=false panel=0 note=Queue songs, and they play when your queue wins the vote\. vote=Vote for guest's queue tally=0 votes$" "$log"
   check "A in Elected the guest's queued track waits on its card with a vote button, Vote for guest's queue, and the app's queue lists only its own tracks" $? "$(grep '^E2E ELECTED_OTHER' "$log")"
   grep -q '^E2E ELECTED_ME .* bar=true barSong=none mine=On stage note=Not played back to you$' "$log"
   check "A Your audio marks the app's share On stage, and the stage bar leaves its label and song to Your audio" $? "$(grep '^E2E ELECTED_ME' "$log")"
@@ -404,7 +405,7 @@ PY
   grep -q '^E2E MODE locked=true why=.' "$log"; check "B a guest sees the mode locked, with the reason" $? "$(grep '^E2E MODE ' "$log")"
   grep -q '^E2E MODE_REFUSED toasts=.*Only the host can do that\..* mode=open$' "$log"
   check "B the host refuses a guest's mode change" $? "$(grep '^E2E MODE_REFUSED' "$log")"
-  grep -q '^E2E MY_QUEUE failed=0 mine=Your queue, 1 track|Next: b-my-track host=Queue, 1 track|Next: b-host-track panel=b-my-track$' "$log"
+  grep -q '^E2E MY_QUEUE failed=0 mine=Your queue|b-my-track host=Queue|b-host-track panel=b-my-track$' "$log"
   check "B in Open mode the app's queue lists only its own track, and the host's waits on the host's card" $? "$(grep '^E2E MY_QUEUE' "$log")"
   local st; st=$(grep '^E2E STATS' "$log")
   grep -q '"rx":[1-9]' <<<"$st" && grep -q '"underruns":0' <<<"$st" && grep -q '"streams":1[,}]' <<<"$st"
@@ -1214,7 +1215,7 @@ run_app_follows_beat() {
 # Run I: the app hosts, and two `mosh join` guests bring their aliens. Every alien draws 0 for each
 # choice, so each one wants to speak at every chance: only the host's floor and each alien's own
 # gaps keep the room quiet. The app queues a 5 s tone 16 times in Queue mode, so the song changes
-# every 5 s. Its script logs each song change and each bubble and reaction the member list shows,
+# every 5 s. Its script logs each song change and each bubble and reaction the room shows,
 # with its time. timeline.py checks them against the floor's limits and draws i-timeline.png.
 run_app_chatters() {
   say "--- I: app hosts two mosh guests, and their aliens quip, answer, talk and react"

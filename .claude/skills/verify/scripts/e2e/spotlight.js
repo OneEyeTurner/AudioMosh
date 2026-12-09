@@ -15,7 +15,7 @@
     await click("share-tab-tone");
     await type("tone-hz", "523");
     await click("share-submit");
-    await wait("my-share-0", 10000);
+    await openIn("audio-toggle", "my-share-0", 10000);
     const stageOf = async () => {
       const r = (await invoke("current_room")).room;
       return r.stage ? r.stage.member + ":" + r.stage.source : "none";
@@ -35,7 +35,7 @@
       }
     })();
     await report("TICKET " + (await invoke("e2e_invite_link", { approval: false })));
-    await wait("member-1", 60000);
+    await openIn("crew-button", "member-1", 60000);
     await report("GUEST_JOINED stage=" + (await stageOf()));
     // The guest's queue row, with its stage button, shows once its tracks are in the queue.
     const pick = await wait("stage-1-255", 30000);
@@ -47,8 +47,11 @@
     for (let i = 0; i < 50 && !card()?.classList.contains("stage"); i++) await sleep(100);
     // The app records the stage, so its card plays once the guest's first packets arrive.
     for (let i = 0; i < 30 && q("stage-card")?.dataset.state !== "playing"; i++) await sleep(100);
-    await report("TURN stage=" + (await stageOf()) + " state=" + q("stage-card")?.dataset.state + " card=" + card()?.querySelector(".label")?.textContent.trim() +
+    // The app's queue drops down from its bar: open it for the count and the note, then shut it.
+    await openIn("queue-toggle", "queue-panel");
+    await report("TURN stage=" + (await stageOf()) + " state=" + q("stage-card")?.dataset.state + " card=" + q("source-next-1-255")?.textContent.trim() +
       " on=" + !!card()?.classList.contains("stage") + " panel=" + document.querySelectorAll('[data-testid^="queue-entry-"]').length + " note=" + q("queue-note")?.textContent.trim());
+    await closeIn("queue-toggle");
     q("stage-card")?.closest(".body")?.scrollTo(0, 0);
     await sleep(2500); // verify.sh screenshots h-turn
     const SPOT = '[data-testid="toast"][data-kind="spotlight"]';
@@ -76,7 +79,7 @@
     timeline.push([Math.round(performance.now() - t0), "end"]);
     await report("TIMELINE " + JSON.stringify(timeline));
     // stay until the peer's recording ends, so the app is still sending while it records
-    for (let i = 0; i < 300 && q("member-1"); i++) await sleep(100);
+    for (let i = 0; i < 300 && crewCount() > 1; i++) await sleep(100);
     await report("EXIT 0");
   } catch (e) { await report("FAIL " + e.message); await report("EXIT 1"); }
 })();

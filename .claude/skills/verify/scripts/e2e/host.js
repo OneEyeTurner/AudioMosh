@@ -96,7 +96,7 @@
     await click("share-tab-tone");
     await type("tone-hz", "523");
     await click("share-submit");
-    const mine = await wait("my-share-0", 10000);
+    const mine = await openIn("audio-toggle", "my-share-0", 10000);
     await report("SHARED state=" + mine.dataset.state);
     // The link asks first, so the guest knocks and waits for Admit.
     let knock = null;
@@ -105,7 +105,7 @@
     const card = knock.closest('[role="group"]');
     await report("KNOCK name=" + card.querySelector("bdi").textContent.trim() + " device=" + (card.querySelector("code")?.textContent.trim().length ?? 0));
     knock.click();
-    await wait("member-1", 30000);
+    await openIn("crew-button", "member-1", 30000);
     await report("GUEST_JOINED");
     // The member list draws the app's alien as the maker did, and the CLI guest's default alien.
     const drawn = (idx) => q("member-" + idx).querySelector(".avatar svg");
@@ -117,11 +117,24 @@
     const st = await invoke("stats");
     await report("STATS " + JSON.stringify({ rx: st.packetsReceived, tx: st.packetsSent, underruns: st.underruns }));
     const text = (id) => q(id)?.textContent.trim() ?? "none";
-    const queueSeen = () => "row=" + (q("source-1-255")?.querySelector(".label")?.textContent.trim() ?? "none") + " next=" + text("source-next-1-255") +
-      " stage=" + !!q("stage-1-255") + " panel=" + document.querySelectorAll('[data-testid^="queue-entry-"]').length + " note=" + text("queue-note");
+    // The app's queue drops down from its bar, so open it for the count and the note, then shut it.
+    const queueSeen = async () => {
+      await openIn("queue-toggle", "queue-panel");
+      const seen = "row=" + (q("source-1-255")?.querySelector(".via")?.textContent.trim() ?? "none") + " next=" + text("source-next-1-255") +
+        " stage=" + !!q("stage-1-255") + " panel=" + document.querySelectorAll('[data-testid^="queue-entry-"]').length + " note=" + text("queue-note");
+      await closeIn("queue-toggle");
+      return seen;
+    };
+    // The same for a line of "Your audio", which sits in the audio bar's popover.
+    const mineIn = async (id) => {
+      await openIn("audio-toggle", "my-share-0");
+      const seen = text(id);
+      await closeIn("audio-toggle");
+      return seen;
+    };
     for (let i = 0; i < 50 && !(await invoke("current_room")).room.queue.some((e) => e.owner === 1); i++) await sleep(100);
     for (let i = 0; i < 30 && !q("source-next-1-255"); i++) await sleep(100);
-    await report("QUEUE_CARD " + queueSeen());
+    await report("QUEUE_CARD " + (await queueSeen()));
     await report("READY");
     // verify.sh screenshots the window after READY and after each line below; `shown` waits for that.
     await sleep(2500);
@@ -135,16 +148,18 @@
     // A zoom narrows the page into the 2-column and 1-column layouts, whatever the window's width.
     const zoom = async (value) => { await invoke("plugin:webview|set_webview_zoom", { label: "main", value }); await sleep(500); };
     const full = innerWidth;
-    // The narrow layouts move "Your audio" and "In the room" below the fold. Scroll the page to the
-    // panel that holds the element given, and report whether that element is drawn there whole.
-    const panel = async (id) => {
-      const aside = q(id).closest("aside");
-      aside.scrollIntoView({ block: "start" });
+    // The narrow layouts squeeze the top bar's popovers and the list under the stage. With a `toggle`,
+    // open the popover that holds the element given. Without one, scroll the page to the card that
+    // holds it. Then report whether that element is drawn there whole.
+    const panel = async (id, toggle) => {
+      if (toggle) await openIn(toggle, id);
+      const aside = q(id).closest("section");
+      if (!toggle) aside.scrollIntoView({ block: "start" });
       // scrollIntoView also scrolls every box around the page's own scroll box, which the app never
       // does, and that pushes the header off screen. Put those back.
       let box = aside.parentElement;
       while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
-      for (let el = box?.parentElement; el; el = el.parentElement) el.scrollTop = 0;
+      if (!toggle) for (let el = box?.parentElement; el; el = el.parentElement) el.scrollTop = 0;
       await sleep(300);
       // Drawn, not just inside the window: the header and the status bar cover the page's edges.
       const r = q(id).getBoundingClientRect(), x = (r.left + r.right) / 2;
@@ -155,11 +170,12 @@
     await shown("SOLO width=" + innerWidth + " note=" + (q("listen-solo-note")?.textContent.trim() ?? "none"));
     await zoom(full / 860);
     await shown("SOLO_2COL width=" + innerWidth);
-    await shown("SOLO_2COL_AUDIO seen=" + (await panel("my-share-0")) + " mine=" + (q("my-stage-0")?.textContent.trim() ?? "none"));
+    await shown("SOLO_2COL_AUDIO seen=" + (await panel("my-share-0", "audio-toggle")) + " mine=" + (q("my-stage-0")?.textContent.trim() ?? "none"));
     for (let el = q("stage-card"); el; el = el.parentElement) el.scrollTop = 0;
     await zoom(full / 640);
     await shown("SOLO_1COL width=" + innerWidth);
-    await shown("SOLO_1COL_AUDIO seen=" + (await panel("my-share-0")) + " mine=" + (q("my-stage-0")?.textContent.trim() ?? "none"));
+    await shown("SOLO_1COL_AUDIO seen=" + (await panel("my-share-0", "audio-toggle")) + " mine=" + (q("my-stage-0")?.textContent.trim() ?? "none"));
+    await closeIn("audio-toggle");
     await shown("SOLO_1COL_ROOM seen=" + (await panel("room-mode")) + " room=" + q("room-mode").dataset.mode);
     for (let el = q("stage-card"); el; el = el.parentElement) el.scrollTop = 0;
     // Settings at the 1-column width, on the category the alien maker left it: a row of tabs.
@@ -172,20 +188,22 @@
     await shown("MIX row=" + !!q("source-1-0")?.querySelector('[data-testid="volume-1-0"]') + " queue=" + !!q("volume-1-255"));
     await click("listen-stage");
     // The host's vote moves the stage to the guest's tone, then back to its own.
-    await click("mode-elected");
+    await clickIn("mode-chip", "mode-elected");
     await click("vote-1-0");
     await onStage("guest");
-    await shown("ELECTED_OTHER owner=" + owner() + " room=" + q("room-mode")?.dataset.mode + " bar=" + !!q("stage-bar") + " mine=" + (q("my-stage-0")?.textContent.trim() ?? "none") + " " + queueSeen() + " vote=" + (q("vote-1-255")?.getAttribute("aria-label") ?? "none") + " tally=" + text("tally-1-255"));
+    const mineNow = await mineIn("my-stage-0"), seenNow = await queueSeen();
+    await shown("ELECTED_OTHER owner=" + owner() + " room=" + q("room-mode")?.dataset.mode + " bar=" + !!q("stage-bar") + " mine=" + mineNow + " " + seenNow + " vote=" + (q("vote-1-255")?.getAttribute("aria-label") ?? "none") + " tally=" + text("tally-1-255"));
     await click("vote-0-0");
     await onStage("ada");
     // The app's own live share: "Your audio" marks it On stage, and the stage bar leaves out its label and song.
-    await shown("ELECTED_ME owner=" + owner() + " bar=" + !!q("stage-bar") + " barSong=" + (q("stage-song")?.textContent.trim() ?? "none") + " mine=" + (q("my-stage-0")?.textContent.trim() ?? "none") + " note=" + (q("my-stage-note-0")?.textContent.trim() ?? "none"));
+    const mineMe = await mineIn("my-stage-0"), noteMe = await mineIn("my-stage-note-0");
+    await shown("ELECTED_ME owner=" + owner() + " bar=" + !!q("stage-bar") + " barSong=" + (q("stage-song")?.textContent.trim() ?? "none") + " mine=" + mineMe + " note=" + noteMe);
     // The guest's track is the only one queued, so it takes the stage.
-    await click("mode-queue");
+    await clickIn("mode-chip", "mode-queue");
     await onStage("guest");
     await shown("QUEUE_OTHER owner=" + owner() + " room=" + q("room-mode")?.dataset.mode);
     // stay until the peer's recording ends, so the app is still sending while it records
-    for (let i = 0; i < 600 && q("member-1"); i++) await sleep(100);
+    for (let i = 0; i < 600 && crewCount() > 1; i++) await sleep(100);
     await report("EXIT 0");
   } catch (e) { await report("FAIL " + e.message); await report("EXIT 1"); }
 })();

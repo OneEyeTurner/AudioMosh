@@ -17,7 +17,7 @@
     await report("MASKED type=" + field.type);
     await type("ticket-input", "__TICKET__");
     await click("join-button");
-    await wait("member-0", 30000);
+    await openIn("crew-button", "member-0", 30000);
     await report("JOINED");
     // A late join: the host's queue has played the beat since the host started. On its first draw
     // the line stands where the host has reached, which verify.sh compares with when the host's
