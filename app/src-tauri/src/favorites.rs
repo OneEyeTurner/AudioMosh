@@ -238,7 +238,10 @@ impl Favorites {
         if let Some(n) = &read.notice {
             eprintln!("mosh: {n}");
         }
-        let covers = covers.filter(|_| read.path.is_some());
+        let covers = match (&read.path, covers) {
+            (Some(file), Some(covers)) => covers_folder(covers, file),
+            _ => None,
+        };
         if let Some(dir) = covers.as_deref().filter(|_| read.may_sweep) {
             sweep_covers(dir, &wanted_covers(&read.list));
         }
@@ -500,42 +503,32 @@ fn already(list: &[Favorite], f: &Favorite) -> bool {
         .any(|x| x.matches(&f.title, &f.artist, f.url.as_deref()))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    File,
-    Folder,
-    Other,
-}
-
-impl Kind {
-    fn of(t: std::fs::FileType) -> Self {
-        if t.is_symlink() {
-            Kind::Other
-        } else if t.is_dir() {
-            Kind::Folder
-        } else if t.is_file() {
-            Kind::File
-        } else {
-            Kind::Other
-        }
+/// `covers` when Rust may write and delete in it: a folder beside `file`, or none yet. A link, or
+/// a folder anywhere else, turns covers off, so nothing Rust deletes is outside the app's folder.
+fn covers_folder(covers: PathBuf, file: &Path) -> Option<PathBuf> {
+    let beside = covers.parent().is_some() && covers.parent() == file.parent();
+    let real = match std::fs::symlink_metadata(&covers) {
+        Ok(meta) => meta.is_dir(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    if beside && real {
+        return Some(covers);
     }
+    eprintln!(
+        "mosh: favorites keep no covers: their folder is a link or is not beside the favorites file."
+    );
+    None
 }
 
-fn keeps_cover(
-    name: &str,
-    kind: Kind,
-    len: u64,
-    bytes: Option<&[u8]>,
-    wanted: &HashSet<String>,
-) -> bool {
-    kind == Kind::File
-        && wanted.contains(name)
-        && len <= MAX_COVER_BYTES as u64
-        && bytes.is_some_and(art::is_cover)
+fn keeps_cover(name: &str, len: u64, bytes: Option<&[u8]>, wanted: &HashSet<String>) -> bool {
+    wanted.contains(name) && len <= MAX_COVER_BYTES as u64 && bytes.is_some_and(art::is_cover)
 }
 
 fn read_cover_file(path: &Path) -> Option<Vec<u8>> {
     use std::io::Read;
+    if !std::fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .ok()?
@@ -554,20 +547,18 @@ fn sweep_covers(dir: &Path, wanted: &HashSet<String>) {
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        let kind = Kind::of(meta.file_type());
-        let name = entry.file_name();
-        let name = name.to_str().unwrap_or_default();
-        let bytes = (kind == Kind::File && meta.len() <= MAX_COVER_BYTES as u64)
-            .then(|| read_cover_file(&path))
-            .flatten();
-        if keeps_cover(name, kind, meta.len(), bytes.as_deref(), wanted) {
+        if !meta.is_file() {
             continue;
         }
-        let gone = match kind {
-            Kind::Folder => std::fs::remove_dir_all(&path),
-            _ => std::fs::remove_file(&path).or_else(|_| std::fs::remove_dir(&path)),
-        };
-        if let Err(e) = gone {
+        let name = entry.file_name();
+        let name = name.to_str().unwrap_or_default();
+        let bytes = (meta.len() <= MAX_COVER_BYTES as u64)
+            .then(|| read_cover_file(&path))
+            .flatten();
+        if keeps_cover(name, meta.len(), bytes.as_deref(), wanted) {
+            continue;
+        }
+        if let Err(e) = std::fs::remove_file(&path) {
             eprintln!("mosh: could not remove a stray file from the covers folder: {e}");
         }
     }
@@ -1570,24 +1561,21 @@ mod tests {
     }
 
     #[test]
-    fn the_sweep_decides_by_name_kind_size_and_bytes() {
+    fn the_sweep_keeps_a_file_by_name_size_and_bytes() {
         let wanted: HashSet<String> = ["a.jpg".to_owned()].into();
         let good = cover(1);
-        let keep =
-            |name, kind, len, bytes: Option<&[u8]>| keeps_cover(name, kind, len, bytes, &wanted);
-        assert!(keep("a.jpg", Kind::File, good.len() as u64, Some(&good)));
-        assert!(!keep("b.jpg", Kind::File, good.len() as u64, Some(&good)));
-        assert!(!keep("a.jpg", Kind::Folder, 0, None));
-        assert!(!keep("a.jpg", Kind::Other, good.len() as u64, Some(&good)));
-        assert!(!keep("a.jpg", Kind::File, MAX_COVER_BYTES as u64 + 1, None));
-        assert!(!keep("a.jpg", Kind::File, 5, Some(b"hello")));
-        assert!(!keep("a.jpg", Kind::File, 5, None), "unreadable");
+        let keep = |name, len, bytes: Option<&[u8]>| keeps_cover(name, len, bytes, &wanted);
+        assert!(keep("a.jpg", good.len() as u64, Some(&good)));
+        assert!(!keep("b.jpg", good.len() as u64, Some(&good)));
+        assert!(!keep("a.jpg", MAX_COVER_BYTES as u64 + 1, None));
+        assert!(!keep("a.jpg", 5, Some(b"hello")));
+        assert!(!keep("a.jpg", 5, None), "unreadable");
         let big = jpeg(128, 1);
-        assert!(!keep("a.jpg", Kind::File, big.len() as u64, Some(&big)));
+        assert!(!keep("a.jpg", big.len() as u64, Some(&big)));
     }
 
     #[test]
-    fn the_sweep_deletes_what_is_not_a_cover_of_a_favorite_and_keeps_the_rest() {
+    fn the_sweep_deletes_only_files_that_are_not_a_cover_of_a_favorite() {
         let d = dir("sweep");
         let list: Vec<Favorite> = (0..6).map(|i| fav(&format!("t{i}"), "", None, i)).collect();
         let json = serde_json::to_string(&File { favorites: &list }).unwrap();
@@ -1617,13 +1605,85 @@ mod tests {
         }
         let store = Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), 1);
         assert_eq!(store.take_notice(), None);
-        assert_eq!(names(&covers), [cover_name(&list[0].key())]);
-        assert_eq!(std::fs::read(name(0)).unwrap(), valid);
+        let base = |p: PathBuf| p.file_name().unwrap().to_string_lossy().into_owned();
+        let mut left = vec![cover_name(&list[0].key()), "folder".into(), base(name(4))];
+        #[cfg(unix)]
+        left.extend(["dirlink".to_owned(), base(name(5))]);
+        left.sort();
+        assert_eq!(names(&covers), left, "folders and links stay, unfollowed");
         assert_eq!(
-            names(&outside),
-            ["secret.jpg"],
-            "a link is removed, never followed"
+            names(&covers.join("folder")),
+            ["x.jpg"],
+            "never descended into"
         );
+        assert_eq!(std::fs::read(name(0)).unwrap(), valid);
+        assert_eq!(names(&outside), ["secret.jpg"]);
+        let covers_read: Vec<String> = store.covers().into_iter().map(|(k, _)| k).collect();
+        assert_eq!(
+            covers_read,
+            [list[0].key()],
+            "a link is never read as a cover"
+        );
+    }
+
+    /// Every path under `dir`, files and folders, relative and sorted, without following links.
+    fn tree(dir: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(at) = todo.pop() {
+            for e in std::fs::read_dir(&at).unwrap() {
+                let p = e.unwrap().path();
+                out.push(p.strip_prefix(dir).unwrap().to_string_lossy().into_owned());
+                if std::fs::symlink_metadata(&p).unwrap().is_dir() {
+                    todo.push(p);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// A folder outside the app's own, holding what a sweep would delete in a covers folder.
+    fn outside(d: &Dir) -> PathBuf {
+        let out = d.0.join("outside");
+        std::fs::create_dir_all(out.join("sub")).unwrap();
+        std::fs::write(out.join("notes.txt"), b"mine").unwrap();
+        std::fs::write(out.join("0123456789abcdef.jpg"), cover(1)).unwrap();
+        std::fs::write(out.join("sub").join("photo.jpg"), jpeg(128, 3)).unwrap();
+        out
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_covers_folder_that_is_a_link_is_refused_and_nothing_outside_is_removed() {
+        let d = dir("covers-link");
+        let out = outside(&d);
+        let before = tree(&out);
+        let covers = d.0.join(COVERS);
+        std::os::unix::fs::symlink(&out, &covers).unwrap();
+        let store = Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), 1);
+        assert_eq!(
+            tree(&out),
+            before,
+            "the sweep never reaches through the link"
+        );
+        let a = fav("a", "", None, 1);
+        store.add(a.clone(), Some(cover(2))).unwrap();
+        assert_eq!(tree(&out), before, "no cover is written through it");
+        assert!(store.covers().is_empty());
+        store.remove(&[a.key()]).unwrap();
+        assert_eq!(tree(&out), before);
+    }
+
+    #[test]
+    fn a_covers_folder_that_is_not_beside_the_file_is_refused() {
+        let d = dir("covers-elsewhere");
+        let out = outside(&d);
+        let before = tree(&out);
+        let store = Favorites::load(Some(d.0.join("app").join(FILE)), Some(out.clone()), 1);
+        assert_eq!(tree(&out), before);
+        store.add(fav("a", "", None, 1), Some(cover(2))).unwrap();
+        assert_eq!(tree(&out), before);
     }
 
     #[test]
