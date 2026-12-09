@@ -1,0 +1,1876 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aliens in saucers: review page</title>
+<!--
+  A hand-written review page for docs/design/proposals/alien-saucers (PR #153). One file, no
+  framework, no outside requests. It draws a simplified AudioMosh room and flies each member's
+  alien in a saucer over it, airspace A as signed off. The aliens are drawn from avatar.ts's
+  choices with the shapes of Avatar.svelte, copied in below. The song is a built-in loop; "Hear
+  it" plays it out loud. index.html next to this file is the first round's full prototype.
+-->
+<style>
+  :root {
+    --bg: #0b0d12; --surface: #12151c; --surface-2: #181c25; --border: #242a36;
+    --text: #e8eaf0; --muted: #8b93a7; --accent: #8b5cf6; --accent-text: #a78bfa;
+    --amber-text: #fbbf24; --green: #22c55e; --red: #f87171;
+    --shadow: 0 8px 30px rgba(0, 0, 0, 0.45); --radius: 14px;
+    color-scheme: dark;
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
+  body { display: flex; flex-direction: column; }
+  button, input { font: inherit; color: inherit; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  :focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+
+  /* The review controls: not part of the proposal. */
+  .proto { position: relative; z-index: 50; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 8px 14px; background: #1b1530; border-bottom: 1px solid #3b2f63; }
+  .proto h1 { margin: 0; font-size: 14px; font-weight: 650; }
+  .proto fieldset { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 0; padding: 0; border: 0; }
+  .proto legend { float: left; margin-right: 4px; color: var(--muted); font-size: 12px; }
+  .proto label.opt { position: relative; }
+  .proto label.opt input { position: absolute; opacity: 0; }
+  .proto label.opt span { display: inline-block; padding: 3px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); cursor: pointer; font-size: 12.5px; }
+  .proto label.opt input:checked + span { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .proto label.opt input:focus-visible + span { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+  .proto .note { flex-basis: 100%; margin: 0; color: var(--muted); font-size: 12.5px; }
+  .proto .note b { color: var(--text); font-weight: 600; }
+  .chip { padding: 3px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); cursor: pointer; font-size: 12.5px; }
+  .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .chip:disabled { opacity: 0.45; cursor: default; }
+  .moves .chip { padding: 2px 6px; font-size: 15px; line-height: 1.2; }
+  .moves .tier { margin: 0 2px 0 8px; font-size: 12px; text-transform: capitalize; }
+  .pick { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
+  .pick select { padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text); font: inherit; }
+  #movelist, #reactlist { margin-top: 16px; }
+  .movelist summary { cursor: pointer; color: var(--accent-text); font-size: 12.5px; }
+  .movelist .panel { position: absolute; left: 14px; right: 14px; top: calc(100% + 6px); max-height: 70vh; overflow: auto; padding: 10px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); }
+  .movelist table { border-collapse: collapse; font-size: 12.5px; }
+  .movelist caption { text-align: left; color: var(--muted); padding-bottom: 6px; }
+  .movelist th, .movelist td { text-align: left; vertical-align: top; padding: 4px 14px 4px 0; border-bottom: 1px solid var(--border); }
+  .movelist th { color: var(--muted); font-weight: 600; }
+  .rar-uncommon { color: #86efac; } .rar-rare { color: #93c5fd; } .rar-legendary { color: var(--amber-text); }
+
+  /* The room, simplified: header, three columns of cards, status bar. */
+  .app { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: clip; container-type: inline-size;
+    background: radial-gradient(70% 80% at 5% 0%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 70%), var(--bg); }
+  .app.narrow { width: 420px; align-self: center; border-inline: 1px solid var(--border); }
+  .hdr { position: relative; z-index: 2; flex: none; display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--bg); border-bottom: 1px solid var(--border); }
+  .logo { font-weight: 750; font-size: 17px; letter-spacing: -0.01em; }
+  .tabs { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 10px; }
+  .tabs span { padding: 4px 10px; border-radius: 7px; color: var(--muted); }
+  .tabs span.on { background: #3b5bdb; color: #fff; }
+  .hdr .grow { flex: 1; }
+  .btn { padding: 6px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); cursor: pointer; }
+  .btn.red { color: var(--red); }
+  .btn.blue { background: #3b5bdb; border-color: #3b5bdb; color: #fff; }
+  .btn[aria-pressed="true"] { color: #fb7185; border-color: color-mix(in srgb, #fb7185 50%, var(--border)); }
+  .body { position: relative; z-index: 1; flex: 1; min-height: 0; overflow: auto; padding: 16px; display: grid; grid-template-columns: 280px minmax(0, 1fr) 300px; gap: 16px; align-content: start; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; }
+  .card h2 { margin: 0 0 10px; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+  .col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .member { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 10px; background: var(--surface-2); margin-top: 6px; }
+  .member .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .member.away { opacity: 0.55; }
+  .member .love { color: #fb7185; }
+  .pill { padding: 1px 8px; border: 1px solid var(--border); border-radius: 999px; font-size: 12px; }
+  .pill.host { color: var(--amber-text); border-color: color-mix(in srgb, var(--amber-text) 45%, transparent); }
+  .pill.you { color: var(--accent-text); border-color: color-mix(in srgb, var(--accent-text) 45%, transparent); }
+  .stage { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+  .now { display: flex; gap: 18px; align-items: center; }
+  .art { flex: none; width: 112px; height: 112px; border-radius: 10px; display: grid; place-items: center; font-size: 34px; font-weight: 700; color: #fff;
+    background: linear-gradient(135deg, #7c3aed, #0891b2); }
+  .now h3 { margin: 0; font-size: 22px; }
+  .now p { margin: 2px 0 12px; color: var(--muted); }
+  .bars { display: flex; align-items: flex-end; gap: 4px; height: 30px; }
+  .bars i { width: 16px; height: 4px; border-radius: 2px; background: var(--accent); opacity: 0.85; }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); color: var(--muted); }
+  .live { color: var(--green); font-size: 12px; border: 1px solid color-mix(in srgb, var(--green) 50%, transparent); border-radius: 999px; padding: 1px 8px; }
+  .field { display: flex; gap: 8px; }
+  .field input { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); }
+  .muted { color: var(--muted); }
+  .status { position: relative; z-index: 2; flex: none; display: flex; align-items: center; gap: 16px; padding: 7px 14px; background: var(--bg); border-top: 1px solid var(--border); color: var(--muted); font-size: 13px; }
+  .status b { color: var(--text); font-weight: 600; }
+  /* The design review site pins an "All designs" link over the bottom-left corner: keep the status text clear of it. */
+  body:has(> #review-back) .status { padding-left: 132px; }
+  body:has(> #review-back) .app.narrow .status { padding-left: max(14px, calc(132px - (100vw - 420px) / 2)); }
+  /* An open picker or chat history sits over the saucers: it is what you are working in. */
+  .status:has([data-keepout]:not([hidden])) { z-index: 40; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--green); margin-right: 6px; }
+  @container (max-width: 860px) {
+    .body { grid-template-columns: minmax(0, 1fr); }
+    .members-card, .audio-card { display: none; }
+  }
+  @container (max-width: 560px) {
+    .tabs, .status .rate { display: none; }
+    .art { width: 72px; height: 72px; font-size: 24px; }
+    .now { gap: 12px; }
+    .status { gap: 10px; }
+    .chat, .chat .field { flex: 1; min-width: 0; }
+    .chat input { flex: 1; width: auto; min-width: 0; }
+  }
+
+  /* The chat bar and the reactions: moved from your member card to the right end of the status bar. */
+  .chat { position: relative; margin-left: auto; display: flex; align-items: center; gap: 6px; }
+  .chat .field { gap: 6px; }
+  .chat input { width: 200px; padding: 5px 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); }
+  .badge { margin-left: 6px; padding: 0 6px; border-radius: 999px; background: #3b5bdb; color: #fff; font-size: 11.5px; }
+  .history { position: absolute; right: 0; bottom: calc(100% + 10px); width: min(360px, 90vw); max-height: 260px; overflow: auto; padding: 8px 10px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); }
+  .history ol { margin: 0; padding: 0; list-style: none; }
+  .history li { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+  .history li b { font-weight: 650; }
+  .history time { margin-left: auto; color: var(--muted); font-size: 12px; }
+  .react-wrap { position: relative; display: flex; }
+  .react-open { width: 32px; padding: 0; font-size: 15px; }
+  .picker { position: absolute; right: 0; bottom: calc(100% + 10px); display: grid; grid-template-columns: repeat(5, 34px); gap: 4px; padding: 6px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow); }
+  .picker[hidden] { display: none; }
+  .picker button { position: relative; width: 34px; height: 34px; display: grid; place-items: center; font-size: 18px; line-height: 1; border: 1px solid transparent; border-radius: 8px; background: transparent; cursor: pointer; }
+  .picker button:hover { background: var(--surface-2); border-color: var(--border); }
+  /* The two scenes get a mark of their own: a beam under the saucer, a trail behind it. */
+  .picker .beam { position: absolute; left: 50%; bottom: 2px; width: 12px; height: 9px; margin-left: -6px; background: #fde047; opacity: 0.6; clip-path: polygon(30% 0, 70% 0, 100% 100%, 0 100%); }
+  .picker .trail { position: absolute; left: 3px; top: 50%; width: 9px; height: 2px; border-radius: 1px; background: var(--accent-text); box-shadow: 0 -4px 0 var(--accent-text), 0 4px 0 var(--accent-text); opacity: 0.8; }
+
+  /* The sky: over everything, and clicks pass through it. */
+  .sky, .talk { position: absolute; inset: 0; pointer-events: none; }
+  .sky { z-index: 30; }
+  .talk { z-index: 31; }
+  .craft { position: absolute; left: 0; top: 0; width: 120px; height: 100px; will-change: transform; transition: opacity 0.25s; }
+  .craft.over { opacity: 0.5; }
+  .craft.show { opacity: 0.95; }
+  .craft.clear { opacity: 0.12; }
+  .craft.away .ship { filter: grayscale(0.8); opacity: 0.5; }
+  .ship { position: absolute; inset: 0; width: 120px; height: 100px; overflow: visible; transform-origin: 60px 70px; }
+  .tag { position: absolute; left: 60px; transform: translateX(-50%); max-width: 120px; display: flex; gap: 3px; white-space: nowrap;
+    padding: 1px 8px; font-size: 11.5px; font-weight: 600; border: 1px solid var(--border); border-radius: 999px; background: color-mix(in srgb, var(--surface) 82%, transparent); }
+  .tag.me { border-color: var(--accent); }
+  .tag .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .tag .host { color: var(--amber-text); }
+  .tag .you { color: var(--accent-text); font-size: 10px; }
+  .craft.away .tag { color: var(--muted); font-weight: 500; }
+  /* A move needs the room under its saucer: the tag steps out until it ends. The cue said who. */
+  .craft.perf .tag { opacity: 0; transition: opacity 0.2s; }
+  .light { animation: chase 1.2s steps(2, jump-none) infinite; }
+  @keyframes chase { 50% { fill-opacity: 0.35; } }
+  .anchor { position: absolute; left: 0; top: 0; }
+  .bubble { position: absolute; left: 0; bottom: 0; transform: translateX(-50%); max-width: 200px; width: max-content; padding: 5px 10px; font-size: 13px;
+    background: var(--surface); border: 1px solid var(--accent); border-radius: 12px; box-shadow: var(--shadow); animation: pop 0.25s ease-out; }
+  .anchor[data-place="right"] .bubble { bottom: auto; top: 0; transform: none; border-top-left-radius: 3px; }
+  .anchor[data-place="left"] .bubble { bottom: auto; top: 0; left: auto; right: 0; transform: none; border-top-right-radius: 3px; }
+  .bubble.leaving { opacity: 0; transition: opacity 0.4s; }
+  @keyframes pop { from { opacity: 0; scale: 0.8; } }
+  /* Cries and cues: short, never typed by anyone, never logged. */
+  .cry { position: absolute; left: 0; top: 0; translate: 0 -100%; padding: 1px 8px; white-space: nowrap; font: italic 700 13px/1.35 system-ui, sans-serif;
+    color: #1e1433; background: #fde047; border-radius: 10px 10px 10px 2px; box-shadow: var(--shadow); animation: pop 0.2s ease-out; }
+  .cry.left { translate: -100% -100%; border-radius: 10px 10px 2px 10px; }
+  .cry.cue { background: var(--accent); color: #fff; font-style: normal; font-size: 14px; }
+  .cry.emote { background: var(--surface); color: var(--text); border: 1px solid var(--border); font-style: normal; font-weight: 600; }
+  .cry[hidden] { display: none; }
+  /* A reaction's emoji: a small badge by the sender's dome while the alien acts it out. */
+  .pop { position: absolute; left: 0; top: 0; font-size: 15px; line-height: 1; }
+  .pop i { display: block; padding: 3px; font-style: normal; background: var(--surface); border: 1px solid var(--border); border-radius: 999px; animation: badge 2.6s ease-out forwards; }
+  @keyframes badge {
+    0% { opacity: 0; transform: scale(0.3); }
+    10% { opacity: 1; transform: scale(1.25); }
+    18% { transform: scale(1); }
+    85% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+  .app[data-paused="true"] .sky *, .app[data-paused="true"] .talk * { animation-play-state: paused !important; }
+  :root[data-motion="reduce"] .light, :root[data-motion="reduce"] .bubble, :root[data-motion="reduce"] .cry, :root[data-motion="reduce"] .pop i { animation: none; }
+  :root[data-motion="reduce"] .craft, :root[data-motion="reduce"] .craft .tag { transition: none; }
+
+  /* The saucer maker: in the app this is a section under the alien in AvatarMaker.svelte. */
+  .sheet { position: fixed; z-index: 60; top: 64px; left: 50%; transform: translateX(-50%); width: min(440px, calc(100vw - 24px)); max-height: calc(100vh - 80px); overflow: auto;
+    padding: 16px 18px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
+  .sheet[hidden] { display: none; }
+  .sheet header { display: flex; align-items: center; justify-content: space-between; }
+  .sheet h2 { margin: 0; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+  .preview-row { display: flex; align-items: center; gap: 18px; margin: 12px 0; }
+  .preview { width: 132px; height: 132px; border-radius: 50%; display: grid; place-items: center; background: radial-gradient(circle at 50% 35%, #2a2350, #0f0d1d); }
+  .preview .ship { position: static; width: 116px; height: 97px; }
+  .steppers { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .stepper .row { display: flex; align-items: center; border: 1px solid var(--border); border-radius: 9px; }
+  .stepper button { width: 34px; height: 34px; border: 0; background: none; cursor: pointer; }
+  .stepper output { flex: 1; text-align: center; font-weight: 650; }
+  .lbl { display: block; margin: 0 0 4px; font-weight: 600; }
+  .swatches { margin: 12px 0 0; padding: 0; border: 0; }
+  .swatches legend { padding: 0; margin-bottom: 6px; font-weight: 600; }
+  .swatches .set { display: flex; flex-wrap: wrap; gap: 6px; }
+  .swatches label { position: relative; }
+  .swatches input { position: absolute; opacity: 0; }
+  .swatches span { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--border); cursor: pointer; font-size: 14px; font-weight: 800; color: #1e1433; }
+  .swatches input:checked + span { border-color: #fff; box-shadow: 0 0 0 2px var(--accent); }
+  .swatches input:checked + span::after { content: "✓"; }
+  .swatches input:focus-visible + span { outline: 2px solid var(--accent-text); outline-offset: 3px; }
+  .help { color: var(--muted); font-size: 12.5px; margin: 12px 0 0; }
+</style>
+</head>
+<body>
+<header class="proto" aria-label="Review controls">
+  <h1>Aliens in saucers</h1>
+  <fieldset>
+    <legend>Members</legend>
+    <label class="opt"><input type="radio" name="n" value="1"><span>1</span></label>
+    <label class="opt"><input type="radio" name="n" value="4"><span>4</span></label>
+    <label class="opt"><input type="radio" name="n" value="8" checked><span>8</span></label>
+    <label class="opt"><input type="radio" name="n" value="16"><span>16</span></label>
+  </fieldset>
+  <fieldset>
+    <legend>Who loves the song</legend>
+    <label class="opt"><input type="radio" name="loves" value="none"><span>Nobody</span></label>
+    <label class="opt"><input type="radio" name="loves" value="few" checked><span>A few</span></label>
+    <label class="opt"><input type="radio" name="loves" value="all"><span>Everyone</span></label>
+  </fieldset>
+  <button class="chip" id="music" aria-pressed="true">Music</button>
+  <button class="chip" id="sound" aria-pressed="false">Hear it</button>
+  <button class="chip" id="motion" aria-pressed="false">Reduced motion</button>
+  <button class="chip" id="narrow" aria-pressed="false">Narrow window</button>
+  <button class="chip" id="talk">Someone talks</button>
+  <button class="chip" id="react">Someone reacts</button>
+  <button class="chip" id="open-maker" aria-haspopup="dialog">Saucer maker</button>
+  <fieldset class="moves" id="moves"><legend>Your saucer does</legend></fieldset>
+  <label class="pick">Swarm <select id="pattern"><option value="">Auto</option></select></label>
+  <details class="movelist"><summary>The swarms, the moves, their odds, and the reactions</summary><div class="panel"><div id="swarmlist"></div><div id="movelist"></div><div id="reactlist"></div></div></details>
+  <p class="note">A, signed off: saucers swarm over everything and clicks pass through. A saucer moves off the control you focus or point at, and fades over panels.</p>
+  <p class="note"><span id="swarm-now"></span> <span id="next"></span></p>
+</header>
+
+<div class="app" id="app">
+  <div class="hdr">
+    <span class="logo">AudioMosh</span>
+    <span class="tabs"><span class="on">Open</span><span>Elected</span><span>Round robin</span><span>Queue</span></span>
+    <span class="grow"></span>
+    <button class="btn">Copy invite link</button>
+    <button class="btn red">Leave</button>
+  </div>
+  <main class="body" id="body">
+    <section class="card members-card" aria-labelledby="members-h">
+      <h2 id="members-h">In the room <span id="count"></span></h2>
+      <div id="members"></div>
+    </section>
+    <div class="col">
+      <section class="card stage" aria-labelledby="stage-h">
+        <h2 id="stage-h">Stage</h2>
+        <div class="now">
+          <div class="art" aria-hidden="true">TL</div>
+          <div>
+            <h3>Tone Loop 122</h3>
+            <p>Mosh Test · ada (you)</p>
+            <div class="bars" id="bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          </div>
+        </div>
+        <div class="controls"><span class="live">Live</span><button class="btn">Previous</button><button class="btn">Play/Pause</button><button class="btn">Next</button>
+          <button class="btn" id="love" aria-pressed="false"><span aria-hidden="true">♥</span> Love it</button></div>
+      </section>
+      <section class="card" aria-labelledby="queue-h">
+        <h2 id="queue-h">Queue</h2>
+        <div class="field"><input placeholder="Paste a link to an audio file" aria-label="Link to an audio file"><button class="btn blue">Add files</button></div>
+        <p class="muted">Queue songs, then take the stage to play them.</p>
+      </section>
+    </div>
+    <section class="card audio-card" aria-labelledby="audio-h">
+      <h2 id="audio-h">Your audio</h2>
+      <div class="member"><span class="name">Music app</span><span class="live">On stage</span></div>
+      <p class="muted">Tone Loop 122 · Mosh Test</p>
+    </section>
+  </main>
+  <footer class="status">
+    <span><span class="dot"></span>Hosting</span>
+    <span class="rate">Out <b>50</b> pkt/s</span>
+    <div class="chat">
+      <button class="btn" id="log-btn" aria-expanded="false" aria-controls="history">Chat<span class="badge" id="unread" hidden></span></button>
+      <form id="say-form" class="field">
+        <input id="say" maxlength="120" placeholder="Say something" aria-label="Say something as your alien" autocomplete="off">
+        <button class="btn">Say</button>
+        <span class="react-wrap" id="react-wrap">
+          <button class="btn react-open" id="react-open" type="button" aria-label="React" aria-expanded="false" title="React"><span aria-hidden="true">👽</span></button>
+          <div class="picker" id="picker" role="toolbar" aria-label="Reactions" data-keepout hidden></div>
+        </span>
+      </form>
+      <section class="history" id="history" aria-label="Chat history" data-keepout hidden>
+        <ol id="log" role="log" aria-live="off"></ol>
+      </section>
+      <p class="sr-only" aria-live="polite" id="said"></p>
+    </div>
+  </footer>
+  <div class="sky" id="sky" aria-hidden="true"></div>
+  <div class="talk" id="talk-layer" aria-hidden="true"></div>
+  <ul class="sr-only" id="sr-list" aria-label="Aliens in the room"></ul>
+</div>
+
+<section class="sheet" id="maker" role="dialog" aria-labelledby="maker-h" hidden>
+  <header><h2 id="maker-h">Your saucer</h2><button class="btn" id="close-maker" aria-label="Close the saucer maker">✕</button></header>
+  <div class="preview-row">
+    <div class="preview" id="preview" role="img"></div>
+    <button class="btn" id="randomize">Randomize saucer</button>
+  </div>
+  <div class="steppers" id="steppers"></div>
+  <div id="swatch-groups"></div>
+  <p class="help">Everyone in your rooms sees your alien fly this saucer. Only its choices travel, never a picture.</p>
+  <p class="sr-only" aria-live="polite" id="maker-said"></p>
+</section>
+
+<script>
+"use strict";
+const $ = (s) => document.querySelector(s);
+
+/* ---------------------------------------------------------------------------------------------
+ * The alien: avatar.ts's choices and colors, and Avatar.svelte's shapes in its 100 x 100 box.
+ * ------------------------------------------------------------------------------------------- */
+const INK = "#1e1433";
+const SKIN = { lime: "#a3e635", mint: "#6ee7b7", aqua: "#5eead4", sky: "#7dd3fc", periwinkle: "#a5b4fc", lilac: "#c4b5fd",
+  orchid: "#e879f9", bubblegum: "#f9a8d4", coral: "#ff8a65", tangerine: "#fb923c", lemon: "#fde047", silver: "#cbd5e1" };
+const BACKDROP = { night: "#1e1b4b", nebula: "#4c1d95", deep: "#0c4a6e", forest: "#14532d", plum: "#701a75",
+  cream: "#fef3c7", dawn: "#fed7aa", rose: "#fecdd3", ice: "#e0f2fe", sand: "#f1e4c3" };
+const ALIEN_OPTIONS = {
+  head: ["round", "egg", "bean", "bulb", "blob", "square"],
+  eyes: ["one", "two", "three", "four"],
+  skin: Object.keys(SKIN),
+  backdrop: Object.keys(BACKDROP),
+  extra: ["plain", "spots", "freckles", "horn", "blush"],
+};
+const HEADS = {
+  round: "M50 24 A32 32 0 1 1 49.99 24 Z",
+  egg: "M50 22 C70 22 80 48 80 62 C80 80 66 90 50 90 C34 90 20 80 20 62 C20 48 30 22 50 22 Z",
+  bean: "M50 34 C74 30 88 44 86 62 C84 80 68 88 50 86 C32 88 16 80 14 62 C12 44 26 30 50 34 Z",
+  bulb: "M50 18 C76 18 88 34 86 50 C84 62 72 66 68 74 C64 84 58 90 50 90 C42 90 36 84 32 74 C28 66 16 62 14 50 C12 34 24 18 50 18 Z",
+  blob: "M50 24 C62 20 76 28 80 40 C86 50 84 60 82 68 C80 80 70 90 56 88 C48 92 36 90 28 84 C18 76 14 64 18 54 C16 42 24 30 34 28 C40 24 44 26 50 24 Z",
+  square: "M30 26 H70 Q82 26 82 38 V76 Q82 88 70 88 H30 Q18 88 18 76 V38 Q18 26 30 26 Z",
+};
+const EYE_SPOTS = {
+  one: [{ x: 50, y: 50, r: 13 }],
+  two: [{ x: 38, y: 50, r: 9.5 }, { x: 62, y: 50, r: 9.5 }],
+  three: [{ x: 32, y: 53, r: 7.5 }, { x: 50, y: 45, r: 8 }, { x: 68, y: 53, r: 7.5 }],
+  four: [{ x: 28, y: 54, r: 6 }, { x: 42, y: 47, r: 6.5 }, { x: 58, y: 47, r: 6.5 }, { x: 72, y: 54, r: 6 }],
+};
+let uidCount = 0;
+const uid = () => `u${++uidCount}`;
+
+function star(cx, cy, r) {
+  const pts = [];
+  for (let i = 0; i < 10; i++) {
+    const rr = i % 2 ? r * 0.45 : r, t = (Math.PI / 5) * i - Math.PI / 2;
+    pts.push(`${(cx + rr * Math.cos(t)).toFixed(2)},${(cy + rr * Math.sin(t)).toFixed(2)}`);
+  }
+  return pts.join(" ");
+}
+function spiral(cx, cy, r) {
+  const pts = [];
+  for (let i = 0; i <= 40; i++) {
+    const t = (i / 40) * Math.PI * 6, rr = (i / 40) * r;
+    pts.push(`${(cx + rr * Math.cos(t)).toFixed(2)} ${(cy + rr * Math.sin(t)).toFixed(2)}`);
+  }
+  return `M${pts.join(" L")}`;
+}
+
+/** The alien without its backdrop, as SVG markup in a 100 x 100 box. */
+function alienBody(a) {
+  const skin = SKIN[a.skin], head = HEADS[a.head], clip = uid();
+  const top = {
+    antennae: `<path d="M40 42 L30 11 M60 42 L70 11" fill="none" stroke-width="6"/><path d="M40 42 L30 11 M60 42 L70 11" fill="none" stroke="${skin}" stroke-width="2.5"/><circle cx="30" cy="11" r="5.5"/><circle cx="70" cy="11" r="5.5"/>`,
+    antenna: `<path d="M50 42 L50 9" fill="none" stroke-width="6"/><path d="M50 42 L50 9" fill="none" stroke="${skin}" stroke-width="2.5"/><circle cx="50" cy="9" r="6"/>`,
+    pointyEars: `<path d="M32 58 L3 24 L42 38 Z M68 58 L97 24 L58 38 Z"/>`,
+    roundEars: `<circle cx="14" cy="46" r="12"/><circle cx="86" cy="46" r="12"/><circle cx="13" cy="46" r="5.5" fill="${INK}" fill-opacity="0.2" stroke="none"/><circle cx="87" cy="46" r="5.5" fill="${INK}" fill-opacity="0.2" stroke="none"/>`,
+    fins: `<path d="M34 44 Q35 14 50 2 Q65 14 66 44 Z"/><path d="M43 34 Q46 18 50 9 M57 34 Q54 18 50 9" fill="none" stroke-width="1.5"/>`,
+    bare: "",
+  }[a.top];
+  const extra = {
+    spots: `<g fill="${INK}" fill-opacity="0.16"><circle cx="27" cy="62" r="5"/><circle cx="74" cy="66" r="4"/><circle cx="62" cy="32" r="3.5"/><circle cx="36" cy="34" r="2.5"/><circle cx="58" cy="84" r="3"/></g>`,
+    freckles: `<g fill="${INK}" fill-opacity="0.55"><circle cx="27" cy="61" r="1.4"/><circle cx="31" cy="64" r="1.4"/><circle cx="24" cy="65" r="1.4"/><circle cx="73" cy="61" r="1.4"/><circle cx="69" cy="64" r="1.4"/><circle cx="76" cy="65" r="1.4"/></g>`,
+    blush: `<g fill="#f43f5e" fill-opacity="0.45"><ellipse cx="26" cy="64" rx="6.5" ry="3.5"/><ellipse cx="74" cy="64" rx="6.5" ry="3.5"/></g>`,
+  }[a.extra] ?? "";
+  const horn = a.extra === "horn"
+    ? `<path d="M43 41 Q47 24 50 10 Q53 24 57 41 Z" fill="#fff7ed" stroke="${INK}" stroke-width="2.5" stroke-linejoin="round"/><path d="M45.5 33 L54.5 31 M47 25 L53 23.5" stroke="${INK}" stroke-width="1.5" stroke-linecap="round"/>`
+    : "";
+  const eyes = EYE_SPOTS[a.eyes].map((e) => {
+    if (a.look === "dot") return `<circle cx="${e.x}" cy="${e.y}" r="${e.r * 0.6}" fill="${INK}"/><circle cx="${e.x + e.r * 0.2}" cy="${e.y - e.r * 0.2}" r="${e.r * 0.18}" fill="#fff"/>`;
+    const white = `<circle cx="${e.x}" cy="${e.y}" r="${e.r}" fill="#fff" stroke="${INK}" stroke-width="2"/>`;
+    const inner = {
+      googly: `<circle cx="${e.x + e.r * 0.25}" cy="${e.y + e.r * 0.2}" r="${e.r * 0.5}" fill="${INK}"/><circle cx="${e.x + e.r * 0.38}" cy="${e.y + e.r * 0.05}" r="${e.r * 0.14}" fill="#fff"/>`,
+      sleepy: `<circle cx="${e.x}" cy="${e.y + e.r * 0.3}" r="${e.r * 0.45}" fill="${INK}"/><path d="M${e.x - e.r} ${e.y} A${e.r} ${e.r} 0 0 1 ${e.x + e.r} ${e.y} Z" fill="${skin}" stroke="${INK}" stroke-width="2" stroke-linejoin="round"/>`,
+      starry: `<polygon points="${star(e.x, e.y, e.r * 0.78)}" fill="#facc15" stroke="${INK}" stroke-width="1.2" stroke-linejoin="round"/>`,
+      spiral: `<path d="${spiral(e.x, e.y, e.r * 0.8)}" fill="none" stroke="${INK}" stroke-width="1.6" stroke-linecap="round"/>`,
+    }[a.look];
+    return white + inner;
+  }).join("");
+  const mouth = {
+    smile: `<path d="M38 69 Q50 81 62 69" fill="none"/>`,
+    grin: `<path d="M34 67 Q50 87 66 67 Z" fill="#fff" stroke-width="2.5"/><path d="M43 69 L43.5 76 M50 69 L50 78.5 M57 69 L56.5 76" stroke-width="1.5"/>`,
+    ooh: `<ellipse cx="50" cy="73" rx="5" ry="6.5" fill="${INK}" stroke="none"/>`,
+    fangs: `<path d="M42 73.4 L44.5 80.5 L47 74.8 Z M58 73.4 L55.5 80.5 L53 74.8 Z" fill="#fff" stroke-width="1.5"/><path d="M36 70 Q50 80 64 70" fill="none"/>`,
+    tongue: `<path d="M37 67 Q50 85 63 67 Z" fill="${INK}" stroke-width="2.5"/><path d="M44 74.5 Q50 87 56 74.5 Q50 77 44 74.5 Z" fill="#fb7185" stroke="none"/>`,
+    zigzag: `<path d="M35 71 L41 66 L47 72 L53 66 L59 72 L65 66" fill="none" stroke-width="2.5"/>`,
+  }[a.mouth];
+  return `<defs><clipPath id="${clip}"><path d="${head}"/></clipPath></defs>
+    <g fill="${skin}" stroke="${INK}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round">${top}</g>
+    <path d="${head}" fill="${skin}" stroke="${INK}" stroke-width="3" stroke-linejoin="round"/>
+    <g clip-path="url(#${clip})">${extra}</g>${horn}<g>${eyes}</g>
+    <g stroke="${INK}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">${mouth}</g>`;
+}
+
+/** The alien on its backdrop disc, as the member list and the chat history show it. */
+function alienDisc(a, size) {
+  const clip = uid();
+  return `<svg width="${size}" height="${size}" viewBox="0 0 100 100" aria-hidden="true" style="flex:none"><defs><clipPath id="${clip}"><circle cx="50" cy="50" r="50"/></clipPath></defs>
+    <g clip-path="url(#${clip})"><circle cx="50" cy="50" r="50" fill="${BACKDROP[a.backdrop]}"/>${alienBody(a)}</g></svg>`;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * The saucer: five choices. Only these would travel, five bytes; every app draws the saucer.
+ * ------------------------------------------------------------------------------------------- */
+const SAUCER = {
+  hull: ["classic", "flat", "ringed", "pod"],
+  paint: ["silver", "steel", "cobalt", "mint", "lilac", "peach", "cherry", "gold", "sea", "snow"],
+  lights: ["lemon", "cyan", "pink", "lime", "white", "rainbow"],
+  dome: ["clear", "mint", "rose", "amber", "violet", "open"],
+  trim: ["plain", "stripe", "checks", "flames", "stars"],
+};
+const PAINT = { silver: "#cbd5e1", steel: "#94a3b8", cobalt: "#60a5fa", mint: "#6ee7b7", lilac: "#c4b5fd", peach: "#fdba74", cherry: "#fb7185", gold: "#facc15", sea: "#2dd4bf", snow: "#f1f5f9" };
+const LIGHT = { lemon: "#fde047", cyan: "#67e8f9", pink: "#f9a8d4", lime: "#bef264", white: "#ffffff" };
+const RAINBOW = ["#f87171", "#fb923c", "#fde047", "#4ade80", "#60a5fa", "#c084fc"];
+const DOME = { clear: "#e0f2fe", mint: "#a7f3d0", rose: "#fecdd3", amber: "#fde68a", violet: "#ddd6fe" };
+const SAUCER_NAME = { hull: "Saucer", paint: "Paint", lights: "Lights", dome: "Dome", trim: "Trim" };
+const SAUCER_LABEL = {
+  hull: { classic: "Classic", flat: "Flat disc", ringed: "Ringed", pod: "Pod" },
+  paint: { silver: "Silver", steel: "Steel", cobalt: "Cobalt", mint: "Mint", lilac: "Lilac", peach: "Peach", cherry: "Cherry", gold: "Gold", sea: "Sea", snow: "Snow" },
+  lights: { lemon: "Lemon", cyan: "Cyan", pink: "Pink", lime: "Lime", white: "White", rainbow: "Rainbow" },
+  dome: { clear: "Clear", mint: "Mint", rose: "Rose", amber: "Amber", violet: "Violet", open: "Open top" },
+  trim: { plain: "Nothing", stripe: "Stripe", checks: "Checks", flames: "Flames", stars: "Stars" },
+};
+const RIM = { classic: { cy: 70, rx: 54, ry: 11 }, flat: { cy: 71, rx: 58, ry: 8 }, ringed: { cy: 72, rx: 36, ry: 13 }, pod: { cy: 72, rx: 40, ry: 12 } };
+
+/** The saucer of a member who never picked one: drawn from its alien, the same on every screen. */
+function fromAlien(a) {
+  const at = (f) => ALIEN_OPTIONS[f].indexOf(a[f]);
+  const pick = (all, i) => all[i % all.length];
+  return { hull: pick(SAUCER.hull, at("head")), paint: pick(SAUCER.paint, at("skin") + 3), lights: pick(SAUCER.lights, at("backdrop")),
+    dome: pick(SAUCER.dome.slice(0, 5), at("eyes")), trim: pick(SAUCER.trim, at("extra")) };
+}
+const describeSaucer = (s) => `${SAUCER_LABEL.paint[s.paint]} ${SAUCER_LABEL.hull[s.hull].toLowerCase()} saucer, ${SAUCER_LABEL.lights[s.lights].toLowerCase()} lights, ${SAUCER_LABEL.dome[s.dome].toLowerCase()} dome, trim: ${SAUCER_LABEL.trim[s.trim].toLowerCase()}`;
+
+/**
+ * One alien in its saucer, in a 120 x 100 box. Back to front: beam and cow, glow, dome, rider
+ * (alien and arms), dome rim, hull, trim, lights; then the props of the moves, hidden until used.
+ */
+function saucerSvg(a, s, seed) {
+  const id = uid(), paint = PAINT[s.paint], skin = SKIN[a.skin], dome = s.dome === "open" ? null : DOME[s.dome];
+  const light = (i) => (s.lights === "rainbow" ? RAINBOW[i % RAINBOW.length] : LIGHT[s.lights]);
+  const glow = s.lights === "rainbow" ? "#c084fc" : LIGHT[s.lights];
+  const rim = RIM[s.hull], riderTop = dome ? 8 : 14;
+  const ring = (d) => `<path d="${d}" fill="none" stroke="${INK}" stroke-width="7"/><path d="${d}" fill="none" stroke="${paint}" stroke-width="3.5"/>`;
+  const hull = {
+    classic: `<ellipse cx="60" cy="78" rx="30" ry="9" fill="${paint}" stroke-width="2.5"/><ellipse cx="60" cy="70" rx="54" ry="11" fill="${paint}" stroke-width="3"/>`,
+    flat: `<ellipse cx="60" cy="76" rx="18" ry="5" fill="${paint}" stroke-width="2.5"/><ellipse cx="60" cy="71" rx="58" ry="8" fill="${paint}" stroke-width="3"/><path d="M6 71 Q60 76 114 71" fill="none" stroke-width="1.5" stroke-opacity="0.5"/>`,
+    ringed: `<ellipse cx="60" cy="72" rx="36" ry="13" fill="${paint}" stroke-width="3"/>`,
+    pod: `<path d="M18 70 L6 82 L24 78 Z M102 70 L114 82 L96 78 Z" fill="${paint}" stroke-width="2.5"/><rect x="20" y="60" width="80" height="24" rx="12" fill="${paint}" stroke-width="3"/>`,
+  }[s.hull];
+  const trim = {
+    plain: "",
+    stripe: `<rect x="0" y="${rim.cy - 2.5}" width="120" height="5" fill="${INK}" fill-opacity="0.75"/>`,
+    checks: Array.from({ length: 14 }, (_, i) => `<rect x="${4 + i * 8}" y="${rim.cy + (i % 2 ? 0 : -4)}" width="4" height="4" fill="${INK}" fill-opacity="0.8"/>`).join(""),
+    flames: `<path d="M8 ${rim.cy + 4} q8 -12 14 -4 q4 -10 10 -2 q4 -8 10 0 q-10 10 -34 6 Z" fill="#f97316" stroke="${INK}" stroke-width="1.2"/>`,
+    stars: [[22, -3], [40, 3], [80, 3], [98, -3]].map(([x, y]) => `<circle cx="${x}" cy="${rim.cy + y}" r="2" fill="#fff" stroke="${INK}" stroke-width="0.8"/>`).join(""),
+  }[s.trim];
+  const arms = [44, 76].map((x, i) => `<g transform="translate(${x} 66)"><g data-arm="${i}" transform="rotate(${i ? -20 : 20})">
+      <path d="M0 0 L0 19" stroke="${INK}" stroke-width="7.5" stroke-linecap="round"/><path d="M0 0 L0 19" stroke="${skin}" stroke-width="4" stroke-linecap="round"/>
+      <circle cx="0" cy="21" r="4" fill="${skin}" stroke="${INK}" stroke-width="2"/></g></g>`).join("");
+  const lights = Array.from({ length: 7 }, (_, i) => {
+    const t = (Math.PI * (i + 1)) / 8;
+    const x = 60 - Math.cos(t) * rim.rx * 0.82, y = rim.cy + Math.sin(t) * rim.ry * 0.45;
+    return `<circle class="light" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.8" fill="${light(i)}" stroke="${INK}" stroke-width="1" style="animation-delay:${((i * 0.14 + seed * 0.37) % 1.2).toFixed(2)}s"/>`;
+  }).join("");
+  const cow = `<g data-cow opacity="0"><g transform="translate(60 160)" stroke="${INK}" stroke-width="1.6" stroke-linecap="round">
+      <path d="M-8 6 v6 M-3 6 v6 M3 6 v6 M8 6 v6" stroke-width="2.2"/><ellipse rx="12" ry="7.5" fill="#fff"/>
+      <circle cx="-4" cy="-2" r="2.8" fill="${INK}" stroke="none"/><circle cx="5" cy="2.5" r="2.2" fill="${INK}" stroke="none"/>
+      <path d="M11 -9 l-2 -3.5 M16 -9 l1 -3.5"/><ellipse cx="14" cy="-4" rx="5.5" ry="4.5" fill="#fff"/><ellipse cx="17" cy="-2.6" rx="2.6" ry="2" fill="#fda4af" stroke="none"/></g></g>`;
+  const confetti = Array.from({ length: 10 }, (_, i) => `<rect data-bit x="-2.5" y="-1.5" width="5" height="3" fill="${RAINBOW[i % RAINBOW.length]}"/>`).join("");
+  const sparks = [[14, 38, 6], [108, 44, 5], [22, 94, 5], [100, 92, 6], [60, 4, 5]].map(([x, y, r]) => `<polygon points="${star(x, y, r)}"/>`).join("");
+  return `<svg class="ship" viewBox="0 0 120 100" aria-hidden="true">
+    <defs><radialGradient id="g${id}"><stop offset="0" stop-color="${glow}"/><stop offset="1" stop-color="${glow}" stop-opacity="0"/></radialGradient>
+      <linearGradient id="b${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${glow}" stop-opacity="0.85"/><stop offset="1" stop-color="${glow}" stop-opacity="0"/></linearGradient>
+      <clipPath id="r${id}"><ellipse cx="60" cy="${rim.cy}" rx="${rim.rx}" ry="${rim.ry}"/></clipPath>
+      <clipPath id="d${id}"><rect x="-300" y="-600" width="720" height="${600 + rim.cy}"/></clipPath></defs>
+    <polygon data-beam points="44,80 76,80 102,176 18,176" fill="url(#b${id})" opacity="0"/>
+    ${cow}
+    <ellipse data-ring cx="60" cy="104" rx="0" ry="0" fill="none" stroke="${glow}" stroke-width="3" opacity="0"/>
+    <g data-hole opacity="0"><ellipse cx="60" cy="128" rx="58" ry="17" fill="url(#g${id})"/>
+      <ellipse cx="60" cy="128" rx="44" ry="11" fill="none" stroke="${glow}" stroke-width="5" stroke-dasharray="16 9" data-disk/>
+      <ellipse cx="60" cy="128" rx="27" ry="7" fill="#05010f" stroke="#a78bfa" stroke-width="2"/></g>
+    <path data-orbit d="M-22 70 A82 17 0 0 1 142 70" fill="none" stroke="${glow}" stroke-width="5" stroke-dasharray="4 6" stroke-linecap="round" opacity="0"/>
+    <g id="m${id}" data-body>
+    <ellipse data-glow cx="60" cy="91" rx="38" ry="14" fill="url(#g${id})" opacity="0.35"/>
+    ${dome ? `<g data-dome><ellipse cx="60" cy="54" rx="31" ry="40" fill="${dome}" fill-opacity="0.22"/></g>` : ""}
+    ${s.hull === "ringed" ? `<ellipse cx="60" cy="72" rx="58" ry="10" fill="none" stroke="${INK}" stroke-width="7"/><ellipse cx="60" cy="72" rx="58" ry="10" fill="none" stroke="${paint}" stroke-width="3.5"/>` : ""}
+    <g data-hide><g data-rider><g transform="translate(31 ${riderTop}) scale(0.58)">${alienBody(a)}</g>${arms}</g></g>
+    ${dome ? `<g data-dome><path d="M29 66 A31 40 0 0 1 91 66" fill="none" stroke="${INK}" stroke-width="2.5"/><path d="M40 34 A24 30 0 0 1 58 21" fill="none" stroke="#fff" stroke-opacity="0.7" stroke-width="3" stroke-linecap="round"/></g>` : ""}
+    <g stroke="${INK}" stroke-linejoin="round">${hull}</g>
+    <g clip-path="url(#r${id})">${trim}</g>
+    ${s.hull === "ringed" ? ring("M2 72 A58 10 0 0 0 118 72") : ""}
+    ${lights}
+    </g>
+    <path data-orbit d="M-22 70 A82 17 0 0 0 142 70" fill="none" stroke="${glow}" stroke-width="5" stroke-dasharray="4 6" stroke-linecap="round" opacity="0"/>
+    <g data-disco opacity="0"><line data-cord x1="60" y1="80" x2="60" y2="80" stroke="${INK}" stroke-width="1.5"/>
+      <g data-ball><circle cx="60" cy="92" r="12" fill="#e5e7eb" stroke="${INK}" stroke-width="1.8"/>
+        <path d="M48 88 H72 M48 96 H72 M54 81 V103 M60 80 V104 M66 81 V103" stroke="#94a3b8" stroke-width="1"/><circle cx="55" cy="87" r="2.2" fill="#fff"/></g>
+      <g transform="translate(60 112) scale(1 0.36)"><g data-spots>${RAINBOW.map((col, i) => `<circle cx="${(Math.cos((i * Math.PI) / 3) * 72).toFixed(1)}" cy="${(Math.sin((i * Math.PI) / 3) * 72).toFixed(1)}" r="9" fill="${col}"/>`).join("")}</g></g></g>
+    <g data-meteor opacity="0"><path d="M0 0 L-60 -22 M0 0 L-54 -4 M0 0 L-44 -34" stroke="#fdba74" stroke-width="4" stroke-linecap="round" stroke-opacity="0.85"/>
+      <circle r="12" fill="#a8a29e" stroke="${INK}" stroke-width="2"/><circle cx="-3" cy="-2.5" r="3.2" fill="#57534e"/><circle cx="5" cy="4" r="2" fill="#57534e"/></g>
+    <g data-streak opacity="0" stroke="${glow}" stroke-linecap="round"><path d="M46 88 V168 M74 88 V168" stroke-width="3"/><path d="M60 92 V210" stroke-width="5"/></g>
+    <circle data-nova cx="60" cy="62" r="0" fill="none" stroke="${glow}" stroke-width="5" opacity="0"/>
+    <g data-spark opacity="0" fill="#fff" stroke="${INK}" stroke-width="0.8">${sparks}</g>
+    <g data-confetti opacity="0">${confetti}</g>
+    <g data-trail opacity="0" stroke="${glow}" stroke-width="3" stroke-linecap="round"><path d="M-30 60 H4 M-46 70 H2 M-30 80 H8"/></g>
+  </svg>`;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * The room: up to 16 members. Two never picked a saucer and fly fromAlien; one is reconnecting.
+ * `loves` is the member's loves_current from the member list.
+ * ------------------------------------------------------------------------------------------- */
+const alien = (a) => ({ head: "round", eyes: "two", look: "googly", mouth: "smile", top: "antennae", extra: "plain", skin: "lime", backdrop: "night", ...a });
+const SEATS = [
+  { name: "ada", avatar: alien({ head: "egg", look: "starry", mouth: "grin", top: "antenna", skin: "lilac", backdrop: "nebula" }), saucer: { hull: "classic", paint: "cobalt", lights: "rainbow", dome: "clear", trim: "stars" } },
+  { name: "bo", avatar: alien({ head: "bean", eyes: "three", mouth: "tongue", top: "pointyEars", extra: "freckles", skin: "tangerine", backdrop: "deep" }), saucer: { hull: "flat", paint: "silver", lights: "cyan", dome: "mint", trim: "flames" } },
+  { name: "cy", avatar: alien({ head: "bulb", eyes: "one", mouth: "ooh", top: "fins", extra: "spots", skin: "aqua", backdrop: "plum" }), saucer: { hull: "ringed", paint: "gold", lights: "pink", dome: "violet", trim: "plain" } },
+  { name: "dee", avatar: alien({ head: "square", eyes: "four", look: "dot", mouth: "zigzag", top: "roundEars", extra: "blush", skin: "bubblegum", backdrop: "cream" }), saucer: { hull: "pod", paint: "mint", lights: "lemon", dome: "open", trim: "checks" } },
+  { name: "eli", avatar: alien({ head: "blob", look: "sleepy", mouth: "fangs", top: "bare", extra: "horn", skin: "mint", backdrop: "forest" }), saucer: null },
+  { name: "fen", avatar: alien({ look: "spiral", skin: "coral", backdrop: "ice" }), saucer: { hull: "classic", paint: "cherry", lights: "white", dome: "rose", trim: "stripe" } },
+  { name: "gus", avatar: alien({ head: "egg", eyes: "three", look: "dot", mouth: "grin", top: "antenna", extra: "spots", skin: "lemon", backdrop: "rose" }), saucer: { hull: "flat", paint: "lilac", lights: "lime", dome: "amber", trim: "stars" } },
+  { name: "hana", avatar: alien({ head: "bean", eyes: "one", look: "starry", mouth: "tongue", top: "fins", extra: "blush", skin: "sky", backdrop: "sand" }), saucer: { hull: "ringed", paint: "sea", lights: "rainbow", dome: "clear", trim: "plain" } },
+  { name: "Maximilian the Magnificent", avatar: alien({ head: "square", mouth: "ooh", top: "pointyEars", extra: "freckles", skin: "silver", backdrop: "dawn" }), saucer: null, away: true },
+  { name: "io", avatar: alien({ eyes: "four", top: "roundEars", skin: "periwinkle" }), saucer: { hull: "pod", paint: "peach", lights: "cyan", dome: "violet", trim: "flames" } },
+  { name: "jo", avatar: alien({ head: "blob", look: "starry", mouth: "grin", top: "fins", skin: "orchid", backdrop: "forest" }), saucer: { hull: "classic", paint: "snow", lights: "pink", dome: "mint", trim: "checks" } },
+  { name: "kai", avatar: alien({ head: "bulb", eyes: "three", look: "spiral", mouth: "zigzag", skin: "lime", backdrop: "deep" }), saucer: { hull: "flat", paint: "steel", lights: "lemon", dome: "clear", trim: "stripe" } },
+  { name: "lu", avatar: alien({ head: "egg", eyes: "one", look: "dot", mouth: "fangs", top: "antenna", extra: "horn", skin: "coral" }), saucer: { hull: "ringed", paint: "cherry", lights: "white", dome: "rose", trim: "stars" } },
+  { name: "mo", avatar: alien({ head: "square", look: "sleepy", mouth: "tongue", top: "bare", skin: "lemon", backdrop: "plum" }), saucer: { hull: "pod", paint: "cobalt", lights: "lime", dome: "open", trim: "plain" } },
+  { name: "nia", avatar: alien({ eyes: "three", top: "pointyEars", extra: "blush", skin: "bubblegum", backdrop: "ice" }), saucer: { hull: "classic", paint: "gold", lights: "rainbow", dome: "amber", trim: "flames" } },
+  { name: "oz", avatar: alien({ head: "bean", eyes: "four", look: "starry", mouth: "ooh", top: "roundEars", extra: "spots", skin: "aqua", backdrop: "sand" }), saucer: { hull: "flat", paint: "mint", lights: "cyan", dome: "violet", trim: "checks" } },
+];
+const ME = 0, HOST = 0;
+const FEW = new Set([1, 3, 6, 10, 13]);
+const LINES = ["this drop!!", "who picked this, 10/10", "turn it up", "brb snacks", "👽👽👽", "ok this one slaps", "saucer race after this song?", "ada your lights are sick"];
+/**
+ * bubbles.ts's REACTIONS. Each of the eleven moves the sender's alien and saucer for 2.6 s, its
+ * emoji a small badge by the dome; three are new. The two scenes stay as they were. act() poses
+ * the alien at q, 0 to 1 through the reaction; still() is its pose under reduced motion.
+ */
+const REACT_MS = 2600;
+const env = (q) => ease(q / 0.12) * (1 - ease((q - 0.85) / 0.15));
+const frac = (x) => x - Math.floor(x);
+const REACTIONS = [
+  { name: "alien", emoji: "👽", label: "Alien", what: "Stands up in its seat, lifting the dome like a hat, and waves.", stillText: "Standing, dome lifted, one arm up.",
+    act(P, q) { const e = env(q); P.ry = -10 * e; P.domeY = -12 * e; P.arms = [20, 150 + 25 * Math.sin(q * Math.PI * 8) * e]; },
+    still(P) { P.ry = -10; P.domeY = -12; P.arms = [20, 160]; } },
+  { name: "ufo", emoji: "🛸", label: "UFO", what: "Wobbles like a spinning top, lights flashing.", stillText: "Tilted, lights on full.",
+    act(P, q) { const e = env(q); P.rot += Math.sin(q * Math.PI * 6) * 14 * e; P.dy -= 6 * e; P.glow = 0.4 + 0.6 * e * (0.5 + 0.5 * Math.sin(q * 40)); },
+    still(P) { P.rot += 10; P.glow = 1; } },
+  { name: "planet", emoji: "🪐", label: "Planet", what: "Rings spin up round the saucer, then fade.", stillText: "Ringed.",
+    act(P, q) { const e = env(q); P.orbit = 0.8 * e; P.orbitT = -q * 260; P.dy -= 4 * bump(q); },
+    still(P) { P.orbit = 0.8; } },
+  { name: "comet", emoji: "☄️", label: "Comet", what: "Hops up and over in an arc, trailing streaks.", stillText: "Lifted, streaks behind.",
+    act(P, q) { const e = env(q); P.dx = 26 * Math.sin(Math.PI * q) * e; P.dy -= 36 * bump(q / 0.55); P.trail = e; P.rot += 14 * Math.sin(q * Math.PI * 2) * e; },
+    still(P) { P.dy -= 12; P.trail = 0.9; P.rot += 10; } },
+  { name: "galaxy", emoji: "🌌", label: "Galaxy", what: "Loops two little circles, sparkling, the alien swaying.", stillText: "Sparkling.",
+    act(P, q) { const e = env(q), a = q * Math.PI * 4; P.dx = 10 * (Math.cos(a) - 1) * e; P.dy += 7 * Math.sin(a) * e; P.spark = e * (0.6 + 0.4 * Math.sin(q * 30)); P.rr = 10 * Math.sin(a) * e; },
+    still(P) { P.spark = 0.9; } },
+  { name: "invader", emoji: "👾", label: "Space invader", what: "Marches side to side in stiff pixel steps, arms up.", stillText: "Arms up, a step to the side.",
+    act(P, q) { const e = env(q), n = Math.floor(q * 10); P.dx = [0, 6, 12, 6, 0, -6, -12, -6, 0, 0][n] * e; P.dy -= (n % 2) * 2 * e; P.arms = n % 2 ? [120, 160] : [160, 120]; },
+    still(P) { P.dx = 6; P.arms = [140, 140]; } },
+  { name: "telescope", emoji: "🔭", label: "Telescope", what: "Leans out over the rim, hand to its brow, and looks round.", stillText: "Leaning out, hand to its brow.",
+    act(P, q) { const e = env(q); P.rx = 8 * e; P.ry = -4 * e; P.rr = 14 * Math.sin(q * Math.PI * 3) * e; P.arms = [20, 20 + 145 * e]; },
+    still(P) { P.rx = 8; P.ry = -4; P.rr = 12; P.arms = [20, 165]; } },
+  { name: "potion", emoji: "🧪", label: "Potion", what: "Goes wobbly like jelly, then hiccups a ring.", stillText: "Squashed, glowing.",
+    act(P, q) { const e = env(q), j = Math.sin(q * Math.PI * 10) * e; P.sx *= 1 + 0.12 * j; P.sy *= 1 - 0.12 * j; P.glow = 0.4 + 0.5 * e; P.dy -= bump((q - 0.62) / 0.12) * 10; P.ring = ease((q - 0.62) / 0.3) * 1.2; P.ringA = q > 0.62 ? 1 - ease((q - 0.62) / 0.3) : 0; },
+    still(P) { P.sx *= 1.1; P.sy *= 0.9; P.glow = 0.9; } },
+  { name: "headbang", emoji: "🤘", label: "Headbang", fresh: true, what: "New. Bangs its head twice a beat, horns up, the saucer dipping on every hit.", stillText: "Head down, horns up.",
+    act(P, q, bt) { const e = env(q), hit = Math.max(0, 1 - frac(bt * 2) * 3) * e; P.ry = 8 * hit; P.rs = 1 - 0.05 * hit; P.dy += 3 * hit; P.domeR = 6 * hit; P.arms = [165, 165]; },
+    still(P) { P.ry = 8; P.arms = [165, 165]; } },
+  { name: "dizzy", emoji: "😵‍💫", label: "Dizzy", fresh: true, what: "New. Spins out, then wobbles about seeing stars, head lolling.", stillText: "Tilted, head to one side, seeing stars.",
+    act(P, q) { const e = env(q); if (q < 0.4) P.sx *= Math.cos(ease(q / 0.4) * Math.PI * 6); P.rot += Math.sin(q * 20) * 12 * (1 - q) * e; P.rr = Math.sin(q * 14) * 20 * e; P.spark = q > 0.35 ? e : 0; },
+    still(P) { P.rot += 12; P.rr = 20; P.spark = 0.9; } },
+  { name: "hype", emoji: "🙌", label: "Hype", fresh: true, what: "New. Both arms up and jumping on every beat, confetti to start.", stillText: "Both arms up, glowing.",
+    act(P, q, bt) { const e = env(q), p = frac(bt); P.arms = [175 - 12 * Math.max(0, 1 - p * 4), 175 - 12 * Math.max(0, 1 - p * 4)]; P.dy -= bump(p) * 14 * e; P.sy *= 1 - 0.06 * Math.max(0, 1 - p * 5) * e; P.glow = 0.5 + 0.4 * e; if (q < 0.6) P.confetti = q * 3; },
+    still(P) { P.arms = [175, 175]; P.glow = 0.9; } },
+  { name: "tractorBeam", emoji: "🛸", label: "Tractor beam", scene: true, what: "A scene: the saucer shines its own beam for 2.6 s.", stillText: "The beam, still." },
+  { name: "flyby", emoji: "🛸", label: "Saucer flyby", scene: true, what: "A scene: the saucer dashes across the sky, speed lines behind. The mosh pit's rushes are this dash.", stillText: "Speed lines, no dash." },
+];
+const saucerOf = (i) => SEATS[i].saucer ?? fromAlien(SEATS[i].avatar);
+
+/* ---------------------------------------------------------------------------------------------
+ * The song: a built-in loop at 122 BPM. 8 quiet bars, then 8 loud ones with a snare and a bass
+ * line, over and over. Seven levels from 0 to 255, bass first, as the engine's analyzer sends.
+ * ------------------------------------------------------------------------------------------- */
+const BPM = 122, BEAT_MS = 60000 / BPM;
+function levelsAt(t) {
+  const loud = (t / (BEAT_MS * 32)) % 2 >= 1;
+  const b = (t % BEAT_MS) / BEAT_MS;
+  const kick = Math.exp(-b * 9) * (loud ? 1 : 0.55);
+  const half = ((t + BEAT_MS) % (BEAT_MS * 2)) / (BEAT_MS * 2);
+  const snare = loud ? Math.exp(-half * 18) : 0;
+  const hat = Math.exp(-((t % (BEAT_MS / 2)) / (BEAT_MS / 2)) * 14) * (loud ? 0.8 : 0.4);
+  const pad = loud ? 0.55 : 0.3, wob = 0.08 * Math.sin(t / 900);
+  const bands = [kick * 0.95 + 0.1, kick * 0.8 + pad * 0.4, pad * 0.7 + wob, pad * 0.6 + snare * 0.4, snare * 0.7 + pad * 0.3, hat * 0.7 + snare * 0.3, hat * 0.8];
+  return bands.map((v) => Math.round(Math.max(0, Math.min(1, v)) * 255));
+}
+
+/** The same loop, out loud, from Web Audio: a kick, a snare, hats and a bass line. */
+const audio = { ctx: null, out: null, noise: null, zero: 0, next: 0, timer: 0 };
+const STEP_S = 60 / BPM / 4;
+function startSound(songS) {
+  if (!audio.ctx) {
+    audio.ctx = new AudioContext();
+    audio.out = audio.ctx.createGain();
+    audio.out.gain.value = 0.3;
+    audio.out.connect(audio.ctx.destination);
+    audio.noise = audio.ctx.createBuffer(1, audio.ctx.sampleRate, audio.ctx.sampleRate);
+    const d = audio.noise.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  void audio.ctx.resume();
+  audio.zero = audio.ctx.currentTime - songS;
+  audio.next = Math.ceil(songS / STEP_S);
+  audio.timer = setInterval(schedule, 25);
+  schedule();
+}
+function stopSound() {
+  clearInterval(audio.timer);
+  void audio.ctx?.suspend();
+}
+function schedule() {
+  const c = audio.ctx;
+  while (audio.zero + audio.next * STEP_S < c.currentTime + 0.12) {
+    const at = audio.zero + audio.next * STEP_S, i = audio.next++;
+    if (at < c.currentTime) continue;
+    const s = i % 16, loud = Math.floor(i / 128) % 2 === 1;
+    if (s % 4 === 0) kick(at, loud ? 1 : 0.55);
+    if (loud && (s === 4 || s === 12)) noise(at, 1000, 0.5, 0.18);
+    if (s % 2 === 0) noise(at, 7000, loud ? 0.3 : 0.15, 0.05);
+    if (loud && s % 4 === 2) bass(at, [55, 55, 65.41, 49][s >> 2]);
+  }
+}
+function amp(at, peak, len) {
+  const g = audio.ctx.createGain();
+  g.gain.setValueAtTime(peak, at);
+  g.gain.exponentialRampToValueAtTime(0.001, at + len);
+  g.connect(audio.out);
+  return g;
+}
+function kick(at, peak) {
+  const o = audio.ctx.createOscillator();
+  o.frequency.setValueAtTime(150, at);
+  o.frequency.exponentialRampToValueAtTime(45, at + 0.12);
+  o.connect(amp(at, peak, 0.35));
+  o.start(at);
+  o.stop(at + 0.4);
+}
+function noise(at, from, peak, len) {
+  const n = audio.ctx.createBufferSource(), f = audio.ctx.createBiquadFilter();
+  n.buffer = audio.noise;
+  f.type = "highpass";
+  f.frequency.value = from;
+  n.connect(f).connect(amp(at, peak, len));
+  n.start(at);
+  n.stop(at + len + 0.05);
+}
+function bass(at, hz) {
+  const o = audio.ctx.createOscillator(), f = audio.ctx.createBiquadFilter();
+  o.type = "sawtooth";
+  o.frequency.value = hz;
+  f.type = "lowpass";
+  f.frequency.value = 400;
+  o.connect(f).connect(amp(at, 0.35, 0.22));
+  o.start(at);
+  o.stop(at + 0.25);
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Listening: how loud the stage is, from the seven levels every app already gets. Each app
+ * measures its own copy of the same audio, so the moods agree on every screen but for a bar
+ * that sits right on a threshold. The thresholds fit this loop; the build tunes them on songs.
+ * ------------------------------------------------------------------------------------------- */
+const ENERGY_S = 0.27;
+class Groove {
+  energy = 0; at = null; quietAt = -1e9; dropAt = -1e9;
+  /** Smooths over time, not frames, so the mood reads the same at 1 frame a second or 144. */
+  feed(levels, now) {
+    const bass = (levels[0] + levels[1]) / 510;
+    const all = levels.reduce((s, l) => s + l, 0) / (255 * levels.length);
+    const dt = this.at === null ? 0 : (now - this.at) / 1000;
+    this.at = now;
+    this.energy += (all - this.energy) * (1 - Math.exp(-dt / ENERGY_S));
+    if (this.energy < 0.15) this.quietAt = now;
+    const drop = this.energy > 0.19 && now - this.quietAt < 2500 && now - this.dropAt > 8000;
+    if (drop) this.dropAt = now;
+    return { energy: this.energy, bass, drop };
+  }
+}
+/** Calmer songs sway; louder ones wave, pump and raise. Arm angles in degrees: 0 hangs, 180 points up. */
+function armsFor(energy, bt, seed) {
+  const n = Math.floor(bt), kickNow = Math.max(0, 1 - (bt - n) * 1.6), s = Math.sin(bt * 1.2 + seed);
+  if (energy < 0.04) return [20, 20];
+  if (energy < 0.15) return [45 + s * 18, 45 - s * 18];
+  if (energy < 0.23) return (Math.floor(n / 4) + seed) % 2 ? [40 + kickNow * 10, 140 + Math.sin(bt * 9) * 25] : [70 + kickNow * 90, 70 + kickNow * 90];
+  return (Math.floor(n / 8) + seed) % 3 === 0 ? [70 + kickNow * 90, 70 + kickNow * 90] : [150 + s * 12 + kickNow * 10, 150 - s * 12 + kickNow * 10];
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Dancing. Every screen works out the same dance from what every app already knows: the room id,
+ * the song that plays, the member list with who loves the song, and the beat of the shared song
+ * position. roll() turns those into a number from 0 to 1, the same everywhere. Nothing travels.
+ * ------------------------------------------------------------------------------------------- */
+const ROOM_ID = "party-7f3a", PLAY = "Tone Loop 122 · Mosh Test · play 1";
+function roll(...parts) {
+  let h = 0x811c9dc5;
+  for (const ch of [ROOM_ID, PLAY, ...parts].join("|")) h = Math.imul(h ^ ch.codePointAt(0), 0x01000193);
+  h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;
+  return (h >>> 0) / 2 ** 32;
+}
+const DANCES = ["bounce", "nod", "shake", "spin", "flip"];
+const CRIES = ["ooo", "ahh", "woo!", "wheee", "yesss", "whoa", "eep!", "zorp!"];
+const INSPIRED = { quiet: 0.04, loud: 0.12, drop: 0.5 };
+/** Two bars at a time: does this member dance, which dance, and how excited are they. */
+function planFor(m, bar, mood) {
+  const two = bar >> 1;
+  const dancing = !m.away && (m.loves || roll(m.name, "inspired", two) < INSPIRED[mood]);
+  const kind = DANCES[Math.floor(roll(m.name, "dance", two) * (mood === "quiet" ? 3 : 5))];
+  return { dancing, kind, excited: dancing && (mood === "drop" || (m.loves && mood === "loud")) };
+}
+/** A short cry on this beat, or none: often when excited, now and then while dancing. */
+function cryFor(m, n, plan) {
+  if (!plan.dancing || roll(m.name, "cry", n) >= (plan.excited ? 0.07 : 0.008)) return null;
+  return CRIES[Math.floor(roll(m.name, "word", n) * CRIES.length)];
+}
+
+const clamp01 = (x) => Math.max(0, Math.min(1, x));
+const ease = (x) => { x = clamp01(x); return x < 0.5 ? 2 * x * x : 1 - (-2 * x + 2) ** 2 / 2; };
+const bump = (x) => Math.sin(Math.PI * clamp01(x));
+
+/** One dance on the beat. bt is the song's beat with its fraction. */
+function dance(P, kind, bt) {
+  const n = Math.floor(bt), p = bt - n, up = Math.sin(Math.PI * p), land = Math.max(0, 1 - p * 5);
+  if (kind === "bounce") { P.dy -= up * 9; P.sy = 1 - 0.08 * land; P.sx = 1 + 0.06 * land; }
+  else if (kind === "nod") { P.ry = up * 4; P.rr = (n % 2 ? 7 : -7) * up; P.dy -= up * 2; }
+  else if (kind === "shake") { P.dx = Math.sin(p * Math.PI * 4) * 4; P.rr = Math.sin(p * Math.PI * 4) * 9; }
+  else if (kind === "spin") { P.sx = Math.cos(ease(((n % 2) + p) / 2) * Math.PI * 2); P.dy -= up * 4; }
+  else if (n % 4 === 0) { P.rot = ease(p) * 360; P.dy -= up * 22; }
+  else P.dy -= up * 6;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * The moves: five uncommon, five rare and nine legendary. Each runs on a member's own saucer: `pose`
+ * animates it, b beats into the move, L beats long; `still` is its reduced-motion pose, shown with
+ * the emote and name for the same time. A showpiece rolls its rarity first, so the nine legendary
+ * moves together stay 1 in 16 showpieces however many there are.
+ * ------------------------------------------------------------------------------------------- */
+const RARITY = { uncommon: { odds: 10 / 16, coolS: 30 }, rare: { odds: 5 / 16, coolS: 60 }, legendary: { odds: 1 / 16, coolS: 150 } };
+const MOVES = [
+  { id: "warp", name: "Warp Hop", rarity: "uncommon", beats: 4, emote: "✨",
+    what: "Blinks out, pops up a saucer away, and blinks back, in a shower of sparkles.", stillText: "See-through, in sparkles.",
+    pose(P, b, L, c) {
+      // Each blink stretches the saucer into a streak, and it comes out of the streak somewhere else.
+      const streak = 1 - Math.min(clamp01(Math.abs(b - 1) * 3), clamp01(Math.abs(b - 3) * 3));
+      P.alpha = 1 - 0.65 * streak; P.sx = 1 + 1.2 * streak; P.sy = 1 - 0.8 * streak; P.dx = b >= 1 && b < 3 ? 64 * c.dir : 0;
+      P.spark = Math.max(bump(b - 0.5), bump(b - 2.5));
+    },
+    still(P) { P.alpha = 0.55; P.spark = 1; } },
+  { id: "dome", name: "Dome Pop", rarity: "uncommon", beats: 4, emote: "🎉",
+    what: "The dome flies off like a bottle cap, the alien jumps up in confetti, and the lid lands back on.", stillText: "Lid up, arms up, confetti.",
+    pose(P, b) {
+      const up = bump(b / 3);
+      P.domeY = -38 * up; P.domeR = 30 * Math.sin(b * 2.1) * up; P.ry = -12 * up; P.arms = [165, 165];
+      P.confetti = b > 0.5 ? (b - 0.5) / 2.2 : -1; P.sy = 1 - 0.1 * bump(b - 3);
+    },
+    still(P) { P.domeY = -16; P.ry = -6; P.arms = [165, 165]; P.confetti = 0.45; } },
+  { id: "crop", name: "Crop Circle", rarity: "uncommon", beats: 6, emote: "🌾",
+    what: "Sinks low and spins twice, drawing a glowing ring underneath.", stillText: "Glowing ring underneath.",
+    pose(P, b, L) {
+      P.dy += 26 * ease(b) * (1 - ease(b - (L - 1)));
+      P.sx = Math.cos(ease((b - 0.5) / (L - 1.5)) * Math.PI * 4);
+      P.ring = ease(b / 4); P.ringA = clamp01(b) * clamp01(L - b);
+    },
+    still(P) { P.ring = 1; P.ringA = 0.9; } },
+  { id: "peek", name: "Peekaboo", rarity: "uncommon", beats: 5, emote: "🙈",
+    what: "Ducks down into its saucer, then pops up three times to wave, higher each time.", stillText: "Peeking over the rim.",
+    pose(P, b, L) {
+      const n = Math.floor(b - 1), pop = n >= 0 && n < 3 ? bump(b - 1 - n) * [36, 46, 58][n] : 0;
+      P.duck = true; P.ry = 34 * ease(b / 0.7) * (1 - ease(b - (L - 1))) - pop;
+      P.arms = [150 + 25 * Math.sin(b * Math.PI * 4), 25];
+    },
+    still(P) { P.duck = true; P.ry = 4; P.arms = [165, 25]; } },
+  { id: "pogo", name: "Beam Pogo", rarity: "uncommon", beats: 5, emote: "🦘",
+    what: "Bounces on its own beam like a pogo stick, higher on every beat, with a flash of light at each landing.", stillText: "Hovering high on its beam.",
+    pose(P, b, L) {
+      const n = Math.floor(b), p = b - n, land = Math.max(0, 1 - p * 4);
+      P.dy -= (n < L - 1 ? 12 + 8 * n : 0) * Math.sin(Math.PI * p);
+      P.beam = 0.9 * land; P.sy = 1 - 0.14 * land; P.sx = 1 + 0.08 * land; P.arms = [140, 140];
+    },
+    still(P) { P.dy = -18; P.beam = 0.85; P.arms = [140, 140]; } },
+  { id: "gravity", name: "Gravity Flip", rarity: "rare", beats: 5, emote: "🙃",
+    what: "Flips upside down and hangs there, arms out, then flips back.", stillText: "Upside down, arms out.",
+    pose(P, b, L) {
+      P.rot = 180 * (ease(b) - ease(b - (L - 1)));
+      P.dy -= 16 * (bump(b) + bump(b - (L - 1))); P.arms = [170, 170];
+    },
+    still(P) { P.rot = 180; P.arms = [170, 170]; } },
+  { id: "moon", name: "Moon Orbit", rarity: "rare", beats: 6, emote: "🌙",
+    what: "The alien climbs out and circles its own saucer once, like a moon, then drops back in.", stillText: "Alien sits beside its dome.",
+    pose(P, b, L) {
+      const out = ease(b) * (1 - ease(b - (L - 1))), a = clamp01((b - 1) / (L - 2)) * Math.PI * 2;
+      P.rx = 56 * Math.sin(a) * out; P.ry = (22 - 40 * Math.cos(a)) * out; P.rs = 1 - 0.15 * out; P.rr = (a * 180) / Math.PI;
+      P.arms = [120, 120];
+    },
+    still(P) { P.rx = 46; P.ry = -10; P.rs = 0.85; P.arms = [120, 120]; } },
+  { id: "limbo", name: "Tractor Limbo", rarity: "rare", beats: 7, emote: "🕺",
+    what: "Switches on its beam and leans back a little further on every beat, then snaps upright.", stillText: "Leaning back, beam on.",
+    pose(P, b, L) {
+      const lean = Math.min(4, Math.max(0, b - 1)), steps = Math.floor(lean) + ease(lean - Math.floor(lean));
+      const back = ease((b - (L - 2)) * 2);
+      P.rot = -11 * steps * (1 - back); P.dy += 3 * steps * (1 - back) - 18 * bump(b - (L - 2));
+      P.beam = clamp01(b) * (1 - back); P.arms = [150, 150];
+    },
+    still(P) { P.rot = -33; P.beam = 0.85; P.arms = [150, 150]; } },
+  { id: "nova", name: "Supernova", rarity: "rare", beats: 5, emote: "💥",
+    what: "Glows brighter on every beat until it bursts in a ring of light.", stillText: "Ring of light around it.",
+    pose(P, b, L) {
+      const charge = Math.min(b, L - 1), n = Math.floor(charge), burst = clamp01(b - (L - 1));
+      P.glow = Math.min(1, 0.35 + 0.17 * charge) * (1 - burst) + 0.3 * burst;
+      P.sx = P.sy = 1 + 0.04 * n + (burst ? 0.2 * bump(burst) : 0.05 * Math.exp(-(charge - n) * 5));
+      P.nova = ease(burst); P.novaA = burst ? 1 - burst : 0; P.spark = bump(burst);
+    },
+    still(P) { P.nova = 0.6; P.novaA = 0.6; P.glow = 1; P.spark = 0.8; } },
+  { id: "loop", name: "Loop-de-Loop", rarity: "rare", beats: 6, emote: "🎢",
+    what: "Flies a full loop in the air, upside down at the top, in a burst of sparkles.", stillText: "Upside down at the top of the loop, in sparkles.",
+    pose(P, b, L, c) {
+      const a = ease((b - 0.5) / (L - 1)) * Math.PI * 2;
+      P.dx = 38 * Math.sin(a) * c.dir; P.dy -= 38 * (1 - Math.cos(a)); P.rot = (-a * 180 * c.dir) / Math.PI;
+      P.spark = bump((a / (Math.PI * 2) - 0.25) * 2); P.arms = [120, 120];
+    },
+    still(P) { P.dy = -76; P.rot = 180; P.spark = 0.7; P.arms = [120, 120]; } },
+  { id: "cow", name: "Cow Lift", rarity: "legendary", beats: 7, emote: "🐄",
+    what: "Beams up a cow, spins it once in the light, and sets it gently back down.", stillText: "A cow halfway up the beam.",
+    pose(P, b, L) {
+      P.beam = clamp01(b) * clamp01(L - b);
+      P.cowY = -66 * ease((b - 1) / 3) * (1 - ease((b - 5) / 1.5)); P.cowR = 360 * ease(b - 4); P.cow = clamp01(b * 2) * clamp01((L - b) * 2);
+      P.arms = [150 + 15 * Math.sin(b * Math.PI * 2), 150 - 15 * Math.sin(b * Math.PI * 2)];
+    },
+    still(P) { P.beam = 0.8; P.cow = 1; P.cowY = -35; } },
+  { id: "mother", name: "Mothership", rarity: "legendary", beats: 7, emote: "🛸", crew: true,
+    what: "Takes two: a second saucer flips over and docks hull to hull, they glow as one giant ship, then split.", stillText: "Both saucers glow at full.",
+    pose(P, b, L, c) {
+      const on = ease(b) * (1 - ease(b - (L - 1)));
+      P.sx = P.sy = 1 + 0.35 * on; P.glow = 0.3 + 0.7 * on;
+      if (c.role === "crew") P.rot = 180 * on;
+      else P.beam = bump((b - 1) / (L - 2)) * 0.8;
+    },
+    still(P) { P.glow = 1; } },
+  { id: "hole", name: "Black Hole", rarity: "legendary", beats: 8, emote: "🕳️",
+    what: "Opens a black hole under itself, spirals in and vanishes for a beat, then bursts back out in a ring of light.", stillText: "Half its size, tipping into a black hole.",
+    pose(P, b, L) {
+      P.hole = ease(b / 1.5) * (1 - ease(b - (L - 1))); P.holeR = -b * 40;
+      const inK = ease((b - 1) / 2.5), out = ease((b - 4.5) / 1.5), k = b < 4.5 ? inK : 1 - out;
+      P.br = 720 * inK; P.bs = 1 - 0.9 * k + 0.15 * bump(out); P.by = 58 * k;
+      P.ba = b >= 3.5 && b < 4.5 ? 0 : 1 - 0.3 * k; P.arms = [170, 170];
+      if (b >= 4.5) { P.nova = ease(b - 4.5); P.novaA = clamp01(1 - (b - 4.5)); P.spark = bump(b - 4.5); }
+    },
+    still(P) { P.hole = 1; P.bs = 0.55; P.by = 30; P.br = -20; P.arms = [170, 170]; } },
+  { id: "rings", name: "Ring World", rarity: "legendary", beats: 7, emote: "🪐",
+    what: "Grows a planet's glittering rings and spins inside them like a world of its own.", stillText: "Inside a planet's glittering rings.",
+    pose(P, b, L) {
+      P.orbit = ease(b / 1.2) * (1 - ease(b - (L - 1))); P.orbitT = -b * 30; P.dy -= 10 * P.orbit;
+      P.bsx = Math.cos(ease((b - 1) / (L - 2)) * Math.PI * 4);
+      P.glow = 0.4 + 0.5 * P.orbit; P.spark = 0.5 * P.orbit * (0.5 + 0.5 * Math.sin(b * Math.PI * 2)); P.arms = [100, 100];
+    },
+    still(P) { P.orbit = 1; P.glow = 0.9; P.spark = 0.4; P.arms = [100, 100]; } },
+  { id: "meteor", name: "Meteor Dodge", rarity: "legendary", beats: 8, emote: "🌠",
+    what: "Three meteors streak past on the beat: it hops over one, ducks under the next, hops the last, then spins in relief.", stillText: "Hopping over a passing meteor.",
+    pose(P, b, L) {
+      const lanes = [[1, 1, 88, -30], [2.75, -1, 14, 28], [4.5, 1, 90, -36]];
+      for (const [at, side, y, dodge] of lanes) {
+        const q = b - at;
+        if (q < 0 || q >= 1) continue;
+        P.meteor = q; P.mSide = side; P.mx = side > 0 ? -90 + 300 * q : 210 - 300 * q; P.my = y;
+        P.by = dodge * bump(q); P.arms = [165, 165];
+      }
+      P.bsx = Math.cos(ease((b - 6) / 1.5) * Math.PI * 2);
+    },
+    still(P) { P.meteor = 0.4; P.mSide = 1; P.mx = 30; P.my = 88; P.by = -28; P.arms = [165, 165]; } },
+  { id: "disco", name: "Disco Ball", rarity: "legendary", beats: 8, emote: "🪩",
+    what: "Lowers a mirror ball on a cord and sends spots of colored light sweeping round on every beat.", stillText: "Disco ball out, spots of light around it.",
+    pose(P, b, L) {
+      const n = Math.floor(b), p = b - n;
+      P.disco = ease(b / 1.2) * (1 - ease(b - (L - 1))); P.discoR = b * 90;
+      P.spots = P.disco * (0.45 + 0.55 * Math.exp(-p * 4)); P.glow = 0.4 + 0.5 * Math.exp(-p * 4);
+      P.dy -= 5 * Math.sin(Math.PI * p); P.beam = 0.35 * P.disco; P.arms = n % 2 ? [170, 40] : [40, 170];
+    },
+    still(P) { P.disco = 1; P.spots = 0.9; P.beam = 0.35; P.arms = [170, 40]; } },
+  { id: "clone", name: "Triple Clone", rarity: "legendary", beats: 7, emote: "🧬",
+    what: "Splits into three saucers that dance in step, then snaps back into one.", stillText: "Three saucers side by side.",
+    pose(P, b, L) {
+      const n = Math.floor(b), p = b - n;
+      P.clone = ease(b) * (1 - ease(b - (L - 1))); P.spark = bump(b) + bump(b - (L - 1));
+      if (b > 1 && b < L - 1) { P.dy -= 10 * Math.sin(Math.PI * p); if (n % 2 === 0) P.bsx = Math.cos(ease(p) * Math.PI * 2); }
+      P.arms = n % 2 ? [150, 150] : [60, 60];
+    },
+    still(P) { P.clone = 1; P.arms = [150, 150]; } },
+  { id: "mega", name: "Mega Alien", rarity: "legendary", beats: 7, emote: "👽",
+    what: "The dome flies off and the alien grows to nearly three times its size, waves at the room, and shrinks back in.", stillText: "A giant alien waving over its saucer.",
+    pose(P, b, L) {
+      const big = ease((b - 0.5) / 1.2) * (1 - ease((b - (L - 1.8)) / 1.2)), lid = ease(b / 0.8) * (1 - ease(b - (L - 1)));
+      P.domeY = -110 * lid; P.domeR = 40 * lid; P.rs = 1 + 1.6 * big; P.ry = -21 * (P.rs - 1);
+      P.arms = [150 + 30 * Math.sin(b * Math.PI * 2), 150 - 30 * Math.sin(b * Math.PI * 2)]; P.sy = 1 - 0.08 * bump(b - (L - 1));
+    },
+    still(P) { P.rs = 2.2; P.ry = -21 * 1.2; P.domeY = -100; P.domeR = 30; P.arms = [175, 130]; } },
+  { id: "hyper", name: "Hyperdrive", rarity: "legendary", beats: 7, emote: "🚀",
+    what: "Charges up, shaking, rockets straight out of the top of the window, then drops back in on a streak of light.", stillText: "Glowing at full, a streak of light under it.",
+    pose(P, b, L) {
+      const H = 900, charge = clamp01(b / 1.5), up = clamp01((b - 1.5) / 0.8), down = clamp01((b - 3.5) / 1.6);
+      P.arms = [175, 175];
+      if (b < 1.5) { P.dx = Math.sin(b * 60) * 2.5 * charge; P.sy = 1 - 0.12 * charge; P.glow = 0.4 + 0.6 * charge; }
+      else if (b < 3.5) { P.dy -= H * up * up; P.streak = up > 0 && up < 1 ? 1 : 0; P.sy = 1 + 0.3 * up; P.sx = 1 - 0.2 * up; }
+      else { P.dy -= H * (1 - down) ** 2; P.streak = down < 1 ? 1 : 0; P.streakUp = true; P.sy = 1 - 0.15 * bump((b - 5.1) / 0.6); }
+    },
+    still(P) { P.glow = 1; P.streak = 0.9; P.arms = [175, 175]; } },
+];
+const SLOT = 8, PERFORMER_COOL_S = 20;
+/** Moves last 2 to 4 seconds whatever the tempo. */
+const beatsFor = (mv) => Math.max(Math.ceil(2000 / BEAT_MS), Math.min(Math.floor(4000 / BEAT_MS), mv.beats));
+function weighted(list, weight, r) {
+  let at = r * list.reduce((s, x) => s + weight(x), 0);
+  for (const x of list) if ((at -= weight(x)) < 0) return x;
+  return list[list.length - 1];
+}
+/**
+ * The showpiece of 8-beat slot s, or none. Slots are worked out in order from the song's start, so
+ * a cooldown counts the moves that really played, and a friend who joins late gets the same list.
+ * Lovers are three times as likely to perform as anyone else. The rarity comes first, then one of
+ * its moves that is not resting, so each rarity plays as often as RARITY says.
+ */
+function pickSlot(s, members, done) {
+  const pool = members.filter((m) => !m.away);
+  if (!pool.length || roll("show", s) >= (pool.some((m) => m.loves) ? 0.4 : 0.15)) return null;
+  const slotS = (SLOT * BEAT_MS) / 1000, recent = [];
+  for (let q = s - 1; q >= 0 && (s - q) * slotS < RARITY.legendary.coolS; q--) if (done[q]) recent.push({ o: done[q], gap: (s - q) * slotS });
+  const busy = new Set(recent.filter((r) => r.gap < PERFORMER_COOL_S).flatMap((r) => [r.o.who, r.o.crew]));
+  const free = pool.filter((m) => !busy.has(m.idx));
+  const rarity = weighted(Object.keys(RARITY), (r) => RARITY[r].odds, roll("rarity", s));
+  const moves = MOVES.filter((mv) => mv.rarity === rarity && (!mv.crew || free.length > 1) && !recent.some((r) => r.o.move === mv && r.gap < RARITY[mv.rarity].coolS));
+  if (!free.length || !moves.length) return null;
+  const who = weighted(free, (m) => (m.loves ? 3 : 1), roll("who", s));
+  const move = moves[Math.floor(roll("move", s) * moves.length)];
+  const rest = free.filter((m) => m !== who), crew = move.crew ? rest[Math.floor(roll("crew", s) * rest.length)].idx : null;
+  const call = s * SLOT + 1;
+  return { who: who.idx, crew, move, cue: roll("cue", s) < 0.5 ? "watch!" : "watch this!", call, start: call + 2, end: call + 2 + beatsFor(move) };
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Flight, airspace A: one pure step a frame, as flight.ts. Each saucer has a footprint, its art
+ * and its name tag, and no two footprints overlap, so every alien and every name stays in view.
+ * Only a crash in the mosh pit lets two saucers touch, for a moment. The room flies in one of
+ * the swarm patterns below. A saucer steers off the control you focus or point at, and any open
+ * popup; one still over it fades almost away.
+ * ------------------------------------------------------------------------------------------- */
+const MAX_SPEED = 150, RUSH_SPEED = 360, PAD = 5, MARGIN = 10, PHI = 2.39996;
+/** The box around a saucer's art and tag, from its middle: half-width, half-height, and how far the box's middle sits below the saucer's. */
+function footprint(k, tagW) {
+  const top = -20 - 26 * k, bottom = 22 + 50 * k;
+  return { hw: Math.max(54 * k, tagW / 2) + PAD, hh: (bottom - top) / 2 + PAD, dy: (top + bottom) / 2, top, bottom };
+}
+function openSky(b, panels, r, cell = 24) {
+  const out = [];
+  for (let y = b.y + r; y <= b.y + b.h - r; y += cell)
+    for (let x = b.x + r; x <= b.x + b.w - r; x += cell)
+      if (!panels.some((p) => x > p.x - r * 0.6 - MARGIN && x < p.x + p.w + r * 0.6 + MARGIN && y > p.y - r * 0.5 - MARGIN && y < p.y + p.h + r * 0.5 + MARGIN)) out.push({ x, y });
+  return out;
+}
+const inRect = (x, y, k, px, py) => x > k.x - px && x < k.x + k.w + px && y > k.y - py && y < k.y + k.h + py;
+/** The middle of the drifting patterns moves from gap to gap, every 6 to 11 seconds. */
+function pickCenter(w, now) {
+  const b = w.bounds, sw = w.swarm, pad = Math.min(b.w, b.h) * 0.25, r1 = roll("center", ++sw.n), r2 = roll("center-x", sw.n), r3 = roll("center-y", sw.n);
+  const open = w.sky.filter((p) => inRect(p.x, p.y, { x: b.x + pad, y: b.y + pad, w: b.w - 2 * pad, h: b.h - 2 * pad }, 0, 0));
+  const p = open.length && r1 < 0.75 ? open[Math.floor(r2 * open.length)] : { x: b.x + pad + r2 * (b.w - 2 * pad), y: b.y + pad + r3 * (b.h - 2 * pad) };
+  sw.tx = p.x; sw.ty = p.y; sw.until = now + 6000 + r1 * 5000;
+}
+
+/*
+ * The swarm patterns, one entry each: a new pattern is one more entry. Each lays the room out in
+ * footprint units, gx by gy, so neighbours never overlap, and may act on the beat.
+ */
+const sunflower = (i, c, f, spin, x = f.cx, y = f.cy) => { const a = i * PHI + spin, r = c * Math.sqrt(i + 0.5); return { x: x + Math.cos(a) * r * f.gx, y: y + Math.sin(a) * r * f.gy }; };
+const wobble = (p, c, f, k) => ({ x: p.x + Math.sin(f.t / 1.7 + c.seed * 2.3) * f.gx * k, y: p.y + Math.cos(f.t / 2.1 + c.seed * 1.7) * f.gy * k });
+/** Squeeze a layout that is wider or taller than the room, keeping its area, then slide it inside. */
+function fit(pts, f, cx = f.cx, cy = f.cy) {
+  const b = f.b, xs = pts.map((p) => p.x - cx), ys = pts.map((p) => p.y - cy);
+  const span = (v) => Math.max(...v) - Math.min(...v) || 1, aw = b.w - f.gx, ah = b.h - f.gy;
+  let sx = Math.min(1, aw / span(xs)), sy = Math.min(1, ah / span(ys));
+  if (sx < 1) sy = Math.min(1 / sx, ah / span(ys));
+  else if (sy < 1) sx = Math.min(1 / sy, aw / span(xs));
+  const lo = (v, s) => Math.min(...v) * s, hi = (v, s) => Math.max(...v) * s;
+  const mx = Math.max(b.x + f.gx / 2 - lo(xs, sx), Math.min(b.x + b.w - f.gx / 2 - hi(xs, sx), cx));
+  const my = Math.max(b.y + f.gy / 2 - lo(ys, sy), Math.min(b.y + b.h - f.gy / 2 - hi(ys, sy), cy));
+  return pts.map((p, i) => ({ x: mx + xs[i] * sx, y: my + ys[i] * sy }));
+}
+/** A point on the room's edge, inset by a footprint, from 0 to 1 clockwise from the top left. */
+function edgeAt(p, f) {
+  const b = f.b, ex = f.gx * 0.55, ey = f.gy * 0.55, w = b.w - 2 * ex, h = b.h - 2 * ey;
+  let d = (((p % 1) + 1) % 1) * 2 * (w + h);
+  if (d < w) return { x: b.x + ex + d, y: b.y + ey };
+  if ((d -= w) < h) return { x: b.x + ex + w, y: b.y + ey + d };
+  if ((d -= h) < w) return { x: b.x + ex + w - d, y: b.y + ey + h };
+  return { x: b.x + ex, y: b.y + ey + h - (d - w) };
+}
+const PATTERNS = [
+  { id: "drift", name: "Drift", emote: "☁️", odds: (mood) => (mood === "calm" ? 4 : 1),
+    what: "A loose cloud around a middle that drifts from gap to gap.",
+    layout: (list, f) => fit(list.map((c, i) => wobble(sunflower(i, 0.62, f, f.t / 9), c, f, 0.1)), f) },
+  { id: "wave", name: "Stadium wave", emote: "🌊", odds: (mood) => (mood === "calm" ? 2 : 3),
+    what: "Rows across the room. A wave runs along them, one saucer a beat, higher the louder the song, and turns round every four bars.",
+    layout(list, f) {
+      const n = list.length, rows = Math.ceil(n / Math.max(1, Math.floor((f.b.w - 24) / (1.2 * f.gx)))), per = Math.ceil(n / rows), dx = Math.min(1.6 * f.gx, (f.b.w - f.gx) / per);
+      const amp = f.gy * (0.15 + 0.3 * clamp01((f.energy - 0.08) / 0.15)), back = (f.bar >> 2) % 2 === 1, crest = (f.bt % (per + 2)) - 1;
+      return list.map((c, i) => {
+        const r = Math.floor(i / per), j = i % per, inRow = Math.min(per, n - r * per), col = back ? inRow - 1 - j : j;
+        const lift = Math.exp(-((col - crest) ** 2) / 0.8);
+        return { x: f.b.x + f.b.w / 2 + (j - (inRow - 1) / 2) * dx, y: f.b.y + f.b.h / 2 + (r - (rows - 1) / 2) * f.gy * 1.4 - lift * amp - f.kick * 3 };
+      });
+    } },
+  { id: "fans", name: "Fan club", emote: "💞", odds: (mood, love) => (love > 0 ? 2 : 0),
+    what: "Whoever loves the song crowds the middle and bounces; everyone else hangs back along the edges. Never picked when nobody loves the song.",
+    layout(list, f) {
+      const fans = list.filter((c) => f.lovers.has(c.idx)), rest = list.filter((c) => !f.lovers.has(c.idx)), at = new Map();
+      fit(fans.map((c, i) => sunflower(i, 0.55, f, f.t / 5)), f).forEach((p, i) => at.set(fans[i], { x: p.x, y: p.y - f.kick * 6, g: "fan" }));
+      rest.forEach((c, i) => { const p = edgeAt((i + 0.5) / rest.length + f.t / 120, f); at.set(c, { x: p.x, y: p.y + Math.sin(f.t + i) * 3, g: "edge" }); });
+      return list.map((c) => at.get(c));
+    } },
+  { id: "mosh", name: "Mosh pit", emote: "🤘", odds: (mood, love) => (mood === "calm" ? 0.5 : 2 + 3 * love),
+    what: "A tight circle pit. On the beat, saucers rush at each other with the flyby's speed lines and crash: more often the louder the song. Likelier the more members love it.",
+    layout: (list, f) => fit(list.map((c, i) => sunflower(i, 0.5, f, f.t / 3)), f),
+    beat: (n, now) => rushes(n, now) },
+  { id: "orbit", name: "Orbit", emote: "🪐", odds: (mood) => (mood === "calm" ? 2 : 1),
+    what: "One member, a lover first, holds the middle. The rest circle it in rings that turn opposite ways.",
+    layout(list, f) {
+      const hub = list.find((c) => f.lovers.has(c.idx)) ?? list[0], rest = list.filter((c) => c !== hub), pts = [{ x: f.cx, y: f.cy + Math.sin(f.t * 2) * 4 }];
+      for (let i = 0, ring = 1; i < rest.length; ring++) {
+        const R = ring * 1.15, cap = Math.min(rest.length - i, Math.floor((2 * Math.PI * R) / 1.2)), spin = (ring % 2 ? 1 : -1) * f.t * (0.5 / ring);
+        for (let j = 0; j < cap; j++, i++) { const a = (2 * Math.PI * j) / cap + spin; pts.push({ x: f.cx + Math.cos(a) * R * f.gx, y: f.cy + Math.sin(a) * R * f.gy }); }
+      }
+      const at = fit(pts, f);
+      at[0].g = "hub";
+      return list.map((c) => at[c === hub ? 0 : rest.indexOf(c) + 1]);
+    } },
+  { id: "conga", name: "Conga", emote: "🐍", odds: () => 2,
+    what: "One line, nose to tail, snaking round the room.",
+    layout(list, f) {
+      const A = f.b.w / 2 - f.gx * 0.6, B = f.b.h / 2 - f.gy * 0.6, cx = f.b.x + f.b.w / 2, cy = f.b.y + f.b.h / 2;
+      const at = (u) => ({ x: cx + A * Math.cos(u), y: cy + B * Math.sin(u) * (0.85 + 0.15 * Math.cos(3 * u)) });
+      const N = 240, len = [0];
+      for (let i = 1; i <= N; i++) { const p = at((2 * Math.PI * (i - 1)) / N), q = at((2 * Math.PI * i) / N); len.push(len[i - 1] + Math.hypot(q.x - p.x, q.y - p.y)); }
+      const L = len[N], gap = Math.min(Math.max(f.gx, f.gy) * 1.05, L / list.length), lead = f.t * 60;
+      return list.map((c, i) => {
+        const s = ((((lead - i * gap) % L) + L) % L);
+        let k = 1;
+        while (len[k] < s) k++;
+        const u = ((2 * Math.PI) / N) * (k - 1 + (s - len[k - 1]) / (len[k] - len[k - 1] || 1)), p = at(u);
+        return { x: p.x, y: p.y - (i % 2 === Math.floor(f.bt) % 2 ? f.kick * 6 : 0) };
+      });
+    } },
+  { id: "flock", name: "V flock", emote: "🦆", odds: (mood) => (mood === "calm" ? 2 : 1),
+    what: "A V like geese, swaying across the sky with a lover at the front. A narrow window flies several small Vs, one behind another.",
+    layout(list, f) {
+      const per = Math.max(1, Math.min(7, Math.floor((f.b.w - f.gx) / (2 * f.gx)))), size = 1 + 2 * per, vs = Math.ceil(list.length / size);
+      const height = (vs - 1) * f.gy + per * 0.5 * f.gy, sway = Math.sin((f.t * 2 * Math.PI) / 16), tilt = -0.18 * Math.cos((f.t * 2 * Math.PI) / 16);
+      const x0 = f.b.x + f.b.w / 2 + sway * Math.max(0, f.b.w / 2 - (per + 0.6) * f.gx), y0 = f.b.y + f.b.h / 2 - height / 2 + Math.sin((f.t * 2 * Math.PI) / 7) * f.gy * 0.2;
+      return list.map((c, i) => {
+        const m = i % size, k = Math.ceil(m / 2), side = m % 2 ? -1 : 1, ox = side * k * f.gx, oy = k * 0.5 * f.gy + Math.floor(i / size) * f.gy;
+        return { x: x0 + ox * Math.cos(tilt) - oy * Math.sin(tilt), y: y0 + ox * Math.sin(tilt) + oy * Math.cos(tilt), g: i ? 0 : "tip" };
+      });
+    } },
+];
+const MOODS = { quiet: "calm", loud: "loud", drop: "loud" };
+/** The pattern for a bar: the same on every screen, from the 8-bar section, the mood and how many love the song. */
+const patternFor = (section, mood, love) => weighted(PATTERNS, (p) => p.odds(MOODS[mood], love), roll("pattern", section));
+/** The pattern's order for a section: lovers first, then the rest, each shuffled the same way on every screen. */
+const orderFor = (list, section, lovers) => [...list].sort((a, b) => lovers.has(b.idx) - lovers.has(a.idx) || roll("order", section, a.name) - roll("order", section, b.name));
+
+/**
+ * Which slot each saucer takes, when a pattern or the room changes: the nearest free one, then
+ * swaps that shorten the trip, so saucers do not have to fly through each other to get there.
+ * A slot with a role, such as the orbit's hub or a fan's place in the middle, goes only to a
+ * member the pattern gave that role.
+ */
+function assign(list, at) {
+  const groups = new Map(), d2 = (c, i) => (c.x - at[i].x) ** 2 + (c.y - at[i].y) ** 2;
+  list.forEach((c, i) => groups.set(at[i].g ?? 0, [...(groups.get(at[i].g ?? 0) ?? []), i]));
+  for (const ids of groups.values()) {
+    const pairs = ids.flatMap((ci) => ids.map((si) => [d2(list[ci], si), ci, si])).sort((p, q) => p[0] - q[0]), taken = new Set(), placed = new Set();
+    for (const [, ci, si] of pairs) if (!placed.has(ci) && !taken.has(si)) { placed.add(ci); taken.add(si); list[ci].slot = si; }
+    for (let pass = 0; pass < 4; pass++)
+      for (const a of ids) for (const b of ids) {
+        const p = list[a], q = list[b];
+        if (d2(p, q.slot) + d2(q, p.slot) < d2(p, p.slot) + d2(q, q.slot)) [p.slot, q.slot] = [q.slot, p.slot];
+      }
+  }
+}
+/** Where every saucer wants to be now, and how fast that place moves. */
+function slots(crafts, w, now) {
+  const fm = w.form, list = orderFor(crafts.filter((c) => !c.dockTo && c.role !== "perform"), fm.section, fm.lovers), out = new Map();
+  if (!list.length) return out;
+  const f = { b: w.bounds, cx: w.swarm.x, cy: w.swarm.y, gx: w.gx, gy: w.gy, t: now / 1000, bt: fm.bt, bar: fm.bar, energy: fm.energy, kick: fm.kick, lovers: fm.lovers };
+  const ahead = { ...f, t: f.t + 0.05, bt: f.bt + 50 / BEAT_MS };
+  const here = fm.pattern.layout(list, f), next = fm.pattern.layout(list, ahead), key = [fm.pattern.id, fm.section, w.bounds.w, ...list.map((c) => c.idx)].join();
+  if (w.assigned !== key) { w.assigned = key; assign(list, here); }
+  for (const c of list) out.set(c, { x: here[c.slot].x, y: here[c.slot].y, vx: (next[c.slot].x - here[c.slot].x) * 20, vy: (next[c.slot].y - here[c.slot].y) * 20 });
+  return out;
+}
+const touching = (a, c, slack = 0) => Math.abs(c.x - a.x) < a.foot.hw + c.foot.hw - slack && Math.abs(c.y - a.y) < a.foot.hh + c.foot.hh - slack;
+function step(crafts, dt, now, w) {
+  dt = Math.min(dt, 0.05);
+  const b = w.bounds, sw = w.swarm, f = 1 - Math.exp(-dt * 0.6);
+  if (now > sw.until) pickCenter(w, now);
+  sw.x += (sw.tx - sw.x) * f; sw.y += (sw.ty - sw.y) * f;
+  const to = slots(crafts, w, now);
+  for (const c of crafts) {
+    if (c.dockTo) {
+      // Mothership crew: fly to the performer, then ride hull to hull with it.
+      const d = c.dockTo, g = 1 - Math.exp(-dt * (c.docked ? 14 : 4));
+      c.x += (d.x - c.x) * g; c.y += (d.y + c.dockDy - c.y) * g; c.vx = d.vx; c.vy = d.vy;
+      continue;
+    }
+    let ax = 0, ay = 0;
+    if (c.role === "perform") { ax = -c.vx * 5; ay = -c.vy * 5; }
+    else if (c.rush && now < c.rush.until) {
+      const r = c.rush.to, dx = r.x - c.x, dy = r.y - c.y, d = Math.hypot(dx, dy) || 1;
+      c.vx = (dx / d) * RUSH_SPEED; c.vy = (dy / d) * RUSH_SPEED;
+    } else if (c.dash && now < c.dash.until) { c.vx = c.dash.dir * 380; c.vy *= 0.95; }
+    else {
+      const s = to.get(c);
+      let tx = s.x, ty = s.y;
+      for (const k of w.keep) {
+        if (!inRect(tx, ty, k, c.foot.hw, c.foot.hh)) continue;
+        const sides = [[tx - k.x + c.foot.hw, -1, 0], [k.x + k.w - tx + c.foot.hw, 1, 0], [ty - k.y + c.foot.hh, 0, -1], [k.y + k.h - ty + c.foot.hh, 0, 1]].sort((p, q) => p[0] - q[0]);
+        tx += sides[0][1] * (sides[0][0] + 4); ty += sides[0][2] * (sides[0][0] + 4);
+      }
+      const dx = tx - c.x, dy = ty - c.y, d = Math.hypot(dx, dy) || 1, speed = Math.min(MAX_SPEED, d * 1.6);
+      ax = (s.vx + (dx / d) * speed - c.vx) * 3;
+      ay = (s.vy + (dy / d) * speed - c.vy) * 3;
+      for (const k of w.keep) {
+        const nx = Math.max(k.x, Math.min(c.x, k.x + k.w)), ny = Math.max(k.y, Math.min(c.y, k.y + k.h));
+        const ex = c.x - nx, ey = c.y - ny, e = Math.hypot(ex, ey), reach = c.r + 14;
+        if (e >= reach) continue;
+        if (e === 0) { ay += (c.y < k.y + k.h / 2 ? -1 : 1) * 300; continue; }
+        const push = (1 - e / reach) * 700;
+        ax += (ex / e) * push; ay += (ey / e) * push;
+      }
+    }
+    c.vx = (c.vx + ax * dt) * (1 - 0.4 * dt);
+    c.vy = (c.vy + ay * dt) * (1 - 0.4 * dt);
+    c.x += c.vx * dt; c.y += c.vy * dt;
+    const turn = () => { if (c.dash) c.dash.dir *= -1; };
+    const xin = c.foot.hw - PAD;
+    if (c.x < b.x + xin) { c.x = b.x + xin; c.vx = Math.abs(c.vx) * 0.9 + 8; turn(); }
+    if (c.x > b.x + b.w - xin) { c.x = b.x + b.w - xin; c.vx = -Math.abs(c.vx) * 0.9 - 8; turn(); }
+    if (c.y < b.y - c.foot.top) { c.y = b.y - c.foot.top; c.vy = Math.abs(c.vy) * 0.9 + 6; }
+    if (c.y > b.y + b.h - c.foot.bottom) { c.y = b.y + b.h - c.foot.bottom; c.vy = -Math.abs(c.vy) * 0.9 - 6; }
+  }
+  part(crafts, dt, now);
+}
+/**
+ * Keep footprints apart. A gentle push inside the padding, a hard one past it. A performer and
+ * its crew are heavy: everyone else makes room for a showpiece. A rush may reach its mark, and
+ * a crashed pair may touch for 300 ms.
+ */
+function part(crafts, dt, now) {
+  const heavy = (c) => (c.role ? 0.1 : 1), soft = Math.min(1, dt * 10);
+  for (let i = 0; i < crafts.length; i++)
+    for (let j = i + 1; j < crafts.length; j++) {
+      const a = crafts[i], c = crafts[j];
+      if (a.dockTo === c || c.dockTo === a) continue;
+      if ((a.rush && a.rush.to === c && now < a.rush.until) || (c.rush && c.rush.to === a && now < c.rush.until)) continue;
+      if (now - (a.crashAt ?? -1e9) < 300 && a.crashWith === c) continue;
+      const grow = (q) => (q.role === "perform" ? 1.4 : 1);
+      const wx = a.foot.hw * grow(a) + c.foot.hw * grow(c), wy = a.foot.hh * grow(a) + c.foot.hh * grow(c);
+      let dx = c.x - a.x, dy = c.y - a.y;
+      if (!dx && !dy) dx = a.seed < c.seed ? 1 : -1;
+      const ox = wx - Math.abs(dx), oy = wy - Math.abs(dy);
+      if (ox <= 0 || oy <= 0) continue;
+      const onX = ox / wx < oy / wy, over = onX ? ox : oy, hard = Math.max(0, over - 2 * PAD), move = hard + (over - hard) * soft;
+      const ma = heavy(a) / (heavy(a) + heavy(c)), mc = 1 - ma, sx = onX ? Math.sign(dx) || 1 : 0, sy = onX ? 0 : Math.sign(dy) || 1;
+      a.x -= sx * move * ma; a.y -= sy * move * ma; c.x += sx * move * mc; c.y += sy * move * mc;
+      const rel = (c.vx - a.vx) * sx + (c.vy - a.vy) * sy;
+      if (rel < 0) { a.vx += rel * sx * ma * 1.6; a.vy += rel * sy * ma * 1.6; c.vx -= rel * sx * mc * 1.6; c.vy -= rel * sy * mc * 1.6; }
+    }
+}
+/** A rush that reaches its mark: both bounce off, wobble and see stars. Every screen agrees who rushed whom; where they meet is each screen's own. */
+function crashes(crafts, now) {
+  const out = [];
+  for (const c of crafts) {
+    const r = c.rush;
+    if (!r) continue;
+    if (now > r.until) { c.rush = null; continue; }
+    if (!touching(c, r.to, 2 * PAD + 6)) continue;
+    const dx = r.to.x - c.x, dy = r.to.y - c.y, d = Math.hypot(dx, dy) || 1;
+    c.vx = (-dx / d) * 200; c.vy = (-dy / d) * 200 - 40; r.to.vx = (dx / d) * 240; r.to.vy = (dy / d) * 240 - 40;
+    c.crashAt = r.to.crashAt = now; c.crashWith = r.to; r.to.crashWith = c;
+    c.rush = null;
+    out.push([c, r.to]);
+  }
+  return out;
+}
+/** Where saucers wait with reduced motion: open sky, lowest first, then a grid over the room's body. No two footprints overlap while there is room. */
+function parking(feet, w) {
+  const b = w.body, grid = [], out = [];
+  for (let y = b.y + b.h - w.foot.bottom; y >= b.y - w.foot.top; y -= w.gy / 4)
+    for (let x = b.x + w.gx / 2; x <= b.x + b.w - w.gx / 2; x += w.gx / 4) grid.push({ x, y });
+  const spots = [...[...w.sky].sort((p, q) => q.y - p.y || p.x - q.x), ...grid];
+  feet.forEach((f, i) => {
+    const free = (p) => p.x - f.hw + PAD >= w.bounds.x && p.x + f.hw - PAD <= w.bounds.x + w.bounds.w &&
+      out.every((q, j) => Math.abs(q.x - p.x) >= f.hw + feet[j].hw || Math.abs(q.y - p.y) >= f.hh + feet[j].hh);
+    out.push(spots.find(free) ?? grid[i % grid.length]);
+  });
+  return out;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * The page: state, the beat, drawing each frame, chat and reactions, the maker.
+ * ------------------------------------------------------------------------------------------- */
+const app = $("#app"), body = $("#body"), sky = $("#sky"), talkLayer = $("#talk-layer");
+const reducedBySystem = matchMedia("(prefers-reduced-motion: reduce)");
+const state = { n: 8, music: true, sound: false, reduce: reducedBySystem.matches, pattern: "" };
+let world = { bounds: { x: 0, y: 0, w: 1, h: 1 }, panels: [], sky: [], keep: [], swarm: { x: 0, y: 0, tx: 0, ty: 0, until: 0, n: 0 }, foot: footprint(0.68, 0), gx: 80, gy: 90,
+  form: { pattern: PATTERNS[0], section: 0, bar: 0, bt: 0, energy: 0, kick: 0, lovers: new Set() } };
+let crafts = [];
+const groove = new Groove();
+let heard = { energy: 0, bass: 0, drop: false }, fedAt = -Infinity;
+const LEVELS_MS = 1000 / 30, SILENT = [0, 0, 0, 0, 0, 0, 0];
+let songZero = performance.now(), raf = 0, last = 0, still = 0, lastBar = -1, lastBeat = -1, mood = "quiet";
+let manual = [], picks = [], hoverEl = null;
+/** Saucers shrink as the room fills. */
+const scale = () => (state.n <= 6 ? 0.8 : state.n <= 10 ? 0.68 : 0.58);
+const songMs = () => (state.sound && audio.ctx ? (audio.ctx.currentTime - audio.zero) * 1000 : performance.now() - songZero);
+const members = () => SEATS.slice(0, state.n).map((s, idx) => ({ ...s, idx }));
+const scheduled = (s) => {
+  for (let q = picks.length, ms = members(); q <= s; q++) picks.push(pickSlot(q, ms, picks));
+  return picks[s];
+};
+
+function rel(el) {
+  const r = el.getBoundingClientRect(), a = app.getBoundingClientRect();
+  return { x: r.left - a.left, y: r.top - a.top, w: r.width, h: r.height };
+}
+function measure() {
+  const a = rel(app), bounds = { x: 0, y: 0, w: a.w, h: a.h };
+  const panels = [...body.querySelectorAll(".card"), $(".hdr"), $(".status")].map(rel).filter((p) => p.w > 0 && p.y < a.h && p.y + p.h > 0);
+  const k = scale(), r = 50 * k, foot = footprint(k, 0);
+  for (const c of crafts) { c.r = r; c.foot = footprint(k, c.tag.offsetWidth); }
+  const hws = crafts.map((c) => c.foot.hw).sort((p, q) => p - q);
+  world = { ...world, bounds, body: rel(body), panels, sky: openSky(bounds, panels, r), foot, gx: 2 * (hws[hws.length >> 1] ?? foot.hw), gy: 2 * foot.hh };
+  if (!world.swarm.until) Object.assign(world.swarm, { x: a.w / 2, y: a.h / 2, tx: a.w / 2, ty: a.h / 2 });
+  world.swarm.until = 0;
+  if (state.reduce) park();
+}
+/** What a saucer must not sit on: the focused control, the one under the pointer, open popups. */
+function keepOut() {
+  const f = document.activeElement, out = [];
+  if (f && f !== document.body && app.contains(f)) out.push(f);
+  if (hoverEl && app.contains(hoverEl)) out.push(hoverEl);
+  for (const p of app.querySelectorAll("[data-keepout]:not([hidden])")) out.push(p);
+  world.keep = out.map(rel).map((k) => ({ x: k.x - 8, y: k.y - 8, w: k.w + 16, h: k.h + 16 }));
+}
+
+function buildRoom() {
+  const n = state.n, ms = members();
+  $("#count").textContent = n;
+  $("#members").innerHTML = ms.map((s) => `<div class="member${s.away ? " away" : ""}">${alienDisc(s.avatar, 32)}
+    <span class="name">${s.name}</span>${s.loves ? '<span class="love" title="Loves this song">♥<span class="sr-only">, loves this song</span></span>' : ""}${s.idx === HOST ? '<span class="pill host">♛ Host</span>' : ""}${s.idx === ME ? '<span class="pill you">You</span>' : ""}${s.away ? '<span class="pill">Reconnecting</span>' : ""}</div>`).join("");
+  $("#sr-list").innerHTML = ms.map((s) => `<li>${s.name}${s.idx === HOST ? ", host" : ""}${s.idx === ME ? ", you" : ""}${s.away ? ", reconnecting" : ""}</li>`).join("");
+  const old = new Map(crafts.map((c) => [c.idx, c]));
+  sky.innerHTML = "";
+  talkLayer.innerHTML = "";
+  crafts = ms.map((s) => {
+    const el = document.createElement("div"), i = s.idx;
+    el.className = `craft${s.away ? " away" : ""}`;
+    el.innerHTML = saucerSvg(s.avatar, saucerOf(i), i) +
+      `<span class="tag${i === ME ? " me" : ""}"><span class="nm">${s.name}</span>${i === HOST ? ' <span class="host">♛</span>' : ""}${i === ME ? ' <span class="you">You</span>' : ""}</span>`;
+    sky.append(el);
+    const cry = document.createElement("div");
+    cry.className = "cry";
+    cry.hidden = true;
+    talkLayer.append(cry);
+    const q = (sel) => el.querySelector(sel);
+    const c = old.get(i) ?? { idx: i, x: 0, y: -60, vx: 0, vy: 90, seed: i, fresh: true, plan: { dancing: false } };
+    return Object.assign(c, { name: s.name, away: !!s.away, el, cryEl: cry, ship: q(".ship"), tag: q(".tag"), arms: [...el.querySelectorAll("[data-arm]")],
+      glow: q("[data-glow]"), rider: q("[data-rider]"), domes: [...el.querySelectorAll("[data-dome]")], beam: q("[data-beam]"), cow: q("[data-cow]"),
+      ring: q("[data-ring]"), nova: q("[data-nova]"), spark: q("[data-spark]"), confetti: q("[data-confetti]"), bits: [...el.querySelectorAll("[data-bit]")],
+      trail: q("[data-trail]"), body: q("[data-body]"), hide: q("[data-hide]"), duck: `url(#${q("clipPath[id^=d]").id})`, hole: q("[data-hole]"), disk: q("[data-disk]"),
+      orbits: [...el.querySelectorAll("[data-orbit]")], clones: [], disco: q("[data-disco]"), cord: q("[data-cord]"),
+      ball: q("[data-ball]"), spots: q("[data-spots]"), meteor: q("[data-meteor]"), streak: q("[data-streak]"), bubble: null, pops: [], cry: null, shown: "" });
+  });
+  picks = [];
+  renderSwarmList();
+  measure();
+  for (const c of crafts) if (c.fresh) { c.x = world.swarm.x + (Math.random() - 0.5) * 200; c.y = -40; c.fresh = false; }
+  replan(Math.floor(songMs() / BEAT_MS / 4));
+  draw(performance.now(), songMs() / BEAT_MS, !state.reduce);
+}
+
+function park() {
+  const spots = parking(crafts.map((c) => c.foot), world);
+  crafts.forEach((c, i) => { c.x = spots[i].x; c.y = spots[i].y; c.vx = c.vy = 0; c.dockTo = null; c.dash = null; });
+}
+
+/** Each bar: the mood from what the app hears, then each member's plan for it. */
+function replan(bar) {
+  mood = performance.now() - groove.dropAt < BEAT_MS * 8 ? "drop" : heard.energy > 0.17 ? "loud" : "quiet";
+  const ms = members();
+  for (const c of crafts) c.plan = state.music ? planFor(ms[c.idx], bar, mood) : { dancing: false };
+  const lovers = new Set(ms.filter((m) => m.loves && !m.away).map((m) => m.idx)), section = bar >> 3;
+  const pattern = PATTERNS.find((q) => q.id === state.pattern) ?? (state.music ? patternFor(section, mood, lovers.size / ms.length) : PATTERNS[0]);
+  Object.assign(world.form, { section, bar, lovers, pattern });
+  showSwarm();
+}
+function showSwarm() {
+  const p = world.form.pattern;
+  $("#swarm-now").innerHTML = state.reduce ? "Swarm: parked in rows, as reduced motion asks." :
+    `Swarm: ${p.emote} <b>${p.name}</b>, ${state.pattern ? "forced" : state.music ? `the pick for a ${MOODS[mood]} bar of section ${world.form.section + 1}` : "as the music is off"}.`;
+}
+/** Each beat: cries, the crowd's "ooo" when a showpiece starts, and the next showpiece's line. */
+function onBeat(n, now) {
+  const ms = members();
+  for (const c of crafts) {
+    const word = state.music ? cryFor(ms[c.idx], n, c.plan) : null;
+    if (word) c.cry = { text: word, until: now + 1100 };
+  }
+  for (const sh of activeShows(n)) {
+    if (sh.start !== n) continue;
+    for (const c of crafts)
+      if (c.idx !== sh.who && c.idx !== sh.crew && c.plan.dancing && roll("crowd", sh.start, c.name) < 0.3)
+        c.cry = { text: ["ooo", "ahh", "whoa"][Math.floor(roll("crowd-word", sh.start, c.name) * 3)], until: now + 1300 };
+  }
+  if (state.music && !state.reduce) world.form.pattern.beat?.(n, now);
+  showNext(n);
+}
+/**
+ * The mosh pit on a beat: who rushes whom is the same on every screen. RUSH is the share of beats
+ * a saucer rushes on. One that just rushed sits out the next beat, so on the beats it may rush the
+ * chance is r / (1 - r), and the share comes out at r.
+ */
+const RUSH = { quiet: 0.05, loud: 0.12, drop: 0.3 };
+function rushes(n, now) {
+  for (const c of crafts) {
+    if (c.away || c.role || n - (c.rushBeat ?? -9) < 2 || roll(c.name, "rush", n) >= RUSH[mood] / (1 - RUSH[mood])) continue;
+    const marks = crafts.filter((o) => o !== c && !o.away && !o.role && !o.dockTo);
+    if (!marks.length) continue;
+    c.rush = { to: marks[Math.floor(roll(c.name, "rush-to", n) * marks.length)], until: now + 1000 };
+    c.rushBeat = n;
+  }
+}
+const BONK = ["bonk!", "zorp!", "wheee"], OOF = ["oof", "hey!", "eep!"];
+function showNext(n) {
+  const el = $("#next");
+  if (!state.music) { el.textContent = "Music is off: nobody dances, and only the buttons start a move."; return; }
+  const s0 = Math.floor(n / SLOT);
+  for (let s = s0; s < s0 + 40; s++) {
+    const p = scheduled(s);
+    if (!p || p.start <= n) continue;
+    const who = SEATS[p.who].name + (p.crew !== null ? ` and ${SEATS[p.crew].name}` : "");
+    el.innerHTML = `Next showpiece, the same on every screen: <b>${who}</b>, ${p.move.emote} ${p.move.name} (${p.move.rarity}), in ${p.start - n} beats.`;
+    return;
+  }
+  el.textContent = "No showpiece in the next 40 bars.";
+}
+function activeShows(bt) {
+  const s = Math.floor(bt / SLOT), out = [];
+  if (state.music) for (const q of [s - 1, s]) { const p = q >= 0 && scheduled(q); if (p && bt >= p.call && bt < p.end) out.push(p); }
+  manual = manual.filter((m) => bt < m.end);
+  return out.concat(manual.filter((m) => bt >= m.call)).filter((p) => crafts.some((c) => c.idx === p.who));
+}
+/** A move from the buttons: on your saucer, at the next beat, cooldowns aside. */
+function showNow(move) {
+  const bt = songMs() / BEAT_MS, call = Math.ceil(bt);
+  const me = crafts.find((c) => c.idx === ME);
+  const others = crafts.filter((c) => c.idx !== ME && !c.away).sort((a, b) => Math.hypot(a.x - me.x, a.y - me.y) - Math.hypot(b.x - me.x, b.y - me.y));
+  manual = manual.filter((m) => m.who !== ME && m.crew !== ME);
+  manual.push({ who: ME, crew: move.crew ? others[0]?.idx ?? null : null, move, cue: call % 2 ? "watch!" : "watch this!", call, start: call + 2, end: call + 2 + beatsFor(move) });
+}
+/** Who performs or crews now, and who just left a dock. */
+function assignRoles(bt) {
+  const k = scale();
+  for (const c of crafts) { c.prevDock = c.dockTo; c.role = null; c.show = null; c.dockTo = null; c.docked = false; }
+  for (const sh of activeShows(bt)) {
+    const p = crafts.find((c) => c.idx === sh.who), q = sh.crew !== null && crafts.find((c) => c.idx === sh.crew);
+    p.role = "perform"; p.show = sh;
+    if (q) {
+      q.role = "crew"; q.show = sh;
+      if (!state.reduce) {
+        const on = ease(bt - sh.start) * (1 - ease(bt - (sh.end - 1)));
+        q.dockTo = p; q.docked = bt >= sh.start; q.dockDy = 30 * k * (1 + 0.35 * on);
+      }
+    }
+  }
+  for (const c of crafts) if (c.prevDock && !c.dockTo) { c.vy = 90; c.vx = c.x < c.prevDock.x ? -80 : 80; }
+}
+
+const set = (el, k, v) => { if (el && el[`_${k}`] !== v) { el[`_${k}`] = v; el.setAttribute(k, v); } };
+const fresh = () => ({ dx: 0, dy: 0, rot: 0, sx: 1, sy: 1, alpha: 1, rx: 0, ry: 0, rr: 0, rs: 1, domeY: 0, domeR: 0,
+  beam: 0, cow: 0, cowY: 0, cowR: 0, ring: 0, ringA: 0, nova: 0, novaA: 0, spark: 0, confetti: -1, trail: 0, glow: null, arms: null,
+  bx: 0, by: 0, br: 0, bs: 1, bsx: 1, ba: 1, duck: false, hole: 0, holeR: 0, orbit: 0, orbitT: 0, disco: 0, spots: 0, discoR: 0,
+  meteor: -1, mx: 0, my: 0, mSide: 1, clone: 0, streak: 0, streakUp: false });
+
+function draw(now, bt, moving) {
+  const k = scale();
+  for (const c of crafts) {
+    const P = fresh(), sh = c.show;
+    c.dir = c.x < world.bounds.w / 2 ? 1 : -1;
+    if (moving) P.dy = Math.sin(now / 900 + c.seed * 1.3) * 4;
+    if (sh && bt >= sh.start) {
+      if (moving) sh.move.pose(P, bt - sh.start, sh.end - sh.start, c);
+      else sh.move.still(P, c);
+    } else if (sh) P.glow = 0.75;
+    else if (moving && c.plan.dancing) {
+      dance(P, c.plan.kind, bt);
+      P.arms = armsFor(heard.energy, bt, c.seed);
+    }
+    if (moving && c.flipAt && now > c.flipAt && now < c.flipAt + 800) { const q = (now - c.flipAt) / 800; P.rot += ease(q) * 360; P.dy -= bump(q) * 24; }
+    if (moving && c.rush) { P.trail = 1; P.arms = [160, 160]; }
+    if (moving && now - (c.crashAt ?? -1e9) < 700) {
+      const q = (now - c.crashAt) / 700;
+      P.rot += Math.sin(q * 22) * 26 * (1 - q); P.dy -= bump(q) * 8; P.spark = 1 - q; P.rr = Math.sin(q * 30) * 14 * (1 - q); P.arms = [120 + 50 * q, 60];
+    }
+    // A reaction acts out over the dance, and waits under a showpiece: only its badge shows then.
+    if (c.act && c.act.until > now && !(sh && bt >= sh.start)) moving ? c.act.r.act(P, 1 - (c.act.until - now) / REACT_MS, bt) : c.act.r.still(P);
+    if (c.beamUntil > now) P.beam = Math.max(P.beam, moving ? Math.min(1, (c.beamUntil - now) / 400, (2600 - (c.beamUntil - now)) / 400) * 0.9 : 0.85);
+    if (c.trailUntil > now) P.trail = moving ? Math.min(1, (c.trailUntil - now) / 500) : 0.9;
+    const bank = moving && !sh ? Math.max(-12, Math.min(12, c.vx * 0.15)) : 0;
+    c.el.style.transform = `translate3d(${(c.x - 60).toFixed(1)}px, ${(c.y - 70 + 20 * k).toFixed(1)}px, 0)`;
+    c.ship.style.transform = `translate(${P.dx.toFixed(1)}px, ${P.dy.toFixed(1)}px) rotate(${(bank + P.rot).toFixed(1)}deg) scale(${(k * P.sx).toFixed(3)}, ${(k * P.sy).toFixed(3)})`;
+    c.ship.style.opacity = P.alpha < 1 ? P.alpha.toFixed(2) : "";
+    c.tag.style.top = `${70 + 30 * k + 2}px`;
+    set(c.rider, "transform", `translate(${P.rx.toFixed(1)} ${P.ry.toFixed(1)}) rotate(${P.rr.toFixed(1)} 60 45) translate(60 45) scale(${P.rs.toFixed(3)}) translate(-60 -45)`);
+    for (const d of c.domes) set(d, "transform", `translate(0 ${P.domeY.toFixed(1)}) rotate(${P.domeR.toFixed(1)} 60 30)`);
+    const [l, r] = P.arms ?? [20, 20];
+    set(c.arms[0], "transform", `rotate(${l.toFixed(1)})`);
+    set(c.arms[1], "transform", `rotate(${(-r).toFixed(1)})`);
+    set(c.glow, "opacity", (P.glow ?? (moving && c.plan.dancing ? 0.25 + heard.bass * 0.65 : 0.3)).toFixed(2));
+    set(c.beam, "opacity", P.beam.toFixed(2));
+    set(c.cow, "opacity", P.cow.toFixed(2));
+    set(c.cow, "transform", `translate(0 ${P.cowY.toFixed(1)}) rotate(${P.cowR.toFixed(0)} 60 160)`);
+    set(c.ring, "rx", (P.ring * 50).toFixed(1));
+    set(c.ring, "ry", (P.ring * 12).toFixed(1));
+    set(c.ring, "opacity", P.ringA.toFixed(2));
+    set(c.nova, "r", (P.nova * 90).toFixed(1));
+    set(c.nova, "opacity", P.novaA.toFixed(2));
+    set(c.spark, "opacity", P.spark.toFixed(2));
+    set(c.confetti, "opacity", P.confetti < 0 ? "0" : clamp01(1.6 - P.confetti).toFixed(2));
+    if (P.confetti >= 0) c.bits.forEach((bit, i) => {
+      const a = -Math.PI / 2 + (i - 4.5) * 0.3, v = 70 + (i % 3) * 16, t = P.confetti;
+      bit.setAttribute("transform", `translate(${(60 + Math.cos(a) * v * t).toFixed(1)} ${(36 + Math.sin(a) * v * t + 60 * t * t).toFixed(1)}) rotate(${(i * 40 + t * 300).toFixed(0)})`);
+    });
+    set(c.body, "transform", `translate(${P.bx.toFixed(1)} ${P.by.toFixed(1)}) rotate(${P.br.toFixed(1)} 60 70) translate(60 70) scale(${(P.bs * P.bsx).toFixed(3)} ${P.bs.toFixed(3)}) translate(-60 -70)`);
+    set(c.body, "opacity", P.ba.toFixed(2));
+    set(c.hide, "clip-path", P.duck ? c.duck : "none");
+    set(c.hole, "opacity", clamp01(P.hole * 3).toFixed(2));
+    set(c.hole, "transform", `translate(60 128) scale(${P.hole.toFixed(3)}) translate(-60 -128)`);
+    set(c.disk, "stroke-dashoffset", P.holeR.toFixed(0));
+    for (const o of c.orbits) {
+      set(o, "opacity", clamp01(P.orbit * 2).toFixed(2));
+      set(o, "transform", `rotate(-18 60 70) translate(60 70) scale(${P.orbit.toFixed(3)}) translate(-60 -70)`);
+      set(o, "stroke-dashoffset", P.orbitT.toFixed(0));
+    }
+    // Triple Clone's copies exist only while it plays: a <use> restyles with everything it copies, blinking lights included.
+    if (P.clone > 0 && !c.clones.length) c.clones = [0, 1].map(() => {
+      const u = document.createElementNS("http://www.w3.org/2000/svg", "use");
+      u.setAttribute("href", `#${c.body.id}`);
+      c.body.after(u);
+      return u;
+    });
+    if (!P.clone && c.clones.length) { c.clones.forEach((u) => u.remove()); c.clones = []; }
+    c.clones.forEach((u, i) => {
+      set(u, "opacity", (0.85 * P.clone).toFixed(2));
+      set(u, "transform", `translate(${((i ? 1 : -1) * 74 * P.clone).toFixed(1)} ${(-6 * P.clone).toFixed(1)})`);
+    });
+    set(c.disco, "opacity", P.disco > 0 ? "1" : "0");
+    set(c.cord, "y2", (80 + 44 * P.disco).toFixed(1));
+    set(c.ball, "transform", `translate(0 ${(44 * P.disco).toFixed(1)}) rotate(${P.discoR.toFixed(0)} 60 92)`);
+    set(c.spots, "opacity", P.spots.toFixed(2));
+    set(c.spots, "transform", `rotate(${(P.discoR * 0.5).toFixed(0)})`);
+    set(c.meteor, "opacity", P.meteor >= 0 ? "1" : "0");
+    set(c.meteor, "transform", `translate(${P.mx.toFixed(1)} ${P.my.toFixed(1)}) scale(${P.mSide} 1)`);
+    set(c.streak, "opacity", P.streak.toFixed(2));
+    set(c.streak, "transform", P.streakUp ? "translate(0 140) scale(1 -1)" : "");
+    set(c.trail, "opacity", P.trail.toFixed(2));
+    set(c.trail, "transform", (c.rush ? Math.sign(c.vx) : c.dash?.dir ?? c.dir) > 0 ? "" : "translate(120 0) scale(-1 1)");
+    const over = world.panels.some((p) => inRect(c.x, c.y, p, 0, 0));
+    const clear = world.keep.some((q) => inRect(c.x, c.y, q, c.r * 0.8, c.r * 0.6));
+    c.el.classList.toggle("over", over && !sh);
+    c.el.classList.toggle("show", !!sh);
+    c.el.classList.toggle("perf", !!sh && bt >= sh.start);
+    c.el.classList.toggle("clear", clear);
+    drawCry(c, now, bt, k, P.dy);
+    if (c.bubble) placeBubble(c, k, P.dy);
+    c.pops = c.pops.filter((p) => (p.until > now ? true : (p.el.remove(), false)));
+    c.pops.forEach((p, i) => (p.el.style.transform = `translate3d(${(c.x + 24 * k + i * 22).toFixed(1)}px, ${(c.y - 64 * k + P.dy).toFixed(1)}px, 0)`));
+  }
+}
+/** The cue before a showpiece, the emote of a still one, or a cry. Off while a chat bubble shows. */
+function drawCry(c, now, bt, k, dy) {
+  const sh = c.show;
+  let text = "", kind = "";
+  if (sh && c.role === "perform" && bt < sh.start) [text, kind] = [sh.cue, "cue"];
+  else if (sh && state.reduce && bt >= sh.start) [text, kind] = [`${sh.move.emote} ${sh.move.name}`, "emote"];
+  else if (c.cry && c.cry.until > now && !c.bubble) text = c.cry.text;
+  if (c.shown !== text + kind) {
+    c.shown = text + kind;
+    c.cryEl.hidden = !text;
+    c.cryEl.textContent = text;
+    c.cryEl.className = `cry ${kind}`;
+  }
+  if (!text) return;
+  const left = c.x + 140 > world.bounds.w;
+  c.cryEl.classList.toggle("left", left);
+  c.cryEl.style.transform = `translate3d(${(c.x + (left ? -30 : 30) * k).toFixed(1)}px, ${Math.max(28, c.y - 48 * k + dy).toFixed(1)}px, 0)`;
+}
+
+/** Above the saucer when the bubble fits under the sky's top, else beside it. */
+function placeBubble(c, k, dy) {
+  const b = world.bounds, top = c.y - 50 * k + dy;
+  let place = "above", x = Math.max(b.x + 100, Math.min(b.x + b.w - 100, c.x)), y = top;
+  if (top - 46 < b.y) {
+    place = c.x + 50 * k + 200 < b.x + b.w ? "right" : "left";
+    x = place === "right" ? c.x + 46 * k : c.x - 46 * k;
+    y = Math.max(b.y + 4, c.y - 30 * k + dy);
+  }
+  c.bubble.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
+  c.bubble.dataset.place = place;
+}
+
+/** The engine sends the stage's levels 30 times a second whatever the frame rate, and the groove hears each one. */
+function hear(now, t) {
+  if (now - fedAt > 2000) fedAt = now - LEVELS_MS;
+  let drop = false;
+  for (; fedAt + LEVELS_MS <= now; fedAt += LEVELS_MS) {
+    heard = groove.feed(state.music ? levelsAt(t - (now - fedAt - LEVELS_MS)) : SILENT, fedAt + LEVELS_MS);
+    drop ||= heard.drop;
+  }
+  heard.drop = drop;
+}
+/** One tick of the beat: levels, a new bar or beat, roles. Shared by the frame loop and the still loop. */
+function tick(now) {
+  const t = songMs(), bt = t / BEAT_MS;
+  const levels = state.music ? levelsAt(t) : [0, 0, 0, 0, 0, 0, 0];
+  [...$("#bars").children].forEach((bar, i) => (bar.style.height = `${state.reduce ? (state.music ? 30 : 4) : 4 + (levels[i] / 255) * 26}px`));
+  hear(now, t);
+  Object.assign(world.form, { bt, energy: heard.energy, kick: Math.max(0, 1 - (bt % 1) * 4) });
+  const bar = Math.floor(bt / 4), n = Math.floor(bt);
+  if (bar !== lastBar || heard.drop) { lastBar = bar; replan(bar); }
+  // The drop: every dancing alien flips, one after another.
+  if (heard.drop && state.music && !state.reduce) crafts.forEach((c, i) => { if (c.plan.dancing) c.flipAt = now + i * 70; });
+  if (n !== lastBeat) { lastBeat = n; onBeat(n, now); }
+  assignRoles(bt);
+  keepOut();
+  return bt;
+}
+function frame(now) {
+  const dt = (now - last) / 1000;
+  last = now;
+  const bt = tick(now);
+  step(crafts, dt, now, world);
+  for (const [a, c] of crashes(crafts, now)) {
+    a.cry = { text: BONK[Math.floor(roll(a.name, "bonk", lastBeat) * BONK.length)], until: now + 900 };
+    c.cry = { text: OOF[Math.floor(roll(c.name, "oof", lastBeat) * OOF.length)], until: now + 900 };
+  }
+  draw(now, bt, true);
+  raf = requestAnimationFrame(frame);
+}
+/** The loop runs only while something can move and someone can see it. Reduced motion ticks slowly and draws still poses. */
+function run() {
+  cancelAnimationFrame(raf);
+  clearInterval(still);
+  raf = still = 0;
+  app.dataset.paused = String(document.hidden);
+  if (document.hidden) return;
+  if (state.reduce) {
+    park();
+    const tickStill = () => { const now = performance.now(); draw(now, tick(now), false); };
+    tickStill();
+    still = setInterval(tickStill, 120);
+    return;
+  }
+  last = performance.now();
+  raf = requestAnimationFrame(frame);
+}
+
+/* Chat: words pop out of the speaker's saucer, reactions out of the sender's, and the log keeps the last 50. */
+const log = [];
+let unread = 0;
+function logLine(idx, text, said) {
+  log.push({ idx, name: SEATS[idx].name, text, at: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) });
+  if (log.length > 50) log.shift();
+  $("#said").textContent = said;
+  renderLog();
+  if ($("#history").hidden) { unread++; $("#unread").hidden = false; $("#unread").textContent = unread; }
+}
+function speak(idx, text) {
+  const c = crafts.find((x) => x.idx === idx);
+  if (!c) return;
+  c.bubble?.remove();
+  clearTimeout(c.bubbleTimer);
+  const anchor = document.createElement("div");
+  anchor.className = "anchor";
+  anchor.innerHTML = '<div class="bubble"></div>';
+  anchor.firstChild.textContent = text;
+  talkLayer.append(anchor);
+  c.bubble = anchor;
+  placeBubble(c, scale(), 0);
+  c.bubbleTimer = setTimeout(() => {
+    anchor.firstChild.classList.add("leaving");
+    setTimeout(() => { anchor.remove(); if (c.bubble === anchor) c.bubble = null; }, 400);
+  }, 4500);
+  logLine(idx, text, `${c.name}: ${text}`);
+}
+/** An emoji floats up from the saucer; the tractor beam shines the saucer's own beam; the flyby dashes it across the sky. */
+function react(idx, name) {
+  const c = crafts.find((x) => x.idx === idx), r = REACTIONS.find((x) => x.name === name), now = performance.now();
+  if (!c || !r) return;
+  if (name === "tractorBeam") c.beamUntil = now + 2600;
+  else if (name === "flyby") {
+    c.trailUntil = now + 2200;
+    if (!state.reduce) c.dash = { dir: c.x < world.bounds.w / 2 ? 1 : -1, until: now + 1100 };
+  } else {
+    c.act = { r, until: now + REACT_MS };
+    const el = document.createElement("div");
+    el.className = "pop";
+    el.innerHTML = `<i>${r.emoji}</i>`;
+    talkLayer.append(el);
+    c.pops.push({ el, until: now + REACT_MS });
+    if (c.pops.length > 3) c.pops.shift().el.remove();
+  }
+  logLine(idx, `${r.emoji} ${r.label}`, `${c.name} reacted: ${r.label}`);
+}
+function renderLog() {
+  const ol = $("#log");
+  ol.innerHTML = "";
+  if (!log.length) ol.innerHTML = '<li class="muted">Nothing said yet.</li>';
+  for (const l of log) {
+    const li = document.createElement("li");
+    li.innerHTML = `${alienDisc(SEATS[l.idx].avatar, 20)}<b></b><span></span><time>${l.at}</time>`;
+    li.querySelector("b").textContent = l.name;
+    li.querySelector("span").textContent = l.text;
+    ol.append(li);
+  }
+  ol.parentElement.scrollTop = ol.parentElement.scrollHeight;
+}
+function toggleHistory(open) {
+  $("#history").hidden = !open;
+  $("#log-btn").setAttribute("aria-expanded", String(open));
+  if (open) { unread = 0; $("#unread").hidden = true; renderLog(); }
+}
+
+/* The reaction picker: ReactionPicker.svelte's toolbar, now beside the chat box. Arrows move,
+ * Home and End jump, Escape closes and focus goes back to React. */
+const picker = $("#picker"), reactOpen = $("#react-open"), reactWrap = $("#react-wrap");
+let pickAt = 0;
+picker.innerHTML = REACTIONS.map((r, i) => `<button type="button" data-r="${r.name}" tabindex="${i ? -1 : 0}" aria-label="${r.label}" title="${r.label}"><span aria-hidden="true">${r.emoji}</span>${
+  r.name === "tractorBeam" ? '<i class="beam" aria-hidden="true"></i>' : r.name === "flyby" ? '<i class="trail" aria-hidden="true"></i>' : ""}</button>`).join("");
+const pickButtons = [...picker.querySelectorAll("button")];
+function focusPick(i) {
+  pickAt = i;
+  pickButtons.forEach((b, j) => (b.tabIndex = j === i ? 0 : -1));
+  pickButtons[i].focus();
+}
+function openPicker(open, refocus = false) {
+  picker.hidden = !open;
+  reactOpen.setAttribute("aria-expanded", String(open));
+  if (open) { reactOpen.setAttribute("aria-controls", "picker"); focusPick(0); }
+  else { reactOpen.removeAttribute("aria-controls"); if (refocus) reactOpen.focus(); }
+}
+picker.addEventListener("keydown", (e) => {
+  const lastI = REACTIONS.length - 1;
+  const to = { ArrowRight: Math.min(lastI, pickAt + 1), ArrowLeft: Math.max(0, pickAt - 1), ArrowDown: Math.min(lastI, pickAt + 5), ArrowUp: Math.max(0, pickAt - 5), Home: 0, End: lastI }[e.key];
+  if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); openPicker(false, true); }
+  else if (to !== undefined) { e.preventDefault(); focusPick(to); }
+});
+picker.addEventListener("focusin", (e) => { const i = pickButtons.indexOf(e.target); if (i >= 0) pickAt = i; });
+picker.addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-r]");
+  if (!b) return;
+  openPicker(false, true);
+  react(ME, b.dataset.r);
+});
+reactOpen.addEventListener("click", () => openPicker(picker.hidden, true));
+reactWrap.addEventListener("focusout", (e) => { if (!picker.hidden && e.relatedTarget && !reactWrap.contains(e.relatedTarget)) openPicker(false); });
+addEventListener("pointerdown", (e) => { if (!picker.hidden && !reactWrap.contains(e.target)) openPicker(false); });
+
+/* The saucer maker. */
+const own = { ...saucerOf(ME) };
+function setOwn(f, v, say = true) {
+  own[f] = v;
+  SEATS[ME].saucer = { ...own };
+  renderMaker();
+  buildRoom();
+  run();
+  if (say) $("#maker-said").textContent = `${SAUCER_NAME[f]}: ${SAUCER_LABEL[f][v]}`;
+}
+function renderMaker() {
+  const p = $("#preview");
+  p.innerHTML = saucerSvg(SEATS[ME].avatar, own, 0);
+  p.setAttribute("aria-label", `Your saucer: ${describeSaucer(own)}`);
+  for (const f of ["hull", "trim"]) {
+    const all = SAUCER[f], i = all.indexOf(own[f]);
+    $(`#out-${f}`).innerHTML = `${SAUCER_LABEL[f][own[f]]}<span class="sr-only">, ${i + 1} of ${all.length}</span>`;
+  }
+  for (const f of ["paint", "lights", "dome"]) for (const r of document.querySelectorAll(`input[name="sw-${f}"]`)) r.checked = r.value === own[f];
+}
+function buildMaker() {
+  $("#steppers").innerHTML = ["hull", "trim"].map((f) => {
+    const what = f === "hull" ? "saucer shape" : "trim";
+    return `<div class="stepper"><span class="lbl" id="lbl-${f}">${SAUCER_NAME[f]}</span><div class="row" role="group" aria-labelledby="lbl-${f}">
+      <button data-f="${f}" data-dir="-1" aria-label="Previous ${what}">‹</button><output id="out-${f}" aria-live="off"></output>
+      <button data-f="${f}" data-dir="1" aria-label="Next ${what}">›</button></div></div>`;
+  }).join("");
+  const swatch = (f, v) => {
+    if (f === "lights" && v === "rainbow") return `conic-gradient(${RAINBOW.join(",")},${RAINBOW[0]})`;
+    if (f === "dome" && v === "open") return "repeating-linear-gradient(45deg,#334155 0 4px,#0f172a 4px 8px)";
+    return { paint: PAINT, lights: LIGHT, dome: DOME }[f][v];
+  };
+  $("#swatch-groups").innerHTML = ["paint", "lights", "dome"].map((f) => `<fieldset class="swatches"><legend>${SAUCER_NAME[f]}</legend><div class="set">${SAUCER[f]
+    .map((v) => `<label><input type="radio" name="sw-${f}" value="${v}" aria-label="${SAUCER_LABEL[f][v]}"><span style="background:${swatch(f, v)}"></span></label>`).join("")}</div></fieldset>`).join("");
+  $("#steppers").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-f]");
+    if (!btn) return;
+    const f = btn.dataset.f, all = SAUCER[f];
+    setOwn(f, all[(all.indexOf(own[f]) + Number(btn.dataset.dir) + all.length) % all.length]);
+  });
+  $("#swatch-groups").addEventListener("change", (e) => setOwn(e.target.name.slice(3), e.target.value));
+  renderMaker();
+}
+let makerOpener = null;
+function openMaker(open) {
+  $("#maker").hidden = !open;
+  if (open) { makerOpener = document.activeElement; $("#randomize").focus(); }
+  else makerOpener?.focus();
+}
+
+/* The moves: a button each, and the table. */
+$("#moves").insertAdjacentHTML("beforeend", Object.keys(RARITY).map((r) => `<span class="tier rar-${r}">${r}</span>` +
+  MOVES.filter((m) => m.rarity === r).map((m) => `<button class="chip emo" data-move="${m.id}" aria-label="${m.name}" title="${m.name}">${m.emote}</button>`).join("")).join(""));
+const pct = (x) => `${+(100 * x).toPrecision(3)}%`;
+const shareOf = (m) => RARITY[m.rarity].odds / MOVES.filter((o) => o.rarity === m.rarity).length;
+$("#movelist").innerHTML = `<table><caption>Lovers dance all song; anyone else now and then. In every 8 beats one dancer may do a showpiece: "watch!", one beat's pause, then the move.
+  A member does one every 20 s at most. A showpiece rolls its rarity first, ${Object.entries(RARITY).map(([r, { odds }]) => `${r} ${pct(odds)}`).join(", ")},
+  so 1 showpiece in ${1 / RARITY.legendary.odds} is legendary. Then it takes one of that rarity's moves that is not resting, each as likely as the others. Shares are rounded to three figures.</caption><thead><tr><th scope="col">Move</th><th scope="col">Rarity</th><th scope="col">Length</th><th scope="col">What it does</th><th scope="col">Reduced motion</th></tr></thead><tbody>${
+  MOVES.map((m) => `<tr><th scope="row">${m.emote} ${m.name}</th><td class="rar-${m.rarity}">${m.rarity}: ${pct(shareOf(m))} of showpieces, then ${RARITY[m.rarity].coolS} s off</td>
+    <td>${beatsFor(m)} beats, ${((beatsFor(m) * BEAT_MS) / 1000).toFixed(1)} s</td><td>${m.what}</td><td>${m.stillText} With ${m.emote}.</td></tr>`).join("")}</tbody></table>`;
+$("#pattern").insertAdjacentHTML("beforeend", PATTERNS.map((q) => `<option value="${q.id}">${q.emote} ${q.name}</option>`).join(""));
+$("#pattern").addEventListener("change", (e) => { state.pattern = e.target.value; replan(Math.floor(songMs() / BEAT_MS / 4)); });
+/** The swarm table follows the room: who loves the song changes the odds. */
+function renderSwarmList() {
+  const ms = members(), love = ms.filter((m) => m.loves && !m.away).length / ms.length;
+  const share = (q, mood) => q.odds(mood, love) / PATTERNS.reduce((t, o) => t + o.odds(mood, love), 0);
+  $("#swarmlist").innerHTML = `<table><caption>Every 8 bars the room rolls a swarm pattern from the section's number, the same on every screen, and rolls again
+    when the music turns calm or loud. Odds for this room, where ${Math.round(love * ms.length)} of ${ms.length} love the song. Reduced motion parks everyone in rows instead: no rushes, no crashes.</caption>
+    <thead><tr><th scope="col">Swarm</th><th scope="col">Calm music</th><th scope="col">Loud music</th><th scope="col">What it does</th></tr></thead><tbody>${
+    PATTERNS.map((q) => `<tr><th scope="row">${q.emote} ${q.name}</th><td>${pct(share(q, "calm"))}</td><td>${pct(share(q, "loud"))}</td><td>${q.what}</td></tr>`).join("")}</tbody></table>`;
+}
+$("#reactlist").innerHTML = `<table><caption>The reactions in the picker. Each lasts 2.6 s and shows its emoji as a badge by the dome. During a showpiece only the badge shows.</caption>
+  <thead><tr><th scope="col">Reaction</th><th scope="col">What it does</th><th scope="col">Reduced motion</th></tr></thead><tbody>${
+  REACTIONS.map((r) => `<tr><th scope="row">${r.emoji} ${r.label}</th><td>${r.what}</td><td>${r.stillText}${r.scene ? "" : ` With ${r.emoji}.`}</td></tr>`).join("")}</tbody></table>`;
+$("#moves").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-move]");
+  if (b) showNow(MOVES.find((m) => m.id === b.dataset.move));
+});
+
+/* Wiring. */
+function setLoves(which) {
+  SEATS.forEach((s, i) => (s.loves = which === "all" || (which === "few" && FEW.has(i))));
+  $("#love").setAttribute("aria-pressed", String(SEATS[ME].loves));
+  buildRoom();
+}
+document.querySelectorAll('input[name="loves"]').forEach((r) => r.addEventListener("change", () => setLoves(r.value)));
+$("#love").addEventListener("click", (e) => {
+  SEATS[ME].loves = !SEATS[ME].loves;
+  e.currentTarget.setAttribute("aria-pressed", String(SEATS[ME].loves));
+  buildRoom();
+});
+document.querySelectorAll('input[name="n"]').forEach((r) => r.addEventListener("change", () => { state.n = Number(r.value); buildRoom(); run(); }));
+function press(btn, on) { btn.setAttribute("aria-pressed", String(on)); }
+$("#music").addEventListener("click", (e) => {
+  if (state.music && state.sound) $("#sound").click();
+  state.music = !state.music;
+  press(e.currentTarget, state.music);
+  $("#sound").disabled = !state.music;
+  songZero = performance.now();
+  picks = [];
+  lastBar = lastBeat = -1;
+  run();
+});
+$("#sound").addEventListener("click", (e) => {
+  const at = songMs();
+  state.sound = !state.sound;
+  press(e.currentTarget, state.sound);
+  if (state.sound) startSound(at / 1000);
+  else { songZero = performance.now() - at; stopSound(); }
+});
+function setReduce(on) {
+  state.reduce = on;
+  press($("#motion"), on);
+  document.documentElement.dataset.motion = on ? "reduce" : "full";
+  run();
+}
+$("#motion").addEventListener("click", () => setReduce(!state.reduce));
+reducedBySystem.addEventListener("change", (e) => setReduce(e.matches));
+$("#narrow").addEventListener("click", (e) => {
+  const on = app.classList.toggle("narrow");
+  press(e.currentTarget, on);
+  measure();
+});
+let turn = 0;
+$("#talk").addEventListener("click", () => {
+  const others = crafts.filter((c) => c.idx !== ME && !c.away);
+  const who = others.length ? others[turn % others.length].idx : ME;
+  speak(who, LINES[turn++ % LINES.length]);
+});
+$("#react").addEventListener("click", () => {
+  const others = crafts.filter((c) => c.idx !== ME && !c.away);
+  react(others.length ? others[turn % others.length].idx : ME, REACTIONS[turn++ % REACTIONS.length].name);
+});
+$("#open-maker").addEventListener("click", () => openMaker(true));
+$("#close-maker").addEventListener("click", () => openMaker(false));
+$("#randomize").addEventListener("click", () => {
+  for (const f of Object.keys(SAUCER)) own[f] = SAUCER[f][Math.floor(Math.random() * SAUCER[f].length)];
+  setOwn("hull", own.hull, false);
+  $("#maker-said").textContent = `Your saucer: ${describeSaucer(own)}`;
+});
+$("#say-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const text = $("#say").value.trim();
+  if (text) speak(ME, text);
+  $("#say").value = "";
+});
+$("#log-btn").addEventListener("click", () => toggleHistory($("#history").hidden));
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (!$("#maker").hidden) openMaker(false);
+  else if (!$("#history").hidden) { toggleHistory(false); $("#log-btn").focus(); }
+});
+const TARGETS = "button, input, a, select, textarea, summary, [tabindex]:not([tabindex='-1'])";
+app.addEventListener("pointermove", (e) => (hoverEl = e.target.closest(TARGETS)));
+app.addEventListener("pointerleave", () => (hoverEl = null));
+document.addEventListener("visibilitychange", run);
+// The room changes size with the window, and with the review bar above it as its lines wrap.
+new ResizeObserver(() => measure()).observe(app);
+body.addEventListener("scroll", measure, { passive: true });
+
+buildMaker();
+renderLog();
+SEATS.forEach((s, i) => (s.loves = FEW.has(i)));
+document.documentElement.dataset.motion = state.reduce ? "reduce" : "full";
+press($("#motion"), state.reduce);
+buildRoom();
+run();
+</script>
+</body>
+</html>

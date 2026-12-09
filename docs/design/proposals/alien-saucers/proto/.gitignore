@@ -1,0 +1,3 @@
+.dist/
+# build.mjs links the app's packages here.
+node_modules
