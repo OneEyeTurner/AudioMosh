@@ -1,5 +1,5 @@
-// Run with `npm test` (node --test). Node strips the types, so this file uses no TypeScript-only
-// syntax and imports with the .ts extension. The app's tsconfig leaves it out.
+// Run with `npm test` (node --test). Node strips the types, so this file uses only TypeScript
+// syntax Node can erase (no enum or namespace) and imports with the .ts extension.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -12,7 +12,6 @@ import {
 
 const CASES = JSON.parse(readFileSync(new URL("./look.cases.json", import.meta.url), "utf8"));
 
-// A seeded stand-in for Math.random, so a failure names the draw that caused it.
 function seeded(seed) {
   let x = seed >>> 0 || 1;
   return () => {
@@ -59,9 +58,8 @@ test("parse matches every case in look.cases.json", () => {
 test("a refused look draws as the member's own nearest old alien", () => {
   const c = CASES.parse.at(-1);
   assert.deepEqual(encode(decode(c.bytes, c.avatar)), encode(fromOld(c.avatar)));
-  // A view from a backend without looks has no array at all.
   for (const none of [undefined, null, {}, "0,1"]) {
-    assert.deepEqual(encode(decode(none as unknown as number[], c.avatar)), encode(fromOld(c.avatar)));
+    assert.deepEqual(encode(decode(none, c.avatar)), encode(fromOld(c.avatar)));
   }
 });
 
@@ -127,7 +125,6 @@ test("a color byte names a hue and a tone, a grey, a classic, or nothing", () =>
   assert.equal(color("hatColor", 200).name, "Natural");
   assert.ok(validColor("skin", 211) && !validColor("skin", 212) && !validColor("hatColor", 201));
   assert.ok(!validColor("skin", 256) && !validColor("skin", -1) && !validColor("skin", 1.5));
-  // Nothing draws as the part's first classic.
   assert.equal(color("skin", 255).byte, CLASSIC);
   for (const role of COLOR_SLOTS) for (let b = 0; b < CLASSIC; b++) assert.match(color(role, b).hex, /^#[0-9a-f]{6}$/);
 });
@@ -156,7 +153,6 @@ test("a hue or a grey wears the nearest classic for a 0.4.0 friend", () => {
   assert.ok(OPTIONS.skin.includes(old.skin) && OPTIONS.backdrop.includes(old.backdrop));
   assert.equal(old.skin, "lime");
   assert.equal(old.backdrop, "night", "the darkest purple is nearest to night");
-  // A classic is its own nearest.
   for (const [i, id] of OPTIONS.skin.entries()) assert.equal(nearestOld({ ...look, skin: CLASSIC + i }).skin, id);
 });
 
@@ -193,7 +189,6 @@ test("randomize changes the look even when the dice land on it again", () => {
   const first = randomize(fromOld(DEFAULT_AVATAR), new Set(), same);
   assert.notDeepEqual(randomize(first, new Set(), same), first);
   assert.notDeepEqual(randomize(first, new Set(), () => 0.9999999999), first);
-  // One free part is enough to change.
   const locked = new Set(PARTS.map((p) => p.key).filter((k) => k !== "mouth"));
   assert.notDeepEqual(randomize(first, locked, same), first);
 });
@@ -239,7 +234,6 @@ test("the palette resolves each color byte, with the part's own color left to th
   assert.equal(mine.hat, tone("body", 3, 2));
   assert.equal(mine.pattern, tone("body", -1, 1));
   assert.equal(mine.glasses, tone("body", 0, 0));
-  // A pale skin does not dim its pattern below the face's own readability.
   const lemon = palette({ ...fromOld(DEFAULT_AVATAR), skin: hueByte(5, 0) });
   assert.ok(contrast(INK, lemon.pattern) >= 4.5);
 });

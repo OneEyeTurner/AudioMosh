@@ -17,7 +17,6 @@ use mosh_core::avatar::Avatar;
 use mosh_core::chatter::{Cue, Feeling, Say, TYPED_EVERY_MS, Words};
 use mosh_core::ids::{SourceId, StreamKey};
 use mosh_core::invite::InvitePolicy;
-use mosh_core::look::Look;
 use mosh_core::looks::Looks;
 use mosh_core::love::{self, Play};
 use mosh_core::progress::Progress;
@@ -240,15 +239,13 @@ fn describe_aliens(s: &RoomState) -> String {
     format!("aliens: {}", aliens.join(" "))
 }
 
-/// Each member's alien as the app draws it, as its look's 19 bytes: `looks: "ada"=9,1,…`. A
-/// member's looks carry it over its avatar; one that sends none, as 0.4.0, wears its avatar.
+/// Each member's alien as the app draws it, as its look's 19 bytes: `looks: "ada"=9,1,…`.
 fn describe_looks(s: &RoomState, table: &mosh_engine::LooksTable) -> String {
     let looks: Vec<String> = s
         .members
         .iter()
         .map(|(idx, m)| {
-            let old = Look::from_old(m.avatar);
-            let look = table.get(idx).map_or(old, |l| l.alien(old));
+            let look = mosh_core::looks::alien(table.get(idx), m.avatar);
             let bytes: Vec<String> = look.bytes().iter().map(u8::to_string).collect();
             format!("\"{}\"={}", m.name.escape_debug(), bytes.join(","))
         })
@@ -414,8 +411,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
     // The alien and the words borrow the room, so they end before the session closes.
     let outcome = {
         let room = session.room();
-        // The room's Everyone tab shows the temperament `--chatter` sets, with no tint, and the
-        // room draws the alien `--look` sets.
+        // The room's Everyone tab shows the temperament `--chatter` sets, with no tint.
         let mine = Looks::new(Temperament::from_chatter(c.chatter), Tint::default());
         room.set_looks(match &c.look {
             Some(look) => mine.with_alien(look),
@@ -756,14 +752,13 @@ mod tests {
         assert!(!aliens.contains(['\x1b', '\x07']), "{aliens:?}");
         let looks = describe_looks(&s, &Default::default());
         assert!(!looks.contains(['\x1b', '\x07']), "{looks:?}");
-        // The default alien, as its look: no looks sent, so its avatar's.
         assert!(
             looks.ends_with("=0,1,1,0,1,0,0,0,0,0,0,200,200,200,200,200,200,200,200"),
             "{looks:?}"
         );
-        let mut worn = Look::from_old(Avatar::default()).bytes();
+        let mut worn = mosh_core::look::Look::from_old(Avatar::default()).bytes();
         worn[0] = 9;
-        let worn = Look::strict(&worn).unwrap();
+        let worn = mosh_core::look::Look::strict(&worn).unwrap();
         let table = [(
             MemberIdx(0),
             Looks::new(Temperament::default(), Tint::default()).with_alien(&worn),

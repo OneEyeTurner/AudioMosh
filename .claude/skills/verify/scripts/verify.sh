@@ -227,7 +227,6 @@ launch_app() {
   LAUNCHED=$!; PIDS+=("$LAUNCHED")
 }
 # launch_mosh <output> <stdin> <stdout> <stderr> <mosh args...>; sets LAUNCHED to the pid.
-# MOSH_BIN=<path> runs another build of mosh, as journey N does.
 launch_mosh() {
   safe_output "${1:-}"
   local out=$1 in=$2 so=$3 se=$4; shift 4
@@ -322,8 +321,6 @@ PY
   wait_for 30 maker_done "$log" && has_line "$log" ALIENS && shot a-aliens
   wait_for 60 has_file "$SECRET/a.ticket"; check "A app hosted (ticket issued)" $?
   [ -s "$SECRET/a.ticket" ] || { kill "$app" 2>/dev/null; return; }
-  # The guest wears a look with parts 0.4.0 lacks: a ghost head, hearts for eyes, a hat, glasses,
-  # a neck piece, a sky, and a mixed skin.
   local friend=12,1,5,3,7,2,3,5,4,2,3,28,150,60,90,120,170,10,199
   launch_mosh "wav:$OUT/a-join.wav" "$SECRET/a.ticket" /dev/null "$OUT/a-join.err" \
     join - --name guest --identity "$SECRET/a-guest.key" --listen solo:0:0 --publish tone:330 --queue "$OUT/a-track.wav" \
@@ -366,7 +363,6 @@ PY
   check "A the room carries the guest's look, and the member list draws it" $? "$(grep '^E2E FRIEND' "$log")"
   local alien; alien=$(sed -n 's/^E2E ALIEN //p' "$log" | tail -n1)
   [ -n "$alien" ] && grep -qF "\"ada\"=$alien" "$OUT/a-join.err"; check "A mosh join sees the app's nearest 0.4.0 alien" $? "$alien"
-  # The saved look the app wears, byte for byte, from the room's looks.
   local look; look=$(sed -n 's/^E2E LOOK //p' "$log" | tail -n1)
   [ -n "$look" ] && grep -qE "^looks: .*\"ada\"=$look( |\$)" "$OUT/a-join.err"
   check "A mosh join sees the saved look the app wears" $? "$look"
@@ -1315,9 +1311,6 @@ PY
   grep -q '^same=1 ' <<<"$r"; check "I both guests saw the same words, quips and answers as the app" $? "$(grep '^same=' <<<"$r")"
 }
 
-# AudioMosh's last stable `mosh`, built once from the tag in downgrade/LAST_STABLE by old-mosh.sh,
-# for L's 0.4.0 guest and N's. CI's build-app job builds it, and the proof job passes it in
-# VERIFY_MOSH_OLD.
 OLD_TAG=$(tr -d '[:space:]' <"$ROOT/downgrade/LAST_STABLE")
 MOSH_OLD=${VERIFY_MOSH_OLD:-$ROOT/target/last-stable/debug/mosh}
 build_last_stable() {
@@ -1403,9 +1396,6 @@ run_app_tempers() {
   fi
 }
 
-# Run N: the app hosts in a look with parts 0.4.0 lacks, and a `mosh join` built from v0.4.0 joins
-# over audiomosh/20. 0.4.0 knows only the 8-byte avatar, so it must print the app's nearest 0.4.0
-# alien, and the app must draw the 0.4.0 guest's alien from that avatar.
 run_app_meets_old() {
   say "--- N: app hosts in a look with new parts, and a mosh join from $OLD_TAG sees its nearest $OLD_TAG alien"
   local log=$OUT/n-app.log; : >"$log"
@@ -1429,13 +1419,10 @@ run_app_meets_old() {
   check "N app exit 0" "$rc" "exit $rc"
   check "N mosh $OLD_TAG exit 0" "$prc" "exit $prc"
   grep -q '^joined as member' "$OUT/n-old.err"; check "N mosh $OLD_TAG joins the app's room" $? "$(grep -m1 '^joined' "$OUT/n-old.err")"
-  # Head 9, then hat 3, glasses 2, neck 1 and sky 2, which 0.4.0 has no names for.
   grep -q '^E2E MAKER saved=true$' "$log" && grep -q '^E2E LOOK 9,\([0-9]*,\)\{6\}3,2,1,2,' "$log"
   check "N the app wears a head, hat, glasses, neck piece and sky that 0.4.0 lacks" $? "$(grep '^E2E LOOK' "$log")"
   local alien; alien=$(sed -n 's/^E2E ALIEN //p' "$log" | tail -n1)
   [ -n "$alien" ] && grep -qF "\"ada\"=$alien" "$OUT/n-old.err"; check "N mosh $OLD_TAG sees the app's nearest $OLD_TAG alien" $? "$alien"
-  # The app draws its own whole look, while 0.4.0 sees the nearest it can draw. 0.4.0 joins with
-  # the default alien and sends no looks: round, two googly eyes, smile, antennae, lime on night.
   grep -q '^E2E ROOM mine=true old=false guest=#a3e635/#1e1b4b guestLook=0,1,1,0,1,0,0,0,0,0,0,200,' "$log"
   check "N the app draws its own whole look, and the $OLD_TAG guest's alien from its avatar" $? "$(grep '^E2E ROOM' "$log")"
 }

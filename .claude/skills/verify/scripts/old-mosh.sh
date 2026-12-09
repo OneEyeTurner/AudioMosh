@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 # old-mosh.sh <tag> <dest>: builds the `mosh` CLI of release <tag> and copies it to <dest>.
-# Journeys L and N join the app's room with it, to prove a friend on that release still sees the app's
-# alien. A tag never changes, so a <dest> that exists is kept. Fetches the tag when the clone lacks
-# it. Builds in its own target dir, target/mosh-<tag>, never shared with this checkout's: Cargo
+# Builds in its own target dir, target/mosh-<tag>, never shared with this checkout's: Cargo
 # would reuse its workspace crates (downgrade/check.sh says the same).
 set -euo pipefail
 

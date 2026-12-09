@@ -397,10 +397,7 @@ pub fn room_view(s: &RoomState, me: MemberIdx, looks: &LooksTable) -> RoomView {
                 vote: m.vote.map(Into::into),
                 away: m.is_away(),
                 avatar: m.avatar,
-                look: {
-                    let old = Look::from_old(m.avatar);
-                    looks.get(idx).map_or(old, |l| l.alien(old))
-                },
+                look: mosh_core::looks::alien(looks.get(idx), m.avatar),
                 loves_current: m.loves_current,
                 temperament: looks.get(idx).map(Looks::temperament),
                 tint: looks.get(idx).map(Looks::tint).unwrap_or_default(),
@@ -885,10 +882,10 @@ mod tests {
         use mosh_core::avatar::{Avatar, Skin};
         use mosh_core::temper::{Temperament, Tint};
         let mut s = RoomState::default();
-        let a = join(&mut s, PeerId([1; 32]), "a".into(), PeerAddr::default()).unwrap();
-        let b = join(&mut s, PeerId([2; 32]), "b".into(), PeerAddr::default()).unwrap();
-        let c = join(&mut s, PeerId([3; 32]), "c".into(), PeerAddr::default()).unwrap();
-        for m in [b, c] {
+        let wears = join(&mut s, PeerId([1; 32]), "a".into(), PeerAddr::default()).unwrap();
+        let no_alien = join(&mut s, PeerId([2; 32]), "b".into(), PeerAddr::default()).unwrap();
+        let no_looks = join(&mut s, PeerId([3; 32]), "c".into(), PeerAddr::default()).unwrap();
+        for m in [no_alien, no_looks] {
             s.members.get_mut(&m).unwrap().avatar.skin = Skin::Orchid;
         }
         let mut bytes = Look::from_old(Avatar::default()).bytes();
@@ -896,15 +893,14 @@ mod tests {
         bytes[11] = 109;
         let worn = Look::strict(&bytes).unwrap();
         let plain = Looks::new(Temperament::default(), Tint::default());
-        // a wears a look; b sends looks with no alien, as `mosh` does; c sends none, as 0.4.0.
-        let table = LooksTable::from([(a, plain.clone().with_alien(&worn)), (b, plain)]);
-        let v = room_view(&s, a, &table);
+        let table = LooksTable::from([(wears, plain.clone().with_alien(&worn)), (no_alien, plain)]);
+        let v = room_view(&s, wears, &table);
         let look = |i: MemberIdx| v.members.iter().find(|m| m.idx == i.0).unwrap().look;
-        assert_eq!(look(a), worn);
-        for m in [b, c] {
+        assert_eq!(look(wears), worn);
+        for m in [no_alien, no_looks] {
             assert_eq!(look(m), Look::from_old(s.members[&m].avatar));
         }
-        assert_ne!(look(b), Look::from_old(Avatar::default()));
+        assert_ne!(look(no_alien), Look::from_old(Avatar::default()));
     }
 
     #[test]

@@ -38,7 +38,6 @@
     const shown = async (line) => { await report(line); await sleep(2500); };
     // An alien's SVG without its ids and Svelte's empty anchors, so two drawings of one alien compare equal.
     const norm = (svg) => svg.innerHTML.replace(/<!--.*?-->/g, "").replace(/ id="[^"]*"/g, "").replace(/url\(#[^)]*\)/g, "");
-    // An alien's SVG copied at 132 px, still and with its ids renamed, to lay side by side.
     const enlarged = (svg, tag) => {
       const c = svg.cloneNode(true);
       for (const el of c.querySelectorAll("[id]")) {
@@ -59,7 +58,7 @@
     };
     // The aliens' steps report what failed and go on, so a broken maker costs its own checks only,
     // not the room and the sound after them.
-    let myAlien = null, oldAlien = null, second = null;
+    let myAlien = null, oldAlien = null, lookInPlace2 = null;
     const settingsNow = async () => (await invoke("get_settings")).settings;
     const until = async (ok) => {
       let s = await settingsNow();
@@ -67,29 +66,21 @@
       return s;
     };
     try {
-      // The alien maker, opened from the lobby's alien. Each tile, slider and swatch saves at once.
-      // A run starts on a first run, so the alien is random: pick a head tile it is not wearing.
       await click("lobby-alien");
       await wait("avatar-maker", 10000);
-      // A tile's test id names its option; its place in the group is the look's byte. The last
-      // one it is not wearing is a head 0.4.0 lacks, so the room's drawing differs from 0.4.0's.
       const heads = [...document.querySelectorAll('[data-testid^="look-tile-head-"]')];
       const headByte = heads.findLastIndex((r) => !r.checked);
       const head = heads[headByte];
       await click(head.dataset.testid);
-      // The skin's hue slider moves 5 hues on, and the skin becomes hue × 8 + tone.
       const hue = (+q("look-hue").value + 5) % (+q("look-hue").max + 1);
       await type("look-hue", String(hue));
       const skin = hue * 8 + +q("look-tone").value;
       let s = await until((s) => s.look[0] === headByte && s.look[11] === skin);
       await shown("MAKER tile=" + head.checked + " hue=" + (s.look[11] === skin) + " saved=" + (s.look[0] === headByte));
-      // The picker: the hue and tone sliders, then the classics and greys. Classic 6 is Orchid, so a
-      // 0.4.0 friend sees orchid skin.
       q("look-hue").scrollIntoView({ block: "center" });
       await click("look-swatch-206");
       s = await until((s) => s.look[11] === 206);
       await shown("PICKER classic=" + (s.look[11] === 206) + " old=" + s.avatar.skin + " checked=" + q("look-swatch-206").checked);
-      // A saved look: keep the look in place 1, then name it with markup, which must show as text.
       const name = "<b>Party</b> night";
       const kept = s.look.join(",");
       (await wait("saved-look-0")).scrollIntoView({ block: "center" });
@@ -109,12 +100,10 @@
         copies.push(enlarged(q("avatar-preview").querySelector("svg"), "copy" + i));
       }
       await sleep(1500);
-      // The last random look goes in place 2, to wear later from the room's temperament sheet.
-      second = (await settingsNow()).look.join(",");
+      lookInPlace2 = (await settingsNow()).look.join(",");
       (await wait("saved-look-1")).scrollIntoView({ block: "center" });
       await click("saved-look-1");
-      await until((s) => s.savedLooks[1]?.look.join(",") === second);
-      // Wear the saved look again: the room and the guest see it, not the last Randomize.
+      await until((s) => s.savedLooks[1]?.look.join(",") === lookInPlace2);
       (await wait("saved-look-0")).scrollIntoView({ block: "center" });
       await click("saved-look-0");
       s = await until((s) => s.look.join(",") === kept);
@@ -151,17 +140,12 @@
     knock.click();
     await wait("member-1", 30000);
     await report("GUEST_JOINED");
-    // The member list draws the app's alien: the whole look as the maker's preview drew it, not
-    // the nearest 0.4.0 alien as the maker's "0.4.0 sees" drawing did. Then the CLI guest's default
-    // alien. The room's looks may land a moment after the member list.
     const drawn = (idx) => q("member-" + idx).querySelector(".avatar svg");
     const colours = (svg) => svg.querySelector("path.head").getAttribute("fill") + "/" + svg.querySelector("g > circle").getAttribute("fill");
     try {
       for (let i = 0; i < 50 && norm(drawn(0)) !== myAlien; i++) await sleep(100);
       await report("ROOM_ALIENS mine=" + (norm(drawn(0)) === myAlien) + " old=" + (norm(drawn(0)) === oldAlien) + " guest=" + colours(drawn(1)));
     } catch (e) { await report("ROOM_ALIENS_FAIL " + String(e?.message ?? e)); }
-    // The guest wears a look of its own (`mosh join --look`): the room's view carries its bytes, and
-    // the member list draws it, shown here large beside the app's alien.
     try {
       const plain = "0,1,1,0,1,0,0,0,0,0,0,200,200,200,200,200,200,200,200";
       const guestLook = async () => (await invoke("current_room")).room.members.find((m) => m.idx === 1)?.look.join(",");
@@ -171,17 +155,15 @@
       await shown("FRIEND look=" + (await guestLook()) + " default=" + (colours(drawn(1)) === "#a3e635/#1e1b4b"));
       pair.remove();
     } catch (e) { await report("FRIEND_FAIL " + String(e?.message ?? e)); }
-    // The temperament sheet, from the status bar: its Looks tab wears place 2 in a click, and the
-    // guest sees it.
     try {
-      if (second === null) throw new Error("the maker kept no second look");
+      if (lookInPlace2 === null) throw new Error("the maker kept no look in place 2");
       await click("temper-open");
       await click("temper-tab-looks");
       await click("saved-look-1");
-      const s = await until((s) => s.look.join(",") === second);
+      const s = await until((s) => s.look.join(",") === lookInPlace2);
       await sleep(300);
       const slots = q("temper-sheet").querySelectorAll('[data-testid^="saved-look-"]').length;
-      await shown("LOOKS_TAB worn=" + (s.look.join(",") === second) + " slots=" + slots + " label=" + JSON.stringify(q("saved-look-1").getAttribute("aria-label")));
+      await shown("LOOKS_TAB worn=" + (s.look.join(",") === lookInPlace2) + " slots=" + slots + " label=" + JSON.stringify(q("saved-look-1").getAttribute("aria-label")));
       await report("LOOK2 " + s.look.join(","));
       await click("temper-close");
       for (let i = 0; i < 20 && focusNow() !== "temper-open"; i++) await sleep(100);

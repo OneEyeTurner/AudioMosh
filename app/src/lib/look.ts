@@ -1,18 +1,7 @@
-// The alien's look: what a member wears, as the 19 bytes `mosh_core::look` also reads. Each shape
-// byte is an option's index in its list, and each color byte is a hue and a tone, a grey or a
-// classic (0.4.0's palette, or a part's "natural" color). `look.cases.json` holds the contract
-// both sides pass. Every color the app draws is computed here from its byte, so every screen draws
-// the same hex and a test can check every byte against the readability rules. This module has no
-// Svelte or Tauri imports, so `node --test` runs `look.test.ts`.
-
 import { safe, type Avatar } from "./avatar.ts";
 
 /** The outline and the face. Every body color keeps it readable: see `LADDERS`. */
 export const INK = "#1e1433";
-
-/* ------------------------------------------------------------------------------------------
- * Color math: sRGB and OKLab.
- * ---------------------------------------------------------------------------------------- */
 
 type Rgb = [number, number, number];
 type Oklch = [number, number, number];
@@ -48,7 +37,6 @@ function hexToOklch(hex: string): Oklch {
 
 const inGamut = (rgb: Rgb) => rgb.every((v) => v >= -0.0005 && v <= 1.0005);
 
-/** The color at (L, C, h), with chroma cut until it fits sRGB. */
 function oklch(L: number, C: number, h: number): string {
   if (inGamut(oklchToLinear(L, C, h))) return toHex(oklchToLinear(L, C, h));
   let lo = 0;
@@ -91,12 +79,6 @@ function oklabDistance(a: string, b: string): number {
   return Math.hypot(L1 - L2, C1 * Math.cos(h1 * rad) - C2 * Math.cos(h2 * rad), C1 * Math.sin(h1 * rad) - C2 * Math.sin(h2 * rad));
 }
 
-/* ------------------------------------------------------------------------------------------
- * The color byte: 0 to 191 is `hue * 8 + tone`, 192 to 199 a grey, 200 + i the part's classic i.
- * A ladder fixes what a tone means for a kind of part, so every byte is readable by construction:
- * the picker cannot offer an unreadable color, and a peer cannot send one.
- * ---------------------------------------------------------------------------------------- */
-
 export const HUES: readonly (readonly [degrees: number, name: string])[] = [
   [20, "Red"], [35, "Vermilion"], [50, "Orange"], [65, "Apricot"], [80, "Amber"], [95, "Gold"], [108, "Yellow"], [122, "Chartreuse"],
   [136, "Lime"], [150, "Green"], [164, "Emerald"], [178, "Jade"], [192, "Teal"], [206, "Cyan"], [220, "Sky"], [236, "Azure"],
@@ -110,17 +92,13 @@ export const CLASSIC = 200;
 interface Ladder {
   L: readonly number[];
   C: readonly number[];
-  /** What each tone is called. */
   words: readonly string[];
-  /** Whether a tone's luminance meets the ladder's rule. A tone that fails moves by `step`. */
   ok(luminance: number, tone: number): boolean;
   step(tone: number): number;
 }
 export type LadderKey = "body" | "sky";
 
 const LADDERS: Record<LadderKey, Ladder> = {
-  // Body: skin and everything worn. Ink features read on every tone (4.5:1 or better), and every
-  // tone is light enough to stand out from every dark background (luminance 0.30 or more).
   body: {
     L: [0.68, 0.725, 0.77, 0.815, 0.86, 0.9, 0.935, 0.965],
     C: [0.2, 0.185, 0.165, 0.145, 0.12, 0.095, 0.07, 0.045],
@@ -128,9 +106,6 @@ const LADDERS: Record<LadderKey, Ladder> = {
     ok: (y) => y >= 0.3,
     step: () => 0.004,
   },
-  // Sky: the background disc. Four dark tones (luminance 0.06 or less: every skin reaches 3:1 on
-  // them) and four light ones (0.14 or more: the ink outline reaches 3:1). Nothing in between,
-  // where neither the skin nor the outline would stand out.
   sky: {
     L: [0.24, 0.3, 0.35, 0.395, 0.8, 0.87, 0.92, 0.96],
     C: [0.075, 0.1, 0.115, 0.12, 0.09, 0.07, 0.05, 0.03],
@@ -160,7 +135,6 @@ export function tone(ladder: LadderKey, h: number, t: number): string {
   return hex;
 }
 
-/** The words for tone `t` on `ladder`: "clear", "dusk". */
 export const toneWord = (ladder: LadderKey, t: number) => LADDERS[ladder].words[t];
 
 /** A classic color: a hex, or a word the drawing turns into the part's own color. */
@@ -178,7 +152,6 @@ export type Slot = ShapeSlot | ColorSlot;
 /** What a member wears: a shape option's id for each shape slot, a color byte for each color. */
 export type Look = Record<ShapeSlot, string> & Record<ColorSlot, number>;
 
-/** Each color slot: its ladder and its classics. */
 const ROLES: Record<ColorSlot, { ladder: LadderKey; classics: readonly Classic[] }> = {
   skin: {
     ladder: "body",
@@ -200,7 +173,6 @@ export const classics = (role: ColorSlot): readonly Classic[] => ROLES[role].cla
 export const ladderOf = (role: ColorSlot): LadderKey => ROLES[role].ladder;
 export const hueByte = (hue: number, t: number) => hue * TONE_COUNT + t;
 
-/** Whether `b` names a color of `role`. */
 export function validColor(role: ColorSlot, b: number): boolean {
   return Number.isInteger(b) && b >= 0 && (b < CLASSIC || b - CLASSIC < ROLES[role].classics.length);
 }
@@ -241,7 +213,6 @@ export function nearestTone(role: ColorSlot, hex: string): [hue: number, tone: n
   return best;
 }
 
-/** A pattern's classic color: the skin a step darker, or lighter where darker would dim the face. */
 function skinShade(skin: string): string {
   const darker = shade(skin, -0.09);
   return luminance(darker) >= 0.3 ? darker : shade(skin, 0.07);
@@ -278,12 +249,6 @@ export function palette(look: Look): Palette {
     sky: shade(backdrop, hexToOklch(backdrop)[0] < 0.6 ? 0.12 : -0.08),
   };
 }
-
-/* ------------------------------------------------------------------------------------------
- * The shapes. Each list starts with 0.4.0's options in their wire order, so a 0.4.0 alien is the
- * same bytes in the new look. `old` names the 0.4.0 option that stands in for a new one when a
- * 0.4.0 friend draws it.
- * ---------------------------------------------------------------------------------------- */
 
 export interface ShapeOption { id: string; label: string; old?: string }
 const o = (id: string, label: string, old?: string): ShapeOption => ({ id, label, old });
@@ -342,11 +307,6 @@ export const PARTS: readonly Part[] = [
   { key: "sky", label: "Background", noun: "background", shapes: ["sky"], color: "backdrop", colorLabel: "Color" },
 ];
 
-/* ------------------------------------------------------------------------------------------
- * The look as bytes, and from and to 0.4.0's avatar.
- * ---------------------------------------------------------------------------------------- */
-
-/** The slots 0.4.0's avatar names. */
 const OLD_SLOTS = ["head", "eyes", "look", "mouth", "top", "extra", "skin", "backdrop"] as const;
 
 /** A 0.4.0 avatar as a look: the same alien, nothing new worn. Exact. */
@@ -383,7 +343,6 @@ export function nearestOld(look: Look): Avatar {
   return safe(avatar);
 }
 
-/** The 19 bytes. */
 export function encode(look: Look): number[] {
   return SLOTS.map((slot) => (slot in ROLES ? look[slot as ColorSlot] : Math.max(0, SHAPES[slot as ShapeSlot].findIndex((x) => x.id === look[slot as ShapeSlot]))));
 }
@@ -392,11 +351,11 @@ export function encode(look: Look): number[] {
 export const MAX_LOOK_BYTES = 64;
 
 /**
- * Bytes parsed over `avatar`'s own look, as `mosh_core::look::parse` does: null when there are
- * more than 64, else each byte that names an option of its slot replaces the base's, and a
+ * Bytes parsed over `avatar`'s own look, as `mosh_core::look::Look::parse` does: null when there
+ * are more than 64, else each byte that names an option of its slot replaces the base's, and a
  * missing byte, one that names nothing, or one past slot 18 changes nothing.
  */
-export function parse(bytes: readonly number[], avatar: Avatar): Look | null {
+export function parse(bytes: unknown, avatar: Avatar): Look | null {
   if (!Array.isArray(bytes) || bytes.length > MAX_LOOK_BYTES) return null;
   const look: Record<string, string | number> = { ...fromOld(avatar) };
   SLOTS.forEach((slot, i) => {
@@ -412,7 +371,7 @@ export function parse(bytes: readonly number[], avatar: Avatar): Look | null {
 
 /** A member's look from the bytes they sent and their 0.4.0 avatar: their own nearest old alien when
  * the bytes are refused. */
-export const decode = (bytes: readonly number[], avatar: Avatar): Look => parse(bytes, avatar) ?? fromOld(avatar);
+export const decode = (bytes: unknown, avatar: Avatar): Look => parse(bytes, avatar) ?? fromOld(avatar);
 
 /** The look with `slot` set to option `id`, as its tile shows it: an eye style wears two eyes when
  * the alien has one, and what sits over the face or the top of the head steps aside. */
@@ -424,12 +383,6 @@ export function tileLook(look: Look, slot: ShapeSlot, id: string): Look {
   return next;
 }
 
-/* ------------------------------------------------------------------------------------------
- * Randomize.
- * ---------------------------------------------------------------------------------------- */
-
-/** How often a part's shape stays on nothing, so Randomize wears new hats, glasses, necks and
- * patterns only sometimes. */
 const NOTHING_ODDS: Partial<Record<ShapeSlot, number>> = { pattern: 0.5, hat: 0.45, glasses: 0.6, neck: 0.6, sky: 0.5, extra: 0.4 };
 
 const pickIndex = (n: number, rand: () => number) => Math.min(n - 1, Math.floor(rand() * n));
@@ -467,17 +420,12 @@ export function randomize(look: Look, lockedParts: ReadonlySet<PartKey>, rand: (
     }
   }
   if (sameLook(next, look)) {
-    // Dice that keep landing on the same look: step the first free part's first shape instead.
     const slot = free[0].shapes[0];
     const list = SHAPES[slot];
     next = { ...look, [slot]: list[(list.findIndex((x) => x.id === look[slot]) + 1) % list.length].id };
   }
   return next;
 }
-
-/* ------------------------------------------------------------------------------------------
- * Words, for screen readers.
- * ---------------------------------------------------------------------------------------- */
 
 /** The alien in words: "Lime alien, round head, two googly eyes, smile, two antennae, night background". */
 export function describe(look: Look): string {

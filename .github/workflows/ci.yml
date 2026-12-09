@@ -154,7 +154,6 @@ jobs:
           npm run tauri build -- --debug --no-bundle
       - name: Build mosh CLI
         run: cargo build -p mosh-cli
-      # Journeys L and N join the app's room with the last stable release's CLI.
       - name: Build the last stable mosh CLI
         run: .claude/skills/verify/scripts/old-mosh.sh "$(tr -d '[:space:]' <downgrade/LAST_STABLE)" target/debug/mosh-last-stable
       - name: Build the effects proof renderer

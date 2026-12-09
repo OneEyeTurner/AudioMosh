@@ -20,6 +20,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::avatar::Avatar;
 use crate::look::{LOOK_BYTES, Look};
 use crate::temper::{Finish, Step, Temperament, Tint, TintColor};
 
@@ -115,14 +116,6 @@ impl Looks {
         }
     }
 
-    /// The alien, read over `base`, the member's own avatar as [`Look::from_old`] reads it: each
-    /// part whose byte is missing, `UNSET` or unknown is the base's.
-    pub fn alien(&self, base: Look) -> Look {
-        let end = self.0.len().min(ALIEN_AT + LOOK_BYTES);
-        let bytes = self.0.get(ALIEN_AT..end).unwrap_or_default();
-        Look::parse(bytes, base).unwrap_or(base)
-    }
-
     /// The bubble tint, each part its default when its byte is missing, `UNSET` or unknown.
     pub fn tint(&self) -> Tint {
         Tint {
@@ -130,6 +123,18 @@ impl Looks {
             color: TintColor::from_byte(self.byte(TINT_AT + 1)),
         }
     }
+}
+
+/// The alien a member wears: the one its looks carry, read over its avatar as
+/// [`Look::from_old`] reads it, so each part whose byte is missing, `UNSET` or unknown is the
+/// avatar's. A member that sends no looks wears its avatar.
+pub fn alien(looks: Option<&Looks>, avatar: Avatar) -> Look {
+    let base = Look::from_old(avatar);
+    let Some(Looks(bytes)) = looks else {
+        return base;
+    };
+    let end = bytes.len().min(ALIEN_AT + LOOK_BYTES);
+    Look::parse(bytes.get(ALIEN_AT..end).unwrap_or_default(), base).unwrap_or(base)
 }
 
 #[cfg(test)]
@@ -206,11 +211,11 @@ mod tests {
     }
 
     fn an_alien() -> Look {
-        let mut b = Look::from_old(crate::avatar::Avatar::default()).bytes();
-        b[0] = 9; // the eighth new head
-        b[7] = 3; // a hat 0.4.0 lacks
-        b[11] = 13 * 8 + 5; // a mixed skin
-        b[12] = 194; // a grey backdrop
+        let mut b = Look::from_old(Avatar::default()).bytes();
+        b[0] = 9;
+        b[7] = 3;
+        b[11] = 13 * 8 + 5;
+        b[12] = 194;
         Look::strict(&b).unwrap()
     }
 
@@ -228,7 +233,6 @@ mod tests {
             &before[ALIEN_AT + LOOK_BYTES..]
         );
         assert_eq!((worn.temperament(), worn.tint()), (t, tint));
-        // Looks too short to hold it grow to hold it.
         let short = Looks::default().with_alien(&an_alien());
         assert_eq!(short.as_bytes().len(), ALIEN_AT + LOOK_BYTES);
         assert!(short.as_bytes()[..ALIEN_AT].iter().all(|&b| b == UNSET));
@@ -236,26 +240,23 @@ mod tests {
 
     #[test]
     fn the_alien_reads_back_over_the_avatar() {
-        let base = Look::from_old(crate::avatar::Avatar::default());
-        let worn = Looks::new(Temperament::default(), Tint::default()).with_alien(&an_alien());
-        assert_eq!(worn.alien(base), an_alien());
-        // No alien, as from `mosh` or a build before looks, is the avatar's.
-        assert_eq!(
-            Looks::new(Temperament::default(), Tint::default()).alien(base),
-            base
-        );
-        assert_eq!(Looks::default().alien(base), base);
-        // A writer that stops inside the alien: the parts it sent, then the avatar's.
+        let avatar = Avatar::default();
+        let base = Look::from_old(avatar);
+        let plain = Looks::new(Temperament::default(), Tint::default());
+        let worn = plain.clone().with_alien(&an_alien());
+        assert_eq!(alien(Some(&worn), avatar), an_alien());
+        assert_eq!(alien(Some(&plain), avatar), base);
+        assert_eq!(alien(Some(&Looks::default()), avatar), base);
+        assert_eq!(alien(None, avatar), base);
         let mut cut = worn.as_bytes().to_vec();
         cut.truncate(ALIEN_AT + 8);
-        let read = Looks(cut).alien(base).bytes();
+        let read = alien(Some(&Looks(cut)), avatar).bytes();
         assert_eq!(&read[..8], &an_alien().bytes()[..8]);
         assert_eq!(&read[8..], &base.bytes()[8..]);
-        // A byte past a slot's options, as a newer build's new option, keeps that part's base.
         let mut odd = worn.as_bytes().to_vec();
         odd[ALIEN_AT] = 200;
         odd[ALIEN_AT + 11] = 250;
-        let read = Looks(odd).alien(base).bytes();
+        let read = alien(Some(&Looks(odd)), avatar).bytes();
         assert_eq!((read[0], read[11]), (base.bytes()[0], base.bytes()[11]));
         assert_eq!(&read[1..11], &an_alien().bytes()[1..11]);
     }

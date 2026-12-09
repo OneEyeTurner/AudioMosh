@@ -246,7 +246,6 @@ pub fn parse_chatter(s: &str) -> Result<Chatter> {
     })
 }
 
-/// A look as 19 numbers split by commas, each an option of its part.
 pub fn parse_look(s: &str) -> Result<Look> {
     let bytes: Vec<u8> = s
         .split(',')
@@ -438,7 +437,6 @@ mod tests {
         let e = format!("{:#}", parse_says(&says).unwrap_err());
         assert!(e.contains("--say number 2") && !e.contains("secret"), "{e}");
         assert_eq!(parse_says(&says[..1]).unwrap()[0].as_str(), "hi");
-        // A look is its 19 bytes, each an option of its part.
         let worn = "12,1,5,3,7,2,3,5,4,2,3,28,150,60,90,120,170,10,199";
         assert_eq!(
             parse_look(worn)
