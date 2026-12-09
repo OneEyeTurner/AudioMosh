@@ -194,7 +194,12 @@ fn describe(s: &RoomState) -> String {
         format!("{}:{}", name.escape_debug(), k.source.0)
     };
     let members: Vec<&str> = s.members.values().map(|m| m.name.as_str()).collect();
-    let stage = s.stage.map_or("none".into(), who);
+    let seats: Vec<String> = s.stage.iter().map(|seat| who(seat.key)).collect();
+    let stage = if seats.is_empty() {
+        "none".into()
+    } else {
+        seats.join(",")
+    };
     let host = host_name(s);
     format!(
         "host {host:?}, members {members:?}, mode {:?}, stage {stage}",
@@ -510,7 +515,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
 /// With `--love`: favorites the play on stage once, when it is new: tells the room this member
 /// loves it, and its owner too when that is another member.
 fn love_new_play(room: &Room, last: &mut Option<Play>) {
-    let Some(play) = room.stage_play() else {
+    let Some(play) = room.stage_plays().into_iter().next() else {
         return;
     };
     if last.replace(play) == Some(play) {
@@ -535,7 +540,7 @@ fn press(room: &Room, line: &str) {
         Ok(a) => a,
         Err(e) => return eprintln!("{e}"),
     };
-    let stage = room.state().borrow().stage;
+    let stage = room.state().borrow().first_seat();
     let Some(key) = stage else {
         return eprintln!("nothing is on stage to press {action:?} on");
     };
@@ -666,7 +671,7 @@ async fn stop_signal() {
 mod tests {
     use super::*;
     use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
-    use mosh_core::room::Member;
+    use mosh_core::room::{Member, Seat};
 
     #[test]
     fn peer_names_cannot_drive_the_terminal() {
@@ -688,10 +693,10 @@ mod tests {
                 },
             )]
             .into(),
-            stage: Some(StreamKey {
+            stage: vec![Seat::new(StreamKey {
                 member: MemberIdx(0),
                 source: SourceId(0),
-            }),
+            })],
             ..Default::default()
         };
         let line = describe(&s);

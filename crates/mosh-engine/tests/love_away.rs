@@ -9,7 +9,7 @@ use std::time::Duration;
 use common::*;
 use iroh::Endpoint;
 use mosh_core::ids::{MemberIdx, SourceId};
-use mosh_core::love::{Play, stage_song, told};
+use mosh_core::love::{Play, told};
 use mosh_core::playing::{Playing, Shown};
 use mosh_core::room::{Intent, Mode, ModeKind, SourceInfo, SourceKind};
 use mosh_core::wire::{GuestMsg, HostMsg};
@@ -47,7 +47,11 @@ async fn run(love_while_away: bool) {
         .await;
     let play = tokio::time::timeout(WAIT, async {
         loop {
-            if let Some(p) = bo.stage_play().filter(|p| matches!(p, Play::Queued { .. })) {
+            if let Some(p) = bo
+                .stage_plays()
+                .into_iter()
+                .find(|p| matches!(p, Play::Queued { .. }))
+            {
                 return p;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -61,7 +65,10 @@ async fn run(love_while_away: bool) {
     own.conn.close(0u32.into(), b"wifi");
     drop(own);
     wait_state(&host, |s| s.members.get(&who).is_some_and(|m| m.is_away())).await;
-    assert_eq!(bo.stage_play(), Some(play), "still on stage while away");
+    assert!(
+        bo.stage_plays().contains(&play),
+        "still on stage while away"
+    );
 
     // Bo favorites the song now.
     if love_while_away {
@@ -146,7 +153,7 @@ async fn a_love_for_a_live_song_held_while_the_owner_is_away_finds_its_song() {
 async fn on_stage(bo: &Room, mut pred: impl FnMut(Play) -> bool) -> Play {
     tokio::time::timeout(WAIT, async {
         loop {
-            if let Some(p) = bo.stage_play().filter(|p| pred(*p)) {
+            if let Some(p) = bo.stage_plays().into_iter().find(|p| pred(*p)) {
                 return p;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -169,7 +176,10 @@ async fn away_and_back(
     own.conn.close(0u32.into(), b"wifi");
     drop(own);
     wait_state(host, |s| s.members.get(&who).is_some_and(|m| m.is_away())).await;
-    assert_eq!(bo.stage_play(), Some(play), "still on stage while away");
+    assert!(
+        bo.stage_plays().contains(&play),
+        "still on stage while away"
+    );
     bo.love(play);
     tokio::time::sleep(Duration::from_millis(500)).await;
     let own = RawGuest::join_on(ep, ticket, "own").await;
@@ -194,8 +204,7 @@ async fn heard(mut own: RawGuest) -> Vec<(MemberIdx, Play, bool)> {
                     shown.remove(&k);
                 }
                 HostMsg::Loved { by, play } => {
-                    let song = stage_song(&state, &shown);
-                    loves.push((by, play, told(&state, song, own.me, by, play).is_some()));
+                    loves.push((by, play, told(&state, &shown, own.me, by, play).is_some()));
                 }
                 _ => {}
             }

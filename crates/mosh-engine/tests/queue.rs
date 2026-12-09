@@ -73,7 +73,7 @@ async fn entries_play_in_order_on_one_source_that_never_leaves_the_stage() {
                 .get(&me)
                 .and_then(|m| m.sources.get(&QUEUE))
                 .map(|i| (i.label.clone(), i.kind));
-            seen.push((st.queue.len(), st.stage, label));
+            seen.push((st.queue.len(), st.first_seat(), label));
             if rx.changed().await.is_err() {
                 return seen;
             }
@@ -152,7 +152,7 @@ async fn removing_the_playing_entry_plays_my_next_one() {
     s.enqueue(dir.tone("one.wav", 440.0, 30.0)).await.unwrap();
     s.enqueue(dir.tone("two.wav", 660.0, 30.0)).await.unwrap();
     let first = wait_state(s.room(), |st| st.queue.len() == 2).await.queue[0].id;
-    wait_state(s.room(), |st| st.stage.is_some()).await;
+    wait_state(s.room(), |st| st.first_seat().is_some()).await;
     s.room().intent(Intent::RemoveQueued(first));
     wait_state(s.room(), |st| {
         st.queue.len() == 1
@@ -181,7 +181,7 @@ async fn a_queue_off_stage_waits_and_plays_when_the_mode_changes() {
             .contains_key(&QUEUE)
     );
     s.room().intent(Intent::SetMode(ModeKind::Queue));
-    wait_state(s.room(), |st| st.stage.is_some()).await;
+    wait_state(s.room(), |st| st.first_seat().is_some()).await;
     sent_over(&s, 3, "never played in Queue mode").await;
     // Back in Open mode my queue holds the stage while it has a track, so the track plays on.
     s.room().intent(Intent::SetMode(ModeKind::Open));
@@ -190,7 +190,7 @@ async fn a_queue_off_stage_waits_and_plays_when_the_mode_changes() {
     sent_over(&s, n + 3, "stopped when the room went back to Open").await;
     let st = s.room().state().borrow().clone();
     s.room().intent(Intent::RemoveQueued(st.queue[0].id));
-    wait_state(s.room(), |st| st.stage.is_none() && st.claimable).await;
+    wait_state(s.room(), |st| st.first_seat().is_none() && st.claimable).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     let n = sent(&s).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -531,7 +531,10 @@ async fn close_leaves_no_ghost_member_behind_a_stuck_track() {
         .unwrap();
     g.enqueue(&fifo).await.unwrap();
     let _ = served.join();
-    wait_state(h.room(), |st| st.stage.is_some_and(|k| k.source == QUEUE)).await;
+    wait_state(h.room(), |st| {
+        st.first_seat().is_some_and(|k| k.source == QUEUE)
+    })
+    .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let head = h.room().state().borrow().queue[0].id;
     h.room().intent(Intent::Skip(head));
@@ -744,18 +747,22 @@ async fn the_room_hears_a_live_share_again_after_the_last_track() {
     h.publish(SourceId(0), live, SourceInput::Tone { hz: 660.0 })
         .await
         .unwrap();
-    let st = wait_state(g.room(), |st| st.stage == Some(share)).await;
+    let st = wait_state(g.room(), |st| st.first_seat() == Some(share)).await;
     assert_eq!(st.fallback, Some(share), "an empty queue stages the share");
     tokio::time::sleep(Duration::from_millis(600)).await;
 
     h.enqueue(dir.tone("song.wav", 440.0, 1.0)).await.unwrap();
-    wait_state(g.room(), |st| st.stage == Some(key(me, 255))).await;
+    wait_state(g.room(), |st| st.first_seat() == Some(key(me, 255))).await;
     let st = wait_state(g.room(), |st| st.queue.is_empty() && st.next_queue_id == 1).await;
-    assert_eq!(st.stage, Some(share), "the share holds the stage again");
+    assert_eq!(
+        st.first_seat(),
+        Some(share),
+        "the share holds the stage again"
+    );
     let back = started.elapsed();
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let st = g.room().state().borrow().clone();
-    assert_eq!(st.stage, Some(share), "and keeps it");
+    assert_eq!(st.first_seat(), Some(share), "and keeps it");
     assert!(matches!(st.mode, mosh_core::room::Mode::Queue));
     g.close().await;
     h.close().await;
@@ -806,7 +813,7 @@ async fn in_open_mode_my_queue_plays_its_tracks_then_frees_the_stage() {
     h.publish(SourceId(0), live, SourceInput::Tone { hz: 660.0 })
         .await
         .unwrap();
-    wait_state(h.room(), |st| st.stage == Some(key(host, 0))).await;
+    wait_state(h.room(), |st| st.first_seat() == Some(key(host, 0))).await;
     let g = Session::start(guest(&ticket, "guest").await, Output::None)
         .await
         .unwrap();
@@ -818,23 +825,24 @@ async fn in_open_mode_my_queue_plays_its_tracks_then_frees_the_stage() {
 
     let started = Instant::now();
     g.room().intent(Intent::TakeStage(key(me, 255)));
-    wait_state(h.room(), |st| st.stage == Some(key(me, 255))).await;
+    wait_state(h.room(), |st| st.first_seat() == Some(key(me, 255))).await;
     let st = wait_state(h.room(), |st| st.claimable).await;
     let freed = started.elapsed();
     assert_eq!(
-        st.stage, None,
+        st.first_seat(),
+        None,
         "the queue ran out: its owner left the stage"
     );
     assert!(st.queue.is_empty());
     tokio::time::sleep(Duration::from_millis(1000)).await;
     let st = h.room().state().borrow().clone();
     assert_eq!(
-        (st.stage, st.claimable),
+        (st.first_seat(), st.claimable),
         (None, true),
         "a share already live does not take the free stage"
     );
     h.room().intent(Intent::TakeStage(key(host, 0)));
-    let st = wait_state(h.room(), |st| st.stage == Some(key(host, 0))).await;
+    let st = wait_state(h.room(), |st| st.first_seat() == Some(key(host, 0))).await;
     assert!(!st.claimable, "taking the stage claims it");
     g.close().await;
     h.close().await;

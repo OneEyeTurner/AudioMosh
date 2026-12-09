@@ -138,7 +138,9 @@ async fn a_subscribe_the_full_command_queue_refused_is_sent_again() {
             0,
         )
         .unwrap();
-        let stage = state.stage.expect("Open mode stages the only stream");
+        let stage = state
+            .first_seat()
+            .expect("Open mode stages the only stream");
         let you = join(
             &mut state,
             PeerId(*conn.remote_id().as_bytes()),

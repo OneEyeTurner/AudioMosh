@@ -456,7 +456,7 @@ async fn run(mut r: Run) {
         h.set_policy(ctl.policy);
         if room_open {
             let state = r.state.borrow_and_update();
-            h.stage(Stage::of(state.stage, r.key), t);
+            h.stage(Stage::of(&state.stage, r.key), t);
             listed = state
                 .members
                 .get(&r.key.member)

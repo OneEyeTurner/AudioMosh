@@ -21,8 +21,10 @@ use mosh_audio::playback::{Playback, PlaybackHandle};
 use mosh_audio::receive::{Mixer, StreamStats};
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
-use mosh_core::room::{Intent, Reject, RoomState, SourceInfo};
-use mosh_core::wire::{CHANNELS, FRAME_SAMPLES, MAX_SUBSCRIPTIONS, SAMPLE_RATE, valid_label};
+use mosh_core::room::{Intent, Mode, Reject, RoomState, SourceInfo};
+use mosh_core::wire::{
+    CHANNELS, FRAME_SAMPLES, MAX_SEAT_LEVEL, MAX_SUBSCRIPTIONS, SAMPLE_RATE, valid_label,
+};
 use tokio::sync::{mpsc as tmpsc, watch};
 use tokio::task::JoinHandle as TaskHandle;
 
@@ -102,11 +104,11 @@ pub struct SourceStopped {
     pub reason: String,
 }
 
-/// The streams to subscribe to for `listen`, in `StreamKey` order. Of my own streams, only my
-/// queue source.
+/// The streams to subscribe to for `listen`, in `StreamKey` order. `Stage` is every seat. Of my own
+/// streams, only my queue source.
 pub fn subscription_set(listen: &Listen, state: &RoomState, me: MemberIdx) -> Vec<StreamKey> {
     let mut keys: Vec<StreamKey> = match listen {
-        Listen::Stage => state.stage.into_iter().collect(),
+        Listen::Stage => state.stage.iter().map(|seat| seat.key).collect(),
         Listen::Solo(k) => vec![*k],
         Listen::Mix => state
             .members
@@ -195,6 +197,26 @@ enum Cmd {
 /// session sends these, or the default gain for a stream without one, again after every
 /// subscribe and every output switch. Lock order: a guard on the sink watch first, then this.
 type Gains = Arc<Mutex<HashMap<StreamKey, f32>>>;
+
+/// The most a listener may turn the Multi stage up: its own level for the whole stage.
+pub const MAX_STAGE_GAIN: f32 = 2.0;
+
+/// What a heard stream plays at. In Multi a seated stream plays at its seat's level, which
+/// everyone shares, times this listener's own stage gain. Its own gain and the default do not
+/// apply to it. Anywhere else a stream plays at its own gain, else the default, and the stage
+/// gain does not apply.
+fn gain_for(
+    state: &RoomState,
+    key: StreamKey,
+    own: Option<f32>,
+    default: f32,
+    stage_gain: f32,
+) -> f32 {
+    match state.seat(key).filter(|_| state.mode == Mode::Multi) {
+        Some(seat) => f32::from(seat.level) / f32::from(MAX_SEAT_LEVEL) * stage_gain,
+        None => own.unwrap_or(default),
+    }
+}
 
 struct Arrived {
     at: Instant,
@@ -457,7 +479,7 @@ impl<'a> StageTap<'a> {
             member: self.room.me(),
             source: self.source,
         };
-        if !*self.own.measure.borrow() || self.state.borrow().stage != Some(mine) {
+        if !*self.own.measure.borrow() || !self.state.borrow().on_stage(mine) {
             self.leave();
             return;
         }
@@ -562,6 +584,10 @@ pub struct Session {
     gains: Gains,
     /// The gain of a stream that has none in `gains`.
     default_gain: watch::Sender<f32>,
+    /// This listener's own level for the whole Multi stage, 0 to [`MAX_STAGE_GAIN`]. Never sent.
+    stage_gain: watch::Sender<f32>,
+    /// Wakes `follow` to send the gains again after `set_gain`.
+    regain: watch::Sender<()>,
     listen: watch::Sender<Listen>,
     /// Async, so `publish` holds it while it waits for the host and source changes stay in order.
     sources: tokio::sync::Mutex<HashMap<SourceId, Worker>>,
@@ -594,6 +620,8 @@ impl Session {
         let (sink, sink_rx) = watch::channel(Arc::new(sink));
         let gains = Gains::default();
         let (default_gain, default_rx) = watch::channel(1.0);
+        let (stage_gain, stage_rx) = watch::channel(1.0);
+        let (regain, regain_rx) = watch::channel(());
         let (listen, listen_rx) = watch::channel(Listen::Stage);
         let (measure, measure_rx) = watch::channel(false);
         let received = Arc::new(AtomicU64::new(0));
@@ -604,7 +632,11 @@ impl Session {
             listen_rx,
             sink_rx.clone(),
             gains.clone(),
-            default_rx,
+            Volumes {
+                default: default_rx,
+                stage: stage_rx,
+                regain: regain_rx,
+            },
             measure_rx,
         ));
         let receive = tokio::spawn({
@@ -624,6 +656,8 @@ impl Session {
             sink,
             gains,
             default_gain,
+            stage_gain,
+            regain,
             listen,
             sources: Default::default(),
             stopped_tx,
@@ -743,16 +777,10 @@ impl Session {
 
     /// Moves my track on the stage to `at_ms`, in the room's time as its progress shows it, so at
     /// its speed. Every listener hears it from there, and the room's progress follows. Only the
-    /// owner can: the file is on this machine. Fails when no track of mine is the room's current
-    /// one.
+    /// owner can: the file is on this machine. Fails when none of my tracks plays now.
     pub fn seek_queue(&self, at_ms: u32) -> Result<()> {
         let me = self.room.me();
-        let mine = self
-            .room
-            .state()
-            .borrow()
-            .current_track()
-            .is_some_and(|e| e.owner == me);
+        let mine = self.room.state().borrow().playing_track(me).is_some();
         anyhow::ensure!(mine, "no track of yours is playing");
         self.queue.seek(at_ms);
         Ok(())
@@ -864,12 +892,29 @@ impl Session {
 
     /// Sets the local volume of `stream`. It takes effect when the stream is heard, and stays
     /// across subscription changes and output switches until the stream is unpublished.
+    /// In Multi a seated stream plays at its seat's level instead (see [`Session::set_stage_gain`]):
+    /// the gain is kept and plays again once the stream is off stage or the room leaves Multi.
     pub fn set_gain(&self, stream: StreamKey, gain: f32) {
         self.gains
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(stream, gain);
-        self.sink.borrow().set_gain(stream, gain);
+        self.regain.send_replace(());
+    }
+
+    /// Sets this listener's own level for the whole Multi stage, 0 to [`MAX_STAGE_GAIN`] (a `NaN`
+    /// changes nothing). A seated stream plays at its seat's level times this, in Multi only.
+    /// Local: it never goes on the wire. 1 until set.
+    pub fn set_stage_gain(&self, gain: f32) {
+        if !gain.is_nan() {
+            self.stage_gain
+                .send_replace(gain.clamp(0.0, MAX_STAGE_GAIN));
+        }
+    }
+
+    /// This listener's level for the Multi stage, from [`Session::set_stage_gain`].
+    pub fn stage_gain(&self) -> f32 {
+        *self.stage_gain.borrow()
     }
 
     /// Switches where received audio plays while the session runs. The new output opens on a
@@ -909,14 +954,14 @@ impl Session {
         self.measure.send_replace(on);
     }
 
-    /// The stage's seven band levels, 0 to 1 from bass to treble, as this member hears it, while
-    /// [`Session::measure_stage`] is on: measured after decode from the stage stream before its
-    /// local volume, or for my own live share on stage, from what it sends. They fall to 0 within
-    /// `mosh_audio::levels::DECAY_MS` when the stage goes quiet or stops, when this member listens
-    /// to something else, or when measuring stops, and read 0 at once when the stage empties.
-    /// Lock-free.
+    /// The first seat's seven band levels, 0 to 1 from bass to treble, as this member hears it,
+    /// while [`Session::measure_stage`] is on: measured after decode from the stream before its
+    /// local volume, or for my own live share on that seat, from what it sends. They fall to 0
+    /// within `mosh_audio::levels::DECAY_MS` when the seat goes quiet or stops, when this member
+    /// listens to something else, or when measuring stops, and read 0 at once when the stage
+    /// empties. Lock-free.
     pub fn stage_levels(&self) -> [f32; BANDS] {
-        let stage = self.room.state().borrow().stage;
+        let stage = self.room.state().borrow().first_seat();
         match stage {
             Some(k) if !k.audible_to(self.room.me()) => self.own_stage.load(),
             // `follow` points the sink at the stage while this member hears it, and at nothing
@@ -996,25 +1041,36 @@ impl Session {
     }
 }
 
+/// What `follow` watches to keep the gains right, besides the room and the listen choice.
+struct Volumes {
+    /// The gain of a stream with none of its own.
+    default: watch::Receiver<f32>,
+    /// This listener's level for the Multi stage.
+    stage: watch::Receiver<f32>,
+    /// A stream's own gain was set.
+    regain: watch::Receiver<()>,
+}
+
 async fn follow(
     room: Arc<Room>,
     mut listen: watch::Receiver<Listen>,
     mut sink: watch::Receiver<Arc<Sink>>,
     gains: Gains,
-    mut default_gain: watch::Receiver<f32>,
+    mut volumes: Volumes,
     mut measure: watch::Receiver<bool>,
 ) {
     let mut state = room.state();
     let mut applied = Vec::new();
     // A new sink knows no subscriptions yet.
     let mut new_sink = true;
-    let mut new_default = false;
     // The stream the sink measures for the stage bars, `None` until the sink is told.
     let mut analyzed: Option<Option<StreamKey>> = None;
     loop {
         let mut pending = false;
         {
-            let default = *default_gain.borrow_and_update();
+            let default = *volumes.default.borrow_and_update();
+            let stage_gain = *volumes.stage.borrow_and_update();
+            volumes.regain.borrow_and_update();
             let sink = sink.borrow_and_update();
             let state = state.borrow_and_update();
             let want = if sink.plays() {
@@ -1028,28 +1084,28 @@ async fn follow(
                 .retain(|k, _| state.is_published(*k));
             if want != applied || new_sink {
                 if room.subscribe(want.clone()) {
-                    let gains = gains.lock().unwrap_or_else(|e| e.into_inner());
                     sink.subscribe(&want);
-                    for k in &want {
-                        sink.set_gain(*k, gains.get(k).copied().unwrap_or(default));
-                    }
                     applied = want;
                     new_sink = false;
-                    new_default = false;
                 } else {
                     pending = true;
                 }
             }
-            if new_default {
+            // Every wake sends the gains of what is heard again: a new subscription starts at
+            // gain 1, and a seat level, the mode, the stage gain, a stream's own gain or the
+            // default may have changed. The mixer takes a repeat of a gain it has as it is.
+            {
                 let gains = gains.lock().unwrap_or_else(|e| e.into_inner());
-                for k in applied.iter().filter(|k| !gains.contains_key(k)) {
-                    sink.set_gain(*k, default);
+                for k in &applied {
+                    let own = gains.get(k).copied();
+                    sink.set_gain(*k, gain_for(&state, *k, own, default, stage_gain));
                 }
-                new_default = false;
             }
             // The stage bars show the stage only while this member hears it and someone asks.
             let measuring = *measure.borrow_and_update();
-            let stage = state.stage.filter(|k| measuring && applied.contains(k));
+            let stage = state
+                .first_seat()
+                .filter(|k| measuring && applied.contains(k));
             if analyzed != Some(stage) {
                 sink.analyze(stage);
                 analyzed = Some(stage);
@@ -1059,7 +1115,9 @@ async fn follow(
             r = state.changed() => if r.is_err() { return },
             r = listen.changed() => if r.is_err() { return },
             r = sink.changed() => if r.is_err() { return } else { new_sink = true; analyzed = None },
-            r = default_gain.changed() => if r.is_err() { return } else { new_default = true },
+            r = volumes.default.changed() => if r.is_err() { return },
+            r = volumes.stage.changed() => if r.is_err() { return },
+            r = volumes.regain.changed() => if r.is_err() { return },
             r = measure.changed() => if r.is_err() { return },
             _ = tokio::time::sleep(SUBSCRIBE_RETRY), if pending => {}
         }
@@ -1119,7 +1177,7 @@ mod tests {
         apply(&mut s, MemberIdx(0), Intent::TakeStage(key(0, 0)), 0).unwrap();
         assert!(subscription_set(&Listen::Stage, &s, ME).is_empty());
         apply(&mut s, MemberIdx(0), Intent::SetMode(ModeKind::Queue), 0).unwrap();
-        s.stage = None;
+        s.stage = Vec::new();
         assert!(subscription_set(&Listen::Stage, &s, ME).is_empty());
     }
 
@@ -1139,7 +1197,7 @@ mod tests {
         };
         apply(&mut s, ME, entry, 0).unwrap();
         let mine = key(0, SourceId::QUEUE.0);
-        assert_eq!(s.stage, Some(mine));
+        assert_eq!(s.first_seat(), Some(mine));
         assert_eq!(subscription_set(&Listen::Stage, &s, ME), [mine]);
         assert_eq!(
             subscription_set(&Listen::Mix, &s, ME),

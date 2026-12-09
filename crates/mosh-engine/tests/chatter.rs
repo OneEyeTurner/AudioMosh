@@ -272,7 +272,7 @@ async fn a_queue_taking_the_stage_in_open_mode_gets_a_song_quip() {
     let (h, ticket) = host().await;
     let h = Arc::new(h);
     h.intent(info());
-    wait_state(&h, |s| s.stage == Some(key(h.me(), 1))).await;
+    wait_state(&h, |s| s.first_seat() == Some(key(h.me(), 1))).await;
     let g = Session::start(guest(&ticket, "guest").await, Output::None)
         .await
         .unwrap();

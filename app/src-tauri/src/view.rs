@@ -79,6 +79,7 @@ pub enum ModeView {
     Elected,
     RoundRobin { turn_ms: u64 },
     Queue,
+    Multi,
 }
 
 /// Whether a queue entry plays again: `{"kind":"off"}`, `{"kind":"times","more":2}` or
@@ -315,7 +316,8 @@ fn kind_view(k: SourceKind) -> KindView {
 }
 
 fn now_playing(s: &RoomState, me: MemberIdx) -> Option<NowPlayingView> {
-    let c = stage_controls(s, me)?;
+    // One entry for now: the first seat that has controls. The app phase shows every seat.
+    let c = stage_controls(s, me).into_iter().next()?;
     let source = s.members.get(&c.key.member)?.sources.get(&c.key.source)?;
     let entry = c.entry.and_then(|id| s.queue.iter().find(|e| e.id == id));
     Some(NowPlayingView {
@@ -362,8 +364,9 @@ pub fn room_view(s: &RoomState, me: MemberIdx) -> RoomView {
             Mode::Elected => ModeView::Elected,
             Mode::RoundRobin { turn_ms, .. } => ModeView::RoundRobin { turn_ms },
             Mode::Queue => ModeView::Queue,
+            Mode::Multi => ModeView::Multi,
         },
-        stage: s.stage.map(Into::into),
+        stage: s.first_seat().map(Into::into),
         members: s
             .members
             .iter()
@@ -598,7 +601,7 @@ mod tests {
             member: guest,
             source: SourceId(0),
         });
-        assert_eq!((s.stage, s.fallback), (share, share));
+        assert_eq!((s.first_seat(), s.fallback), (share, share));
         let queued = Intent::Enqueue {
             title: "song".into(),
             duration_ms: Some(1_000),
@@ -611,7 +614,7 @@ mod tests {
         };
         let id = s.queue[0].id;
         apply(&mut s, host, Intent::SetEffects { id, effects }, 0).unwrap();
-        assert_eq!(s.stage, share, "the share keeps the stage");
+        assert_eq!(s.first_seat(), share, "the share keeps the stage");
         for me in [host, guest] {
             let np = room_view(&s, me).now_playing.unwrap();
             assert_eq!((np.kind, np.entry), (StageKindView::Live, None));

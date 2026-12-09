@@ -1067,8 +1067,8 @@ impl Actor {
                     self.router.count_intent_limited();
                     return;
                 }
-                let now = self.stage_play();
-                self.fans.set(&mut self.state, now, who, play);
+                let now = self.stage_plays();
+                self.fans.set(&mut self.state, &now, who, play);
             }
             HostCmd::Leave { who, session, why } => {
                 if self.is_current(who, session) {
@@ -1195,35 +1195,33 @@ impl Actor {
         }
     }
 
-    /// Sets the members' `loves_current` flags for the play on stage when it changed, before the
-    /// state goes out. On a new host, the first call replaces every flag it inherited.
+    /// Sets the members' `loves_current` flags for the plays on stage when they changed, before
+    /// the state goes out. On a new host, the first call replaces every flag it inherited.
     pub(crate) fn follow_play(&mut self) {
-        let now = self.stage_play();
-        self.fans.follow(&mut self.state, now);
+        let now = self.stage_plays();
+        self.fans.follow(&mut self.state, &now);
     }
 
-    /// The play on stage, from the state and the board's song for the stage.
-    fn stage_play(&self) -> Option<Play> {
-        love::current_play(
-            &self.state,
-            love::stage_song(&self.state, self.board.shown()),
-        )
+    /// The plays on stage, one per seat, from the state and the board's songs.
+    fn stage_plays(&self) -> Vec<Play> {
+        love::stage_plays(&self.state, self.board.shown())
     }
 
-    /// Forwards `who`'s love for `play` to the play's owner, once, and only for the play on
+    /// Forwards `who`'s love for `play` to the play's owner, once, and only for a play on
     /// stage. The sender hears nothing back. A love for the host's own play shows here. A love
     /// for a guest's play is spent only with a slot in the owner's control channel. One for an
     /// owner who is away waits in `loves` until `add` brings the owner back, and one for a full
     /// channel is dropped and may come again.
     fn love(&mut self, who: MemberIdx, play: Play) {
-        let song = love::stage_song(&self.state, self.board.shown());
-        let now = love::current_play(&self.state, song);
+        let now = self.stage_plays();
         let Some(to) = love::owner(&self.state, play) else {
             return;
         };
         if to == self.me {
-            if self.loves.take(&self.state, now, who, play).is_some()
-                && let Some(l) = self.loved_mine.heard(&self.state, song, self.me, who, play)
+            if self.loves.take(&self.state, &now, who, play).is_some()
+                && let Some(l) =
+                    self.loved_mine
+                        .heard(&self.state, self.board.shown(), self.me, who, play)
             {
                 let _ = self.events.try_send(RoomEvent::Loved {
                     name: l.name,
@@ -1241,7 +1239,7 @@ impl Actor {
             },
             None => None,
         };
-        if self.loves.take(&self.state, now, who, play).is_some()
+        if self.loves.take(&self.state, &now, who, play).is_some()
             && let Some(permit) = permit
         {
             permit.send(HostMsg::Loved { by: who, play });

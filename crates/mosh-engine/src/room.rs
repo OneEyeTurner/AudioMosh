@@ -944,11 +944,10 @@ impl Room {
         self.shared.avatar()
     }
 
-    /// The play on stage as this member sees it, for [`Room::love`]. See [`mosh_core::love`].
-    pub fn stage_play(&self) -> Option<Play> {
-        let state = self.state.borrow();
-        let shown = self.playing.borrow();
-        love::current_play(&state, love::stage_song(&state, &shown))
+    /// The plays on stage, one per seat, as this member sees them, for [`Room::love`]. See
+    /// [`mosh_core::love`].
+    pub fn stage_plays(&self) -> Vec<Play> {
+        love::stage_plays(&self.state.borrow(), &self.playing.borrow())
     }
 
     /// Tells the owner of `play`, through the host, that this member favorited it. The host drops

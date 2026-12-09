@@ -216,7 +216,7 @@ async fn next_event(rx: &mut mpsc::UnboundedReceiver<HandoffEvent>) -> HandoffEv
 async fn pauses_while_another_member_holds_the_stage_and_resumes_after() {
     let (tx, state) = watch::channel(room());
     assert_eq!(
-        state.borrow().stage.map(|k| k.member),
+        state.borrow().first_seat().map(|k| k.member),
         Some(ME),
         "the first publisher holds the stage"
     );

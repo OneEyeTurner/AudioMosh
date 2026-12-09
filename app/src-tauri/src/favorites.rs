@@ -489,22 +489,21 @@ fn names_play(state: &RoomState, shown: &Shown, me: MemberIdx, song: &SongIn) ->
     (love::owner(state, play) != Some(me)).then_some(play)
 }
 
-/// The play on stage, when `song` is it: the same queue entry, or a live song with the same
+/// The play on any seat, when `song` is it: the same queue entry, or a live song with the same
 /// folded title and artist.
 fn stage_play_of(state: &RoomState, shown: &Shown, song: &SongIn) -> Option<Play> {
-    let on_stage = love::stage_song(state, shown);
-    let play = love::current_play(state, on_stage)?;
-    let same = match play {
-        Play::Queued { entry } => song.entry == Some(entry),
-        Play::Live { .. } => {
-            song.entry.is_none()
-                && on_stage.is_some_and(|p| {
-                    text_key(&p.title) == text_key(&song.title)
-                        && text_key(&p.artist) == text_key(&song.artist)
-                })
-        }
-    };
-    same.then_some(play)
+    love::stage_plays(state, shown)
+        .into_iter()
+        .find(|play| match *play {
+            Play::Queued { entry } => song.entry == Some(entry),
+            Play::Live { key, .. } => {
+                song.entry.is_none()
+                    && shown.get(&key).is_some_and(|p| {
+                        text_key(&p.title) == text_key(&song.title)
+                            && text_key(&p.artist) == text_key(&song.artist)
+                    })
+            }
+        })
 }
 
 /// Removes favorites by the keys `favorites` gave them.
@@ -912,7 +911,7 @@ mod tests {
     #[test]
     fn a_love_names_the_play_on_stage_only_for_the_song_the_ui_favorited() {
         let (s, shown) = live_room("Night Drive");
-        let play = love::current_play(&s, love::stage_song(&s, &shown));
+        let play = love::stage_plays(&s, &shown).into_iter().next();
         assert!(play.is_some());
         let me = MemberIdx(0);
         let same = song_in("night  DRIVE", "Mosh Test", None);
