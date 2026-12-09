@@ -1,6 +1,6 @@
 # Room look: the colors of the album art
 
-Status: built. On 2026-12-09 the owner picked A, Drift, with Open surfaces from the prototype in #152's first commits: "I like Drift. I like open with no panels." The music reaction waits for #150's stage levels store (see What follows).
+Status: built. On 2026-12-09 the owner picked A, Drift, with Open surfaces from the prototype in #152's first commits: "I like Drift. I like open with no panels." The music reaction, the prototype's "Background reacts to the music" at A little, came in #186 once #150's stage levels store had landed (see Breathe).
 
 ## The problem
 
@@ -13,7 +13,8 @@ Status: built. On 2026-12-09 the owner picked A, Drift, with Open surfaces from 
 - The room has no panels and no borders. Headings, lists and controls sit on the color. A faint row marks only the things that need one: your live share, each source and the current song in the queue. Buttons, fields and switches are soft pills with no outline.
 - Dialogs, menus and toasts stay solid sheets, tinted from the same colors.
 - With no cover, a cover that fails to read, or Album art off, the window shows the default ground: the app's navy (pale gray in the light theme) with dim violet and teal fields. The lobby shows it too. A gray cover gives its own gray ground under a violet accent.
-- Reduced motion shows one still frame and fades nothing. A hidden or minimized window paints nothing.
+- With Background reacts to the music at A little, as a new install has it, a soft glow of the cover's color rises behind the stage with the bass and fades in the song's rests. No turns it off. It needs Album art: a named accent paints no glow.
+- Reduced motion shows one still frame, fades nothing and shows no glow. A hidden or minimized window paints nothing.
 - The lobby is a top bar (the wordmark, then the library and settings buttons) over the form, centered with no card, and the version small at the bottom, as in #148's Settings prototype.
 
 The same room on `main` and with this change, on three covers drawn from code in the dark theme and a pale one in the light theme, then the lobby with no cover. Each is the app's own UI build rendered in Chromium at 1100 × 720 against a stubbed room of four members; the verify gallery has the real app's window.
@@ -91,6 +92,22 @@ The loop stops while the page is hidden. Under reduced motion it draws one still
 
 `body` keeps `--bg`, the base color, so the first paint and an engine that fails to draw the canvas show the ground's base.
 
+### Breathe
+
+With Album art and Background reacts to the music on (`backgroundReacts`, a new bool in `settings.json`, true by default), the backdrop reads the stage's levels from `stageLevels`, as the stage card does, while motion is full and the window shows. Each update eases a glow from 0 to 1 toward the loudest bass since the last update: `bassOf` takes the mean of the two lowest bands, 0 under 0.25, 1 at 0.85, and `breathe` follows it up over 0.25 s and down over 0.6 s (`drift.ts`). The canvas paints the glow after the four fields: a radial gradient of `glowColor`, the ground's field color that stands out most from it, the lightest in the dark theme and the darkest in the light one, centered at the window's top middle (50%, 34%) with a radius of 55 vmax, at most 0.85 opaque. That is the prototype's bloom, drawn into the same canvas. A silent or paused stage sends no frames, so the glow falls back to 0. Reduced motion paints none, and a named accent turns off the reading of the stage. `data-glow` on the element says how bright it is.
+
+The glow is painted in the same 6 updates a second as the drift, so it needs no loop of its own. The ease keeps each update's step small: in journey D's dark-theme close-up on a beat, bare ground moves at most 2 luma levels in one update and 4 over a swell. The prototype drew its bloom on every frame. With a song on stage that costs nothing measurable here either (see Cost), so it is the next step if 6 updates a second read as steps.
+
+This record's plan read "Breathe. The fields swell a little with the bass", so larger fields were tried first. How far each choice moves the picture, measured in Chromium on the grounds `look` gives three covers and no cover, painted as `Backdrop.svelte` paints and stretched to 1100 × 720: the luma change of every 7th pixel against the same frame at rest, mean and 95th percentile, of 255.
+
+| Change at full bass | Dark theme, covers | Light theme, covers | No cover, dark |
+|---|---|---|---|
+| Fields 12% larger | 1.1–1.3 / 2.4–2.8 | 1.0 / 2.2–2.4 | 0.3 / 0.7 |
+| Fields 40% larger | 3.2–3.8 / 6.0–7.2 | 2.9–3.1 / 5.5–5.9 | 0.4 / 1.0 |
+| The glow (built) | 6.6–6.9 / 15.2–15.8 | 2.7–3.0 / 6.5–7.1 | 0.3 / 0.7 |
+
+Even 40% larger fields move the picture half as much as the glow, and fields that large push their colors across the window. The default ground sits in a band too narrow for anything to show, so with no cover the glow is there but hard to see.
+
 ### Tokens for the rest of the app
 
 `App.svelte`'s appearance effect is the only writer of the root's custom properties. Other pieces read these:
@@ -132,14 +149,28 @@ What sets the cost is the number of updates, because each one repaints the whole
 
 So the build runs 6. Reduced motion and a minimized window cost 0.1 at most. A desktop with a GPU composites the page there, which should cost less; that is inferred, not measured.
 
+### The glow
+
+The glow moves only while a song plays on stage, and then it costs nothing measurable, at 6 updates a second or on every frame. The same setup hosted a room sharing mpv, which played journey G's beat with a cover on a loop into a null sink, in the dark theme, with the stage card in Bars. Each variant ran for 3 s, then 18 s of samples: the CPU of the app and of the X server, the page's frames a second from an animation frame counter, and how often `data-glow` was written, once per update. The 12-a-second and every-frame variants are a local build that raised the backdrop's rate while the glow was up; they were not shipped. Six interleaved rounds, median and range:
+
+| Background reacts | Updates a second | Frames a second | App | X server |
+|---|---|---|---|---|
+| No | 0 | 55 (53–58) | 124.5 (121.7–126.5) | 9.4 (8.8–9.7) |
+| A little, 6 a second (built) | 5.8 | 56 (53–57) | 124.5 (122.6–125.6) | 9.4 (9.2–9.6) |
+| A little, 12 a second | 11.4 | 56 (54–57) | 122.8 (122.1–125.6) | 9.1 (8.9–9.4) |
+| A little, every frame | 56 (54–58) | 56 (54–58) | 124.2 (122.6–125.2) | 9.4 (8.9–9.6) |
+
+An earlier run with the stage card in Halo + Ribbons gave 121.9 to 122.8 for the app at all four variants, in the one round before its track ran out.
+
+The page's main thread runs at 93% of one core in every variant, on the stage's own work. In the lobby each update costs about a point, because it repaints the whole window. Here 55 updates a second add nothing and cost no frames, so while a song plays the window is already repainted whole on every frame, and the backdrop's paint rides along. That is inferred from the two measurements, not traced.
+
 ## Tests
 
 - `theme.test.ts`: `artOf` on known pixel sets. `look` over 320 generated covers (gray, near black, near white, pale, vivid one hue, two clashing hues, noise, a red stamp on paper) in both themes, and the default ground under each named accent. The test builds the stacks again from `app.css`'s own alphas, apart from `look`, so a layer `look` leaves out fails: on a row `contrastFails` finds nothing, `--text` has 7:1 and `--accent` 3:1; under a hovered control text has 4.5:1; on a field on a row muted text and the status colors have 4.5:1; red, amber and green stay at their hue with a lightness from 0.2 to 0.8, and muted text keeps 1.6:1 from the text; a pressed control's accent icon has 3:1; and every ground color is inside its band. No cover and a cover that fails to read give the default ground. `app.css`'s layer alphas and `--amber-bg` match `theme.ts`, and every control's fill sets a text color that is neither muted nor a status color.
-- `drift.test.ts`: t = 0 is the still frame, the fields stay on screen, and each path repeats.
+- `drift.test.ts`: t = 0 is the still frame, the fields stay on screen, and each path repeats. `bassOf` rests under a soft bass, `breathe` rises faster than it falls, never passes its target and covers less than 0.6 of the way in one update, and `glowColor` takes the lightest field in the dark theme and the darkest in the light one.
 - `appearance.test.ts`: every theme and accent in `app.css`.
-- The verify journey D checks, in the real app, that each song sets its own accent, mood and ground on the root, that the backdrop drifts, that white on `--accent-strong` keeps 4.5:1, and that `--text` keeps 7:1 on the ground's base and on each of its four fields.
+- The verify journey D checks, in the real app, that each song sets its own accent, mood and ground on the root, that the backdrop drifts, that white on `--accent-strong` keeps 4.5:1, and that `--text` keeps 7:1 on the ground's base and on each of its four fields. On a third track, journey G's beat with a vivid cover, it checks that the glow rises to at least 0.5 and falls to 0.1 or less at no more than 7 changes a second, falls to 0 when the song pauses, and stays at 0 at No and under reduced motion, and it records `d-glow-on.gif` and `d-glow-off.gif`.
 
 ## What follows
 
-- **Breathe.** The fields swell a little with the bass. It needs `stageLevels` from #150's levels store, which owns the stage levels in the page.
 - **#147's layout.** The top bar, the source cards and the queue bar take `.pane`, `--row` and the shared controls.
