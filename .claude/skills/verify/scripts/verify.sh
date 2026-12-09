@@ -1306,17 +1306,17 @@ run_app_hands_over() {
   sleep 0.5
   check "M app exit 0" "$rc" "exit $rc"
   check "M mosh join exit 0" "$prc" "exit $prc"
-  grep -q '^E2E BEFORE host=ada me=0:ada share=live copyInvite=true modeChip=true why=none hostMenu=true stage="guest"$' "$log"
-  check "M before the hand-over the app hosts: Copy invite link, the mode chip and the guest's host menu, the guest's tone on stage" $? "$(grep '^E2E BEFORE' "$log")"
+  grep -q '^E2E BEFORE host=ada me=0:ada share=live copyInvite=true modeChip=true why=none hostMenu=true next=1:"Hosts the room when you leave" stage="guest"$' "$log"
+  check "M before the hand-over the app hosts: Copy invite link, the mode chip and the guest's host menu, the guest marked Next host, the guest's tone on stage" $? "$(grep '^E2E BEFORE' "$log")"
   grep -q '^E2E MENU expanded=true label="Make host now" sub="guest hosts\. You stay in the room\." disabled=false next=false$' "$log"
   check "M the guest's host menu offers Make host now, and no Make next host, since the only guest is the next host already" $? "$(grep '^E2E MENU' "$log")"
   grep -q '^E2E CONFIRM lines=\[.*"guest gets the host.s controls.*You stay in the room with your shares and songs\."\] go="Make guest host" focus=transfer-go-1$' "$log"
   check "M Make host now opens the confirm, and the focus moves to Make guest host" $? "$(grep '^E2E CONFIRM' "$log")"
   grep -q '^"ada" handed the room to "guest"\.$' "$peer_err"; check "M the guest prints that ada handed the room to it" $? "$(grep 'handed the room' "$peer_err")"
   [ -s "$SECRET/m-new.ticket" ]; check "M the new host makes an invite of its own" $?
-  local want='host=guest me=0:ada share=live copyInvite=false modeChip=false why="The host sets the mode" hostMenu=false'
+  local want='host=guest me=0:ada share=live copyInvite=false modeChip=false why="The host sets the mode" hostMenu=false next=0:"You host the room when guest leaves"'
   [ "$(sed -n 's/^E2E HANDED \(.*\) stage=.*/\1/p' "$log")" = "$want" ] && [ "$(sed -n 's/^E2E STILL \(.*\) stage=.*/\1/p' "$log")" = "$want" ]
-  check "M the app's view names the guest as host, itself at index 0, its 523 Hz share live, with no Copy invite link, no host menus, and a mode chip that only shows the mode" $? "$(grep -E '^E2E (HANDED|STILL)' "$log" | cut -c1-200)"
+  check "M the app's view names the guest as host, itself at index 0 and Next host, its 523 Hz share live, with no Copy invite link, no host menus, and a mode chip that only shows the mode" $? "$(grep -E '^E2E (HANDED|STILL)' "$log" | cut -c1-200)"
   grep -q '^E2E HANDED .* confirm=false toasts=\["guest is the host now\. You are still in the room\."\]$' "$log"
   check "M the toast reads: guest is the host now. You are still in the room." $? "$(grep '^E2E HANDED' "$log" | sed 's/.* toasts=/toasts=/')"
   grep -q '^E2E STILL .* rx=true tx=true$' "$log"; check "M the app still sent and received packets" $? "$(grep '^E2E STILL' "$log" | sed 's/.* rx=/rx=/')"
