@@ -44,6 +44,7 @@ NULL_MODULE=
 MEDIA_SINK= # the null sink mpv plays into, once media_sink found or loaded it
 MPV_DIR= # holds mpv's IPC socket, short enough for the 108-byte limit
 PIDS=()
+PLAYERS=() # mpv and E's tone app: cleanup ends them before it unloads their null sink
 FAILS=0
 
 say() { printf '%s\n' "$*" | tee -a "$REPORT"; }
@@ -56,10 +57,39 @@ app_errors_to_job_log() { # app_errors_to_job_log <rc> <app stderr>
   grep -E 'panicked|ERROR|WARN' "$2" 2>/dev/null | tail -n 20 | sed 's/^/  app: /' >&2
 }
 
-cleanup() {
+# True while a player cleanup signalled is still alive.
+players_alive() {
   local p
+  for p in "${PLAYERS[@]:-}"; do [ -n "$p" ] && kill -0 "$p" 2>/dev/null && return 0; done
+  return 1
+}
+# Waits up to 2 s for the players to exit, kills any left with SIGKILL, and waits up to 1 s more.
+# Returns 1 if one is still alive.
+end_players() {
+  local i p
+  for ((i = 0; i < 40; i++)); do players_alive || return 0; sleep 0.05; done
+  for p in "${PLAYERS[@]:-}"; do [ -n "$p" ] && kill -KILL "$p" 2>/dev/null; done
+  for ((i = 0; i < 20; i++)); do players_alive || return 0; sleep 0.05; done
+  return 1
+}
+
+# mpv goes to volume 0 first, then every child gets SIGTERM. Unloading a null sink while a stream
+# still plays into it would let WirePlumber move that stream to the default output, so the module
+# is unloaded only once every player is gone, and stays loaded if one outlives SIGKILL.
+cleanup() {
+  local p s
+  if [ -n "$MPV_DIR" ]; then
+    for s in "$MPV_DIR"/*; do [ -S "$s" ] && mpv_ipc "$s" '["set_property", "volume", 0]' 2>/dev/null; done
+  fi
   for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done
-  if [ -n "$NULL_MODULE" ]; then sleep 0.3; pactl unload-module "$NULL_MODULE" 2>/dev/null; NULL_MODULE=; fi
+  if [ -n "$NULL_MODULE" ]; then
+    if end_players; then
+      pactl unload-module "$NULL_MODULE" 2>/dev/null
+    else
+      echo "a player outlived SIGKILL, so the null sink $MEDIA_SINK stays loaded" >&2
+    fi
+    NULL_MODULE=
+  fi
   if [ -n "$MPV_DIR" ]; then rm -r -f -- "$MPV_DIR"; MPV_DIR=; fi
   rm -r -f -- "$SECRET"
 }
@@ -261,17 +291,18 @@ sys.exit(0 if any(o.get("type") == "PipeWire:Interface:Node"
                   and o["info"]["props"].get("factory.name") == "support.null-audio-sink"
                   for o in d) else 1)' "$1"
 }
-# The only way to start mpv. It plays at volume 0, into the null sink $1 only, with no window;
-# loud_player alone turns it up.
+# The only way to start mpv. It plays at volume 0, into the null sink $1 only, with no window, and
+# never moves to another sink; loud_player alone turns it up.
 # launch_player <null sink> <ipc socket> <log> <files...>; sets LAUNCHED to the pid
 launch_player() {
   local sink=$1 ipc=$2 log=$3; shift 3
   null_sink "$sink" || { echo "refusing to play: $sink is not a null sink" >&2; exit 1; }
   if discord_live; then echo "refusing to play: a Discord share with audio is live, or PipeWire is unreadable" >&2; exit 1; fi
-  mpv --no-config --script="$(mpris_plugin)" --no-terminal --vid=no --force-window=no --volume=0 \
+  PIPEWIRE_PROPS='{ node.dont-reconnect = true node.dont-fallback = true }' \
+    mpv --no-config --script="$(mpris_plugin)" --no-terminal --vid=no --force-window=no --volume=0 \
     --ao=pipewire --audio-device="pipewire/$sink" --input-ipc-server="$ipc" --log-file="$log" "$@" \
     </dev/null >/dev/null 2>&1 &
-  LAUNCHED=$!; PIDS+=("$LAUNCHED")
+  LAUNCHED=$!; PIDS+=("$LAUNCHED"); PLAYERS+=("$LAUNCHED")
 }
 
 # loud_player <ipc socket> <reason file>: the only way to turn mpv up, to 100 for D's beat, still into
@@ -315,7 +346,7 @@ launch_tone() {
   timeout 40 pw-play --target "$sink" \
     -P '{ application.name = "mosh-level-tone" media.role = "mosh-level-tone" node.dont-reconnect = true node.dont-fallback = true }' \
     "$wav" </dev/null >"$log" 2>&1 &
-  LAUNCHED=$!; PIDS+=("$LAUNCHED")
+  LAUNCHED=$!; PIDS+=("$LAUNCHED"); PLAYERS+=("$LAUNCHED")
 }
 # The PipeWire node of E's tone app, once it plays.
 tone_node() {
@@ -773,7 +804,7 @@ media_sink() {
 mpv_ipc() {
   python3 -I -c '
 import socket, sys
-s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
+s = socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect(sys.argv[1])
 s.sendall(b"{\"command\": " + sys.argv[2].encode() + b"}\n")' "$1" "$2"
 }
 
