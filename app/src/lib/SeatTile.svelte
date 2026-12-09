@@ -49,7 +49,7 @@
 
 <!-- The root is not inside a block of its own, so `out:shrink`, a local transition, plays when the
      card drops the seat and not when the whole stage goes. -->
-  <div class={["seat", hero ? "hero" : "tile", compact && "compact", mine && "mine", fresh && "fresh", !owner && "ghost"]} out:shrink data-testid={`seat-${id}`} data-seat={number} data-aim={AIM.seat(seat.key.member, seat.key.source)}>
+<div class={["seat", hero ? "hero" : "tile", compact && "compact", mine && "mine", fresh && "fresh", !owner && "ghost"]} out:shrink data-testid={`seat-${id}`} data-seat={number} data-aim={AIM.seat(seat.key.member, seat.key.source)}>
   {#if owner}
     <span class="seatno num" aria-hidden="true">{number}</span>
     <div class="row">
@@ -103,7 +103,7 @@
       {#if setBy}<span class="by" data-testid={seatTestId("seat-set-by")}>{setByText(setBy.name)}</span>{/if}
     </div>
   {/if}
-  </div>
+</div>
 
 <style>
   .seat { display: flex; flex-direction: column; gap: 12px; min-width: 0; position: relative; }
