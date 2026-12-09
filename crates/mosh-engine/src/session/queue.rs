@@ -769,8 +769,8 @@ fn play(
 }
 
 /// What `end` does to the room, as the host will apply it: whether the next track the room plays
-/// for me (`playing_track`) is mine, and whether the entry plays again. In Open and Multi that is
-/// my next track while my queue keeps its seat, whoever's entry heads the queue.
+/// for me (`playing_track`) is mine, and whether the entry plays again. In Open, Elected and Multi
+/// that is my next track while my queue keeps its seat, whoever's entry heads the queue.
 fn after_end(state: &RoomState, me: MemberIdx, end: &Intent) -> (bool, bool) {
     let Intent::TrackEnded { id, play } = *end else {
         return (false, false);
