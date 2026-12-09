@@ -155,14 +155,43 @@
     // verify.sh screenshots the paused song and plays mpv again: the same song goes live.
     await waitText("stage-state", "Playing", 30000);
     await report("RESUMED state=" + text("stage-state") + " " + (await song()) + " dim=" + q("stage-art").classList.contains("art-paused") + " rowPaused=" + !!q("source-paused-0-0"));
-    // Settings lists the favorite, for verify.sh's screenshot.
+    // The stage card's Favorites button opens the manager, with Night Drive and the cover saved
+    // from its art. verify.sh screenshots it, then the manager removes the song and undoes that.
+    const key = (k, mods = {}) => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...mods }));
+    const rowLine = () => {
+      const rows = [...document.querySelectorAll("[data-testid='favorites-row']")];
+      const img = rows[0]?.querySelector("[data-testid='favorite-cover']");
+      return `rows=${rows.length} title=${rows[0]?.querySelector("bdi")?.textContent ?? "none"} cover=${img ? `${img.naturalWidth}x${img.naturalHeight}` : "none"} data=${!!img?.src.startsWith("data:image/jpeg;base64,")}`;
+    };
+    await click("favorites-button");
+    await wait("favorites", 5000);
+    for (let i = 0; i < 50 && !q("favorite-cover")?.naturalWidth; i++) await sleep(100);
+    await report(`FAVMGR ${rowLine()} focus=${document.activeElement?.dataset.testid ?? "none"} summary=${text("favorites-summary")}`);
+    await sleep(3000);
+    await type("favorites-search", "zzz");
+    await report(`FAVNONE ${!!q("favorites-no-match")}`);
+    await type("favorites-search", "night");
+    key("ArrowDown");
+    key("Delete");
+    for (let i = 0; i < 50 && q("favorites-row"); i++) await sleep(100);
+    const removed = `rows=${document.querySelectorAll("[data-testid='favorites-row']").length} toast=${q("toast-action")?.textContent.trim() ?? "none"}`;
+    q("toast-action")?.click();
+    for (let i = 0; i < 50 && !q("favorite-cover")?.naturalWidth; i++) await sleep(100);
+    await report(`FAVUNDO removed ${removed} back ${rowLine()}`);
+    // Esc clears the selection Undo made, then the search, then closes the manager, and focus
+    // goes back to the button.
+    let presses = 0;
+    for (; presses < 5 && q("favorites"); presses++) {
+      key("Escape");
+      await sleep(200);
+    }
+    await sleep(300);
+    await report(`FAVCLOSE presses=${presses} open=${!!q("favorites")} focus=${document.activeElement?.dataset.testid ?? "none"}`);
+    // Settings keeps the count, and a button to the manager.
     await click("settings-button");
     await click("settings-tab-library");
-    const list = await wait("favorites-list", 5000);
-    list.scrollIntoView({ block: "center" });
-    await sleep(300);
-    await report(`FAVLIST ${[...list.querySelectorAll("[data-testid='favorite']")].map((e) => e.textContent.replace(/\s+/g, " ").trim()).join(" | ")}`);
-    await sleep(3000);
+    await wait("favorites-open", 5000);
+    await report(`FAVCOUNT ${text("favorites-count")} open=${!!q("favorites-open")}`);
     // Appearance, with Album art picked as a new install has it, for verify.sh's screenshot.
     await click("settings-tab-appearance");
     const album = await wait("settings-accent-album", 5000);
