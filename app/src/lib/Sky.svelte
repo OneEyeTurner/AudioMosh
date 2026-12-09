@@ -1,11 +1,5 @@
 <script lang="ts">
-  // The sky over the room: every member's alien flying its own saucer, airspace A. The sky is
-  // decoration. It takes no pointer events, so every click reaches the control under a saucer, and
-  // it is hidden from screen readers, who get the "Aliens in the room" list instead. This file is
-  // the markup; `sky.svelte.ts` runs the loop that moves it. Words and reactions float over their
-  // sender's saucer in a layer above, positioned by the same loop. A saucer steers off the control
-  // you focus or point at and any open popup, and fades to 12% while it is still over one.
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { store } from "./store.svelte";
   import { beat } from "./beat.svelte";
   import { Flight, sky, type Handle, type Refs } from "./sky.svelte";
@@ -25,7 +19,6 @@
   const pops = $derived(store.board.pops.filter((p) => kindOf(p.reaction) === "motion"));
 
   let layer = $state<HTMLElement>();
-  // What the loop draws into, by member (or by reaction for badges). Plain objects: nothing in the markup reads them.
   const craft: Refs["craft"] = {};
   const ship: Record<number, Handle | null> = {};
   const tag: Refs["tag"] = {};
@@ -45,8 +38,6 @@
     };
   });
 
-  // The members, their names and their loves change what the loop sizes and plans. The markup
-  // catches up first.
   const roster = $derived(members.map((m) => `${m.idx}|${m.name}|${m.away}|${m.lovesCurrent}|${m.idx === host}|${m.idx === me}`).join("\n"));
   $effect(() => {
     void roster;
@@ -54,9 +45,9 @@
     if (f) void tick().then(() => f.sync());
   });
 
-  // Motion and a visible window run the loop; reduced motion ticks it slowly, a hidden window stops it.
   $effect(() => {
-    flight?.run(beat.reduce, beat.visible);
+    const f = flight, reduce = beat.reduce, visible = beat.visible;
+    untrack(() => f?.run(reduce, visible));
   });
 
   const stageMark = (m: (typeof members)[number]) => {
@@ -127,16 +118,14 @@
 </div>
 
 <style>
-  /* Over everything, and clicks pass through. */
   .sky, .talk { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
   .sky { z-index: 30; }
   .talk { z-index: 31; }
   .craft { position: absolute; left: 0; top: 0; width: 120px; height: 100px; will-change: transform; transition: opacity 0.25s; }
-  /* The loop toggles these states on the saucer, so the selectors say so. */
+  /* Svelte drops CSS rules for classes it cannot see in the markup, and the loop sets these. */
   .craft:global(.over) { opacity: 0.5; }
   .craft:global(.show) { opacity: 0.95; }
   .craft:global(.clear) { opacity: 0.12; }
-  /* A member who is reconnecting sits gray and still. */
   .craft.away :global(.ship) { filter: grayscale(0.8); opacity: 0.5; }
   .tag {
     position: absolute; left: 60px; transform: translateX(-50%); max-width: 120px; display: flex; gap: 3px; white-space: nowrap;
@@ -148,7 +137,6 @@
   .host { display: inline-flex; align-items: center; color: var(--amber-text); }
   .you { color: var(--accent-text); font-size: 10px; align-self: center; }
   .craft.away .tag { color: var(--muted); font-weight: 500; }
-  /* A move needs the room under its saucer: the tag steps out until it ends. The cue said who. */
   .craft:global(.perf) .tag { opacity: 0; transition: opacity 0.2s; }
 
   .anchor { position: absolute; left: 0; top: 0; }
@@ -156,7 +144,6 @@
   .anchor:global([data-place="right"]) .hold { transform: none; }
   .anchor:global([data-place="left"]) .hold { transform: translateX(-100%); }
 
-  /* Cries and cues: short, never typed by anyone, never logged. */
   .cry {
     position: absolute; left: 0; top: 0; translate: 0 -100%; padding: 1px 8px; white-space: nowrap;
     font: italic 700 13px/1.35 system-ui, sans-serif; color: #1e1433; background: #fde047;
@@ -168,10 +155,8 @@
   .cry[hidden] { display: none; }
   @keyframes pop { from { opacity: 0; scale: 0.8; } }
 
-  /* A reaction's emoji: a small badge by the sender's dome while the alien acts it out. */
   .slot { position: absolute; left: 0; top: 0; }
 
-  /* A hidden window stops every animation in the sky. */
   [data-paused="true"], [data-paused="true"] :global(*) { animation-play-state: paused !important; }
   :global(:root[data-motion="reduce"]) .cry { animation: none; }
   :global(:root[data-motion="reduce"]) .craft, :global(:root[data-motion="reduce"]) .tag { transition: none; }

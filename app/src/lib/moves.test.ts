@@ -39,7 +39,7 @@ test("a move lasts 2 to 4 seconds at any tempo", () => {
       assert.ok(ms >= 2000 - 1e-6 && ms <= 4000 + beatMs, `${m.id} at ${bpm} BPM: ${ms} ms`);
     }
   }
-  // At 122 BPM, the review page's tempo.
+  // At 122 BPM.
   assert.deepEqual(MOVES.map((m) => beatsFor(m, 60000 / 122)), [5, 5, 6, 5, 5, 5, 6, 7, 5, 6, 7, 7, 8, 7, 8, 8, 7, 7, 7]);
 });
 
@@ -70,8 +70,7 @@ test("a move starts and ends at rest: the saucer is where it was, up to whole tu
       const turns = ((P.rot % 360) + 360) % 360;
       assert.ok(Math.abs(P.dx) < 1.5 && Math.abs(P.dy) < 1.5, `${m.id} at ${b}: moved by ${P.dx}, ${P.dy}`);
       assert.ok(Math.min(turns, 360 - turns) < 1.5, `${m.id} at ${b}: turned by ${P.rot}`);
-      // A squash is the one thing a move may begin with: Beam Pogo starts on a landing. Supernova
-      // keeps the size it charged to for its burst and snaps back when the burst ends, as the review page does.
+      // A move may begin squashed (Beam Pogo starts on a landing); Supernova holds its charged size until its burst ends.
       if (m.id !== "nova") assert.ok(Math.abs(P.sx - 1) < 0.1 && Math.abs(P.sy - 1) < 0.15, `${m.id} at ${b}: stretched ${P.sx}, ${P.sy}`);
       assert.ok(Math.abs(P.rs - 1) < 0.05 && Math.abs(P.ry) < 1.5 && Math.abs(P.domeY) < 1.5, `${m.id} at ${b}: rider or dome moved`);
       assert.ok(Math.abs(P.bs - 1) < 0.05 && Math.abs(P.by) < 1.5, `${m.id} at ${b}: body moved`);

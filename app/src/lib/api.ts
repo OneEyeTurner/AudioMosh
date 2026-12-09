@@ -105,7 +105,7 @@ export interface AppInfo {
   handoff: { apps: HandoffSupport; everything: HandoffSupport };
   /** This build can show AudioMosh on a Discord profile: it has a Discord application id. */
   discordPresence: boolean;
-  /** True only in a debug build an end-to-end script runs. The sky then listens for `mosh-e2e:swarm` and `mosh-e2e:move` on `window`. Absent or false otherwise. */
+  /** True only in a debug build an end-to-end script runs. Absent or false otherwise. */
   e2e?: boolean;
 }
 /** `knownPlayer`: a music player, whose share shows its song by default. */

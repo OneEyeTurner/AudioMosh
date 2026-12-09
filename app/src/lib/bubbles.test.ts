@@ -26,8 +26,7 @@ test("the limits are mosh-core's", () => {
 test("the reactions are mosh-core's, in order, each with its own label", () => {
   const body = RUST.match(/impl Reaction \{[\s\S]*?pub fn name\(self\)[\s\S]*?\[([\s\S]*?)\]\[self as usize\]/)[1];
   const names = [...body.matchAll(/"([a-zA-Z]+)"/g)].map((m) => m[1]);
-  // The three that came with audiomosh/28 go after the first ten; this tree's mosh-core may not have them yet.
-  assert.deepEqual(REACTIONS.map((r) => r.name).slice(0, names.length), names);
+  assert.deepEqual(REACTIONS.map((r) => r.name), names);
   assert.deepEqual(REACTIONS.slice(10).map((r) => r.name), ["headbang", "dizzy", "hype"]);
   assert.equal(new Set(REACTIONS.map((r) => r.label)).size, REACTIONS.length);
   assert.deepEqual(REACTIONS.filter((r) => r.scene).map((r) => r.name), ["tractorBeam", "flyby"]);
@@ -149,7 +148,7 @@ test("a screen reader hears typed words always and the rest a little at a time",
 
 test("the chat history keeps the last 50 lines, a reaction as its emoji and name", () => {
   const w = lineOf(words(1, 2, "hello"), "ann", ALIEN, 1000);
-  assert.deepEqual(w, { id: w.id, from: 2, name: "ann", avatar: ALIEN, text: "hello", at: 1000, auto: false });
+  assert.deepEqual(w, { from: 2, name: "ann", avatar: ALIEN, text: "hello", at: 1000, auto: false });
   assert.equal(lineOf(react(1, 2, "headbang"), "ann", ALIEN, 5).text, "\u{1F918} Headbang");
   assert.equal(lineOf(quip(1, 2, "New song!"), "ann", ALIEN, 5).auto, true);
   let log = [];
@@ -157,4 +156,10 @@ test("the chat history keeps the last 50 lines, a reaction as its emoji and name
   assert.equal(log.length, LOG_MAX);
   assert.equal(log[0].text, "line 20");
   assert.equal(log.at(-1).text, `line ${LOG_MAX + 19}`);
+});
+
+test("a new host's bubbles count ids from 0 again, and the history still lists every line once", () => {
+  let log = [];
+  for (const id of [0, 1, 2, 0, 1]) log = addLine(log, lineOf(words(id, 2, `id ${id}`), "ann", ALIEN, 0));
+  assert.deepEqual(log.map((l) => l.seq), [1, 2, 3, 4, 5]);
 });

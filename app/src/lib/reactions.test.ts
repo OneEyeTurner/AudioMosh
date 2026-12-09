@@ -4,12 +4,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { REACTION_MS, REACTIONS } from "./bubbles.ts";
 import { freshPose } from "./pose.ts";
-import { MOTIONS, REACT_MS, beamAt, kindOf, motionOf, react, trailAt } from "./reactions.ts";
+import { MOTIONS, beamAt, kindOf, motionOf, react, trailAt } from "./reactions.ts";
 
 const motions = REACTIONS.filter((r) => !r.scene).map((r) => r.name);
 
 test("every reaction that is not a scene has a motion, and the scenes have none", () => {
-  assert.equal(REACT_MS, REACTION_MS);
   assert.equal(motions.length, 11);
   assert.deepEqual(Object.keys(MOTIONS).sort(), [...motions].sort());
   assert.deepEqual(REACTIONS.map((r) => kindOf(r.name)), REACTIONS.map((r) => (r.scene ? r.name === "flyby" ? "flyby" : "beam" : "motion")));
@@ -91,8 +90,8 @@ test("a q outside 0 to 1 is held to it, so a late frame never poses past the end
 });
 
 test("the tractor beam fades in and out over 400 ms, and holds at 0.85 when still; the trail fades over 500 ms", () => {
-  assert.equal(beamAt(REACT_MS, true), 0);
-  assert.equal(beamAt(REACT_MS - 200, true), 0.45);
+  assert.equal(beamAt(REACTION_MS, true), 0);
+  assert.equal(beamAt(REACTION_MS - 200, true), 0.45);
   assert.equal(beamAt(1300, true), 0.9);
   assert.ok(beamAt(100, true) < 0.25 && beamAt(0, true) === 0);
   assert.equal(beamAt(500, false), 0.85);

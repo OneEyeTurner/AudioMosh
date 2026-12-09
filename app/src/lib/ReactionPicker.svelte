@@ -1,7 +1,4 @@
 <script lang="ts">
-  // The reactions, as a toolbar of buttons in rows of five, opening upward from the React button
-  // in the status bar. Arrow keys move between them, Home and End go to the first and last, and
-  // Escape closes the picker; the owner puts focus back on its button. The two scenes come last.
   import { PICKER_ORDER, reactionInfo, type ReactionName } from "./bubbles";
 
   let { id, onpick, onclose }: { id: string; onpick: (r: ReactionName) => void; onclose: () => void } = $props();

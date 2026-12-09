@@ -1,14 +1,9 @@
 <script lang="ts">
-  // The saucer maker in Settings, under the alien: a live preview and five choices, like the alien
-  // maker's. Paint, lights and dome are rows of swatches; the saucer shape and the trim are rows of
-  // named choices. All five are native radio groups, so the arrow keys move within one. Every
-  // change saves at once through the settings, which also tells the room. A member who never
-  // picked a saucer flies the one drawn from their alien, so the preview shows that until they do.
   import { store } from "./store.svelte";
   import Saucer from "./Saucer.svelte";
   import { inkOn, safe } from "./avatar";
   import {
-    DOME_RGB, LABELS, LIGHT_RGB, PAINT_RGB, PART_LABEL, RAINBOW, SAUCER, describeSaucer, fromAlien, labelOf, positionOf, randomSaucer,
+    DOME_RGB, LABELS, LIGHT_RGB, PAINT_RGB, PART_LABEL, RAINBOW, SAUCER, describeSaucer, fromAlien, labelOf, randomSaucer,
     type Saucer as SaucerChoices, type SaucerPart,
   } from "./saucer";
 
@@ -37,13 +32,18 @@
 
   function choose(part: SaucerPart, option: string) {
     const next = { ...saucer, [part]: option } as SaucerChoices;
-    void save(next, `${PART_LABEL[part]}: ${labelOf(part, option as never)}, ${positionOf(next, part)}`);
+    void save(next, `Saved: ${PART_LABEL[part]}, ${labelOf(part, option as never)}.`);
   }
   const randomize = () => {
     const next = randomSaucer(Math.random);
     void save(next, `New saucer: ${describeSaucer(next)}`);
   };
-  const match = () => void save(null, `Saucer matches your alien: ${describeSaucer(fromAlien(alien))}`);
+  let randomizer = $state<HTMLButtonElement>();
+  /** Match my alien leaves once the saucer matches, so the focus moves to Randomize saucer. */
+  const match = async () => {
+    await save(null, `Saucer matches your alien: ${describeSaucer(fromAlien(alien))}`);
+    if (!picked) randomizer?.focus();
+  };
 </script>
 
 <div class="maker" data-testid="saucer-maker">
@@ -52,7 +52,7 @@
       <div class="hold"><Saucer avatar={alien} {saucer} /></div>
     </div>
     <div class="actions">
-      <button type="button" class="btn" data-testid="saucer-randomize" onclick={randomize}>Randomize saucer</button>
+      <button type="button" class="btn" data-testid="saucer-randomize" bind:this={randomizer} onclick={randomize}>Randomize saucer</button>
       {#if picked}
         <button type="button" class="btn" data-testid="saucer-match" onclick={match}>Match my alien</button>
       {/if}

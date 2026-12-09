@@ -383,7 +383,6 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         bubbles: field(&obj, "bubbles", |_: &bool| true).unwrap_or(d.bubbles),
         // A mark this build does not know reads as the ring, and never touches the avatar.
         stage_mark: field(&obj, "stageMark", |_: &StageMark| true).unwrap_or(d.stage_mark),
-        // An absent, null or invalid saucer is none, so the alien's own flies.
         saucer: field(&obj, "saucer", |_: &Saucer| true),
         others_marks: field(&obj, "othersMarks", |_: &OthersMarks| true).unwrap_or(d.others_marks),
     };

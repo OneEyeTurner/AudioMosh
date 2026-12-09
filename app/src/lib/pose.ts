@@ -1,8 +1,3 @@
-// The pose a saucer is drawn in, and the easing the poses share. Everything that moves a saucer
-// (a dance, a move, a reaction, a crash) writes into one `Pose` for the frame, and the draw step
-// reads it: this is `review.html`'s `P`. This module has no Svelte or Tauri imports, so
-// `node --test` runs the tests of the modules that use it.
-
 export const clamp01 = (x: number): number => Math.max(0, Math.min(1, x));
 /** In and out: slow at both ends, 0 to 1 over x from 0 to 1. */
 export const ease = (x: number): number => {

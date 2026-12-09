@@ -1,11 +1,7 @@
 <script lang="ts">
-  // One alien in its saucer, in a 120 x 100 box. Back to front: beam and cow, glow, dome, rider
-  // (alien and arms), dome rim, hull, trim, lights; then the props of the moves, hidden until used.
-  // The markup holds what a saucer looks like; `apply` writes what it does this frame from a
-  // `Pose` (pose.ts), through attributes and the CSSOM, which the app's CSP allows. It writes only
-  // what changed since the last frame. A move's props, such as Triple Clone's copies, exist only
-  // while the move plays: a `<use>` restyles with everything it copies. The picture is decoration:
-  // the sky hides it from screen readers, and the maker names it in words.
+  // One alien in its saucer, in a 120 x 100 box. `apply` writes each frame's `Pose` through attributes and
+  // the CSSOM, which the app's CSP allows, and only what changed. A move's props, such as Triple Clone's
+  // copies, exist only while the move plays: a `<use>` restyles with everything it copies.
   import Avatar from "./Avatar.svelte";
   import StageMark from "./StageMark.svelte";
   import { INK, SKIN_RGB, safe, type Avatar as Alien } from "./avatar";
@@ -18,7 +14,6 @@
     saucer: Saucer;
     /** Staggers the lights and the blink, so a row of saucers does not flash in step. */
     seed?: number;
-    /** The on-stage mark the rider wears, or null for none. */
     mark?: MarkId | null;
   }
   let { avatar, saucer, seed = 0, mark = null }: Props = $props();
@@ -54,7 +49,6 @@
     return pts.join(" ");
   }
 
-  // The parts `apply` moves. Plain variables: nothing in the markup reads them.
   let ship: SVGSVGElement;
   let rider: SVGGElement;
   let body: SVGGElement;
@@ -82,7 +76,6 @@
   let clones: SVGUseElement[] = [];
 
   const seen = new Map<string, string>();
-  /** Sets an attribute when it changed since the last frame. */
   function put(name: string, el: Element | undefined, attr: string, v: string): void {
     if (!el) return;
     const key = `${name}.${attr}`;
@@ -141,7 +134,6 @@
       put(`orbit${i}`, o, "transform", `rotate(-18 60 70) translate(60 70) scale(${P.orbit.toFixed(3)}) translate(-60 -70)`);
       put(`orbit${i}`, o, "stroke-dashoffset", P.orbitT.toFixed(0));
     });
-    // Triple Clone's copies exist only while it plays.
     if (P.clone > 0 && !clones.length)
       clones = [0, 1].map(() => {
         const u = document.createElementNS("http://www.w3.org/2000/svg", "use");
@@ -206,7 +198,6 @@
       <g bind:this={rider}>
         <g transform="translate(31 {riderTop})">
           {#if mark}
-            <!-- The mark's layers reach past the alien's box, so the box lets them show. -->
             <foreignObject width="58" height="58" overflow="visible"><StageMark avatar={a} size={58} {seed} {mark} ground="var(--surface)" bare /></foreignObject>
           {:else}
             <Avatar avatar={a} size={58} {seed} bare />

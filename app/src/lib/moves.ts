@@ -1,9 +1,3 @@
-// The showpiece moves: five uncommon, five rare and nine legendary, each a registry entry. A move
-// runs on a member's own saucer: `pose` writes the saucer's pose `b` beats into the move, `L`
-// beats long; `still` is its pose under reduced motion, held for the move's length with its emote
-// and name. A showpiece rolls its rarity first, so the nine legendary moves together stay 1 in 16
-// showpieces however many there are (see `dance.ts`). A new move is one more entry here. This
-// module has no Svelte or Tauri imports, so `node --test` runs `moves.test.ts`.
 import { bump, clamp01, ease, type Pose } from "./pose.ts";
 
 export type Rarity = "uncommon" | "rare" | "legendary";
@@ -29,7 +23,6 @@ export interface Move {
   /** How long it runs, in beats, before `beatsFor` fits it to the tempo. */
   beats: number;
   emote: string;
-  /** What it does, as the tables say it. */
   what: string;
   /** What its reduced-motion pose shows. */
   stillText: string;
@@ -43,7 +36,6 @@ export const MOVES: readonly Move[] = [
   { id: "warp", name: "Warp Hop", rarity: "uncommon", beats: 4, emote: "✨",
     what: "Blinks out, pops up a saucer away, and blinks back, in a shower of sparkles.", stillText: "See-through, in sparkles.",
     pose(P, b, _L, c) {
-      // Each blink stretches the saucer into a streak, and it comes out of the streak somewhere else.
       const streak = 1 - Math.min(clamp01(Math.abs(b - 1) * 3), clamp01(Math.abs(b - 3) * 3));
       P.alpha = 1 - 0.65 * streak; P.sx = 1 + 1.2 * streak; P.sy = 1 - 0.8 * streak; P.dx = b >= 1 && b < 3 ? 64 * c.dir : 0;
       P.spark = Math.max(bump(b - 0.5), bump(b - 2.5));
@@ -208,7 +200,6 @@ export const MOVES: readonly Move[] = [
     still(P) { P.glow = 1; P.streak = 0.9; P.arms = [175, 175]; } },
 ];
 
-/** The move `id` names, or undefined. */
 export const moveById = (id: string): Move | undefined => MOVES.find((m) => m.id === id);
 
 /** Moves last 2 to 4 seconds whatever the tempo: `mv.beats`, held between the beats that fit in

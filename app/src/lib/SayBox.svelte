@@ -1,10 +1,4 @@
 <script lang="ts">
-  // What you type for your alien to say, and the reactions it can pop. It sits in the status bar
-  // (ChatBar), in one row, and what it has to say about the words (the count, what the store
-  // refuses) opens upward over the bar. The store keeps the host's limits, so it never sends what
-  // the host would drop, and says how long to wait instead. Beside the input, a chip shows the
-  // feeling the words will carry: a guess from what you type ("auto"), or the one you picked from
-  // its menu, which holds until the words are sent.
   import { store } from "./store.svelte";
   import { MAX_WORDS, clean, graphemes, type ReactionName } from "./bubbles";
   import ReactionPicker from "./ReactionPicker.svelte";

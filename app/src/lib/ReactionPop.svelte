@@ -1,9 +1,4 @@
 <script lang="ts">
-  // The badge of a reaction its sender's saucer acts out: the emoji, small, by the dome, for the
-  // 2.6 s the alien and its saucer take to act it. The motion is the reaction (`reactions.ts`); the
-  // badge says which one it is. The tractor beam and the flyby have none: they are the saucer's own
-  // beam and speed trail. The sky places it and hides it from screen readers, who hear the
-  // reaction in the live region.
   import { reactionInfo, type Pop } from "./bubbles";
 
   let { pop }: { pop: Pop } = $props();
@@ -26,6 +21,5 @@
     85% { opacity: 1; }
     100% { opacity: 0; }
   }
-  /* Still: the badge sits by the saucer for its time. */
   :global(:root[data-motion="reduce"]) .pop i { animation: none; }
 </style>

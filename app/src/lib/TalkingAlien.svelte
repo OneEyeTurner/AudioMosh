@@ -1,9 +1,4 @@
 <script lang="ts">
-  // A member's alien in "In the room". What it says and its reactions come out of its saucer in the
-  // sky instead (`Sky.svelte`). It dances while the member loves the song on stage, after a short
-  // cheer when that starts, as far as its Party step sways. It bobs gently along when the room has
-  // won it over (its Easy to win step) and its member does not love the song. With reduced motion
-  // the alien stays still and a heart badge says it instead. On stage it wears its mark.
   import type { MemberView } from "./api";
   import { store } from "./store.svelte";
   import StageMark from "./StageMark.svelte";

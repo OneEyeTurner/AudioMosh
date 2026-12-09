@@ -55,7 +55,6 @@
   <StatusBar />
   {#if store.dragging}<DropTarget />{/if}
   {#if store.invitePanel}<InvitePanel onclose={() => (store.invitePanel = false)} />{/if}
-  <!-- The saucers fly over everything and take no pointer events. -->
   <Sky />
 </div>
 

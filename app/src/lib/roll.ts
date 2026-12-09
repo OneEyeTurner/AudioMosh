@@ -1,9 +1,3 @@
-// One hash for everything that must come out the same on every screen: the showpiece schedule, the
-// swarm pattern, who dances and who rushes whom. `makeRoll(seed)` turns the seed and any parts into
-// a number from 0 to 1. The same seed and parts give the same number in every app, and nothing
-// else is read: no clock, no random draw. This module has no Svelte or Tauri imports, so
-// `node --test` runs `roll.test.ts`.
-
 /** A number in [0, 1) from the parts it is given. */
 export type Roll = (...parts: readonly (string | number)[]) => number;
 

@@ -415,7 +415,6 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
         // stage shows the mark `--mark` names.
         room.set_looks(Looks::new(
             c.mark.unwrap_or_default(),
-            // No saucer: every screen flies the one this alien's looks give.
             None,
             Temperament::from_chatter(c.chatter),
             Tint::default(),

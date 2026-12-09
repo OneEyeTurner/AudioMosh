@@ -1,11 +1,3 @@
-// How the saucers fly over the room, airspace A: one pure step a frame. Each saucer has a
-// footprint, the box around its art and its name tag, and no two footprints overlap, so every
-// alien and every name stays in view. Only a crash in the mosh pit lets two saucers touch, for a
-// moment. The room flies in one of the swarm patterns, each a registry entry (`PATTERNS`): a new
-// pattern is one more entry. A saucer steers off the controls in `keep`, which the page fills with
-// the focused control, the one under the pointer and any open popup. Reduced motion parks the
-// saucers instead (`parking`). This module has no Svelte or Tauri imports and no clock: time is
-// `now`, in ms, and randomness is a `Roll`. `node --test` runs `flight.test.ts`.
 import { clamp01 } from "./pose.ts";
 import type { Roll } from "./roll.ts";
 
@@ -124,7 +116,6 @@ export interface World {
 /** What a pattern reads when it lays the room out, in footprint units. */
 export interface Frame {
   b: Rect; cx: number; cy: number; gx: number; gy: number;
-  /** Seconds. */
   t: number;
   bt: number; bar: number; energy: number; kick: number;
   lovers: ReadonlySet<number>;
@@ -156,7 +147,6 @@ export function newWorld(roll: Roll, bounds: Rect): World {
   };
 }
 
-/** Saucers shrink as the room fills: 0.8 up to 6 members, 0.68 up to 10, then 0.58. */
 export const scaleFor = (members: number): number => (members <= 6 ? 0.8 : members <= 10 ? 0.68 : 0.58);
 
 /** Sizes the saucers and the layout grid for the room: each saucer's footprint from its name tag's
@@ -172,7 +162,6 @@ export function sizeWorld(w: World, crafts: Craft[], tagWidth: (c: Craft) => num
   w.gy = 2 * foot.hh;
 }
 
-/** The middle of the drifting patterns moves from gap to gap, every 6 to 11 seconds. */
 function pickCenter(w: World, now: number): void {
   const b = w.bounds, sw = w.swarm, pad = Math.min(b.w, b.h) * 0.25;
   const n = ++sw.n, r1 = w.roll("center", n), r2 = w.roll("center-x", n), r3 = w.roll("center-y", n);
@@ -182,10 +171,6 @@ function pickCenter(w: World, now: number): void {
   sw.tx = p.x; sw.ty = p.y; sw.until = now + 6000 + r1 * 5000;
 }
 
-/*
- * The swarm patterns, one entry each. Each lays the room out in footprint units, gx by gy, so
- * neighbours never overlap, and may act on the beat.
- */
 const sunflower = (i: number, k: number, f: Frame, spin: number): Pt => {
   const a = i * PHI + spin, r = k * Math.sqrt(i + 0.5);
   return { x: f.cx + Math.cos(a) * r * f.gx, y: f.cy + Math.sin(a) * r * f.gy };
@@ -215,14 +200,10 @@ function edgeAt(p: number, f: Frame): Pt {
   return { x: b.x + ex, y: b.y + ey + h - (d - w) };
 }
 
-/** The share of beats a saucer rushes on, by mood. */
 export const RUSH: Readonly<Record<Mood, number>> = { quiet: 0.05, loud: 0.12, drop: 0.3 };
 
-/**
- * The mosh pit on a beat: who rushes whom is the same on every screen (`key` and `roll`). RUSH is
- * the share of beats a saucer rushes on. One that just rushed sits out the next beat, so on the
- * beats it may rush the chance is r / (1 - r), and the share comes out at r.
- */
+/** The mosh pit on a beat: who rushes whom is the same on every screen. A saucer that just rushed
+ * sits out the next beat, so a free beat rushes at r / (1 - r) and the share of beats comes out at r. */
 export function rushes({ n, key, now, crafts, mood, roll }: BeatCtx): void {
   const r = RUSH[mood];
   for (const c of crafts) {
@@ -355,7 +336,6 @@ export function step(crafts: Craft[], dt: number, now: number, w: World): void {
   const to = slots(crafts, w, now);
   for (const c of crafts) {
     if (c.dockTo) {
-      // Mothership crew: fly to the performer, then ride hull to hull with it.
       const d = c.dockTo, g = 1 - Math.exp(-dt * (c.docked ? 14 : 4));
       c.x += (d.x - c.x) * g; c.y += (d.y + c.dockDy - c.y) * g; c.vx = d.vx; c.vy = d.vy;
       continue;
@@ -399,19 +379,15 @@ export function step(crafts: Craft[], dt: number, now: number, w: World): void {
   part(crafts, dt, now);
 }
 
-/** How long a crashed pair may touch, in ms. */
 export const CRASH_TOUCH_MS = 300;
-/** How many times a frame `part` goes over every pair, while any overlap past the padding is left. */
 const PASSES = 16;
 
 /**
- * Keep footprints apart. A gentle push inside the padding, a hard one past it. A performer and
- * its crew are heavy: everyone else makes room for a showpiece, whose footprint grows by 40%. A
- * rush may reach its mark, and a crashed pair may touch for 300 ms.
+ * Keeps footprints apart. Performers and crew barely give way; a rushing pair, and a pair that
+ * crashed under `CRASH_TOUCH_MS` ago, may touch.
  */
 export function part(crafts: readonly Craft[], dt: number, now: number): void {
   const heavy = (c: Craft) => (c.role ? 0.1 : 1), soft = Math.min(1, dt * 10);
-  // A push can shove a saucer into the next one along, so a crowd takes a few passes to settle.
   for (let pass = 0; pass < PASSES; pass++) {
     let moved = false;
     for (let i = 0; i < crafts.length; i++)
@@ -468,9 +444,8 @@ export function parking(feet: readonly Foot[], w: ParkWorld): Pt[] {
   feet.forEach((f, i) => {
     const free = (p: Pt) => p.x - f.hw + PAD >= w.bounds.x && p.x + f.hw - PAD <= w.bounds.x + w.bounds.w &&
       out.every((q, j) => Math.abs(q.x - p.x) >= f.hw + feet[j].hw || Math.abs(q.y - p.y) >= f.hh + feet[j].hh);
-    // Open sky has no panel under the art or the name tag; the grid is the fallback and may.
     const clear = (p: Pt) => !w.panels.some((q) => p.x + f.hw > q.x && p.x - f.hw < q.x + q.w && p.y + f.bottom > q.y && p.y + f.top < q.y + q.h);
-    out.push(sky.find((p) => free(p) && clear(p)) ?? grid.find(free) ?? grid[i % grid.length]);
+    out.push(sky.find((p) => free(p) && clear(p)) ?? grid.find(free) ?? grid[i % grid.length] ?? { x: b.x + b.w / 2, y: b.y + b.h / 2 });
   });
   return out;
 }

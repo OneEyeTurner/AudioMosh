@@ -47,7 +47,6 @@ export const REACTIONS: readonly ReactionInfo[] = [
   { name: "hype", emoji: "🙌", label: "Hype", scene: false },
 ];
 
-/** The reactions in the order the picker lists them: the emoji ones, the three new ones, then the two scenes. */
 export const PICKER_ORDER: readonly ReactionName[] = [
   "alien", "ufo", "planet", "comet", "galaxy", "invader", "telescope", "potion", "headbang", "dizzy", "hype", "tractorBeam", "flyby",
 ];
@@ -230,12 +229,13 @@ export function announces(v: BubbleView, lastAt: number | null, now: number): bo
   return v.kind === "words" || lastAt === null || now - lastAt >= ANNOUNCE_GAP_MS;
 }
 
-/** The chat history keeps this many lines. */
 export const LOG_MAX = 50;
 
 /** One line of the chat history: who said it or reacted, and what. A reaction is its emoji and name. */
 export interface ChatLine {
-  id: number;
+  /** This window's count of lines, the key the history lists them by. A bubble's id is not: a new
+   * host counts ids from 0 again. */
+  seq: number;
   from: number;
   name: string;
   /** The speaker's alien as it was then, so a member who left keeps theirs in the history. */
@@ -247,11 +247,11 @@ export interface ChatLine {
   auto: boolean;
 }
 
-/** The history line for `v`, said by `name` with `avatar` at wall-clock `at`. */
-export function lineOf(v: BubbleView, name: string, avatar: Avatar, at: number): ChatLine {
+export function lineOf(v: BubbleView, name: string, avatar: Avatar, at: number): Omit<ChatLine, "seq"> {
   const text = v.kind === "react" ? `${reactionInfo(v.reaction).emoji} ${reactionInfo(v.reaction).label}` : v.text;
-  return { id: v.id, from: v.from, name, avatar, text, at, auto: v.auto };
+  return { from: v.from, name, avatar, text, at, auto: v.auto };
 }
 
 /** `log` with `line` last, keeping the newest `LOG_MAX`. */
-export const addLine = (log: readonly ChatLine[], line: ChatLine): ChatLine[] => [...log, line].slice(-LOG_MAX);
+export const addLine = (log: readonly ChatLine[], line: Omit<ChatLine, "seq">): ChatLine[] =>
+  [...log, { ...line, seq: (log.at(-1)?.seq ?? 0) + 1 }].slice(-LOG_MAX);

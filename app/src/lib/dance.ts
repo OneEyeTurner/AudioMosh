@@ -1,22 +1,14 @@
-// Who dances, what they cry, which swarm pattern the room flies and which showpiece plays when.
-// Nothing here travels. Every app works the same answer out from what every app already holds:
-// the room's seed, the play on stage, each member's index and whether they love the song, and the
-// song's shared position cut into slots. `roll` (roll.ts) turns those into the same number from 0
-// to 1 on every screen. What an app measures for itself, the mood and the beat, only times a dance
-// or tilts its odds; it never seeds a showpiece. This module has no Svelte or Tauri imports and no
-// clock: positions and times are arguments. `node --test` runs `dance.test.ts`.
 import { CALM_OF, PATTERNS, type Mood, type Pattern } from "./flight.ts";
 import { MOVES, RARITIES, RARITY, beatsFor, type Move } from "./moves.ts";
 import { ease, type Arms, type Pose } from "./pose.ts";
 import type { Roll } from "./roll.ts";
 
-/** A showpiece slot: the shared song position cut into fixed 4 s slots, which every app agrees on. The app has no tempo to cut it into bars. */
+/** A showpiece slot, cut from the shared song position so every app agrees. */
 export const SLOT_MS = 4000;
-/** A swarm section: the pattern is rolled again every 16 s of song. */
 export const SECTION_MS = 16000;
 /** A performer, or the second saucer of a move, rests this long before it may perform again. */
 export const PERFORMER_COOL_S = 20;
-/** The beat the rolls of a rush read: the song's position on a fixed 500 ms grid, the same on every screen whatever the tempo. */
+/** The grid `beatKey` cuts the shared song position into, the same on every screen whatever the tempo. */
 export const KEY_MS = 500;
 
 /** What the schedule and the plans read of a member. */
@@ -26,19 +18,12 @@ export interface Dancer {
   away: boolean;
 }
 
-/** The slot of a song position. */
 export const slotAt = (posMs: number): number => Math.max(0, Math.floor(posMs / SLOT_MS));
-/** The swarm section of a song position. */
 export const sectionAt = (posMs: number): number => Math.max(0, Math.floor(posMs / SECTION_MS));
 /** The beat key of a song position: it names the same beat on every screen, for rolls. */
 export const beatKey = (posMs: number): number => Math.max(0, Math.floor(posMs / KEY_MS));
 
-/**
- * This app's beat position, which only grows. The groove counts the kicks it hears and knows no
- * beat before the first, so until then the clock runs at the beat period, and it joins the
- * groove's count a whole number of beats ahead, so the phase stays the groove's and the position
- * never goes back. A groove that starts over, when the page stops hearing the stage, is joined the same way.
- */
+/** This app's beat position. It never goes back, and once the groove hears a kick it keeps the groove's phase. */
 export class BeatClock {
   #bt = 0;
   #at: number | null = null;
@@ -65,7 +50,6 @@ export class BeatClock {
  * section's swarm pattern depend on it. Showpieces do not.
  */
 
-/** Past this energy the song is loud. */
 export const LOUD_ENERGY = 0.17;
 /** The drop is the mood for this many beats after the song drops. */
 export const DROP_BEATS = 8;
@@ -73,10 +57,6 @@ export const DROP_BEATS = 8;
 /** The mood from the groove's energy and the time since its last drop. */
 export const songMood = (energy: number, sinceDropMs: number, beatMs: number): Mood =>
   sinceDropMs < beatMs * DROP_BEATS ? "drop" : energy > LOUD_ENERGY ? "loud" : "quiet";
-
-/*
- * Dancing.
- */
 
 export const DANCES = ["bounce", "nod", "shake", "spin", "flip"] as const;
 export type DanceKind = (typeof DANCES)[number];
@@ -97,11 +77,9 @@ export interface Plan {
   kind: DanceKind;
   excited: boolean;
 }
-/** The plan of a member who does not dance. */
 export const IDLE_PLAN: Plan = { dancing: false, kind: "bounce", excited: false };
 
-/** One slot at a time: does this member dance, which dance, and how excited are they. A quiet song
- * knows only the first three dances. */
+/** One slot at a time: does this member dance, which dance, and how excited are they. */
 export function planFor(m: Dancer, window: number, mood: Mood, roll: Roll): Plan {
   const dancing = !m.away && (m.loves || roll(m.idx, "inspired", window) < INSPIRED[mood]);
   const kind = DANCES[Math.floor(roll(m.idx, "dance", window) * (mood === "quiet" ? 3 : DANCES.length))];
@@ -114,7 +92,7 @@ export function cryFor(m: Dancer, key: number, plan: Plan, roll: Roll): string |
   return CRIES[Math.floor(roll(m.idx, "word", key) * CRIES.length)];
 }
 
-/** The crowd's cry at a showpiece's start: some of the dancers, not the performers. */
+/** The crowd's cry at a showpiece's start, or none. */
 export function crowdCry(m: Dancer, slot: number, plan: Plan, roll: Roll): string | null {
   if (!plan.dancing || roll("crowd", slot, m.idx) >= CROWD_SHARE) return null;
   return CROWD_CRIES[Math.floor(roll("crowd-word", slot, m.idx) * CROWD_CRIES.length)];
@@ -147,10 +125,6 @@ export function armsFor(energy: number, bt: number, seed: number): Arms {
   return (Math.floor(n / 8) + seed) % 3 === 0 ? [70 + kickNow * 90, 70 + kickNow * 90] : [150 + s * 12 + kickNow * 10, 150 - s * 12 + kickNow * 10];
 }
 
-/*
- * The swarm pattern.
- */
-
 /** One of `list`, picked by `weight` from `r`, a number from 0 to 1. */
 export function weighted<T>(list: readonly T[], weight: (x: T) => number, r: number): T {
   let at = r * list.reduce((s, x) => s + weight(x), 0);
@@ -168,10 +142,6 @@ export const patternOdds = (mood: Mood, love: number): { pattern: Pattern; odds:
 /** The pattern for a section: the same on every screen from the section, the mood and how many love the song. */
 export const patternFor = (section: number, mood: Mood, love: number, roll: Roll): Pattern =>
   weighted(PATTERNS, (p) => p.odds(CALM_OF[mood], love), roll("pattern", section));
-
-/*
- * The showpiece schedule.
- */
 
 /** A showpiece the schedule picked for a slot. `crew` is the second saucer of a move that takes two. */
 export interface Show {
@@ -243,17 +213,11 @@ export class Schedule {
   }
 }
 
-/*
- * What the rolls read.
- */
-
 /** What changes the schedule: the room's seed, the play, and who is here and who loves the song. A change reshapes the schedule the same way on every screen. */
 export const scheduleKey = (seed: string, members: readonly Dancer[]): string =>
   [seed, ...members.map((m) => `${m.idx}${m.loves ? "+" : "-"}${m.away ? "a" : "h"}`)].join("|");
 
-/** The room's seed: what every app holds that names the room. The room's id is not in the view, so
- * it is the first member's, the lowest index's, short id, which every screen lists and which stays
- * while the room lives. */
+/** The room's seed: the lowest-index member's short id, which every screen lists. */
 export function roomSeed(members: readonly { idx: number; peerShort: string }[]): string {
   let first: { idx: number; peerShort: string } | undefined;
   for (const m of members) if (!first || m.idx < first.idx) first = m;
@@ -274,5 +238,4 @@ export interface PlayRef {
 export const playSeed = (p: PlayRef): string =>
   p.kind === "queued" ? `q${p.entry ?? ""}#${p.play}` : `l${p.member}.${p.source}|${p.song}`;
 
-/** The seed one play rolls from. */
 export const seedFor = (room: string, p: PlayRef): string => `${room}|${playSeed(p)}`;

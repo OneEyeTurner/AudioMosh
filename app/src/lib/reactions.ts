@@ -1,14 +1,5 @@
-// What each reaction does to the sender's saucer. Eleven reactions are motions: the alien and its
-// saucer act the reaction out for `REACTION_MS`, its emoji a small badge by the dome. `act` poses
-// the saucer `q` of the way through (0 to 1), `bt` being the song's beat position; `still` is its
-// pose under reduced motion. The tractor beam and the flyby are scenes the saucer plays with its
-// own beam and trail instead (`sceneOf`). A new reaction is one more entry. This module has no
-// Svelte or Tauri imports, so `node --test` runs `reactions.test.ts`.
-import type { ReactionName } from "./bubbles.ts";
+import { REACTION_MS, type ReactionName } from "./bubbles.ts";
 import { bump, clamp01, ease, frac, type Pose } from "./pose.ts";
-
-/** How long a reaction plays. `bubbles.ts`'s `REACTION_MS` is the same number. */
-export const REACT_MS = 2600;
 
 export interface Motion {
   act(P: Pose, q: number, bt: number): void;
@@ -99,16 +90,16 @@ export function motionOf(name: string): Motion {
   return Object.hasOwn(MOTIONS, name) ? MOTIONS[name as MotionName] : MOTIONS.alien;
 }
 
-/** The pose a reaction gives at `now`, `q` of the way through, or its still pose. Poses `P` in place. */
+/** Poses `P` for reaction `name`, `q` of the way through, or its still pose when not `moving`. */
 export function react(P: Pose, name: string, q: number, bt: number, moving: boolean): void {
   const m = motionOf(name);
   if (moving) m.act(P, clamp01(q), bt);
   else m.still(P);
 }
 
-/** How strongly the tractor beam shines `left` ms before it ends, of `REACT_MS`: it fades in and out over 400 ms. */
+/** How strongly the tractor beam shines `left` ms before it ends, of `REACTION_MS`: it fades in and out over 400 ms. */
 export const beamAt = (left: number, moving: boolean): number =>
-  moving ? Math.max(0, Math.min(1, left / 400, (REACT_MS - left) / 400)) * 0.9 : 0.85;
+  moving ? Math.max(0, Math.min(1, left / 400, (REACTION_MS - left) / 400)) * 0.9 : 0.85;
 
 /** The flyby's speed trail `left` ms before it ends, over its 2.2 s. */
 export const trailAt = (left: number, moving: boolean): number => (moving ? Math.max(0, Math.min(1, left / 500)) : 0.9);

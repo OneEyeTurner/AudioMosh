@@ -1,13 +1,3 @@
-// The sky: one loop that flies every member's saucer over the room, airspace A, and draws what the
-// saucers do. The pure parts, `flight.ts` (where they fly), `dance.ts` (who dances, which pattern,
-// which showpiece when), `moves.ts` and `reactions.ts` (what each does), `pose.ts` (the pose they
-// write), are tested on their own. This file joins them to the page: it measures the room, reads
-// the store and the beat, runs the loop only while something can move and someone can see it, and
-// hands each saucer its pose. `Sky.svelte` owns the markup and starts it.
-//
-// Reduced motion parks the saucers and runs no animation frame loop: a slow tick (120 ms) shows
-// the cues, cries, reactions and still poses. A hidden window stops the loop. The sky takes no
-// pointer events.
 import type { MemberView } from "./api";
 import { beat } from "./beat.svelte";
 import { store } from "./store.svelte";
@@ -22,24 +12,22 @@ import {
   PATTERNS, crashes, newCraft, newWorld, openSky, parking, patternById, scaleFor, sizeWorld, step, inRect,
   type Craft, type Mood, type Rect, type World,
 } from "./flight";
-import { REACT_MS, beamAt, kindOf, react, trailAt } from "./reactions";
+import { beamAt, kindOf, react, trailAt } from "./reactions";
 import { beatsFor, moveById } from "./moves";
 import { MARK, type MarkId } from "./marks";
-import type { Pop } from "./bubbles";
+import { REACTION_MS, type Pop } from "./bubbles";
 
 /** A saucer's art, in viewport px. */
 export interface Box { x: number; y: number; w: number; h: number }
 
 const boxes = new Map<number, Box>();
-/** The latest box of member `member`'s saucer in viewport px, or null when it is not in the sky. The loop writes it every frame into a plain map, so reading it costs nothing and triggers nothing: it is not reactive state. */
+/** The latest box of `member`'s saucer in viewport px, or null when it is not in the sky. Not reactive. */
 export const saucerBox = (member: number): Box | null => boxes.get(member) ?? null;
 
 class SkyState {
-  /** The members whose saucers play a showpiece now, the performer and its crew. It is replaced only when a move starts or ends. The on-stage mark that rides a saucer reads it: body marks hide during a move, head marks stay. */
+  /** The performer and crew of the showpiece playing now. */
   showing = $state<ReadonlySet<number>>(new Set());
-  /** The swarm pattern the room flies now. */
   pattern = $state(PATTERNS[0].id);
-  /** Whether this member's saucer plays a showpiece. */
   plays = (member: number): boolean => this.showing.has(member);
   /** Whether `mark` shows on a saucer that plays a showpiece: head marks do, body marks hide. */
   markShows = (mark: MarkId, member: number): boolean => !this.showing.has(member) || MARK[mark].anchor === "head";
@@ -60,7 +48,7 @@ export interface Refs {
   badge: Record<number, HTMLElement | null | undefined>;
 }
 
-/** What a saucer steers off and fades over. */
+/** What a saucer fades over and parks clear of. */
 const PANELS = ".pane, .card, .header, .status, .banner";
 const KEEP = '[data-keepout]:not([hidden]), [role="menu"], [role="listbox"], [role="toolbar"]';
 const TARGETS = "button, input, a, select, textarea, summary, [tabindex]:not([tabindex='-1'])";
@@ -72,7 +60,6 @@ const CRY_MS = 1100;
 const CROWD_MS = 1300;
 const CRASH_CRY_MS = 900;
 const FLYBY_MS = 1100;
-/** How long a crash shows: the wobble and the stars. */
 const CRASH_MS = 700;
 
 interface Rig {
@@ -87,7 +74,7 @@ interface Rig {
   shown: string;
   show: Timed | null;
   prevDock: Craft | null;
-  /** The motion reaction acted out now, and every reaction's name while it plays, for the tests' handle. */
+  /** The motion reaction acted out now. */
   act: { name: string; until: number } | null;
   react: { name: string; until: number } | null;
   beamUntil: number;
@@ -137,7 +124,6 @@ export class Flight {
     this.#world = newWorld(this.#roll, { x: 0, y: 0, w: 1, h: 1 });
   }
 
-  /** Starts listening for what the loop needs outside the markup: the pointer, the focus, the scroll, the room's size and, in a build an end-to-end script drives, its events. */
   attach(): void {
     const room = this.#room();
     const move = (e: PointerEvent) => {
@@ -231,7 +217,6 @@ export class Flight {
     if (!this.#running) this.#still();
   }
 
-  /** Measures the room: the sky's own size, the panels the saucers fade over, the open sky between them, and each name tag's width. */
   measure(): void {
     const layer = this.refs.layer, r = layer.getBoundingClientRect(), w = this.#world;
     if (!r.width || !r.height) return;
@@ -351,7 +336,6 @@ export class Flight {
     this.#dirty = true;
   }
 
-  /** One tick of the beat: the clock, a new slot, mood or beat, who performs now. Shared by the frame loop and the still one. */
   #tick(now: number): number {
     this.#follow(now);
     const g = beat.groove, music = beat.sounding, period = g.period;
@@ -364,7 +348,6 @@ export class Flight {
       this.#dirty = false;
       this.#replan(now, pos, music);
     }
-    // The drop: every dancing alien flips, one after another.
     if (dropped) {
       this.#lastDrop = beat.dropAt;
       if (music && !this.#reduce) [...this.#rigs.values()].forEach((r, i) => { if (r.plan.dancing) r.flipAt = now + i * 70; });
@@ -560,8 +543,7 @@ export class Flight {
         P.rr = Math.sin(q * 30) * 14 * (1 - q);
         P.arms = [120 + 50 * q, 60];
       }
-      // A reaction acts out over the dance, and waits under a showpiece: only its badge shows then.
-      if (r.act && r.act.until > now && !playing) react(P, r.act.name, 1 - (r.act.until - now) / REACT_MS, bt, moving);
+      if (r.act && r.act.until > now && !playing) react(P, r.act.name, 1 - (r.act.until - now) / REACTION_MS, bt, moving);
       if (r.beamUntil > now) P.beam = Math.max(P.beam, beamAt(r.beamUntil - now, moving));
       if (r.trailUntil > now) P.trail = trailAt(r.trailUntil - now, moving);
       const bank = moving && !sh ? Math.max(-12, Math.min(12, c.vx * 0.15)) : 0;

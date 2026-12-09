@@ -74,6 +74,9 @@ pub struct Saucer {
     pub trim: Trim,
 }
 
+/// The domes a derived saucer picks from: every dome but `Open`.
+const CLOSED_DOMES: &[Dome] = Dome::ALL.split_at(5).0;
+
 /// The option `n` picks, wrapping past the last.
 fn wrap<T: Copy>(all: &[T], n: usize) -> T {
     all[n % all.len()]
@@ -84,7 +87,7 @@ impl Saucer {
     pub const BYTES: usize = 5;
 
     /// The saucer of a member who never picked one, from its alien: the head picks the hull, the
-    /// skin the paint, the backdrop the lights, the eyes the dome (never `Open`) and the extra
+    /// skin the paint, the backdrop the lights, the eyes the dome and the extra
     /// the trim. A part with fewer or more options than its alien source wraps around, so the
     /// same alien flies the same saucer on every screen.
     pub fn from_alien(avatar: &Avatar) -> Saucer {
@@ -92,7 +95,7 @@ impl Saucer {
             hull: wrap(Hull::ALL, avatar.head as usize),
             paint: wrap(Paint::ALL, avatar.skin as usize + 3),
             lights: wrap(Lights::ALL, avatar.backdrop as usize),
-            dome: wrap(&Dome::ALL[..5], avatar.eyes as usize),
+            dome: wrap(CLOSED_DOMES, avatar.eyes as usize),
             trim: wrap(Trim::ALL, avatar.extra as usize),
         }
     }

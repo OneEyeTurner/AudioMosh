@@ -1,9 +1,4 @@
 <script lang="ts">
-  // The chat box at the right end of the status bar, where it stays put for everyone, and the
-  // Chat button beside it: the last 50 lines, each with its alien, name, words and time. The log
-  // is quiet itself: a polite live region elsewhere (the member list's) reads each new line, so
-  // nothing is read twice. Escape closes the history and gives focus back to the button. There is
-  // no single-key shortcut: Tab reaches the box like any other control.
   import { tick } from "svelte";
   import { store } from "./store.svelte";
   import SayBox from "./SayBox.svelte";
@@ -31,7 +26,6 @@
     if (refocus) button.focus();
   }
 
-  // The newest line stays in view while the history is open.
   $effect(() => {
     void store.chat.length;
     if (store.chatOpen && log) log.scrollTop = log.scrollHeight;
@@ -80,7 +74,7 @@
         <!-- A log that scrolls has to take focus, or the keyboard cannot reach its older lines. -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <ol bind:this={log} id={LOG_ID} class="log" role="log" aria-live="off" aria-label="Chat history" tabindex="0" data-testid="chat-log">
-          {#each store.chat as l (l.id)}
+          {#each store.chat as l (l.seq)}
             <li class="line" class:auto={l.auto} data-testid="chat-line" data-from={l.from}>
               <Avatar avatar={l.avatar} size={20} />
               <span class="body"><b class="who">{l.name}</b> <span class="words">{l.text}</span></span>
@@ -95,8 +89,6 @@
 </div>
 
 <style>
-  /* It takes the space the stats leave and keeps its contents at the right end; narrow, it shrinks
-     first, then wraps to a row of its own. */
   .chatbar { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex: 1 1 0; min-width: 340px; }
   .history-wrap { position: relative; flex: none; display: flex; }
   .chat { gap: 5px; padding: 0 9px; color: var(--text); }

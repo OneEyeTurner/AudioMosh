@@ -50,8 +50,7 @@ pub enum Version {
     /// `audiomosh/23`: felt words and looks (see [`GuestMsg::SayFelt`], [`GuestMsg::Looks`]).
     V23,
     /// `audiomosh/28`: the reactions headbang, dizzy and hype (see
-    /// [`crate::chatter::Reaction::since`]). There is no `/24` to `/27` yet: the PRs that hold those
-    /// numbers land them on `main`.
+    /// [`crate::chatter::Reaction::since`]).
     V28,
 }
 

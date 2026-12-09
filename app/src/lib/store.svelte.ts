@@ -86,7 +86,7 @@ class RoomStore {
   settingsReady = $state(false);
   outputDevices = $state<string[]>([]);
   os = $state("");
-  /** What the build says of itself, or null before it answers. The sky listens for its end-to-end events only while `e2e` is true. */
+  /** What the build says of itself, or null before it answers. */
   appInfo = $state<AppInfo | null>(null);
   lobbyError = $state("");
   lobbyNotice = $state("");
@@ -143,7 +143,7 @@ class RoomStore {
   bubbleSaid = $state("");
   /** Why the say box or the reaction picker cannot send yet, or "". */
   sayError = $state("");
-  /** The room's last 50 lines, for the chat history in the status bar. */
+  /** The room's chat history, newest last (`addLine` keeps `LOG_MAX`). */
   chat = $state<ChatLine[]>([]);
   /** How many lines came since the history was last open. */
   unread = $state(0);

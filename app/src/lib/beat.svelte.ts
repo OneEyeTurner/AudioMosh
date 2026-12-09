@@ -64,8 +64,6 @@ class Beat {
     const stopEffects = $effect.root(() => {
       $effect(() => {
         const onVisible = () => (this.visible = document.visibilityState === "visible");
-        // The page set `data-motion` after this module loaded, so read both now: the sky parks its
-        // saucers from its first frame, not from the next change.
         onVisible();
         this.reduce = root.dataset.motion === "reduce";
         document.addEventListener("visibilitychange", onVisible);

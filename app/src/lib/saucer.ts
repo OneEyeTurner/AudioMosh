@@ -1,7 +1,3 @@
-// A member's saucer: five named choices, like the alien's eight. Only the choices travel (five
-// bytes, `mosh_core::saucer`), and every app draws the saucer from them. A member who never picked
-// one flies `fromAlien`, the same on every screen. This module has no Svelte or Tauri imports, so
-// `node --test` runs `saucer.test.ts`.
 import { OPTIONS as ALIEN, type Avatar } from "./avatar.ts";
 
 /** Every option of each part, in the order `mosh-core` numbers them on the wire. */
@@ -18,7 +14,9 @@ export type Saucer = { [P in SaucerPart]: (typeof SAUCER)[P][number] };
 
 export const PARTS = Object.keys(SAUCER) as SaucerPart[];
 
-export const DEFAULT_SAUCER: Saucer = { hull: "classic", paint: "silver", lights: "lemon", dome: "clear", trim: "plain" };
+/** The domes a derived saucer picks from: every dome but `open`. */
+const CLOSED_DOMES = SAUCER.dome.filter((d) => d !== "open");
+
 
 export const PAINT_RGB: Record<Saucer["paint"], string> = {
   silver: "#cbd5e1", steel: "#94a3b8", cobalt: "#60a5fa", mint: "#6ee7b7", lilac: "#c4b5fd",
@@ -34,8 +32,6 @@ export const DOME_RGB: Record<Exclude<Saucer["dome"], "open">, string> = {
 
 /** Each part's name in the maker. */
 export const PART_LABEL: Record<SaucerPart, string> = { hull: "Saucer", paint: "Paint", lights: "Lights", dome: "Dome", trim: "Trim" };
-/** What each stepper's buttons say they change, read as "Next saucer shape". */
-export const PART_STEP: Record<SaucerPart, string> = { hull: "saucer shape", paint: "paint", lights: "lights", dome: "dome", trim: "trim" };
 
 /** Each option's name, as the maker shows it and a screen reader says it. */
 export const LABELS: { [P in SaucerPart]: Record<Saucer[P], string> } = {
@@ -64,8 +60,7 @@ export function fromAlien(a: Avatar): Saucer {
     hull: pick(SAUCER.hull, at("head")),
     paint: pick(SAUCER.paint, at("skin") + 3),
     lights: pick(SAUCER.lights, at("backdrop")),
-    // Never the open top: it is a choice, not a default.
-    dome: pick(SAUCER.dome.slice(0, 5), at("eyes")),
+    dome: pick(CLOSED_DOMES, at("eyes")),
     trim: pick(SAUCER.trim, at("extra")),
   };
 }
@@ -82,20 +77,6 @@ export function safeSaucer(saucer: unknown, avatar: Avatar): Saucer {
   return out as Saucer;
 }
 
-/** The option after (`dir` 1) or before (`dir` -1) the current one, wrapping round. */
-export function stepSaucer(s: Saucer, part: SaucerPart, dir: 1 | -1): Saucer {
-  const all = SAUCER[part] as readonly string[];
-  const i = all.indexOf(s[part]);
-  return { ...s, [part]: all[(i + dir + all.length) % all.length] };
-}
-
-/** The option's position, counted from 1, and how many there are: "2 of 4". */
-export function positionOf(s: Saucer, part: SaucerPart): string {
-  const all = SAUCER[part] as readonly string[];
-  return `${all.indexOf(s[part]) + 1} of ${all.length}`;
-}
-
-/** An option's name. */
 export const labelOf = <P extends SaucerPart>(part: P, option: Saucer[P]): string => (LABELS[part] as Record<string, string>)[option];
 
 /** A new random saucer. `rand` returns a number in [0, 1), like `Math.random`; tests pass their own. */
@@ -113,6 +94,3 @@ export function describeSaucer(s: Saucer): string {
   const l = (p: SaucerPart) => labelOf(p, s[p] as never).toLowerCase();
   return `${labelOf("paint", s.paint)} ${l("hull")} saucer, ${l("lights")} lights, ${l("dome")} dome, trim: ${l("trim")}`;
 }
-
-/** Whether two saucers are the same choices. */
-export const sameSaucer = (a: Saucer, b: Saucer): boolean => PARTS.every((p) => a[p] === b[p]);

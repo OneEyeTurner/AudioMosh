@@ -244,6 +244,14 @@ test("reduced-motion parking never overlaps while there is room", () => {
   }
 });
 
+test("a body too short for the parking grid still parks every saucer somewhere", () => {
+  const { world, crafts } = room({ n: 4, w: 1100, h: 720 });
+  const short = { ...world, sky: [], body: { ...world.body, h: 40 } };
+  const spots = parking(crafts.map((c) => c.foot), short);
+  assert.equal(spots.length, 4);
+  for (const p of spots) assert.ok(Number.isFinite(p.x) && Number.isFinite(p.y));
+});
+
 test("parking puts saucers in open sky first, lowest first, and keeps the art and the name tag off every panel", () => {
   const { world, crafts } = room({ n: 3, w: 1920, h: 1080 });
   assert.ok(world.sky.length > 0);

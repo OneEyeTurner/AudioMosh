@@ -2,17 +2,16 @@
 // syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { OPTIONS } from "./avatar.ts";
 import {
-  DEFAULT_SAUCER, DOME_RGB, LABELS, LIGHT_RGB, PAINT_RGB, PARTS, RIM, SAUCER,
-  describeSaucer, fromAlien, labelOf, positionOf, randomSaucer, safeSaucer, sameSaucer, stepSaucer,
+  DOME_RGB, LABELS, LIGHT_RGB, PAINT_RGB, PARTS, RIM, SAUCER,
+  describeSaucer, fromAlien, labelOf, randomSaucer, safeSaucer,
 } from "./saucer.ts";
 
 const RUST_PATH = new URL("../../../crates/mosh-core/src/saucer.rs", import.meta.url);
 
-// The saucer's enums in `mosh-core`, once that file is in the tree: `Name { A, B, ... }`.
-test("the options match mosh-core's enums, part by part and in wire order", { skip: !existsSync(RUST_PATH) && "crates/mosh-core/src/saucer.rs is not in this tree yet" }, () => {
+test("the options match mosh-core's enums, part by part and in wire order", () => {
   const src = readFileSync(RUST_PATH, "utf8").replace(/\/\/[^\n]*/g, "").replace(/#\[[^\]]*\]/g, "");
   const camel = (s) => s[0].toLowerCase() + s.slice(1);
   const NAMES = { hull: "Hull", paint: "Paint", lights: "Lights", dome: "Dome", trim: "Trim" };
@@ -73,18 +72,6 @@ test("safeSaucer takes each part it does not know from the alien, and keeps the 
   assert.deepEqual(safeSaucer({ hull: "pod", paint: "gold", lights: "cyan", dome: "rose", trim: "flames", extra: 1 }, a), { hull: "pod", paint: "gold", lights: "cyan", dome: "rose", trim: "flames" });
 });
 
-test("steppers wrap round both ways and say where they stand", () => {
-  let s = { ...DEFAULT_SAUCER };
-  assert.equal(stepSaucer(s, "hull", -1).hull, "pod");
-  assert.equal(stepSaucer({ ...s, hull: "pod" }, "hull", 1).hull, "classic");
-  assert.equal(stepSaucer(s, "trim", 1).trim, "stripe");
-  assert.equal(positionOf(s, "hull"), "1 of 4");
-  assert.equal(positionOf({ ...s, trim: "stars" }, "trim"), "5 of 5");
-  for (const p of PARTS) for (let i = 0; i < SAUCER[p].length; i++) s = stepSaucer(s, p, 1);
-  assert.deepEqual(s, DEFAULT_SAUCER);
-  assert.equal(stepSaucer(s, "paint", 1).hull, s.hull, "a step changes one part");
-});
-
 test("a random saucer covers every option, from a seeded draw", () => {
   let x = 7;
   const rand = () => ((x = (x * 16807) % 2147483647) - 1) / 2147483646;
@@ -96,8 +83,6 @@ test("a random saucer covers every option, from a seeded draw", () => {
 
 test("a saucer in words names every part, and a screen reader hears the open top", () => {
   assert.equal(describeSaucer({ hull: "classic", paint: "cobalt", lights: "rainbow", dome: "clear", trim: "stars" }), "Cobalt classic saucer, rainbow lights, clear dome, trim: stars");
-  assert.match(describeSaucer({ ...DEFAULT_SAUCER, hull: "flat", dome: "open" }), /Silver flat disc saucer, lemon lights, open top dome, trim: nothing/);
+  assert.match(describeSaucer({ hull: "flat", paint: "silver", lights: "lemon", dome: "open", trim: "plain" }), /Silver flat disc saucer, lemon lights, open top dome, trim: nothing/);
   assert.equal(labelOf("dome", "open"), "Open top");
-  assert.ok(sameSaucer(DEFAULT_SAUCER, { ...DEFAULT_SAUCER }));
-  assert.ok(!sameSaucer(DEFAULT_SAUCER, { ...DEFAULT_SAUCER, trim: "stars" }));
 });
