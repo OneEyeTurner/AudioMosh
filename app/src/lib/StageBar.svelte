@@ -134,7 +134,7 @@
       onpointermove={aimAt}
       onpointerleave={() => held === null && (aim = null)}
     >
-      <span class="left num" data-testid="stage-left"><span class="sr-only">Time left </span>{leftLabel(aim === null ? (at ?? 0) : aim * length)}</span>
+      <span class="left num" data-testid="stage-left"><span class="sr-only">{"Time left "}</span>{leftLabel(aim === null ? (at ?? 0) : aim * length)}</span>
       <div class="rail" bind:this={rail}>
         <div class="track" aria-hidden="true">
           <span class="fill" use:vars={{ "--f": String((at ?? 0) / length) }}></span>
@@ -208,7 +208,7 @@
     <span class="song trunc muted" data-testid="stage-song"><bdi>{np.title}</bdi>{" · "}<bdi>{song.title}</bdi>{#if song.artist}<span class="sr-only">{" by "}<bdi>{song.artist}</bdi></span>{/if}{#if song.paused}<span class="sr-only">{", paused"}</span>{/if}</span>
   {/if}
   {#if !prog && length !== null}
-    <span class="time num muted" data-testid="stage-time"><span class="sr-only">Length </span>{fmtElapsed(length)}</span>
+    <span class="time num muted" data-testid="stage-time"><span class="sr-only">{"Length "}</span>{fmtElapsed(length)}</span>
   {/if}
   <span class="end">
     {#if keys.length}
