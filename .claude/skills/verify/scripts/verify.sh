@@ -1712,6 +1712,7 @@ run_app_shows_marks() {
   wait_for 60 has_line "$log" ROOM && shot n-room
   wait_for 30 has_line "$log" CREW && shot n-crew
   wait_for 30 has_line "$log" TURN && shot n-turn
+  wait_for 30 has_line "$log" TURN_LINE && shot n-turn-line && crop_card n-turn-line "$log" TURN_LINE
   wait_for 30 has_line "$log" STILL && shot n-still
   wait_for 30 has_line "$log" READY_OLD
   local old=

@@ -207,6 +207,7 @@ SHOTS=(
   "N n-room the guest's tone on stage, every popover closed: its alien wears its Little moon in Ready to play and on the stage card's owner line"
   "N n-crew the same with Everyone here open: the guest's card wears the moon too, the app's own alien nothing"
   "N n-turn round robin, the guest's turn on stage: the turn line's Now pill wears its Little moon too"
+  "N n-turn-line the turn line close up: the Now pill's alien wears the guest's Little moon, the Next pill's alien none"
   "N n-still the same with Motion set to Reduced: the moon holds its still pose on the row, the turn line and the owner line"
   "N n-old a 0.4.0 guest on stage: it stays in the room and wears the Spotlight ring"
   "O o-settings Settings, Profile: your alien's temperament, with Tweak temperament"

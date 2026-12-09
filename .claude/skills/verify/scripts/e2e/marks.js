@@ -120,12 +120,17 @@
     const turnMark = (pill = "now") => q("rr-status")?.querySelector(`.${pill} [data-testid="stage-mark"]`);
     await clickIn("mode-chip", "mode-roundRobin");
     for (let i = 0; i < 150 && turnMark()?.dataset.mark !== "moon"; i++) await sleep(100);
+    // The app's own alien fires at the mode chip it pressed: its shot fades before the screenshots.
+    for (let i = 0; i < 80 && q("lasers")?.querySelector(".shot, .mark, .outline"); i++) await sleep(100);
     const turn = turnMark();
     await report("TURN mode=" + q("room-mode")?.dataset.mode + " stage=" + (await stageOf()) + " who=" + q("rr-status")?.querySelector(".now .nm")?.textContent +
       " turn=" + turn?.dataset.mark + " size=" + Math.round(turn?.querySelector(".alien")?.getBoundingClientRect().width ?? 0) + " orbit=" + orbit(turn) +
       " still=" + (turn?.dataset.still !== undefined) + " next=" + (turnMark("next") ? turnMark("next").dataset.mark : "none") + " row=" + rowMark(1)?.dataset.mark + " owner=" + ownerMark()?.dataset.mark);
     q("stage-card")?.closest(".body")?.scrollTo(0, 0);
     await sleep(2500); // verify.sh screenshots n-turn
+    const head = q("ready-list").querySelector(".head").getBoundingClientRect();
+    await report("TURN_LINE card=" + [head.x, head.y, head.width, head.height].map((v) => Math.round(v * devicePixelRatio)).join(","));
+    await sleep(2500); // verify.sh screenshots n-turn-line, cut down to Ready to play's head
 
     // Appearance, On-stage marks: Just the ring. Every other member's mark is the ring, the turn
     // line's too; then back to each member's pick.
