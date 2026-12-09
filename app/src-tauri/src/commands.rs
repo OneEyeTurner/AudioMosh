@@ -14,6 +14,7 @@ use mosh_core::ids::{MemberIdx, PeerId, RoomId, SourceId};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::invite::fingerprint;
 use mosh_core::looks::Looks;
+use mosh_core::mark::StageMark;
 use mosh_core::remote::Remote;
 use mosh_core::room::{
     Effects, Intent, Profile, Reject, Repeat, RoomState, SourceInfo, SourceKind, may_enqueue,
@@ -127,9 +128,11 @@ pub(crate) fn apply_looks(app: &AppHandle) {
 
 /// Tells the room how this member's alien and bubbles look, from the saved settings.
 fn send_looks(saved: &crate::settings::Settings, session: &Session) {
-    session
-        .room()
-        .set_looks(Looks::new(saved.temperament, saved.bubble_tint));
+    session.room().set_looks(Looks::new(
+        StageMark::default(),
+        saved.temperament,
+        saved.bubble_tint,
+    ));
 }
 
 /// Lets every member press the keys of this member's live shares, or only the host and this

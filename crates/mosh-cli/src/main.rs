@@ -19,6 +19,7 @@ use mosh_core::ids::{SourceId, StreamKey};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::looks::Looks;
 use mosh_core::love::{self, Play};
+use mosh_core::mark::StageMark;
 use mosh_core::progress::Progress;
 use mosh_core::remote::Remote;
 use mosh_core::room::{Intent, Profile, RoomState, SourceInfo, may_enqueue};
@@ -391,6 +392,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
         let room = session.room();
         // The room's Everyone tab shows the temperament `--chatter` sets, with no tint.
         room.set_looks(Looks::new(
+            StageMark::default(),
             Temperament::from_chatter(c.chatter),
             Tint::default(),
         ));

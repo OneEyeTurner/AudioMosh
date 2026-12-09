@@ -811,6 +811,7 @@ mod tests {
     use super::*;
     use crate::ids::PeerId;
     use crate::looks::{MAX_LOOKS, UNSET};
+    use crate::mark::StageMark;
     use crate::room::{Member, Mode, QueueEntry, SourceKind, join};
     use crate::temper::{Temperament, Tint};
 
@@ -1034,14 +1035,18 @@ mod tests {
         vec![
             GuestMsg::SayFelt(Words::new("so good").unwrap(), Feeling::Excited),
             GuestMsg::SayFelt(Words::new("hm").unwrap(), Feeling::Plain),
-            GuestMsg::Looks(Looks::new(Temperament::default(), Tint::default())),
+            GuestMsg::Looks(Looks::new(
+                StageMark::PartyHat,
+                Temperament::default(),
+                Tint::default(),
+            )),
             GuestMsg::Looks(Looks::default()),
             GuestMsg::Looks(Looks::from_bytes(vec![UNSET; MAX_LOOKS]).unwrap()),
         ]
     }
 
     fn felt_host_msgs() -> Vec<HostMsg> {
-        let looks = Looks::new(Temperament::default(), Tint::default());
+        let looks = Looks::new(StageMark::Moon, Temperament::default(), Tint::default());
         vec![
             HostMsg::SaidFelt {
                 id: 7,

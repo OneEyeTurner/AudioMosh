@@ -70,6 +70,7 @@ impl Table {
 mod tests {
     use super::*;
     use mosh_core::ids::PeerAddr;
+    use mosh_core::mark::StageMark;
     use mosh_core::room::{join, leave};
     use mosh_core::temper::{Step, Temperament, Tint};
 
@@ -78,7 +79,7 @@ mod tests {
             chatty: Step::new(chatty).unwrap(),
             ..Temperament::default()
         };
-        Looks::new(t, Tint::default())
+        Looks::new(StageMark::Ring, t, Tint::default())
     }
 
     fn room(n: u8) -> RoomState {

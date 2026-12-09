@@ -20,12 +20,15 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::mark::StageMark;
 use crate::temper::{Finish, Step, Temperament, Tint, TintColor};
 
 /// The longest looks a peer may send.
 pub const MAX_LOOKS: usize = 64;
 /// A part with no choice.
 pub const UNSET: u8 = 255;
+/// Where the stage mark's byte is.
+pub const STAGE_MARK_AT: usize = 0;
 /// Where the temperament's five bytes start.
 pub const TEMPERAMENT_AT: usize = 38;
 /// Where the bubble tint's two bytes start.
@@ -46,10 +49,11 @@ impl std::fmt::Debug for Looks {
 }
 
 impl Looks {
-    /// The looks this build writes: every part this build does not set `UNSET`, then the
-    /// temperament and the tint.
-    pub fn new(temperament: Temperament, tint: Tint) -> Looks {
+    /// The looks this build writes: the stage mark, every part this build does not set `UNSET`,
+    /// then the temperament and the tint.
+    pub fn new(mark: StageMark, temperament: Temperament, tint: Tint) -> Looks {
         let mut bytes = vec![UNSET; WRITTEN];
+        bytes[STAGE_MARK_AT] = mark.to_byte();
         let Temperament {
             chatty,
             excitable,
@@ -87,6 +91,12 @@ impl Looks {
     /// The byte of the part at `at`: `UNSET` when the looks end before it.
     fn byte(&self, at: usize) -> u8 {
         self.0.get(at).copied().unwrap_or(UNSET)
+    }
+
+    /// The mark the alien wears on stage: the ring when its byte is missing, `UNSET` or past the
+    /// last mark, so a member on an older build, or one who never picked, shows the ring.
+    pub fn stage_mark(&self) -> StageMark {
+        StageMark::from_byte(self.byte(STAGE_MARK_AT))
     }
 
     /// The five traits, each in the middle when its byte is missing, `UNSET` or past the last step.
@@ -132,11 +142,13 @@ mod tests {
     #[test]
     fn the_layout_is_pinned() {
         let (t, tint) = some();
-        let looks = Looks::new(t, tint);
+        let looks = Looks::new(StageMark::PartyHat, t, tint);
         let bytes = looks.as_bytes();
         assert_eq!(bytes.len(), 45);
-        assert!(bytes[..TEMPERAMENT_AT].iter().all(|&b| b == UNSET));
+        assert_eq!(bytes[STAGE_MARK_AT], 11);
+        assert!(bytes[1..TEMPERAMENT_AT].iter().all(|&b| b == UNSET));
         assert_eq!(&bytes[TEMPERAMENT_AT..], &[4, 0, 3, 1, 4, 3, 3]);
+        assert_eq!(STAGE_MARK_AT, 0);
         assert_eq!(TEMPERAMENT_AT, 38);
         assert_eq!(TINT_AT, 43);
         assert_eq!(UNSET, 255);
@@ -146,9 +158,19 @@ mod tests {
     #[test]
     fn looks_read_back_what_was_written() {
         let (t, tint) = some();
-        let looks = Looks::new(t, tint);
-        assert_eq!((looks.temperament(), looks.tint()), (t, tint));
-        let plain = Looks::new(Temperament::default(), Tint::default());
+        for mark in StageMark::ALL {
+            let looks = Looks::new(mark, t, tint);
+            assert_eq!(
+                (looks.stage_mark(), looks.temperament(), looks.tint()),
+                (mark, t, tint)
+            );
+        }
+        let plain = Looks::new(
+            StageMark::default(),
+            Temperament::default(),
+            Tint::default(),
+        );
+        assert_eq!(plain.stage_mark(), StageMark::Ring);
         assert_eq!(plain.temperament(), Temperament::default());
         assert_eq!(plain.tint(), Tint::default());
     }
@@ -156,13 +178,15 @@ mod tests {
     #[test]
     fn a_missing_unset_or_unknown_byte_is_the_default() {
         let none = Looks::default();
+        assert_eq!(none.stage_mark(), StageMark::Ring);
         assert_eq!(none.temperament(), Temperament::default());
         assert_eq!(none.tint(), Tint::default());
         // A writer from before the tint: only the temperament is there.
         let (t, _) = some();
-        let mut short = Looks::new(t, Tint::default()).0;
+        let mut short = Looks::new(StageMark::Moon, t, Tint::default()).0;
         short.truncate(TINT_AT);
         let short = Looks(short);
+        assert_eq!(short.stage_mark(), StageMark::Moon);
         assert_eq!(short.temperament(), t);
         assert_eq!(short.tint(), Tint::default());
         // A writer that set a part's byte past this build's options, and one that left it unset.
@@ -172,9 +196,16 @@ mod tests {
             bytes[TINT_AT] = b;
             bytes[TINT_AT + 1] = b;
             let looks = Looks(bytes);
+            assert_eq!(looks.stage_mark(), StageMark::Ring, "{b}");
             assert_eq!(looks.temperament(), Temperament::default(), "{b}");
             assert_eq!(looks.tint(), Tint::default(), "{b}");
         }
+        // A mark byte past the 15, and a looks that is only a mark: the ring, and a mark this
+        // build knows.
+        for b in [15, 16, 99, UNSET] {
+            assert_eq!(Looks(vec![b]).stage_mark(), StageMark::Ring, "{b}");
+        }
+        assert_eq!(Looks(vec![14]).stage_mark(), StageMark::Stache);
         // A byte only the parts that have that many options know.
         let mut bytes = vec![UNSET; TINT_AT + 2];
         bytes[TINT_AT + 1] = 6;

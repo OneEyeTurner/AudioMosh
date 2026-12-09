@@ -8,16 +8,20 @@ use std::time::Duration;
 
 use common::*;
 use mosh_core::looks::Looks;
+use mosh_core::mark::StageMark;
 use mosh_core::temper::{Finish, Step, Temperament, Tint, TintColor};
 use mosh_core::wire::{ALPN_20, ALPN_22, HostMsg};
 use mosh_engine::{LooksTable, Room};
 
+/// Looks that also wear a mark, the `chatty`th, so every table these tests compare carries the
+/// stage mark too.
 fn looks(chatty: u8, finish: Finish) -> Looks {
     let t = Temperament {
         chatty: Step::new(chatty).unwrap(),
         ..Temperament::default()
     };
     Looks::new(
+        StageMark::ALL[usize::from(chatty)],
         t,
         Tint {
             finish,
