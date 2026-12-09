@@ -1215,13 +1215,15 @@ run_app_follows_beat() {
     grep -q "^E2E STILL $l held=true drawn=true frames=1\$" "$log" || still_bad+=("$l")
   done
   [ "${#still_bad[@]}" = 0 ]; check "G with reduced motion every look holds one still picture" $? "${still_bad[*]:+did not hold: ${still_bad[*]}}"
-  # CPU: nothing here is a budget the visuals were tuned to; the ceiling only catches a loop that
-  # runs away, and every look's number is in the detail for the PR to quote.
-  local max=${MOSH_VERIFY_CPU_MAX:-100} c
+  # Cost: the mean JavaScript time of the page's animation frames, which beat.js times and which
+  # holds within half a millisecond from run to run. The CPU of the app and its helpers moved by 15
+  # points between two runs on Xvfb's software rendering, the bars' own reading included, so it
+  # gates only reduced motion below and is in each detail for the PR to quote.
+  local max_ms=8 c ms
   for v in "${visuals[@]}"; do
-    c=${cpu[$v]:-}
-    [ -n "$c" ] && awk -v c="$c" -v m="$max" 'BEGIN { exit !(c + 0 <= m) }'
-    check "G the $v visual uses at most $max% of a core" $? "${c:-no reading}% (the bars ${cpu[bars]:-no reading}%), a frame's JS $(grep -o 'ms=[^ ]* fps=[0-9]*' <<<"$(grep "^E2E LOOK $v " "$log")")"
+    ms=$(grep "^E2E LOOK $v " "$log" | grep -o 'ms=[^ ]* fps=[0-9]*')
+    [ -n "$ms" ] && awk -v c="${ms#ms=}" -v m="$max_ms" 'BEGIN { exit !(c + 0 <= m) }'
+    check "G the $v visual's frames take at most $max_ms ms of JavaScript on average" $? "${ms:-no reading} (mean/95th percentile), CPU ${cpu[$v]:-no reading}% of a core (the bars ${cpu[bars]:-no reading}%)"
   done
   c=${cpu[reduced]:-}
   [ -n "$c" ] && [ -n "${cpu[river]:-}" ] && awk -v a="$c" -v b="${cpu[river]}" 'BEGIN { exit !(a <= b + 5) }'
