@@ -8,7 +8,7 @@ import type { Category, Entry } from "./categories";
 import { EMPTY_INBOX, INVALID_LINK, clock, lapseDelay, linkMessage, newer, tooSoon, type InboxView } from "./invite";
 import { DEFAULT_LINK_SETTINGS, EMPTY_GATE, copiedText, nextSettle, settleCards, type GateUi, type LinkSettings, type Slot } from "./invites";
 import { hostChangedText, iso, lovedText } from "./notice";
-import { turnToast } from "./turns";
+import { resetToast, turnToast } from "./turns";
 import { claimFor, claimLabel, NO_ENDS, spotlightFreed, type MyEnds } from "./spotlight";
 import { joinOffer, multiNotice } from "./join";
 import { modeToast } from "./modes";
@@ -908,6 +908,8 @@ class RoomStore {
     const mine = findMember(v, v.me)?.sources;
     const turn = turnToast(prev?.turns, v.turns, v.me, v.stage, (id) => mine?.find((s) => s.id === id)?.label ?? null);
     if (turn) this.toast(turn, "info");
+    const reset = resetToast(prev?.turns, v.turns, v.me, v.host);
+    if (reset) this.toast(reset, "info");
     // Once per empty spell in Open mode; a stage someone took, or another mode, ends the offer.
     if (spotlightFreed(prev, v, this.#ends)) this.#spotlight();
     else if (v.stage || v.mode.kind !== "open") this.#endSpotlight();

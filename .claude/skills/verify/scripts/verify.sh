@@ -1836,7 +1836,7 @@ run_multi_stage() {
 # it: the songs end on their own, the app presses Skip on one and Pass on another. dee joins mid-round
 # and leaves before its block. Nothing is recorded: the proof is the bar, the rows and the host's log.
 run_turns() {
-  say "--- S: round robin follows the song: a custom sequence, a skip and a pass, a member who joins and leaves"
+  say "--- S: round robin follows the song: a custom sequence, a skip and a pass, a member who joins and leaves, a sequence that empties"
   local log=$OUT/s-app.log began=$SECONDS; : >"$log"
   python3 - "$OUT" <<'PY'
 import sys, wave, numpy as np
@@ -1850,7 +1850,7 @@ PY
   local js; js=$(cat "$E2E/lib.js" "$E2E/turns.js"); js=${js//__LONG__/$OUT/s-long.wav}; js=${js//__SHORT__/$OUT/s-short.wav}
   printf '%s' "$js" >"$OUT/s-script.js"
   rec_start s
-  APP_TIMEOUT=100 launch_app none "$OUT/s-script.js" "$SECRET/s-app.key" "$OUT/s-app.fifo" "$OUT/s-app.err"
+  APP_TIMEOUT=130 launch_app none "$OUT/s-script.js" "$SECRET/s-app.key" "$OUT/s-app.fifo" "$OUT/s-app.err"
   local app=$LAUNCHED
   wait_for 60 has_file "$SECRET/s.ticket"; check "S app hosted (ticket issued)" $?
   [ -s "$SECRET/s.ticket" ] || { kill "$app" 2>/dev/null; return; }
@@ -1874,14 +1874,18 @@ PY
   wait_for 60 has_line "$log" JOINED && shot s-join
   kill -INT "$dee" 2>/dev/null
   wait_for 60 has_line "$log" LEFT && shot s-leave
+  wait_for 30 has_line "$log" ALONE && kill -INT "$cy" 2>/dev/null
+  wait_for 30 has_line "$log" RESET && shot s-reset
   wait "$app"; local rc=$?
   rec_stop
   wait "$dee"; local drc=$?
-  kill -INT "$bo" "$cy" 2>/dev/null; wait "$bo" "$cy" 2>/dev/null
+  wait "$cy"; local crc=$?
+  kill -INT "$bo" 2>/dev/null; wait "$bo" 2>/dev/null
   sleep 0.5
   check "S app exit 0" "$rc" "exit $rc"
   app_errors_to_job_log "$rc" "$OUT/s-app.err"
   check "S mosh join dee left cleanly" "$drc" "exit $drc"
+  check "S mosh join cy left cleanly" "$crc" "exit $crc"
   grep -q '^E2E MEMBERS 0:ada,1:bo,2:cy queues=5,3,2$' "$log"; check "S ada, bo and cy joined with their queues" $? "$(grep '^E2E MEMBERS' "$log")"
   grep -q '^E2E ROUND1 round=1 slots=ada:now bo:plan cy:plan chip=Round robin · ABAB · 1 song status=Round 1\. ada.s turn, song 1 of 1\. Next: bo\. turns=0=Turn 1 1=Turn 2 2=Turn 3 3=-$' "$log"
   check "S Round robin starts in turn: three slots, the chip reads ABAB, and each row shows its turn" $? "$(grep '^E2E ROUND1' "$log")"
@@ -1911,6 +1915,10 @@ PY
   check "S dee joins mid-round: a block at the end of the round, and its row reads Turn 5" $? "$(grep '^E2E JOINED' "$log")"
   grep -q '^E2E LEFT slots=ada:ended ada:skipped bo:ended bo:passed bo:passed cy:now gone:left turns=0=Turns 1, 2 1=Turn 3 2=Turn 4 3=- cy=cy:now stage=2:255 round=2$' "$log"
   check "S dee leaves before its block: its slot goes grey with the eject mark, its row is gone, and cy's turn goes on" $? "$(grep '^E2E LEFT' "$log")"
+  grep -q '^E2E ALONE letters=C chip=Round robin · C · 1 song resets=0$' "$log"
+  check "S the host removes every block but cy's and saves C for the next round" $? "$(grep '^E2E ALONE' "$log")"
+  grep -q '^E2E RESET toast=info:Everyone in the sequence left, so it is In turn again\. chip=Round robin · ABAB · 1 song$' "$log"
+  check "S cy leaves, the sequence goes back to In turn, and the host gets one toast that says so" $? "$(grep '^E2E RESET' "$log")"
   # The stage moved when each song ended, not on a timer: ada's 10 s song held it for about 10 s, then
   # bo, cy, ada, bo and cy took it in order. The guests' logs name the stage too.
   sed -n 's/^E2E STAGES //p' "$log" >"$OUT/s-stages.json"

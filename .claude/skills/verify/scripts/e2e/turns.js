@@ -150,6 +150,24 @@
     const cyOn = barSlots()[5];
     await report("LEFT slots=" + bar() + " turns=" + turnsOf() + " cy=" + cyOn + " stage=" + (await stageOf()) + " round=" + roundOf());
     await holdForShot("s-leave");
+
+    // A sequence of cy alone, saved for the next round; cy then leaves, and the host hears the room
+    // went back to In turn.
+    await click("seq-open");
+    await wait("sequencer");
+    for (let i = 0; i < 3; i++) { await click("seq-remove-0"); await sleep(200); }
+    const alone = letters();
+    await click("seq-save");
+    await until(() => !q("sequencer"), 5000, "the sequencer to close");
+    await until(() => / C · /.test(chip()), 5000, "the chip to read cy's sequence");
+    const toasts = () => [...document.querySelectorAll('[data-testid="toast"]')].map((t) => t.dataset.kind + ":" + norm(t.querySelector(".text")?.textContent));
+    const resets = () => toasts().filter((t) => t.includes("In turn"));
+    await report("ALONE letters=" + alone + " chip=" + chip() + " resets=" + resets().length);
+    await until(async () => (await room()).members.length === 2, 30000, "cy to leave");
+    await until(() => resets().length, 5000, "the reset toast");
+    await sleep(300);
+    await report("RESET toast=" + resets().join("|") + " chip=" + chip());
+    await holdForShot("s-reset");
     watch.abort();
     await sampler;
     await report("STAGES " + JSON.stringify(stages));
