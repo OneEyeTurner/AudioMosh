@@ -442,7 +442,7 @@ function pickColor(role: ColorRole, rand: () => number): number {
 export function randomizeSide<K extends string, S extends string, C extends string>(
   side: Side<K, S, C>,
   look: Worn<S, C>,
-  lockedParts: ReadonlySet<K>,
+  lockedParts: ReadonlySet<string>,
   rand: () => number,
 ): Worn<S, C> {
   const free = side.parts.filter((p) => !lockedParts.has(p.key));
@@ -470,7 +470,7 @@ export function randomizeSide<K extends string, S extends string, C extends stri
   return next as Worn<S, C>;
 }
 
-export const randomize = (look: Look, lockedParts: ReadonlySet<PartKey>, rand: () => number): Look => randomizeSide(ALIEN_SIDE, look, lockedParts, rand);
+export const randomize = (look: Look, lockedParts: ReadonlySet<string>, rand: () => number): Look => randomizeSide(ALIEN_SIDE, look, lockedParts, rand);
 
 /** The alien in words: "Lime alien, round head, two googly eyes, smile, two antennae, night background". */
 export function describe(look: Look): string {

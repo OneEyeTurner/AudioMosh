@@ -175,7 +175,7 @@ export const decode = (bytes: unknown, saucer: Saucer): SaucerLook => parse(byte
 export const tileLook = (look: SaucerLook, slot: SaucerShapeSlot, id: string): SaucerLook => ({ ...look, [slot]: id });
 
 /** A new random saucer, never the one given, that keeps every locked part (see `randomizeSide`). It leaves the trail, the pattern and the decal off about half the time. */
-export const randomize = (look: SaucerLook, lockedParts: ReadonlySet<SaucerPartKey>, rand: () => number): SaucerLook =>
+export const randomize = (look: SaucerLook, lockedParts: ReadonlySet<string>, rand: () => number): SaucerLook =>
   randomizeSide(SAUCER_SIDE, look, lockedParts, rand);
 
 /** The saucer in words, for screen readers: "Cobalt classic saucer, rainbow lights, clear bubble dome, stripe". */
