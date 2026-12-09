@@ -56,6 +56,76 @@ pub struct Reading {
     pub beats: u8,
 }
 
+/// Which analyzer measured a [`Reading`]: each keeps a beat count of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Meter {
+    /// Nothing measures: the stage is empty.
+    None,
+    /// The tap on my own live share while it holds the stage.
+    Tap,
+    /// The mixer, on the stage stream this member hears.
+    Mixer,
+}
+
+/// One beat count across the analyzers that take turns measuring the stage. Each analyzer counts
+/// on its own, so a reader that went from one to the other would see the count jump, and take
+/// the jump for a beat. This one moves only by what the same analyzer counted since its last
+/// reading; the first reading from another analyzer moves it by nothing. Packs into a `u32`, so a
+/// reader on any thread can keep it in an atomic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CarriedBeats {
+    meter: Meter,
+    /// The count `meter` gave last.
+    raw: u8,
+    /// The count the reader sees.
+    shown: u8,
+}
+
+impl CarriedBeats {
+    pub const START: Self = Self {
+        meter: Meter::None,
+        raw: 0,
+        shown: 0,
+    };
+
+    /// After a reading of `raw` from `meter`.
+    pub fn next(self, meter: Meter, raw: u8) -> Self {
+        let shown = if meter == self.meter {
+            self.shown.wrapping_add(raw.wrapping_sub(self.raw))
+        } else {
+            self.shown
+        };
+        Self { meter, raw, shown }
+    }
+
+    /// The count the reader sees.
+    pub fn shown(self) -> u8 {
+        self.shown
+    }
+
+    pub fn to_bits(self) -> u32 {
+        let meter = match self.meter {
+            Meter::None => 0,
+            Meter::Tap => 1,
+            Meter::Mixer => 2,
+        };
+        (meter << 16) | (u32::from(self.raw) << 8) | u32::from(self.shown)
+    }
+
+    pub fn from_bits(bits: u32) -> Self {
+        let meter = match bits >> 16 {
+            1 => Meter::Tap,
+            2 => Meter::Mixer,
+            _ => Meter::None,
+        };
+        Self {
+            meter,
+            raw: (bits >> 8) as u8,
+            shown: bits as u8,
+        }
+    }
+}
+
 /// Finds the kick drum: a sudden rise of the lowest band's target well above its recent rises.
 /// Fixed storage, so it never allocates.
 struct Onsets {
@@ -626,5 +696,46 @@ mod tests {
             per * 100.0 * 100.0,
             quiet * 1e6
         );
+    }
+
+    #[test]
+    fn a_carried_count_moves_with_one_analyzer_and_not_when_another_takes_over() {
+        let c = CarriedBeats::START.next(Meter::Mixer, 40);
+        assert_eq!(c.shown(), 0, "the first reading is a baseline");
+        let c = c.next(Meter::Mixer, 42);
+        assert_eq!(c.shown(), 2, "two beats in the mixer");
+        let c = c.next(Meter::Tap, 7);
+        assert_eq!(c.shown(), 2, "the tap takes over: no beat");
+        let c = c.next(Meter::Tap, 8);
+        assert_eq!(c.shown(), 3, "one beat in the tap");
+        let c = c.next(Meter::None, 0).next(Meter::Mixer, 43);
+        assert_eq!(
+            c.shown(),
+            3,
+            "an empty stage, then the mixer again: no beat"
+        );
+        let c = c.next(Meter::Mixer, 44);
+        assert_eq!(c.shown(), 4);
+    }
+
+    #[test]
+    fn a_carried_count_wraps_with_the_analyzers_and_survives_its_bits() {
+        let mut c = CarriedBeats::START.next(Meter::Tap, 250);
+        for raw in [253u8, 255, 1, 4] {
+            c = c.next(Meter::Tap, raw);
+        }
+        assert_eq!(c.shown(), 10, "250 to 4 is ten beats across the wrap");
+        for raw in 5u8..=255 {
+            c = c.next(Meter::Tap, raw);
+        }
+        assert_eq!(
+            c.shown(),
+            5,
+            "251 beats more: 261, wrapped from 255 to 0 as the analyzers do"
+        );
+        for meter in [Meter::None, Meter::Tap, Meter::Mixer] {
+            let c = CarriedBeats::START.next(meter, 77).next(meter, 80);
+            assert_eq!(CarriedBeats::from_bits(c.to_bits()), c);
+        }
     }
 }
