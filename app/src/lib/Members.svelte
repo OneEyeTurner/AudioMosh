@@ -4,8 +4,9 @@
   import TagDot from "./TagDot.svelte";
   import TalkingAlien from "./TalkingAlien.svelte";
   import { AIM, MENU_LABEL } from "./lasers";
+  import { findMember } from "./util";
   import { tick } from "svelte";
-  import { hostMenuItems, transferConfirmLines } from "./transfer";
+  import { hostMenuItems, nextHostTitle, transferConfirmLines } from "./transfer";
 
   const v = $derived(store.view!);
   let confirming = $state<number | null>(null);
@@ -98,7 +99,7 @@
           {#if m.idx === v.host}<span class="chip chip-host"><Icon name="crown" size={11} />Host</span>{/if}
           {#if m.idx === v.me}<span class="chip chip-you">You</span>{/if}
           {#if m.away}<span class="chip" data-testid={`away-${m.idx}`} title="Their connection dropped. The room keeps their place for a short while.">Reconnecting…</span>{/if}
-          {#if m.idx === v.nextHost && v.me === v.host}<span class="chip" data-testid={`next-host-${m.idx}`} title="Hosts the room when you leave">Next host</span>{/if}
+          {#if m.idx === v.nextHost}<span class="chip" data-testid={`next-host-${m.idx}`} title={nextHostTitle(v.me, v.host, m.idx, findMember(v, v.host)?.name ?? "the host")}>Next host</span>{/if}
           {#if hosting && m.idx !== v.me}
             {@const menu = hostMenuItems(m, v.nextHost)}
             <span class="crown" data-menu={m.idx}>

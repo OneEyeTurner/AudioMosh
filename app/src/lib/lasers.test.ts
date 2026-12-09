@@ -180,6 +180,7 @@ test("a screen reader hears who changed what, but not your own changes", () => {
   assert.equal(shotLine(1, { kind: "source", member: 1, source: 0 }, v, witness()), "bo shared Spotify");
   assert.equal(shotLine(1, { kind: "source", member: 1, source: 3 }, v, witness()), "bo stopped sharing");
   assert.equal(shotLine(1, { kind: "key", action: "next" }, room({ nowPlaying: { key: { member: 2, source: 0 }, title: "x" } }), witness()), "bo pressed Next on cy's player");
+  assert.equal(shotLine(1, { kind: "key", action: "playPause" }, v, witness()), "bo pressed Play or pause");
 });
 
 test("a screen reader hears round robin by its sequence, and a pass", () => {
