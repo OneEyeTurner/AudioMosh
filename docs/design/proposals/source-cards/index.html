@@ -9,7 +9,7 @@
   numbers, the aliens are drawn from the app's own avatar rules, and every song and artist name is
   made up. The tokens and base styles are copied from app/src/app.css on main (0.4.0).
   URL parameters set the state, for screenshots: ?mode=elected&n=8&me=0&fill=1&motion=full
-  &theme=dark&w=1100&notes=0&rig=0&free=1&qopen=1&qcand=1&rrstage=2:queue&overtime=1
+  &theme=dark&w=1100&notes=0&rig=0&free=1&qopen=1&rrstage=2:queue&overtime=1
   &rrleft=24&strip=1&unfold=2:queue&modepop=1&aupop=1&crew=1&share=0&explain=1&away=2&nostart=2
   &startwait=5
 -->
@@ -303,6 +303,7 @@ body.shot .frame { border: 0; border-radius: 0; }
 .take svg { margin-left: 2px; }
 .take:hover:not(:disabled) { background: linear-gradient(135deg, var(--accent-strong), var(--accent-deep)); color: #fff; border-color: transparent; transform: scale(1.06); }
 .take:disabled { opacity: 1; cursor: default; background: var(--live); color: #fff; border-color: transparent; }
+.take.off:disabled { background: var(--surface); color: var(--muted); border-color: var(--border); opacity: .55; }
 /* The spotlight is free: every Take button breathes. */
 .free .take:not(:disabled) { border-color: var(--accent); color: var(--accent-text); animation: breathe 1.6s ease-in-out infinite; }
 @keyframes breathe { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); } 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 0%, transparent); } }
@@ -661,8 +662,6 @@ const S = {
   nextId: 20,
   qopen: q.get("qopen") === "1",
   confirming: null, heir: null, link: "", announce: "",
-  // Open for the owner: may a queue win a vote.
-  qcand: q.get("qcand") === "1",
   // Settled: members move their own songs, and the host moves any. The owner left it to this pick.
   move: "host",
   grab: null, moved: null,
@@ -695,13 +694,17 @@ const voteCount = (k) => Object.entries(S.votes).filter(([v, t]) => has(+v) && k
 /** On stage: the one stage, or one of Multi's seats. */
 const onStage = (k) => S.mode === "multi" ? S.seats.some((x) => keq(x, k)) : keq(k, S.stage);
 
-/** What Elected may vote for: live shares, and with the rule change, a queue with songs. */
+/** What can win in Elected: live shares, and queues with songs. The owner on 2026-12-09: "yes. If
+ * the queue runs out move to the second most and so on, if no queue the votes are not worth
+ * anything." */
 function candidates() {
   const out = lives();
-  if (S.qcand) for (let m = 0; m < S.n; m++) if (queueOf(m).length) out.push({ m, s: "queue" });
+  for (let m = 0; m < S.n; m++) if (queueOf(m).length) out.push({ m, s: "queue" });
   return out;
 }
-const votable = (k) => k.s === "live" ? validLive(k) : S.qcand && validKey(k);
+/** A vote for a queue stays while its owner is here, songs or not: it counts again once they
+ * queue more. */
+const votable = (k) => k.s === "live" ? validLive(k) : has(k.m);
 function plurality() {
   const counts = candidates().map((k) => ({ k, c: voteCount(k) }));
   const max = Math.max(0, ...counts.map((x) => x.c));
@@ -780,7 +783,7 @@ function initialStage() {
 function role(k) {
   if (onStage(k)) return "active";
   if (S.mode === "open" || S.mode === "multi") return "active";
-  if (S.mode === "elected") return k.s === "live" || S.qcand ? "active" : "fold";
+  if (S.mode === "elected") return "active";
   if (S.mode === "roundRobin") return rotation().some((x) => keq(x, k)) ? "active" : "fold";
   return k.s === "queue" ? "active" : "fold";
 }
@@ -835,7 +838,7 @@ function seg(group, opts, cur, label) {
 function renderRig() {
   const tries = {
     open: `<button data-act="sim:take" data-k="sim:take">A friend takes the stage</button><button data-act="sim:free" data-k="sim:free">The spotlight frees up</button>`,
-    elected: `<button data-act="sim:vote" data-k="sim:vote">A friend votes</button>`,
+    elected: `<button data-act="sim:vote" data-k="sim:vote">A friend votes</button><button data-act="sim:qvote" data-k="sim:qvote">Friends vote for Cy's queue</button><button data-act="sim:qout" data-k="sim:qout">Cy's queue runs out</button><button data-act="sim:qback" data-k="sim:qback">Cy queues a song</button>`,
     roundRobin: `<button data-act="sim:rr" data-k="sim:rr">Skip to 3 s before the switch</button><button data-act="sim:rrend" data-k="sim:rrend">The song ends</button>`,
     queue: `<button data-act="sim:end" data-k="sim:end">The song ends</button><button data-act="sim:move" data-k="sim:move">A friend moves a song</button>`,
     multi: `<button data-act="sim:join" data-k="sim:join">A friend joins</button>`,
@@ -846,7 +849,6 @@ function renderRig() {
     seg("me", [[0, "Host (Ada)"], [1, "Guest (Bo)"]], S.me, "You are") +
     seg("fill", [[1, "Songs queued"], [0, "Empty"]], S.fill ? 1 : 0, "Queue") +
     seg("strip", [[0, "Cards"], [1, "Strip"]], folded() ? 1 : 0, "Folded") +
-    seg("qcand", [[0, "Fold (today's rule)"], [1, "Can win (rule change)"]], S.qcand ? 1 : 0, "Queues in Elected") +
     seg("motion", [["full", "Full"], ["reduce", "Reduced"]], S.motion, "Motion") +
     seg("theme", [["dark", "Dark"], ["light", "Light"]], S.theme, "Theme") +
     seg("w", [[1100, "1100"], [860, "860"], [640, "640"]], S.w, "Width") +
@@ -1019,7 +1021,7 @@ function queueList() {
   const title = room ? "Queue" : "Your queue";
   const note = room ? "Everyone's songs, in turn" : {
     open: keq(S.stage, { m: S.me, s: "queue" }) ? "On stage now" : "Plays when you take the stage",
-    elected: S.qcand ? "Plays when it wins the vote" : "Plays in Open, Round robin or Queue mode",
+    elected: "Plays when it wins the vote",
     roundRobin: S.rrboth === "live" && LIVE[S.me] ? "Your share takes your turn" : "Plays on your turn",
     multi: "Plays when you join with it",
   }[S.mode];
@@ -1057,9 +1059,9 @@ function actionFor(k, sfx = "") {
     const away = isQ && AWAY.has(k.m);
     const what = !isQ ? LIVE[k.m].label : mine ? "Your queue" : `${nameOf(k.m)}'s queue`;
     const name = on ? `${what} is on stage` : isQ && mine ? "Take the stage with your queue" : `Put ${!isQ ? what : `${nameOf(k.m)}'s queue`} on stage`;
-    return `<button class="take" data-k="take:${kid(k)}${sfx}" data-act="take:${kid(k)}" aria-label="${esc(name)}" title="${away ? `${esc(nameOf(k.m))} is away` : on ? "On stage" : "Put on stage"}" ${on || away ? "disabled" : ""}>${icon("stage", sfx === ":p" ? 13 : 15)}</button>`;
+    return `<button class="take${away ? " off" : ""}" data-k="take:${kid(k)}${sfx}" data-act="take:${kid(k)}" aria-label="${esc(name)}" title="${away ? `${esc(nameOf(k.m))} is away` : on ? "On stage" : "Put on stage"}" ${on || away ? "disabled" : ""}>${icon("stage", sfx === ":p" ? 13 : 15)}</button>`;
   }
-  if (S.mode === "elected" && (!isQ || S.qcand)) {
+  if (S.mode === "elected") {
     const c = voteCount(k), voted = keq(S.votes[S.me], k);
     return `<span class="vote"><span class="vcount num ${c ? "" : "zero"}" data-tally="${kid(k)}">${c}<span class="sr-only">${c === 1 ? " vote" : " votes"}</span></span><button data-k="vote:${kid(k)}${sfx}" data-act="vote:${kid(k)}" aria-label="Vote for ${esc(what(k))}" title="${voted ? "Remove vote" : "Vote"}" aria-pressed="${voted}">${icon("check", 14)}</button></span>`;
   }
@@ -1104,7 +1106,7 @@ function renderCard(k, next) {
   }
   // The mode's mark: votes, a turn number, a place in the queue, or a seat.
   let flair = "";
-  if (S.mode === "elected" && (!isQ || S.qcand)) {
+  if (S.mode === "elected") {
     const c = voteCount(k), total = Math.max(1, Object.keys(S.votes).filter((v) => has(+v)).length);
     const voters = Object.entries(S.votes).filter(([v, t]) => has(+v) && keq(t, k)).map(([v]) => +v);
     const need = (S.stage ? voteCount(S.stage) : 0) - c + 1;
@@ -1173,7 +1175,7 @@ function renderPuck(k, next) {
 function rule() {
   switch (S.mode) {
     case "open": return S.claimable ? `<b>The spotlight's free.</b> Press ${icon("stage", 11)}<span class="sr-only">Put on stage</span> on any card to take it.` : `Anyone can put a share or a queue on stage.`;
-    case "elected": return S.qcand ? `One vote each, for a share or a queue. The most voted holds the stage.` : `One vote each. The most voted share holds the stage.`;
+    case "elected": return `One vote each, for a share or a queue. The most voted holds the stage.`;
     case "roundRobin": return `The stage moves to the next member in the turn order. The numbers give the order.`;
     case "queue": return `The stage plays the queue, each friend's songs in turn. <b>#</b> is a song's place.`;
     case "multi": return `Up to four play at once. Join with your own share or queue.`;
@@ -1183,7 +1185,7 @@ function rule() {
 function renderReady() {
   const srcs = allSources(), next = nextKey();
   const act = srcs.filter((k) => role(k) === "active"), fold = srcs.filter((k) => role(k) === "fold");
-  const foldTitle = { elected: S.qcand ? "" : "Queues play in Open, Round robin or Queue mode", roundRobin: "Waiting for their turn", queue: S.queue.length ? "Shares wait while the queue plays" : "Shares wait in Queue mode" }[S.mode] ?? "";
+  const foldTitle = { roundRobin: "Waiting for their turn", queue: S.queue.length ? "Shares wait while the queue plays" : "Shares wait in Queue mode" }[S.mode] ?? "";
   const n = act.length + fold.length, isFolded = folded();
   let body;
   if (!n) body = `<p class="empty-sources">Nobody shares or queues yet. Share some audio from the top bar, or add songs above.</p>`;
@@ -1204,7 +1206,7 @@ function renderReady() {
 function renderNotes() {
   const modeNotes = {
     open: `<p>Every live share and every queue with songs has a round ${icon("stage", 11)} button, in one column down the list, with a queue's chevron in the next. A friend's queue plays as their table: their app starts it, and the row says <b>Starting…</b> until it does. If it has not started in 5 s, the stage goes back to what held it and you get a toast.</p><p>Try <b>The spotlight frees up</b>: the stage empties and every ${icon("stage", 11)} button breathes until someone claims it.</p>`,
-    elected: `<p>The pill holds the count and the vote. The voters' aliens sit beside a bar for the card's share of the votes. When a vote lands, the count pops <b>+1</b> and the voter's alien drops in. "One more vote takes the stage" marks the runner-up; a tie keeps the stage. Press <b>A friend votes</b> twice to watch Fen's share win and fly up to the stage.</p>${S.qcand ? `<p class="gap">Shown: a queue with songs can win the vote and plays its owner's songs, as in Open. A rule change, open for the owner.</p>` : `<p>Queues wait in the dashed card at the end: today's Elected plays no queue. Whether a queue may win is open for the owner; the rig's <b>Can win</b> shows it.</p>`}`,
+    elected: `<p>The pill holds the count and the vote. The voters' aliens sit beside a bar for the card's share of the votes. When a vote lands, the count pops <b>+1</b> and the voter's alien drops in. "One more vote takes the stage" marks the runner-up; a tie keeps the stage. Press <b>A friend votes</b> twice to watch Fen's share win and fly up to the stage.</p><p class="gap">A queue with songs takes votes too, and when it wins its owner's app plays it. Press <b>Friends vote for Cy's queue</b>, then <b>Cy's queue runs out</b>: the stage falls to the next most voted. A vote for an empty queue counts for nothing, and counts again once its owner queues songs.</p>`,
     roundRobin: `<p>Numbers give the turn order. The card on stage drains over its turn, and the next card counts down; at zero it flies to the stage.</p>
       <p>The turn rules belong to the "Round robin turns that follow the song" session: turns that end with the song, patterns such as ABAB, ABBA and AAABBB, and whether a queue plays on its member's turn. Its view sends the order, who is next and the songs left in the turn, and these cards show them. The order here is a stand-in. Its pattern control goes in the mode chip, under Round robin.</p>`,
     queue: `<p>Each queue card says its first song's <b>#</b> place in the room's one queue, and its chevron unfolds the rest, so the rounds show: Cy has #1, #4, #6 and #7. The card whose song is #2 says Next. Press <b>The song ends</b> to watch the next card fly up to the stage.</p><p>Live shares wait in the dashed card while songs play.</p>`,
@@ -1344,7 +1346,6 @@ document.addEventListener("click", (ev) => {
       else if (key === "me") { S.me = +v; S.pop = null; S.confirming = null; if (!has(S.me)) S.n = Math.max(S.n, S.me + 1); }
       else if (key === "fill") { S.fill = v === "1"; S.queue = S.fill ? structuredClone(QUEUE0) : []; settle(); }
       else if (key === "strip") S.strip = v === "1";
-      else if (key === "qcand") { S.qcand = v === "1"; settle(); }
       else if (key === "motion") S.motion = v;
       else if (key === "theme") S.theme = v;
       else if (key === "w") S.w = +v;
@@ -1538,6 +1539,17 @@ function simulate(what) {
       return;
     }
     S.votes = structuredClone(VOTES0); S.voteStep = 0; settle(); render();
+  } else if (what === "qvote") {
+    // Two friends move their votes to Cy's queue, which then leads.
+    const k = { m: 2, s: "queue" };
+    if (!has(2)) return;
+    stageChange(() => { for (const v of [3, 6, 7].filter(has).slice(0, 3)) S.votes[v] = k; S.lastVoter = 3; S.lastVoteKey = k; }, (s) => `${describe(s)} won the vote and is on stage.`);
+    plusOne(k);
+  } else if (what === "qout") {
+    // Cy's last song ends: the votes for the queue stay but count for nothing.
+    stageChange(() => { S.queue = S.queue.filter((e) => e.owner !== 2); }, (s) => `Cy's queue ran out. ${describe(s)} has the next most votes and is on stage.`);
+  } else if (what === "qback") {
+    stageChange(() => { S.queue.push({ id: S.nextId++, owner: 2, title: "Lantern Season", dur: 205000 }); }, (s) => `Cy queued a song. ${describe(s)} won the vote and is on stage.`);
   } else if (what === "rrend") {
     if (S.stage?.s === "queue") rrSongEnds();
   } else if (what === "rr") {

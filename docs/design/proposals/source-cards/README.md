@@ -90,6 +90,29 @@ The wire gains a new `Intent` variant and a new `Reject` variant. Both are parse
 - `UnknownQueueEntry` after a crossing `Skip`.
 - A property test: an owner's move keeps every slot's owner, and a host's move keeps the queue's entries.
 
-## Open for the owner
+## Queues in Elected
 
-Queues in Elected: may a queue with songs win the vote and play its owner's songs, as in Open? The owner has not said. The prototype's "Can win" shows it. It would be a third rule change, under the `/21` step if it lands in time.
+The owner, asked whether a queue may win the vote: "yes. If the queue runs out move to the second most and so on, if no queue the votes are not worth anything."
+
+- **Votes.** In Elected a member may `Vote` for any member's queue with songs, as for a live share. Every queue row shows its count and a vote button, named "Vote for Cy's queue".
+- **Winning.** A queue with songs can win the plurality, with today's tie rules. Its owner's app plays it as in Open: `current_track` in Elected becomes the owner's first song while their queue holds the stage.
+- **Running out.** A vote for an empty queue counts for nothing, so when the winning queue runs out the stage falls to the next most voted source that can play, and so on. The vote stays while its owner is in the room, and counts again once they queue songs. So a queue that refills can take the stage back.
+- **A queue that does not start.** The host's 5 s wait from Open covers Elected too. In Elected it clears the votes for that queue, so the stage falls to the next most voted, and each member whose vote it cleared gets "That queue could not start."
+
+The prototype shows it: in Elected, press **Friends vote for Cy's queue**, **Cy's queue runs out**, then **Cy queues a song**.
+
+### Wire and versions
+
+This rule needs `audiomosh/21`. A 0.4.0 guest refuses a room state that holds a vote for an unpublished stream, or an Elected stage on an unpublished queue (`validate_state`). A queue sits unpublished until it wins, and its votes stay while it is empty. #144's handshake drops whole messages a link's version lacks. This rule also needs the host to send a `/20` link the room state without what 0.4.0 refuses: votes for unpublished queues become no vote, and an Elected stage on an unpublished queue becomes an empty stage until the queue starts. 0.4.0's `current_track` plays nothing in Elected, so the host also refuses a vote for the queue of a member whose link speaks `/20` (`UnknownStream`).
+
+### What the build touches
+
+`room.rs` (`Vote`, the stale-vote rule in `repair`, the tally in `elect`, `current_track`), `wire.rs` (`validate_state` for `/21`, and the `/20` view of the state), `host.rs` (the state each link gets, the vote check by version, and the start wait on any move of the stage), `spotlight.ts` (`queueRow` in Elected), `SourceRow.svelte`, and ARCHITECTURE.md's Elected rule. It builds on #144's handshake, so this PR stacks on #144 for it.
+
+### Tests
+
+- A queue with songs wins the vote, and its owner's first song is the current track.
+- The winning queue runs out: the stage falls to the second most voted, then the third.
+- A vote for an empty queue is left out of the tally, and is still there.
+- That vote counts again once its owner queues a song.
+- A property test: every state the reducer makes, in its `/20` view, passes 0.4.0's checks.
