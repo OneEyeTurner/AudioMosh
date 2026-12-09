@@ -56,7 +56,15 @@
         seen.add("p" + p.dataset.id);
         void report(`POP t=${at()} id=${p.dataset.id} from=${p.dataset.testid.slice(4)} reaction=${p.dataset.reaction}`);
       }
+      // A scene, such as the flyby, plays on the sender's saucer and pops no badge.
+      for (const s of document.querySelectorAll('[data-testid="saucer"][data-member]')) {
+        const r = s.dataset.react ?? "";
+        if (r === (playing.get(s.dataset.member) ?? "")) continue;
+        playing.set(s.dataset.member, r);
+        if (r) void report(`REACTED t=${at()} from=${s.dataset.member} reaction=${r}`);
+      }
     };
+    const playing = new Map();
     timers.push(setInterval(look, 100));
     // What the stage plays, every 250 ms: in Queue mode, the head of the queue. A new head is a new
     // song, and no head after one is an empty stage.
@@ -105,8 +113,7 @@
     key("ArrowLeft");
     await report("PICKER first=" + first + " focus=" + document.activeElement?.dataset.testid + " expanded=" + q("react-open").getAttribute("aria-expanded"));
     await sleep(2500);
-    // The beam once the words have gone, so the shot shows it alone, and the shot once the
-    // beam is up, from 0.65 s to 2 s into its 2.6 s. The app's own saucer shines it.
+    // The beam once the words have gone, so the shot shows it alone.
     await until(() => !shown('[data-testid="bubble-0"]'), 9000);
     document.activeElement.click();
     const mine = () => document.querySelector('[data-testid="saucer"][data-member="0"]');

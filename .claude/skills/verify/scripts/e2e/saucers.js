@@ -100,7 +100,7 @@
     await report("CROWD saucers=" + saucers().length + " pattern=" + sky()?.dataset.pattern + " crowded=" + (await crowding(3000)) + "%");
     await sleep(300); // verify.sh screenshots s-swarm
 
-    // 4. The mosh pit, forced as the review page's Swarm switch did, then Auto again.
+    // 4. The mosh pit, forced, then Auto again.
     window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: "mosh" }));
     await until(() => sky()?.dataset.pattern === "mosh", 10000);
     await report("MOSHING");
