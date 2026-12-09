@@ -32,6 +32,9 @@ pub const MIN_LONG_SONG_MS: u32 = 5 * 60_000;
 pub const MAX_LONG_SONG_MS: u32 = 30 * 60_000;
 /// The default "A long song ends after" setting.
 pub const DEFAULT_LONG_SONG_MS: u32 = 10 * 60_000;
+/// The longest a turn can have run when the host sends it: 9 slots of 60 minutes and the long-song
+/// limit after the last, rounded up.
+pub const MAX_RAN_MS: u32 = 10 * 60 * 60_000;
 
 /// The room as turns need it: every member in the room in join order, and whether each is ready
 /// (a queued song or a live share, and not away).
@@ -155,6 +158,58 @@ pub struct Turns {
     pub past: Vec<Vec<Played>>,
     /// What the stage is doing, and its clock.
     pub phase: Phase,
+}
+
+/// Turns as the host sends them to one member. `since_ms` and the deadline are on the host's
+/// clock, which the receiver cannot read, so the host adds how long the turn on stage has run. The
+/// receiver stamps the message on arrival with its own clock ([`TurnsAt::land`]), as it does a
+/// song's progress, and counts on from there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnsAt {
+    pub turns: Turns,
+    /// How long the turn on stage had run when the host sent this: 0 while the stage is idle, at
+    /// most [`MAX_RAN_MS`].
+    pub ran_ms: u32,
+}
+
+impl TurnsAt {
+    /// `turns` as the host holds them at `now_ms` on its clock.
+    pub fn new(turns: &Turns, now_ms: u64) -> TurnsAt {
+        let ran = turns
+            .since_ms()
+            .map_or(0, |since| now_ms.saturating_sub(since));
+        TurnsAt {
+            turns: turns.clone(),
+            ran_ms: ran.min(u64::from(MAX_RAN_MS)) as u32,
+        }
+    }
+
+    /// The turns on the receiver's clock: the turn on stage started `ran_ms` before `now_ms`, so
+    /// [`Turns::deadline_ms`] and [`Turns::since_ms`] answer in the receiver's time. A clock that
+    /// reads less than `ran_ms` stamps the turn as started at 0 and loses the difference, so the
+    /// receiver's clock starts above [`MAX_RAN_MS`].
+    pub fn land(self, now_ms: u64) -> Turns {
+        let mut turns = self.turns;
+        let since = now_ms.saturating_sub(u64::from(self.ran_ms));
+        match &mut turns.phase {
+            Phase::Idle => {}
+            Phase::Songs { since_ms }
+            | Phase::Timed { since_ms, .. }
+            | Phase::Finishing { since_ms, .. } => *since_ms = since,
+        }
+        turns
+    }
+
+    /// Everything the limits say about the message. `members` are the members the receiver's room
+    /// holds, or every index the room can hand out when the frame is parsed.
+    pub fn check(&self, members: &[MemberIdx]) -> Result<(), TurnsError> {
+        self.turns.check(members)?;
+        if self.ran_ms > MAX_RAN_MS || (self.ran_ms > 0 && matches!(self.turns.phase, Phase::Idle))
+        {
+            return Err(limit("ran"));
+        }
+        Ok(())
+    }
 }
 
 /// How a song on stage ended.
