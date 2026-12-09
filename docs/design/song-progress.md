@@ -57,7 +57,7 @@ The next additive change registers its variants in `since` under a new version a
 
 - **A live share.** The sharer's watcher reads the player every 2 s, as it reads the song: MPRIS `Position`, `mpris:length` and `Rate` on Linux; the SMTC timeline on Windows, whose position is as of `LastUpdatedTime`; `player position` and the track's duration from Spotify and Music through AppleScript on macOS. It follows the share's "Show what's playing" switch. It sends a `Progress` only when the play jumps: a new song, a pause, a play, a rate change, or a read more than `DRIFT_MS` (1.5 s) from where the last one predicts, which is a seek. While a song plays on, it sends nothing.
 - **A queued track.** The owner's play thread knows the exact position. It sends one when the track starts, when its speed changes, and after a seek, and `None` when the track stops. A file of unknown length sends `None`.
-- **The host** takes a `Progress` only from the share's owner, for a source the room lists as published by that member, the queue source included, through the guest's song rate limit. Its board keeps the newest per share with the host's own clock at arrival, and lets a share change at most once every 2 s; a sooner one waits and a newer one replaces it. Before it sends one, it advances it by the time it held it. So a member who joins late, a slow member and a new member all get the position as of now. A share the room stops listing takes its progress along.
+- **The host** takes a `Progress` only from the share's owner, for a source the room lists as published by that member, the queue source included, through the guest's song rate limit. Its board keeps the newest per share with the host's own clock at arrival, and lands it with the share's song: while the host holds a newer song for the share back (its 2 s limit on songs), the progress waits beside it, so a title never shows beside another song's line. Otherwise it lands at once. The queue source has no song, so its progress never waits. Before it sends one, it advances it by the time it held it. So a member who joins late, a slow member and a new member all get the position as of now. A share the room stops listing takes its progress along.
 - **A member** keeps each `Progress` with its own clock at arrival and advances it until the next one. The line can run up to about 0.25 s ahead of the audio, the playout delay. At this width that is less than a pixel.
 - **A new host** after a hand-off or fail-over starts with no progress. Each member restates its own, advanced to now, as it restates its songs.
 
@@ -66,7 +66,7 @@ What happens when:
 | Event | Result |
 |---|---|
 | Pause or play | The sharer sends `paused` flipped; members hold or resume the line. |
-| Seek | The next read lands more than 1.5 s off, so the sharer sends the new position. A queued track's owner sends it at once. The host passes it on within its 2 s gap, advanced to now. |
+| Seek | The next read lands more than 1.5 s off, so the sharer sends the new position. A queued track's owner sends it at once. The host passes it on at once. |
 | New song | The sharer sends position 0 and the new length. |
 | A lost message | The control stream is reliable QUIC, so none is lost. A reconnect gets the current progress after `Welcome`. |
 | The line reaches the end before the next song's message | It holds full until that message lands. |

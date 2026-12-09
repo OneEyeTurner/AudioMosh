@@ -408,7 +408,6 @@ impl Actor {
                     self.tick(now_ms);
                     self.tick_gate();
                     self.board.tick(now_ms);
-                    self.progress.tick(now_ms);
                 }
                 _ = prober.tick() => self.probe(&probed_tx),
                 Some(probed) = probed_rx.recv() => match probed {
@@ -442,6 +441,8 @@ impl Actor {
             }
             self.board.retain(&self.state);
             self.progress.retain(&self.state);
+            let songs = &self.board;
+            self.progress.tick(|k| songs.holds(k));
             self.follow_play();
             self.publish();
             self.publish_playing();
@@ -1002,7 +1003,8 @@ impl Actor {
                 };
                 // Only the share's owner, for a share the room lists, the queue source included.
                 if self.is_current(who, session) && self.state.is_published(key) {
-                    self.progress.offer(key, progress, now_ms);
+                    let wait = self.board.holds(key);
+                    self.progress.offer(key, progress, now_ms, wait);
                 }
             }
             HostCmd::Love { who, session, play } => {
