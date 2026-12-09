@@ -50,7 +50,8 @@
     if (!ctx || !shown) return;
     const height = Math.max(16, Math.round(WIDTH / (innerWidth / Math.max(1, innerHeight))));
     if (canvas.height !== height) canvas.height = height;
-    const p = from ? Math.min(1, (now - fadeStart) / FADE_MS) : 1;
+    // The frame's time can come a little before the fade's start, so clamp it at 0.
+    const p = from ? Math.min(1, Math.max(0, (now - fadeStart) / FADE_MS)) : 1;
     if (from && p < 1) {
       drawGround(ctx, from, t, 1);
       drawGround(ctx, shown, t, p);
@@ -60,11 +61,15 @@
     }
   }
 
-  // The old ground stays painted while the new one fades in. Reduced motion changes at once.
+  // The old ground stays painted while the new one fades in. Reduced motion changes at once, and so
+  // does a new theme, whose text colors change at once too. A ground that comes mid-fade fades in
+  // from whichever of the two the canvas shows more of.
   $effect(() => {
     const next = ground;
-    from = shown && shown !== next && motion === "full" ? shown : null;
-    fadeStart = performance.now();
+    const now = performance.now();
+    if (!shown || shown === next || motion === "reduce" || shown.theme !== next.theme) from = null;
+    else if (!from || now - fadeStart >= FADE_MS / 2) from = shown;
+    fadeStart = now;
     shown = next;
   });
 
