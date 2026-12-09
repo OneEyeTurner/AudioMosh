@@ -969,7 +969,12 @@ pub fn apply(
                 }
                 step(s, Event::Pass);
             }
-            Intent::MoveQueued { id, to } => move_queued(s, from, id, to)?,
+            Intent::MoveQueued { id, to } => {
+                // The clock may have ended a turn since the last repair: judge the move by what
+                // plays now, as the repair below would leave it.
+                repair(s);
+                move_queued(s, from, id, to)?;
+            }
         }
         repair(s);
         Ok(())
