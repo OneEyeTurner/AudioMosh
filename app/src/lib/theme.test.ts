@@ -156,8 +156,9 @@ test("every generated cover holds AA on a row in both themes, and so does every 
     fails.push(...contrastFails(at, shown, row));
     const text = worst(rgb(shown["--text"]), row);
     if (text < 7) fails.push(`${at} --text: ${text.toFixed(2)} < 7`);
+    // A cover's own accent draws the bars and borders on the ground; a named one's are app.css's.
     const accent = worst(rgb(shown["--accent"]), row);
-    if (accent < 3) fails.push(`${at} --accent: ${accent.toFixed(2)} < 3`);
+    if (l.tokens["--accent"] && accent < 3) fails.push(`${at} --accent: ${accent.toFixed(2)} < 3`);
   }
   assert.ok(n > 400);
   assert.deepEqual(fails.slice(0, 10), []);

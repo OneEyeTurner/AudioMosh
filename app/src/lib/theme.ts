@@ -343,7 +343,7 @@ function cornersOf(colors: RGB[], over: number[]): Corners {
 /** Steps the lightness from `from` by `step` until `ok` holds for the color, hue and saturation kept.
  * The far ends of the range are near black and near white, which pass every rule `look` uses once
  * the ground sits in its band, so the search ends. */
-function settle(h: number, s: number, from: number, step: number, ok: (c: RGB) => boolean): RGB {
+function settleLightness(h: number, s: number, from: number, step: number, ok: (c: RGB) => boolean): RGB {
   let l = from;
   while (l > 0.02 && l < 0.98 && !ok(fromHsl(h, s, l))) l += step;
   return fromHsl(h, s, l);
@@ -355,8 +355,8 @@ function settle(h: number, s: number, from: number, step: number, ok: (c: RGB) =
  * one). */
 export function look(art: Art | null, theme: Shade): Look {
   const band = BANDS[art ? "cover" : "default"][theme];
-  // The ground is as light (dark theme) or as dark (light theme) as it can be while the text keeps
-  // 7:1. The band narrows a step at a time until it does. A closed band can still fail when the
+  // The ground is as light (dark theme) or as dark (light theme) as it can be while every token
+  // keeps its contrast, the text its 7:1. The band narrows a step at a time until they do. A closed band can still fail when the
   // hull of its colors is tinted, so then the chroma goes too, which ends in plain gray.
   const step = theme === "dark" ? 0.003 : 0.01;
   const closes = Math.ceil((band[1] - band[0]) / step);
@@ -365,7 +365,7 @@ export function look(art: Art | null, theme: Shade): Look {
     const chroma = Math.max(0, 1 - Math.max(0, n - closes) / 10);
     const ground = groundOf(art, theme, band, squeeze, chroma);
     const built = tokensOf(ground, art, theme);
-    if (built.textContrast >= 7 || chroma === 0) return { ground, tokens: built.tokens };
+    if (built.fits || chroma === 0) return { ground, tokens: built.tokens };
   }
 }
 
@@ -384,6 +384,13 @@ function tokensOf(ground: Ground, art: Art | null, theme: Shade) {
   const pressed = cornersOf(colors, [LAYERS[theme].row, LAYERS[theme].controlHover]);
   const holds = (on: Corners, min: number) => (c: RGB) => contrast(c, on.hi) >= min && contrast(c, on.lo) >= min;
   const ok = (min: number) => holds(corners, min);
+  // Whether every token found its contrast. When one ran out of lightness, `look` maps the ground again.
+  let fits = true;
+  const settle = (h: number, s: number, from: number, step: number, passes: (c: RGB) => boolean) => {
+    const c = settleLightness(h, s, from, step, passes);
+    fits &&= passes(c);
+    return c;
+  };
   const step = dark ? 0.01 : -0.01;
   // The text takes the hue of the cover's leading color, or of the first field, faintly.
   const pal = art?.palette ?? null;
@@ -431,5 +438,5 @@ function tokensOf(ground: Ground, art: Art | null, theme: Shade) {
       "--mood-2": hex(mood2),
     });
   }
-  return { tokens, textContrast: Math.min(contrast(text, corners.hi), contrast(text, corners.lo)) };
+  return { tokens, fits };
 }
