@@ -331,9 +331,12 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
     let accent = field(&obj, "accent", |_: &Accent| true).unwrap_or(d.accent);
     let avatar_now = avatar.unwrap_or(fallback);
     // A missing or bad look is the avatar's. A valid array reads over it, as a peer's look does.
+    // A drawn alien replaces the look too: the app saves the two together, so a look kept beside a
+    // random avatar would show one alien in the maker and another to the room.
     let old_look = Look::from_old(avatar_now);
     let look = obj
         .get("look")
+        .filter(|_| avatar.is_some())
         .and_then(look_bytes)
         .and_then(|b| Look::parse(&b, old_look))
         .unwrap_or(old_look);
@@ -776,6 +779,16 @@ mod tests {
         .unwrap();
         assert_eq!(s.look.bytes()[0], 13);
         assert!(s.look.is_valid());
+    }
+
+    #[test]
+    fn a_drawn_alien_replaces_the_look_beside_a_damaged_avatar() {
+        let mut v = with(r#"{"look":[13,5,11,13,13,9,7,11,8,5,4,191,0,192,199,104,57,3,200]}"#);
+        v["avatar"]["extra"] = "wings".into();
+        let loaded = super::parse(&v.to_string(), Avatar::random(DRAWN)).unwrap();
+        assert!(loaded.drawn);
+        assert_eq!(loaded.settings.avatar, Avatar::random(DRAWN));
+        assert_eq!(loaded.settings.look, Look::from_old(Avatar::random(DRAWN)));
     }
 
     #[test]
