@@ -1252,7 +1252,12 @@ impl Actor {
                         {
                             self.shoot(who, target, feel, now_ms);
                         }
-                        self.watch_start(Some(who), before.first_seat(), now_ms);
+                        let picked = match &intent {
+                            Intent::TakeStage(k) | Intent::Vote(Some(k)) => Some(*k),
+                            _ => None,
+                        };
+                        let by = picked.filter(|k| self.state.first_seat() == Some(*k));
+                        self.watch_start(by.map(|_| who), before.first_seat(), now_ms);
                     }
                 }
             }

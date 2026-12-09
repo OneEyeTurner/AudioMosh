@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::invite::InviteToken;
-use mosh_core::room::{Intent, ModeKind, Reject};
+use mosh_core::room::{Intent, ModeKind, Reject, START_WAIT_MS};
 use mosh_core::wire::{ALPN, ALPN_20, ALPN_21, ALPN_22, ALPN_23, GuestMsg};
 use mosh_engine::{CLOSE_LEFT, Room, RoomEvent, RoomTicket};
 
@@ -246,6 +246,89 @@ async fn a_vote_for_the_queue_of_an_app_before_24_is_refused() {
         }
         owners.push(owner);
     }
+}
+
+fn song() -> Intent {
+    Intent::Enqueue {
+        title: "a".into(),
+        duration_ms: None,
+    }
+}
+
+fn queue_of(member: MemberIdx) -> StreamKey {
+    StreamKey {
+        member,
+        source: SourceId::QUEUE,
+    }
+}
+
+/// The refusal `room` hears within `ms`, if any.
+async fn refused_within(room: &Room, ms: u64) -> Option<Reject> {
+    let told = async {
+        while let Some(ev) = room.next_event().await {
+            if let RoomEvent::Rejected(r) = ev {
+                return Some(r);
+            }
+        }
+        None
+    };
+    tokio::time::timeout(Duration::from_millis(ms), told)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// A vote that puts a queue on stage picks it, so the voter hears when its owner's app never
+/// starts it.
+#[tokio::test]
+async fn the_voter_hears_when_the_queue_it_picked_does_not_start() {
+    let (host, ticket) = host().await;
+    host.intent(Intent::SetMode(ModeKind::Elected));
+    let ann = guest(&ticket, "ann").await;
+    let mut bo = RawGuest::join_speaking(&ticket, "bo", ALPN).await;
+    let boq = queue_of(bo.me);
+    bo.send_msg(&GuestMsg::Intent(song())).await;
+    wait_state(&host, |s| s.has_queued(bo.me)).await;
+    ann.intent(Intent::Vote(Some(boq)));
+    wait_state(&host, |s| s.first_seat() == Some(boq)).await;
+    let told = refused_within(&ann, START_WAIT_MS + 2_000).await;
+    assert_eq!(told, Some(Reject::UnknownStream(boq)));
+}
+
+/// When the stage falls to a queue by the room's rules, nobody picked it, so nobody hears that it
+/// did not start: ann empties her own queue on stage, and the stage falls to bo's.
+#[tokio::test]
+async fn a_queue_the_stage_falls_to_tells_nobody_when_it_does_not_start() {
+    let (host, ticket) = host().await;
+    host.intent(Intent::SetMode(ModeKind::Elected));
+    let ann = guest(&ticket, "ann").await;
+    let mut bo = RawGuest::join_speaking(&ticket, "bo", ALPN).await;
+    let (annq, boq) = (queue_of(ann.me()), queue_of(bo.me));
+    ann.intent(song());
+    bo.send_msg(&GuestMsg::Intent(song())).await;
+    wait_state(&host, |s| s.has_queued(ann.me()) && s.has_queued(bo.me)).await;
+    bo.send_msg(&GuestMsg::Intent(Intent::Vote(Some(boq))))
+        .await;
+    ann.intent(Intent::Vote(Some(annq)));
+    host.intent(Intent::Vote(Some(annq)));
+    let s = wait_state(&host, |s| {
+        s.first_seat() == Some(annq) && s.members[&bo.me].vote == Some(boq)
+    })
+    .await;
+
+    let id = s.queue.iter().find(|e| e.owner == ann.me()).unwrap().id;
+    ann.intent(Intent::RemoveQueued(id));
+    wait_state(&host, |s| s.first_seat() == Some(boq)).await;
+    let told = refused_within(&ann, START_WAIT_MS + 2_000).await;
+    assert_eq!(
+        told, None,
+        "ann emptied her own queue and never picked bo's"
+    );
+    let s = host.state().borrow().clone();
+    assert_eq!(
+        s.members[&bo.me].vote, None,
+        "the wait ran out, and the votes for bo's queue went with it"
+    );
 }
 
 #[tokio::test]
