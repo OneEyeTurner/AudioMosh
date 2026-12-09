@@ -81,7 +81,7 @@ impl Favorite {
     pub fn matches(&self, title: &str, artist: &str, url: Option<&str>) -> bool {
         song_key(&self.title, &self.artist) == song_key(title, artist)
             && match (self.url.as_deref(), url) {
-                (Some(a), Some(b)) => a == b,
+                (Some(a), Some(b)) => link_key(a) == link_key(b),
                 _ => true,
             }
     }
@@ -220,7 +220,6 @@ fn read_capped(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
 }
 
 impl Favorites {
-    /// Loads `path`, and sweeps `covers` of what no favorite owns when the file read in full.
     /// `now_secs` names the backup of a file that does not read in full.
     pub fn load(path: Option<PathBuf>, covers: Option<PathBuf>, now_secs: u64) -> Self {
         let read = match path {
@@ -242,8 +241,13 @@ impl Favorites {
             (Some(file), Some(covers)) => unlinked_covers_beside(covers, file),
             _ => None,
         };
-        if let Some(dir) = covers.as_deref().filter(|_| read.may_sweep) {
-            sweep_covers(dir, &wanted_covers(&read.list));
+        if let (Some(dir), Some(file)) = (covers.as_deref(), &read.path)
+            && read.may_sweep
+            && let Some(backed_up) = backup_covers_if_readable(file)
+        {
+            let mut wanted = wanted_covers(&read.list);
+            wanted.extend(backed_up);
+            sweep_covers(dir, &wanted);
         }
         Favorites {
             path: read.path,
@@ -498,6 +502,29 @@ fn wanted_covers(list: &[Favorite]) -> HashSet<String> {
     list.iter().map(|f| cover_name(&f.key())).collect()
 }
 
+fn backup_covers_if_readable(file: &Path) -> Option<HashSet<String>> {
+    let stem = file.file_stem()?.to_string_lossy().into_owned();
+    let prefix = format!("{stem}.bad-");
+    let folder = file
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut wanted = HashSet::new();
+    for entry in std::fs::read_dir(folder).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !(name.starts_with(&prefix) && name.ends_with(".json")) {
+            continue;
+        }
+        let bytes = read_capped(&entry.path()).ok()??;
+        let text = std::str::from_utf8(&bytes).ok()?;
+        let parsed = (bytes.len() as u64 <= MAX_FILE)
+            .then(|| parse(text))
+            .flatten()?;
+        wanted.extend(wanted_covers(&parsed.favorites));
+    }
+    Some(wanted)
+}
+
 fn already(list: &[Favorite], f: &Favorite) -> bool {
     list.iter()
         .any(|x| x.matches(&f.title, &f.artist, f.url.as_deref()))
@@ -537,27 +564,164 @@ fn read_cover_file(path: &Path) -> Option<Vec<u8>> {
 }
 
 fn sweep_covers(dir: &Path, wanted: &HashSet<String>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Some(folder) = held::Folder::open(dir) else {
         return;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if !meta.is_file() {
-            continue;
-        }
-        let name = entry.file_name();
-        let name = name.to_str().unwrap_or_default();
-        let bytes = (meta.len() <= MAX_COVER_BYTES as u64)
-            .then(|| read_cover_file(&path))
+    for file in folder.files() {
+        let bytes = (file.len <= MAX_COVER_BYTES as u64)
+            .then(|| folder.read(&file))
             .flatten();
-        if keeps_cover(name, meta.len(), bytes.as_deref(), wanted) {
+        if keeps_cover(file.name(), file.len, bytes.as_deref(), wanted) {
             continue;
         }
-        if let Err(e) = std::fs::remove_file(&path) {
+        if let Err(e) = folder.remove(&file) {
             eprintln!("mosh: could not remove a stray file from the covers folder: {e}");
+        }
+    }
+}
+
+/// The covers folder as one sweep holds it: opened once, never through a link, so a link swapped
+/// in for the folder after the check is never followed.
+#[cfg(unix)]
+mod held {
+    use std::ffi::CString;
+    use std::io::Read;
+    use std::os::fd::OwnedFd;
+    use std::path::Path;
+
+    use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
+
+    use super::MAX_COVER_BYTES;
+
+    pub struct Folder(OwnedFd);
+
+    pub struct File {
+        name: CString,
+        pub len: u64,
+    }
+
+    impl File {
+        pub fn name(&self) -> &str {
+            self.name.to_str().unwrap_or_default()
+        }
+    }
+
+    impl Folder {
+        pub fn open(dir: &Path) -> Option<Self> {
+            let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            rustix::fs::open(dir, flags, Mode::empty()).ok().map(Self)
+        }
+
+        pub fn files(&self) -> Vec<File> {
+            let Ok(dir) = Dir::read_from(&self.0) else {
+                return Vec::new();
+            };
+            dir.filter_map(Result::ok)
+                .filter_map(|e| {
+                    let st = rustix::fs::statat(&self.0, e.file_name(), AtFlags::SYMLINK_NOFOLLOW)
+                        .ok()?;
+                    (FileType::from_raw_mode(st.st_mode) == FileType::RegularFile).then(|| File {
+                        name: e.file_name().to_owned(),
+                        len: u64::try_from(st.st_size).unwrap_or(u64::MAX),
+                    })
+                })
+                .collect()
+        }
+
+        pub fn read(&self, file: &File) -> Option<Vec<u8>> {
+            let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+            let opened = std::fs::File::from(
+                rustix::fs::openat(&self.0, file.name.as_c_str(), flags, Mode::empty()).ok()?,
+            );
+            if !opened.metadata().ok()?.is_file() {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            opened
+                .take(MAX_COVER_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            (bytes.len() <= MAX_COVER_BYTES).then_some(bytes)
+        }
+
+        pub fn remove(&self, file: &File) -> std::io::Result<()> {
+            Ok(rustix::fs::unlinkat(
+                &self.0,
+                file.name.as_c_str(),
+                AtFlags::empty(),
+            )?)
+        }
+    }
+}
+
+/// The covers folder as one sweep holds it: open without sharing delete, so nothing can rename
+/// it or put a junction in its place until the sweep ends, and refused if it is a link itself.
+#[cfg(windows)]
+mod held {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::path::{Path, PathBuf};
+
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_SHARE_WRITE: u32 = 0x2;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+    pub struct Folder {
+        dir: PathBuf,
+        _held: std::fs::File,
+    }
+
+    pub struct File {
+        path: PathBuf,
+        pub len: u64,
+    }
+
+    impl File {
+        pub fn name(&self) -> &str {
+            self.path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+        }
+    }
+
+    impl Folder {
+        pub fn open(dir: &Path) -> Option<Self> {
+            let held = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(dir)
+                .ok()?;
+            held.metadata().ok()?.is_dir().then(|| Self {
+                dir: dir.to_owned(),
+                _held: held,
+            })
+        }
+
+        pub fn files(&self) -> Vec<File> {
+            let Ok(entries) = std::fs::read_dir(&self.dir) else {
+                return Vec::new();
+            };
+            entries
+                .flatten()
+                .filter_map(|e| {
+                    let path = e.path();
+                    let meta = std::fs::symlink_metadata(&path).ok()?;
+                    meta.is_file().then_some(File {
+                        path,
+                        len: meta.len(),
+                    })
+                })
+                .collect()
+        }
+
+        pub fn read(&self, file: &File) -> Option<Vec<u8>> {
+            super::read_cover_file(&file.path)
+        }
+
+        pub fn remove(&self, file: &File) -> std::io::Result<()> {
+            std::fs::remove_file(&file.path)
         }
     }
 }
@@ -608,13 +772,12 @@ pub struct FavoriteView {
 pub struct LinkView {
     /// The link's host, to show where the song came from.
     host: String,
-    /// The same for the same link and nothing else, for the heart: [`link_id`].
-    id: String,
+    id: LinkKey,
 }
 
 /// A short name for a link that the webview can compare without holding the link, whose query
 /// can carry a token. FNV-1a over the link, so it is the same in every build.
-pub fn link_id(url: &str) -> String {
+fn link_id(url: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in url.bytes() {
         h ^= u64::from(b);
@@ -623,12 +786,24 @@ pub fn link_id(url: &str) -> String {
     format!("{h:016x}")
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct LinkKey(String);
+
+pub fn link_key(url: &str) -> LinkKey {
+    LinkKey(link_id(
+        &MediaUrl::parse(url)
+            .map(|m| m.library_key())
+            .unwrap_or_else(|_| url.to_owned()),
+    ))
+}
+
 fn link_view(url: &str) -> LinkView {
     LinkView {
         host: MediaUrl::parse(url)
             .map(|m| m.host().to_owned())
             .unwrap_or_default(),
-        id: link_id(url),
+        id: link_key(url),
     }
 }
 
@@ -1252,6 +1427,26 @@ mod tests {
         assert_eq!(link_id("a"), "af63dc4c8601ec8c");
     }
 
+    #[test]
+    fn a_youtube_favorite_has_the_id_the_library_gives_its_video_in_any_form() {
+        let share = "https://youtu.be/dQw4w9WgXcQ";
+        let watch = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+        let f = fav("Song", "", Some(share), 1);
+        assert_eq!(
+            views(vec![f.clone()])[0].link.as_ref().unwrap().id,
+            link_key(watch)
+        );
+        assert_eq!(link_key(share), link_key(watch));
+        assert!(f.matches("Song", "", Some(watch)));
+        assert!(!f.matches("Song", "", Some("https://youtu.be/aaaaaaaaaaa")));
+        assert_eq!(
+            f.key(),
+            format!("{}{SEP}{}", song_key("Song", ""), link_id(share))
+        );
+        let mp3 = "https://cdn.a.test/audio.mp3?token=s3cret";
+        assert_eq!(link_key(mp3).0, link_id(mp3));
+    }
+
     fn song_in(title: &str, artist: &str, entry: Option<u32>) -> SongIn {
         SongIn {
             title: title.into(),
@@ -1671,6 +1866,79 @@ mod tests {
         assert_eq!(tree(&out), before);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_link_swapped_in_for_the_folder_during_load_is_never_followed() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let d = dir("covers-race");
+        let out = sweep_bait(&d);
+        let before = tree(&out);
+        let covers = d.0.join(COVERS);
+        std::fs::create_dir(&covers).unwrap();
+        std::fs::write(d.0.join(FILE), r#"{"favorites":[]}"#).unwrap();
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let swapper = {
+            let (covers, aside, out) = (covers.clone(), d.0.join("aside"), out.clone());
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let mut swaps = 0u32;
+                while !stop.load(Ordering::Relaxed) {
+                    std::fs::rename(&covers, &aside).unwrap();
+                    std::os::unix::fs::symlink(&out, &covers).unwrap();
+                    std::fs::remove_file(&covers).unwrap();
+                    std::fs::rename(&aside, &covers).unwrap();
+                    swaps += 1;
+                }
+                swaps
+            })
+        };
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut loads = 0;
+        while std::time::Instant::now() < end {
+            Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), loads);
+            loads += 1;
+        }
+        stop.store(true, Ordering::Relaxed);
+        let swaps = swapper.join().unwrap();
+        assert!(loads > 100 && swaps > 100, "{loads} loads, {swaps} swaps");
+        assert_eq!(tree(&out), before, "{loads} loads during {swaps} swaps");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_covers_folder_that_is_a_junction_is_refused_and_nothing_outside_is_removed() {
+        let d = dir("covers-junction");
+        let out = sweep_bait(&d);
+        let before = tree(&out);
+        let covers = d.0.join(COVERS);
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&covers)
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let store = Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), 1);
+        assert_eq!(tree(&out), before, "the sweep never reaches through it");
+        let a = fav("a", "", None, 1);
+        store.add(a.clone(), Some(cover(2))).unwrap();
+        assert_eq!(tree(&out), before, "no cover is written through it");
+        assert!(store.covers().is_empty());
+        assert!(held::Folder::open(&covers).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_covers_folder_the_sweep_holds_cannot_be_moved_aside() {
+        let d = dir("covers-held");
+        let covers = d.0.join(COVERS);
+        std::fs::create_dir(&covers).unwrap();
+        let folder = held::Folder::open(&covers).unwrap();
+        assert!(std::fs::rename(&covers, d.0.join("aside")).is_err());
+        drop(folder);
+        std::fs::rename(&covers, d.0.join("aside")).unwrap();
+    }
+
     #[test]
     fn a_covers_folder_that_is_not_beside_the_file_is_refused() {
         let d = dir("covers-elsewhere");
@@ -1711,6 +1979,44 @@ mod tests {
             );
             assert_eq!(names(&covers), [cover_name(&a.key())], "{text}");
         }
+    }
+
+    #[test]
+    fn a_backup_keeps_its_covers_on_every_later_launch() {
+        let d = dir("sweep-backup");
+        let (a, b) = (fav("a", "", None, 1), fav("b", "", None, 2));
+        let covers = cover_dir(&d, &[&a, &b]);
+        std::fs::write(covers.join("0123456789abcdef.jpg"), cover(1)).unwrap();
+        let backup = serde_json::to_string(&File {
+            favorites: std::slice::from_ref(&a),
+        })
+        .unwrap();
+        std::fs::write(d.0.join("favorites.bad-5.json"), backup).unwrap();
+        let file = serde_json::to_string(&File {
+            favorites: std::slice::from_ref(&b),
+        })
+        .unwrap();
+        std::fs::write(d.0.join(FILE), file).unwrap();
+        for launch in 1..=2 {
+            Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), launch);
+            let mut want = vec![cover_name(&a.key()), cover_name(&b.key())];
+            want.sort();
+            assert_eq!(names(&covers), want, "launch {launch}");
+        }
+    }
+
+    #[test]
+    fn a_backup_that_does_not_read_stops_the_sweep() {
+        let d = dir("sweep-bad-backup");
+        let a = fav("a", "", None, 1);
+        let covers = cover_dir(&d, &[&a]);
+        std::fs::write(covers.join("0123456789abcdef.jpg"), cover(1)).unwrap();
+        std::fs::write(d.0.join(FILE), "{ not json").unwrap();
+        for launch in 1..=3 {
+            Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), launch);
+            assert_eq!(names(&covers).len(), 2, "launch {launch}");
+        }
+        assert!(d.0.join("favorites.bad-1.json").exists() && !d.0.join(FILE).exists());
     }
 
     #[test]

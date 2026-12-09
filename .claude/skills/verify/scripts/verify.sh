@@ -931,6 +931,8 @@ run_app_shows_playing() {
   local js; js=$(cat "$E2E/lib.js" "$E2E/playing.js")
   printf '%s' "${js//__TRACK__/$OUT/d-media/2/track.flac}" >"$OUT/d-script.js"
   rec_start d
+  printf '%s' '{"favorites":[{"title":"Moon 🌙 Drive","artist":"Mosh Test","atMs":1765250000000}]}' \
+    >"$SECRET/d-app.key.favorites.json"
   APP_TIMEOUT=180 launch_app none "$OUT/d-script.js" "$SECRET/d-app.key" "$OUT/d-app.fifo" "$OUT/d-app.err"
   local app=$LAUNCHED
   wait_for 60 has_line "$log" LOBBY && shot d-lobby
@@ -987,6 +989,7 @@ run_app_shows_playing() {
       quiet_player "$player" "$ipc"
     fi
     wait_for 40 has_line "$log" FAVMGR && shot d-favorites
+    wait_for 20 has_line "$log" FAVMARKS && shot d-search
     wait_for 20 has_line "$log" APPEARANCE && shot d-appearance
     wait_for 40 has_line "$log" "HINT " && shot d-hint && crop_card d-hint "$log"
   fi
@@ -1059,7 +1062,7 @@ run_app_shows_playing() {
   grep -q '^E2E HINT failed=0 role=note lead=No clashing with the stage items=3 held=mpv paused while your queued track plays card=' "$log"
   check "D the first time the hand-off pauses mpv, Your audio explains it in a note: a bold lead and three points" $? "$(grep '^E2E HINT ' "$log")"
   grep -q '^E2E HINT_OK gone=true$' "$log"; check "D Got it closes the hint" $? "$(grep '^E2E HINT_OK' "$log")"
-  grep -q '^E2E HEART before=off had=0 after=on pressed=true saved=Night Drive · Mosh Test$' "$log"
+  grep -q '^E2E HEART before=off had=1 after=on pressed=true saved=Night Drive · Mosh Test,Moon 🌙 Drive · Mosh Test$' "$log"
   check "D the heart favorites the song on stage" $? "$(grep '^E2E HEART ' "$log")"
   grep -q '^E2E HEART2 state=off$' "$log"; check "D the next song's heart is empty" $? "$(grep '^E2E HEART2' "$log")"
   grep -q '^E2E LOVED guest loved Night Drive$' "$log"
@@ -1076,14 +1079,16 @@ run_app_shows_playing() {
   grep -qE '^E2E FANS2 me=bob guest=(cheer|dance)$' "$log"
   check "D the next song clears the app's flag, the guest's comes back for it, and the app's alien bobs along" $? "$(grep '^E2E FANS2' "$log")"
   grep -q '^fans: "ada" "guest"$' "$OUT/d-join.err"; check "D mosh join sees both members love the song" $? "$(grep '^fans:' "$OUT/d-join.err" | head -3)"
-  grep -q '^E2E FAVMGR rows=1 title=Night Drive cover=64x64 data=true focus=favorites-search summary=1 song$' "$log"
+  grep -q '^E2E FAVMGR rows=2 title=Night Drive cover=64x64 data=true focus=favorites-search summary=2 songs$' "$log"
   check "D the stage card's Favorites button opens the manager, with the song and its 64 px cover, and the search focused" $? "$(grep '^E2E FAVMGR' "$log")"
+  grep -q '^E2E FAVMARKS rows=2 marks=Drive,Drive$' "$log"
+  check "D the search marks Drive in both songs, after the emoji in Moon 🌙 Drive too" $? "$(grep '^E2E FAVMARKS' "$log")"
   grep -q '^E2E FAVNONE true$' "$log"; check "D a search with no match says so" $? "$(grep '^E2E FAVNONE' "$log")"
   grep -q '^E2E FAVUNDO removed rows=0 toast=Undo back rows=1 title=Night Drive cover=64x64 data=true$' "$log"
   check "D Delete removes the song, and Undo brings it back with its cover" $? "$(grep '^E2E FAVUNDO' "$log")"
   grep -qE '^E2E FAVCLOSE presses=[1-4] open=false focus=favorites-button$' "$log"
   check "D Esc closes the manager, and focus goes back to the Favorites button" $? "$(grep '^E2E FAVCLOSE' "$log")"
-  grep -q '^E2E FAVCOUNT 1 song on this computer. open=true$' "$log"
+  grep -q '^E2E FAVCOUNT 2 songs on this computer. open=true$' "$log"
   check "D Settings shows the count and a button to the manager" $? "$(grep '^E2E FAVCOUNT' "$log")"
   grep -qE '^[0-9a-f]{16}\.jpg [0-9]+ 64,64$' <<<"$covers" && [ "$(wc -l <<<"$covers")" -eq 1 ] \
     && awk '{ exit !($2 <= 4096) }' <<<"$covers"
@@ -1092,7 +1097,8 @@ run_app_shows_playing() {
   python3 -I -c '
 import json, sys
 f = json.loads(sys.argv[1])["favorites"]
-sys.exit(not (len(f) == 1 and f[0]["title"] == "Night Drive" and f[0]["artist"] == "Mosh Test" and f[0]["atMs"] > 0))' "$favs" 2>/dev/null
+n = [x for x in f if x["title"] == "Night Drive"]
+sys.exit(not (len(f) == 2 and len(n) == 1 and n[0]["artist"] == "Mosh Test" and n[0]["atMs"] > 0))' "$favs" 2>/dev/null
   check "D favorites.json keeps the title, artist and date" $? "$favs"
   grep -q '^playing on 0:0: "Night Drive" by "Mosh Test" (art [0-9]* bytes)' "$OUT/d-join.err"
   check "D mosh join hears the song with its art" $?
