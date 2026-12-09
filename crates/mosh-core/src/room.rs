@@ -976,15 +976,22 @@ impl RoomState {
     }
 
     /// A state read off the wire holds no turns. A guest keeps those it has while this state is
-    /// round robin too and they still fit its members; the host sends new ones when they change.
-    pub fn keep_turns_of(&mut self, old: &RoomState) {
-        if matches!(self.mode, Mode::RoundRobin { .. }) && self.turns.is_none() {
-            let members = member_ids(self);
-            self.turns = old
-                .turns
-                .as_ref()
-                .filter(|t| t.check(&members).is_ok())
-                .cloned();
+    /// round robin too: members this state lacks have left (as when the host hands off, and its
+    /// own member goes), so each gets `Left` in the kept turns, as [`remove`] does on the host.
+    /// The host sends new turns when they change. `now_ms` is the guest's clock.
+    pub fn keep_turns_of(&mut self, old: &RoomState, now_ms: u64) {
+        if !matches!(self.mode, Mode::RoundRobin { .. }) || self.turns.is_some() {
+            return;
+        }
+        let Some(mut turns) = old.turns.as_deref().cloned() else {
+            return;
+        };
+        let roster = roster(self);
+        for gone in old.members.keys().filter(|i| !self.members.contains_key(i)) {
+            turns.step(Event::Left(*gone), &roster, now_ms);
+        }
+        if turns.check(&member_ids(self)).is_ok() {
+            self.turns = Some(Box::new(turns));
         }
     }
 }
@@ -4468,6 +4475,49 @@ mod tests {
         }
 
         #[test]
+        fn a_hand_off_keeps_the_rule_on_a_guest_and_the_new_host_plays_it() {
+            use Mark::Ended;
+            let mut host = room(3);
+            enqueue(&mut host, 1, "b1");
+            enqueue(&mut host, 1, "b2");
+            enqueue(&mut host, 2, "c1");
+            let rule = TurnRule {
+                sequence: Sequence::preset(
+                    Preset::Snake,
+                    &[MemberIdx(0), MemberIdx(1), MemberIdx(2)],
+                    2,
+                    false,
+                ),
+                slot: Slot::Song,
+                long_song_ms: 7 * 60_000,
+            };
+            play(&mut host, rule.clone());
+            end_song(&mut host);
+            // The guest holds the turns the host sent, then reads the hand-off's state, which has
+            // no turns and lacks the old host.
+            let guest = host.clone();
+            move_host(&mut host, MemberIdx(1)).unwrap();
+            let mut state = host.clone();
+            state.turns = None;
+            state.keep_turns_of(&guest, 90);
+            let kept = state.turns.as_ref().expect("the guest keeps the round robin");
+            assert_eq!(kept.rule.sequence.follows, Some(Preset::Snake));
+            assert_eq!(kept.rule.sequence.each, 2);
+            assert_eq!(kept.rule.slot, Slot::Song);
+            assert_eq!(kept.rule.long_song_ms, 7 * 60_000);
+            assert_eq!(kept.round, 1);
+            assert_eq!(kept.now[1].marks, [Ended]);
+            assert_eq!(state.turns, host.turns);
+            // It promotes and plays the rule: B's second song, then the rest of the round.
+            promote(&mut state, MemberIdx(1), 500, 5_500).unwrap();
+            let t = turns(&state);
+            assert_eq!(t.rule.sequence.follows, Some(Preset::Snake));
+            assert_eq!(t.rule.long_song_ms, 7 * 60_000);
+            assert_eq!(state.stage, Some(queue_of(1)));
+            assert_eq!(title_on_stage(&state).as_deref(), Some("b2"));
+        }
+
+        #[test]
         fn a_guest_takes_the_turns_the_host_sent_on_its_own_clock() {
             let mut host = room(2);
             publish(&mut host, 1, 0);
@@ -4493,7 +4543,7 @@ mod tests {
             // A later state of the same round keeps them.
             let mut next = host.clone();
             next.turns = None;
-            next.keep_turns_of(&guest);
+            next.keep_turns_of(&guest, 90);
             assert_eq!(next.turns, guest.turns);
             // Turns that name a member the guest lacks, or arrive outside round robin, are dropped.
             let mut lost = guest.clone();

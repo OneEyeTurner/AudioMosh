@@ -349,7 +349,7 @@ impl Task<'_> {
                         let moved = {
                             let old = state_tx.borrow();
                             // A state holds no turns: those the host sent last stay.
-                            s.keep_turns_of(&old);
+                            s.keep_turns_of(&old, turns_clock_ms());
                             (s.term != old.term || s.host != old.host)
                                 .then(|| (host_name(&old), host_key(&old)))
                         };
