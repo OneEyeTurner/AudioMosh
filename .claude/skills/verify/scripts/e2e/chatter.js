@@ -106,12 +106,13 @@
     await report("PICKER first=" + first + " focus=" + document.activeElement?.dataset.testid + " expanded=" + q("react-open").getAttribute("aria-expanded"));
     await sleep(2500);
     // The beam once the words have gone, so the shot shows it alone, and the shot once the
-    // saucer is in place, from 0.65 s to 2 s into its 2.6 s.
+    // beam is up, from 0.65 s to 2 s into its 2.6 s. The app's own saucer shines it.
     await until(() => !shown('[data-testid="bubble-0"]'), 9000);
     document.activeElement.click();
-    await until(() => shown('[data-testid="pop-0"][data-reaction="tractorBeam"]'), 5000);
+    const mine = () => document.querySelector('[data-testid="saucer"][data-member="0"]');
+    await until(() => mine()?.dataset.react === "tractorBeam", 5000);
     await sleep(700);
-    await report("BEAM lifted=" + !!q("member-0").querySelector(".avatar.beamed") + " picker=" + !!q("reaction-picker") + " focus=" + document.activeElement?.dataset.testid);
+    await report("BEAM react=" + mine()?.dataset.react + " picker=" + !!q("reaction-picker") + " focus=" + document.activeElement?.dataset.testid);
     await sleep(3000);
     await click("react-open");
     await click("react-comet");

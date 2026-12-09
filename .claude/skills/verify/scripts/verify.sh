@@ -1269,8 +1269,8 @@ PY
   grep -q '^E2E WORDS shown=true cleared=true bdi=true$' "$log"; check "I words typed in the say box show over the app's alien, in <bdi>" $? "$(grep '^E2E WORDS' "$log")"
   grep -q '^E2E PICKER first=react-alien focus=react-tractorBeam expanded=true$' "$log"
   check "I the picker opens on its first reaction, and End then Left reach the tractor beam" $? "$(grep '^E2E PICKER' "$log")"
-  grep -q '^E2E BEAM lifted=true picker=false focus=react-open$' "$log"
-  check "I the tractor beam lifts the app's alien, and focus goes back to the React button" $? "$(grep '^E2E BEAM' "$log")"
+  grep -q '^E2E BEAM react=tractorBeam picker=false focus=react-open$' "$log"
+  check "I the app's saucer shines its tractor beam, and focus goes back to the React button" $? "$(grep '^E2E BEAM' "$log")"
   grep -q '^E2E POP .* from=1 reaction=ufo$' "$log" && grep -q '^E2E POP .* from=2 reaction=flyby$' "$log"
   check "I the guests' reactions pop over their aliens" $?
   local bo_pops
