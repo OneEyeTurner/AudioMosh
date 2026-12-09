@@ -103,7 +103,7 @@
       <span class="text song">
         {#if song}
           <span class="title trunc" class:muted={song.paused}><bdi>{song.title}</bdi></span>
-          {#if song.artist}<span class="sr-only"> · </span><span class="sub trunc"><bdi>{song.artist}</bdi></span>{/if}
+          {#if song.artist}<span class="sr-only">{" · "}</span><span class="sub trunc"><bdi>{song.artist}</bdi></span>{/if}
         {:else}
           <span class="title trunc"><bdi>{label}</bdi></span>
           <span class="sub trunc">{KIND_LABEL[kind]}</span>
