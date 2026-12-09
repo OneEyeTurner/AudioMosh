@@ -13,7 +13,7 @@ use mosh_core::ids::SourceId;
 use mosh_core::progress::Progress;
 use mosh_core::room::{Intent, Mode, ModeKind, Reject, SourceInfo, SourceKind};
 use mosh_core::shot::{Shot, Target};
-use mosh_core::wire::{ALPN_20, ALPN_21, ALPN_22, ALPN_23, ALPN_24, HostMsg};
+use mosh_core::wire::{ALPN_20, ALPN_21, ALPN_22, ALPN_23, ALPN_24, GuestMsg, HostMsg};
 use mosh_engine::{AtWork, Room, RoomEvent};
 use tokio::sync::broadcast;
 
@@ -178,6 +178,24 @@ async fn the_room_sees_who_works_in_which_menu() {
     let gone = b.me();
     b.leave().await;
     wait_at_work(&c, |w| w.iter().all(|(m, _)| *m != gone)).await;
+}
+
+/// A member whose connection drops while it works in a menu leaves the board at once, though the
+/// room keeps its place for a while: its alien does not stay at the menu for `busy::FORGET_MS`.
+#[tokio::test]
+async fn a_member_lost_from_a_menu_leaves_the_board() {
+    let (h, ticket) = host().await;
+    let a = guest(&ticket, "ann").await;
+    let mut raw = RawGuest::join(&ticket, "bo").await;
+    let bo = raw.me;
+    wait_state(&a, |s| s.members.len() == 3).await;
+    raw.send_msg(&GuestMsg::Busy(Some(Menu::Share.to_byte())))
+        .await;
+    wait_at_work(&a, |w| *w == [(bo, Menu::Share)]).await;
+    // Not the code a member closes with when it leaves, so the host counts bo as lost.
+    raw.conn.close(0u32.into(), b"gone");
+    wait_state(&h, |s| s.members.get(&bo).is_some_and(|m| m.is_away())).await;
+    wait_at_work(&a, |w| w.is_empty()).await;
 }
 
 #[tokio::test]
