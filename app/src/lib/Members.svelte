@@ -64,8 +64,14 @@
     void focusTo(`host-menu-${idx}`);
   }
   async function handOver(idx: number) {
+    if (handingOver) return;
     handingOver = true;
-    if (!(await store.transferHost(idx))) handingOver = false;
+    if (await store.transferHost(idx)) return;
+    // The toast says why. The member may have left, so its row may be gone too.
+    handingOver = false;
+    transferFor = null;
+    await tick();
+    (find(`host-menu-${idx}`) ?? document.getElementById("members-title"))?.focus();
   }
   $effect(() => { if (!hosting) { transferFor = null; menuFor = null; handingOver = false; } });
   // A hand-off can remove the control that had focus: move it to the list's heading.
@@ -143,7 +149,7 @@
               {/each}
             </ul>
             <div class="buttons">
-              <button class="btn btn-sm btn-primary" data-testid={`transfer-go-${m.idx}`} disabled={handingOver} aria-busy={handingOver} onclick={() => void handOver(m.idx)}>{#if handingOver}Handing over…{:else}<span>Make <bdi>{m.name}</bdi> host</span>{/if}</button>
+              <button class="btn btn-sm btn-primary" data-testid={`transfer-go-${m.idx}`} aria-disabled={handingOver ? "true" : undefined} aria-busy={handingOver} onclick={() => void handOver(m.idx)}>{#if handingOver}Handing over…{:else}<span>Make <bdi>{m.name}</bdi> host</span>{/if}</button>
               <button class="btn btn-sm" disabled={handingOver} onclick={() => cancelTransfer(m.idx)}>Cancel</button>
             </div>
           </div>

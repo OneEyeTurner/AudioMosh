@@ -23,7 +23,7 @@ use mosh_engine::handoff::Handoff;
 use mosh_engine::playing::{Watcher, known_player};
 use mosh_engine::{
     Contact, Handover, Listen, NotListed, Output, RejoinError, Relays, Room, RoomEvent, Session,
-    SourceInput, bind, load_or_create_identity, parse_invite,
+    SourceInput, TransferError, bind, load_or_create_identity, parse_invite,
 };
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::{JoinHandle, spawn, spawn_blocking};
@@ -35,7 +35,7 @@ use crate::library::{Kept, Library};
 use crate::recent::{self, Recent, Visit};
 use crate::view::{
     ActionName, EffectsView, KeyView, ModeName, RepeatView, RoleView, RoomView, StageKindView,
-    pressed_view, reject_text, room_view,
+    pressed_view, reject_text, room_view, transfer_text,
 };
 
 pub(crate) const MAX_TEXT: usize = 256;
@@ -1837,15 +1837,20 @@ pub async fn kick(state: State<'_, AppState>, member: u8) -> Res<()> {
 #[tauri::command]
 pub async fn transfer_host(state: State<'_, AppState>, member: u8) -> Res<()> {
     let (session, _) = current(&state).await?;
-    session
-        .room()
-        .transfer(MemberIdx(member))
+    let (room, to) = (session.room(), MemberIdx(member));
+    let name = room
+        .state()
+        .borrow()
+        .members
+        .get(&to)
+        .map(|m| m.name.clone());
+    room.transfer(to)
         .await
-        .map_err(|e| match e.downcast_ref::<Reject>() {
-            Some(Reject::BadHeir) => {
-                "That member is not connected right now. Try again when they are back.".into()
+        .map_err(|e| match e.downcast_ref::<TransferError>() {
+            Some(t) => {
+                let away = room.state().borrow().members.get(&to).map(|m| m.is_away());
+                transfer_text(t, name.as_deref(), away)
             }
-            Some(r) => reject_text(r),
             None => err(e),
         })
 }
