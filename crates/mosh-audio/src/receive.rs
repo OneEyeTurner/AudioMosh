@@ -243,8 +243,10 @@ impl StreamPlayer {
             .expect("buffers sized by the resampler");
         let block = &self.resample_out[..written * CHANNELS];
         for (o, s) in out
-            .chunks_exact_mut(CHANNELS)
-            .zip(block.chunks_exact(CHANNELS))
+            .as_chunks_mut::<CHANNELS>()
+            .0
+            .iter_mut()
+            .zip(block.as_chunks::<CHANNELS>().0)
         {
             let g = self.gain.next();
             for (o, s) in o.iter_mut().zip(s) {
@@ -361,9 +363,8 @@ impl Mixer {
             self.analyzer.silence(self.block_frames());
         }
         self.levels.store(&self.analyzer.levels());
-        for frame in out.chunks_exact_mut(CHANNELS) {
-            let (l, r) = self.limiter.run(frame[0], frame[1]);
-            (frame[0], frame[1]) = (l, r);
+        for [l, r] in out.as_chunks_mut::<CHANNELS>().0 {
+            (*l, *r) = self.limiter.run(*l, *r);
         }
     }
 }
