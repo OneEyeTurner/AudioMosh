@@ -1316,7 +1316,7 @@ run_multi_stage() {
   check "M the host picks Multi: its button is pressed and the stage card is empty" $? "$(grep '^E2E MODE' "$log")"
   grep -q '^E2E BO_SEAT chip=Multi · 1 of 4 seats=1 ' "$log"
   check "M bo's share takes the first seat on its own" $? "$(grep '^E2E BO_SEAT' "$log")"
-  grep -q '^E2E SEATS chip=Multi · 2 of 4 seats=2 layout=c1 .* owners=bo,cy levels=100%,100% yours=100% compact=true seatsEnd=[0-9]+ freeEnd=[0-9]+ edge=[0-9]+ whole=true sets=none$' "$log"
+  grep -q '^E2E SEATS chip=Multi · 2 of 4 seats=2 layout=c1 .* owners=bo,cy levels=100%,100% yours=100% compact=true seatsEnd=[0-9][0-9]* freeEnd=[0-9][0-9]* edge=[0-9][0-9]* whole=true sets=none$' "$log"
   check "M two seats play, bo's and cy's, each at 100%, as compact rows that fit the 720 px window" $? "$(grep '^E2E SEATS' "$log")"
   grep -q '^E2E LEVEL seats=1:25:0:true,2:100:null:true by=Set by ada pct=25% cy=100%$' "$log"
   check "M the host's slider sets bo's seat to 25% for the room, Set by ada, and cy's stays at 100%" $? "$(grep '^E2E LEVEL' "$log")"
