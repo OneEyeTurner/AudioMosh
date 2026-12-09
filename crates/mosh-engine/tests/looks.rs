@@ -1,16 +1,17 @@
 //! Looks on real loopback endpoints: every member's temperament and tint reach every member on
-//! `audiomosh/23`, an entry goes when its member leaves, a new host hears them all again, and a
-//! peer on an older version is never sent a table.
+//! `audiomosh/23`, an entry goes when its member leaves, a new host hears them all again, a
+//! peer on an older version is never sent a table, and a mark this build does not know is relayed
+//! byte for byte.
 
 mod common;
 
 use std::time::Duration;
 
 use common::*;
-use mosh_core::looks::Looks;
+use mosh_core::looks::{Looks, MAX_LOOKS};
 use mosh_core::mark::StageMark;
 use mosh_core::temper::{Finish, Step, Temperament, Tint, TintColor};
-use mosh_core::wire::{ALPN_20, ALPN_22, HostMsg};
+use mosh_core::wire::{ALPN_20, ALPN_22, GuestMsg, HostMsg};
 use mosh_engine::{LooksTable, Room};
 
 /// Looks that also wear a mark, the `chatty`th, so every table these tests compare carries the
@@ -152,4 +153,35 @@ async fn looks_a_member_sends_too_fast_land_as_the_newest() {
         a.set_looks(looks(n, Finish::None));
     }
     wait_looks(&h, |t| t.get(&a.me()) == Some(&looks(4, Finish::None))).await;
+}
+
+#[tokio::test]
+async fn a_mark_this_build_does_not_know_is_relayed_byte_for_byte() {
+    let (h, ticket) = host().await;
+    let b = guest(&ticket, "bo").await;
+    let mut newer = RawGuest::join(&ticket, "newer").await;
+    wait_state(&b, |s| s.members.len() == 3).await;
+    // A newer build's mark past the 15, and every byte after it up to the limit.
+    let mut bytes = vec![StageMark::ALL.len() as u8 + 40];
+    bytes.extend(1..MAX_LOOKS as u8);
+    let sent = Looks::from_bytes(bytes).unwrap();
+    newer.send_msg(&GuestMsg::Looks(sent.clone())).await;
+    for r in [&h, &b] {
+        let t = wait_looks(r, |t| t.contains_key(&newer.me)).await;
+        assert_eq!(t[&newer.me], sent);
+        assert_eq!(t[&newer.me].stage_mark(), StageMark::Ring);
+    }
+    // The sender hears its own looks back as it sent them.
+    let table = tokio::time::timeout(WAIT, async {
+        loop {
+            if let Some(HostMsg::Looks(t)) = newer.next_msg().await
+                && t.iter().any(|(who, _)| *who == newer.me)
+            {
+                return t;
+            }
+        }
+    })
+    .await
+    .expect("no table with the sender");
+    assert_eq!(table, [(newer.me, sent)]);
 }
