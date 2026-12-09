@@ -69,24 +69,50 @@
       }
       return seen ? ((100 * crowded) / seen).toFixed(1) : "none";
     };
-    // The pairs that crowd, sampled every 100 ms for `ms`: how many pairs ever do, and the most
-    // samples in a row any one pair stays crowded. A pair that passes by crowds for a moment; a pair
-    // parked on each other crowds every sample.
-    const crowdedPairs = async (ms) => {
-      const ever = new Set(), run = new Map();
+    // The sky's own clock. The sky moves each frame by the time since the last, capped at 50 ms
+    // (`step` in flight.ts), so below 20 frames a second it flies slower than the page's clock.
+    // This counts the same frames the same way, so a wait in sky time gives the saucers the same
+    // flight on a slow runner as on a fast one.
+    const skyClock = () => {
+      const start = performance.now();
+      let sky = 0, frames = 0, last = start, on = true;
+      const tick = (now) => {
+        sky += Math.max(0, Math.min(now - last, 50));
+        last = now;
+        frames++;
+        if (on) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+      return { sky: () => sky, real: () => performance.now() - start, fps: () => (1000 * frames) / Math.max(1, performance.now() - start), stop: () => (on = false) };
+    };
+    // A wait in sky time ends after `capMs` of real time at most, since a page that stops drawing
+    // stops the sky's clock too. 60 s gives a settle its 10 s of sky time down to 3.3 frames a
+    // second, a sixth of the sky's speed; a page slower than that ends the check in a minute.
+    const SETTLE_SKY_MS = 10000, SETTLE_CAP_MS = 60000, CROWD_SKY_MS = 3000, CROWD_CAP_MS = 20000;
+    const untilSky = async (clock, ok, skyMs, capMs) => {
+      const sky0 = clock.sky(), real0 = clock.real();
+      while (!ok() && clock.sky() - sky0 < skyMs && clock.real() - real0 < capMs) await sleep(100);
+      return ok();
+    };
+    // The pairs that crowd over `skyMs` of the sky's time, sampled every 100 ms: how many pairs
+    // ever do, and the longest any one pair stays crowded, in sky time. A pair that passes by
+    // crowds for a moment; a pair parked on each other crowds the whole time.
+    const crowdedPairs = async (clock, skyMs, capMs) => {
+      const ever = new Set(), since = new Map();
       let longest = 0, samples = 0;
-      for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
+      const sky0 = clock.sky(), real0 = clock.real();
+      for (; clock.sky() - sky0 < skyMs && clock.real() - real0 < capMs; await sleep(100)) {
         samples++;
-        const all = sample(art), now = new Set();
+        const all = sample(art), now = new Set(), at = clock.sky();
         for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) if (covers(all[i], all[j])) now.add(all[i].id + "+" + all[j].id);
-        for (const k of [...run.keys()]) if (!now.has(k)) run.delete(k);
+        for (const k of [...since.keys()]) if (!now.has(k)) since.delete(k);
         for (const k of now) {
           ever.add(k);
-          run.set(k, (run.get(k) ?? 0) + 1);
-          longest = Math.max(longest, run.get(k));
+          if (!since.has(k)) since.set(k, at);
+          longest = Math.max(longest, at - since.get(k));
         }
       }
-      return "pairs=" + ever.size + " longest=" + longest + " samples=" + samples + (ever.size ? " crowding=" + [...ever].join(",") : "");
+      return "pairs=" + ever.size + " longest=" + (longest / 1000).toFixed(1) + "s samples=" + samples + (ever.size ? " crowding=" + [...ever].join(",") : "");
     };
 
     // 1. Settings, Profile, the maker's Saucer tab. Each pick is a radio focused and checked, as an
@@ -163,19 +189,24 @@
     // section in three with this loud, loved song. The wave keeps each saucer's column, and a
     // saucer that the last pattern left across the room takes seconds to fly there, passing its
     // neighbours on the way, so the count waits until no saucer drifts 10 px sideways in a second.
+    // Both the wait and the second are the sky's own time, so a slow runner gets the same flight.
     window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: "wave" }));
     await until(() => sky()?.dataset.pattern === "wave", 10000);
+    const clock = skyClock();
     const trail = [];
-    const settled = await until(() => {
-      const now = Date.now(), xs = saucers().map((el) => { const b = art(el); return b.left + b.width / 2; });
+    const settled = await untilSky(clock, () => {
+      const now = clock.sky(), xs = saucers().map((el) => { const b = art(el); return b.left + b.width / 2; });
       trail.push({ now, xs });
       while (trail[0].now < now - 1000) trail.shift();
       const then = trail[0];
       return now - then.now >= 900 && then.xs.length === xs.length && xs.every((x, i) => Math.abs(x - then.xs[i]) <= 10);
-    }, 10000);
+    }, SETTLE_SKY_MS, SETTLE_CAP_MS);
+    const waited = " sky=" + (clock.sky() / 1000).toFixed(1) + "s real=" + (clock.real() / 1000).toFixed(1) + "s fps=" + clock.fps().toFixed(1);
     // Who still moved sideways in the last second, so an unsettled wave names the saucers that kept drifting.
     const drifting = settled ? "" : " drifting=" + saucers().map((el, i) => (trail[0].xs[i] !== undefined && Math.abs(art(el).left + art(el).width / 2 - trail[0].xs[i]) > 10 ? `m${el.dataset.member}/${el.dataset.move || "-"}/${el.dataset.react || "-"}` : null)).filter(Boolean).join(",");
-    await report("CROWD saucers=" + saucers().length + " pattern=" + sky()?.dataset.pattern + " settled=" + settled + " " + (await crowdedPairs(3000)) + drifting);
+    const pairs = await crowdedPairs(clock, CROWD_SKY_MS, CROWD_CAP_MS);
+    clock.stop();
+    await report("CROWD saucers=" + saucers().length + " pattern=" + sky()?.dataset.pattern + " settled=" + settled + waited + " " + pairs + drifting);
     await sleep(300); // verify.sh screenshots t-swarm
 
     // The room holds every look as it was sent, and draws it. `current_room` carries each member's

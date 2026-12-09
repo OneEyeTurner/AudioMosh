@@ -2010,7 +2010,8 @@ run_app_flies_saucers() {
   guests+=("$LAUNCHED")
   wait_for 60 has_line "$log" REACT && shot t-react
   sleep 3; rec_window_stop
-  wait_for 30 has_line "$log" CROWD && shot t-swarm
+  # The settle waits up to 60 s and the count up to 20 s of real time on a slow runner (e2e/saucers.js).
+  wait_for 100 has_line "$log" CROWD && shot t-swarm
   wait_for 30 has_line "$log" ROOM16 && shot t-room-16
   wait_for 30 has_line "$log" MARKED && { shot t-marked; crop_box t-marked "$log" MARKED; }
   wait_for 30 has_line "$log" "OLDVIEW " && shot t-old-view
@@ -2055,10 +2056,10 @@ run_app_flies_saucers() {
   check "T mo, at work in Settings, flies out: its saucer's dome is empty and its alien hovers by Settings" $? "$(grep '^E2E MENU' "$log")"
   grep -q '^E2E REACT member=rex react=headbang seen=true saucers=16 errors=0$' "$log"
   check "T rex, the 16th, pops a headbang and its saucer plays it" $? "$(grep '^E2E REACT' "$log")"
-  # A pair that passes by crowds for a moment; one parked on another crowds for the whole 3 s.
-  # So the wave fails on one pair crowded for 20 samples (2 s) in a row, or on two pairs at all.
-  grep -qE '^E2E CROWD saucers=16 pattern=wave settled=true pairs=[01] longest=(1?[0-9]) samples=(2[0-9]|3[0-9])( crowding=[^ ]+)?$' "$log"
-  check "T with 16 saucers settled in the wave, no pair covers another's art by a tenth for 2 s in a row, and at most one pair does at all" $? "$(grep '^E2E CROWD' "$log")"
+  # A pair that passes by crowds for a moment; one parked on another crowds for the whole 3 s of
+  # sky time. So the wave fails on one pair crowded for 2 s of sky time, or on two pairs at all.
+  grep -qE '^E2E CROWD saucers=16 pattern=wave settled=true sky=[0-9.]+s real=[0-9.]+s fps=[0-9.]+ pairs=[01] longest=[01]\.[0-9]s samples=[1-9][0-9]+( crowding=[^ ]+)?$' "$log"
+  check "T with 16 saucers settled in the wave in 10 s of the sky's own time, no pair covers another's art by a tenth for 2 s of it, and at most one pair does at all" $? "$(grep '^E2E CROWD' "$log")"
   grep -qE '^E2E MOSH pattern=mosh rushed=[1-9][0-9]* crashed=[0-9]+ errors=0$' "$log"
   check "T in the mosh pit saucers rush" $? "$(grep '^E2E MOSH ' "$log")"
   grep -q '^E2E MOVE member=dj move=cow seen=true errors=0$' "$log"
