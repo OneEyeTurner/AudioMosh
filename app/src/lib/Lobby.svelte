@@ -140,7 +140,7 @@
   .you .field { flex: 1; min-width: 0; }
   .alien {
     position: relative; flex: none; width: 48px; height: 48px; padding: 2px; border: 0; border-radius: 50%;
-    background: var(--control);
+    background: var(--control); color: var(--text);
   }
   .alien:hover { background: var(--control-hover); }
   .pen {

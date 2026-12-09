@@ -162,7 +162,7 @@ button:disabled, input:disabled, select:disabled, button[aria-disabled="true"] {
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   min-height: 34px; padding: 0 14px;
-  background: var(--control);
+  background: var(--control); color: var(--text);
   border: 1px solid transparent;
   border-radius: 999px;
   font-weight: 500;

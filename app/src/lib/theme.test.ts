@@ -321,12 +321,19 @@ test("muted text and the status colors never sit on a control's fill, which the 
   const dir = new URL("./", import.meta.url);
   const styles = [CSS, ...readdirSync(dir).filter((f) => f.endsWith(".svelte")).map((f) => readFileSync(new URL(f, dir), "utf8"))];
   const rules = styles.flatMap((css) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, sel, body]) => ({ sel: sel.trim(), body })));
-  const quiet = /(^|;)\s*color:\s*var\(--(muted|red-text|green-text|amber-text)\)/;
-  const filled = (body) => /background:\s*var\(--control(-hover)?\)/.test(body);
-  for (const { sel, body } of rules) assert.ok(!(quiet.test(body) && filled(body)), sel);
+  const rule = (s) => rules.find((r) => r.sel === s)?.body ?? "";
+  const colorOf = (body) => body.match(/(?:^|[;\s])color:\s*([^;]+)/)?.[1].trim();
+  const quiet = /var\(--(muted|red-text|green-text|amber-text)\)/;
+  // A fill sets its text's color, itself or in the rule for its element at rest: an inherited color
+  // could be a muted title's or a warning's.
+  for (const { sel, body } of rules.filter((r) => /background:\s*var\(--control(-hover)?\)/.test(r.body))) {
+    for (const one of sel.split(",").map((s) => s.trim())) {
+      const color = colorOf(body) ?? colorOf(rule(one.replace(/:[a-z-]+(\([^)]*\))?/g, "")));
+      assert.ok(color && !quiet.test(color), `${one} fills with a control, and its text is ${color ?? "its parent's color"}`);
+    }
+  }
   // `.btn` fills every button with `--control`, and with `--control-hover` under the pointer, so a
   // danger button takes its fill away, and turns solid when hovered.
-  const rule = (s) => rules.find((r) => r.sel === s)?.body ?? "";
   assert.match(rule(".btn-danger"), /background:\s*transparent/);
   assert.match(rule(".btn-danger:hover:not(:disabled), .btn-danger.solid"), /background:\s*var\(--red-strong\);[^}]*color:\s*#fff/);
 });

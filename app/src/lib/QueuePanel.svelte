@@ -121,7 +121,7 @@
   .head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
   /* Four buttons outgrow a narrow column, so they wrap, right-aligned. */
   .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-left: auto; }
-  .count { margin-left: 8px; padding: 0 7px; border-radius: 999px; background: var(--control); letter-spacing: 0; }
+  .count { margin-left: 8px; padding: 0 6px; border-radius: 999px; background: transparent; border: 1px solid var(--hairline); letter-spacing: 0; }
   .queue { display: flex; flex-direction: column; gap: 4px; max-height: min(50vh, 460px); overflow: auto; }
   .queue li { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; position: relative; }
   /* A preset's name fits whole. A long custom label ends in an ellipsis; its title shows it all. */
