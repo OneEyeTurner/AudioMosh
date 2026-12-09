@@ -6,6 +6,8 @@ Today a round robin turn is a timer. Every `turn_ms` the stage moves to the next
 
 This folder is a proposal. Nothing here is built yet.
 
+**The prototype.** Open `index.html` in a browser. Its dashed top bar sets 2 to 6 members, who views the room (the host, a member, or a member on 0.4.0), layout A or B for the host's controls, the theme and the motion. Its event buttons end, skip or pause a song, stop a share, empty a queue, add or remove a member, drop a connection, pass a turn, and move the clock. The room, the mode chip's menu, Settings (the gear) and the timeline of turns follow the rules below. `shots/` holds its screenshots and a 22-second tour.
+
 ## Words
 
 - A **turn** is one member's time on stage.
@@ -24,14 +26,20 @@ Members are lettered by join order in the examples: A joined first, then B, then
 | **Snake** (ABBA) | A B C · C B A | A B · B A | The order reverses each round. The last member of a round goes first in the next, so nobody waits a full round twice. Over two rounds every member gets the same number of turns and the same average place. |
 | **Shuffle** | B C A · A C B | B A · B A | A new random order each round. A member never goes twice in a row across a round's end, so with 2 members the first round's order repeats. |
 
+Snake runs the members in join order and reverses it every other round, counted from the round the host picked Snake. A switch to Snake can therefore put the member who just went last first again, as every Snake round's end does.
+
+The next round shows as a plan. A join, a leave or a skip at a round's end can change it, and for Shuffle it is drawn again from the member who went last.
+
 **Songs a turn** multiplies each letter. In turn with 3 songs a turn is AAA BBB CCC, the owner's AAABBB. Snake with 2 songs a turn is AA BB CC · CC BB AA.
 
 Not proposed: **Fewest songs first**, where the member who has played the fewest songs goes next. It mostly helps a friend who joins late, and the join rule below already gives them a turn in the round they join. Its order also changes whenever a song is skipped, so nobody could tell who is next.
 
 ## Turn length
 
-- **Songs** (the default): 1 to 9 songs a turn, 1 by default. A song that runs past **10 minutes** counts as over at 10 minutes, so a 40-minute mix gives up the stage after 10 minutes with 1 song a turn. The 10 minutes is a setting, "A long song ends after": 5, 8, 10, 15, 20 or 30 minutes. A turn can therefore last at most songs × that limit, and Settings shows the product.
+- **Songs** (the default): 1 to 9 songs a turn, 1 by default.
 - **Time**: 10 seconds to 60 minutes, as today. When the time is up, the song that plays finishes first, then the stage moves. "Cut the song when time is up" turns that off and gives exactly today's turns. A queued song that a cut stops stays first in its owner's queue and starts over on their next turn.
+
+**The long-song limit.** A song that has played for **10 minutes** ends the turn there, so a 40-minute mix gives up the stage after 10 minutes. It does not count the mix as several songs. The limit is a setting, "A long song ends after": 5, 8, 10, 15, 20 or 30 minutes. It applies to Songs, and to Time while the cut is off, where it bounds the song that finishes after the time is up. A Songs turn therefore lasts at most songs × the limit, and Settings shows that product.
 
 A share that tells the room no song, such as "Everything", a device, or a player that reports nothing, counts one song every **4 minutes**. Time turns treat it as today: the stage moves when the time is up.
 
@@ -53,11 +61,11 @@ Pressing Next on the player, from the player itself or from the room's media key
 A turn ends at the first of these:
 
 1. Its songs are over: the songs-a-turn count with Songs, or the time and then the song that plays with Time.
-2. A song reaches the long-song limit (Songs) or the time is up and the cut is on (Time).
+2. A song has played for the long-song limit, or the time is up and the cut is on.
 3. The stage's player has been paused for **30 seconds**. The stage hand-off plays a member's player when their turn starts, so a pause that lasts is the member's own.
 4. The member has nothing left to play. When their queue runs out, their live share plays the rest of the turn on the same count, and a member with neither passes the turn at once.
 5. The member stops their share, leaves, or their connection drops.
-6. The member on turn, or the host, presses **Pass**.
+6. The member on turn, or the host, presses **Pass**. A queued song that Pass stops stays first in its owner's queue and starts over on their next turn, as with the cut.
 
 A turn plays the member's queue first while it has songs, then their first live share. A member who queues during their own turn gets the new song in the same turn, if the turn has songs left.
 
@@ -80,7 +88,7 @@ The host changes the order or the turn length from the room's mode chip. A new t
 
 ## Where the host sets it
 
-- **Settings, Rooms, Hosting** (#148, layout A) holds the defaults for rooms the member hosts: the mode, and under Round robin the order, the turn length, the long-song limit or "Cut the song when time is up", and a preview of the letters for 4 members.
+- **Settings, Rooms, Hosting** (#148, layout A) holds the defaults for rooms the member hosts: the mode, and under Round robin the order, the turn length, "Cut the song when time is up" for Time, the long-song limit, and a preview of the letters for 4 members.
 - **The room's mode chip** (#147) opens the mode menu, 300 px wide. In the sub-row under Round robin the host gets the same controls, a preview with the room's own members, and a Pass button. A change here is for this room only. Settings keeps its defaults.
 - **Everyone else** gets the chip as a label, "Round robin · ABBA · 2 songs", and its menu shows the rule in one sentence, read-only.
 
@@ -93,7 +101,7 @@ B wins because order and turn length are separate choices. A gives Snake with 3 
 
 ## What everyone sees
 
-- **The mode chip:** "Round robin · ABAB · 1 song", "Round robin · ABBA · 2 songs", "Round robin · Shuffle · 1 song" or "Round robin · 30 s". The letters are the owner's, agreed with #147.
+- **The mode chip:** "Round robin · ABAB · 1 song", "Round robin · ABBA · 2 songs", "Round robin · Shuffle · 1 song" or "Round robin · ABAB · 30 s". The letters are the owner's, agreed with #147.
 - **Ready to play** (#147's row): its header reads "Round 3 · Cy's turn, song 2 of 3 · Next: Eli". Each card's number is its place in this round, not in the member list, so the cards stay in member order and the numbers show the pattern. The next ready member's card says **Next**. A member who is skipped this round says **Skipped · nothing to play**. The cards' order stays put.
 - **The turn strip** under the row's header: this round's turns as small avatars, the one on stage marked, the past ones dimmed, then the next round, faded. In Snake and Shuffle the strip is how members see the order change.
 - **The stage card:** "Cy's turn · song 2 of 3". With Time, the time left in the turn, then "Next · after this song" once the time is up and the song finishes.
@@ -104,16 +112,17 @@ B wins because order and turn length are separate choices. A gives Snake with 3 
 A new module, `turns.rs`, holds the rules as a small state machine. `room.rs` calls it where it calls `rr_next` today. Time is `now_ms`, and the random value is an argument.
 
 ```rust
-pub struct TurnRule { pub order: Order, pub length: TurnLength }
+pub struct TurnRule { pub order: Order, pub length: TurnLength, pub long_song_ms: u32 }   // 5 to 30 minutes
 pub enum Order { InTurn, Snake, Shuffle }
 pub enum TurnLength {
-	Songs { per_turn: u8, long_song_ms: u32 },   // 1 to 9; 5 to 30 minutes
+	Songs { per_turn: u8 },                       // 1 to 9
 	Time { turn_ms: u64, cut: bool },             // MIN_TURN_MS to MAX_TURN_MS
 }
 pub struct Turns {
 	pub rule: TurnRule,
 	pub seed: u64,              // the host's random value for Shuffle, drawn when it sets the rule
-	pub round: u32,             // rounds started since the rule was set
+	pub round: u32,             // rounds since round robin started, shown as "Round 3"
+	pub since: u32,             // the round the order was picked; Snake reverses when round - since is odd
 	pub order: Vec<MemberIdx>,  // this round's turns; a member who joins goes at the end
 	pub at: u8,                 // the turn in `order` that holds the stage
 	pub songs: u8,              // songs over in this turn

@@ -1,0 +1,981 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" data-motion="full">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AudioMosh: round robin turns that follow the song (prototype)</title>
+<!--
+  A throwaway design prototype. One file, no external requests. Every member, song and artist is made up.
+  The tokens and the room are copied from the source-cards prototype and app/src/app.css (0.4.0).
+  The rules in the JS follow README.md in this folder. URL parameters set the state, for screenshots:
+  ?n=4&viewer=host|member|old&layout=a|b&theme=dark|light&motion=full|reduce&clock=0|1|30
+  &order=inTurn|snake|shuffle&by=songs|time&songs=2&time=30&long=10&cut=1&rig=0&pop=1&settings=1&tab=rooms
+-->
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0b0d12; --surface: #12151c; --surface-2: #181c25; --border: #242a36;
+  --text: #e8eaf0; --muted: #8b93a7;
+  --accent: #8b5cf6; --accent-strong: #7c3aed; --accent-deep: #5b3bd6; --accent-text: #a78bfa;
+  --cyan: #22d3ee; --green: #22c55e; --green-text: #4ade80;
+  --amber: #f59e0b; --amber-bg: rgba(245, 158, 11, 0.12); --amber-text: #fbbf24;
+  --red: #ef4444; --red-text: #f87171; --red-strong: #dc2626;
+  --live: linear-gradient(135deg, #8b5cf6, #22d3ee);
+  --live-soft: linear-gradient(135deg, rgba(139, 92, 246, 0.18), rgba(34, 211, 238, 0.12));
+  --glow: rgba(139, 92, 246, 0.16); --focus: #a78bfa;
+  --shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
+  --radius: 14px; --radius-sm: 10px;
+  --mood-1: var(--accent); --mood-2: var(--cyan);
+  --font: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f5f9; --surface: #ffffff; --surface-2: #eef0f6; --border: #d8dce6;
+  --text: #12151c; --muted: #586178;
+  --accent: #7c3aed; --accent-strong: #6d28d9; --accent-deep: #5b3bd6; --accent-text: #6d28d9;
+  --cyan: #0891b2; --green: #16a34a; --green-text: #15753a;
+  --amber: #d97706; --amber-bg: rgba(217, 119, 6, 0.1); --amber-text: #92400e;
+  --red: #dc2626; --red-text: #b91c1c;
+  --live: linear-gradient(135deg, #7c3aed, #0891b2);
+  --live-soft: linear-gradient(135deg, rgba(124, 58, 237, 0.1), rgba(8, 145, 178, 0.08));
+  --focus: #6d28d9; --shadow: 0 8px 30px rgba(20, 24, 40, 0.12);
+}
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: #05060a; color: var(--text); font: 14px/1.45 var(--font); -webkit-font-smoothing: antialiased; }
+h1, h2, h3, h4, p, ul, ol { margin: 0; padding: 0; }
+ul, ol { list-style: none; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled, [aria-disabled="true"] { cursor: not-allowed; opacity: 0.5; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.muted { color: var(--muted); }
+.num { font-variant-numeric: tabular-nums; }
+.trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.card-title { font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 0 14px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); font-weight: 500; white-space: nowrap; transition: background .15s, border-color .15s; }
+.btn:hover:not(:disabled, [aria-disabled="true"]) { border-color: var(--muted); }
+.btn-primary { background: linear-gradient(135deg, var(--accent-strong), var(--accent-deep)); border-color: transparent; color: #fff; }
+.btn-sm { min-height: 28px; padding: 0 10px; font-size: 13px; }
+.icon-btn { display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0; background: transparent; border: 1px solid transparent; border-radius: 8px; color: var(--muted); flex: none; }
+.icon-btn:hover:not(:disabled, [aria-disabled="true"]) { background: var(--surface-2); color: var(--text); }
+.input { min-height: 36px; padding: 0 12px; width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.input:hover:not(:disabled) { border-color: var(--muted); }
+select.input { padding-right: 8px; }
+.seg { display: inline-flex; padding: 3px; gap: 2px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.seg button { min-height: 26px; padding: 0 10px; background: transparent; border: 0; border-radius: 7px; color: var(--muted); font-weight: 500; white-space: nowrap; font-size: 13px; }
+.seg button[aria-pressed="true"] { background: var(--accent-strong); color: #fff; }
+.chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); white-space: nowrap; flex: none; }
+.chip-host { color: var(--amber-text); border-color: var(--amber); background: var(--amber-bg); }
+.chip-you { color: var(--accent-text); border-color: var(--accent); background: var(--live-soft); }
+.chip-stage { color: #fff; border-color: transparent; background: var(--live); }
+.chip-next { color: var(--accent-text); border-color: var(--accent); background: transparent; }
+.chip-live { color: var(--green-text); border-color: color-mix(in srgb, var(--green) 50%, transparent); background: transparent; }
+.chip-warn { color: var(--amber-text); border-color: var(--amber); background: var(--amber-bg); }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; display: inline-block; }
+.dot.live { background: var(--green); animation: pulse 1.8s infinite; }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(34,197,94,.55); } 70% { box-shadow: 0 0 0 6px rgba(34,197,94,0); } 100% { box-shadow: 0 0 0 0 rgba(34,197,94,0); } }
+.eq { display: inline-flex; align-items: flex-end; gap: 1.5px; height: 9px; }
+.eq i { width: 2px; background: currentColor; border-radius: 1px; height: 4px; animation: eq .9s ease-in-out infinite alternate; }
+.eq i:nth-child(2) { animation-delay: -.3s; } .eq i:nth-child(3) { animation-delay: -.6s; }
+@keyframes eq { from { height: 2px; } to { height: 9px; } }
+.art-paused { opacity: .45; filter: grayscale(.7); }
+
+/* ---------- The prototype's own controls: dashed, so nobody mistakes them for the app ---------- */
+.rig { position: sticky; top: 0; z-index: 60; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 16px; background: #05060af2; backdrop-filter: blur(6px); border-bottom: 2px dashed #5b6685; color: #cfd3de; font-size: 12px; }
+.rig .tagp { font-weight: 700; letter-spacing: .08em; font-size: 10.5px; color: #fbbf24; border: 1px dashed #fbbf24; border-radius: 6px; padding: 1px 6px; }
+.rig .grp { display: inline-flex; align-items: center; gap: 6px; }
+.rig .grp > span:first-child { color: #8b93a7; }
+.rig .seg { background: #0b0d12; border-color: #2a3042; }
+.rig .seg button { color: #9aa2b6; font-size: 12px; min-height: 22px; padding: 0 8px; }
+.rig .seg button[aria-pressed="true"] { background: #7c3aed; color: #fff; }
+.rig .ev button, .rig .rbtn { background: #1a1f2c; border: 1px dashed #4a5370; color: #e8eaf0; border-radius: 7px; padding: 2px 9px; font-size: 12px; min-height: 24px; }
+.rig .ev button:hover:not(:disabled, [aria-disabled="true"]) { border-color: #a78bfa; }
+.rig .ev { display: inline-flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.rig select { background: #0b0d12; border: 1px solid #2a3042; border-radius: 7px; color: #e8eaf0; font-size: 12px; min-height: 24px; }
+.rig .nt button { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px 1px 3px; border-radius: 999px; background: #1a1f2c; border: 1px solid #2f364a; color: #cfd3de; font-size: 11.5px; min-height: 24px; }
+.rig .nt button[aria-pressed="true"] { background: #3b2a12; border-color: #fbbf24; color: #fde68a; }
+.rig .sp { flex-basis: 100%; height: 0; }
+.stagewrap { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 16px 0 40px; }
+.frame { position: relative; width: var(--w, 1100px); max-width: 100%; flex: none; container: room / inline-size; border: 1px solid #23283a; border-radius: 12px; background: var(--bg); color: var(--text); overflow: clip; }
+.frame:has(.pop) { overflow: visible; }
+body.shot .stagewrap { padding: 0; gap: 0; }
+body.shot .frame { border: 0; border-radius: 0; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+/* ---------- The room: a top bar, then one column ---------- */
+.room { display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
+.page { flex: 1; padding: 16px; min-width: 0; }
+.col-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.header { position: relative; z-index: 40; display: flex; align-items: center; gap: 8px 10px; padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--surface); }
+.word { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; font-size: 16px; letter-spacing: -0.01em; flex: none; }
+.word b { font-weight: 800; } .word svg { color: var(--accent-text); }
+.hbtn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); font-size: 13px; font-weight: 500; white-space: nowrap; flex: none; }
+.hbtn:hover { border-color: var(--muted); }
+.hbtn.icon { width: 32px; padding: 0; color: var(--muted); }
+.hbtn.leave { color: var(--red-text); }
+.crewbtn { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 0 10px 0 7px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2); font-size: 13px; font-weight: 700; }
+.crewbtn svg { color: var(--accent-text); }
+.spacer { flex: 1; }
+.pop { position: absolute; z-index: 50; top: calc(100% + 8px); padding: 6px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow); animation: drop .18s ease-out; }
+@keyframes drop { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+.tag { font-size: 10.5px; font-weight: 600; color: var(--muted); border: 1px dashed var(--border); border-radius: 999px; padding: 0 6px; margin-left: 6px; letter-spacing: 0; text-transform: none; }
+.modebox { position: relative; flex: none; }
+.modechip { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 9px 0 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.modechip .mi { color: var(--accent-text); flex: none; }
+.modechip .sub { color: var(--muted); font-weight: 500; }
+.modechip .chev { color: var(--muted); transition: transform .2s; }
+.modechip:hover { border-color: var(--muted); }
+.modechip[aria-expanded="true"] { border-color: var(--accent); background: var(--live-soft); }
+.modechip[aria-expanded="true"] .chev { transform: rotate(180deg); }
+.modechip.ro { background: transparent; }
+.modepop { left: 0; width: 300px; display: flex; flex-direction: column; gap: 1px; }
+.modepop.ro { width: 300px; padding: 12px 14px; font-size: 13px; }
+.mopt { display: grid; grid-template-columns: 18px 1fr 16px; align-items: center; column-gap: 9px; width: 100%; padding: 6px 8px; border: 0; border-radius: 9px; background: transparent; text-align: left; color: var(--text); }
+.mopt:hover { background: var(--surface-2); }
+.mopt .mi { color: var(--muted); }
+.mopt .mname { font-weight: 600; font-size: 13.5px; }
+.mopt .tick { color: var(--accent-text); visibility: hidden; }
+.mopt .mrule { grid-column: 2 / 4; font-size: 12px; color: var(--muted); }
+.mopt[aria-pressed="true"] { background: var(--live-soft); }
+.mopt[aria-pressed="true"] .mi { color: var(--accent-text); }
+.mopt[aria-pressed="true"] .tick { visibility: visible; }
+
+/* The round robin sub-row inside the chip's menu, and the same controls in Settings. */
+.rrsub { display: flex; flex-direction: column; gap: 8px; padding: 6px 8px 10px; margin: 0 2px 2px; border-left: 2px solid var(--accent); font-size: 12.5px; }
+.ctl { display: flex; flex-direction: column; gap: 4px; }
+.ctl.inline { flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; }
+.clabel { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.ordseg { display: grid; grid-template-columns: 1fr 1fr 1.7fr; gap: 2px; padding: 3px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.ordseg button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0; min-height: 40px; padding: 2px 4px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); line-height: 1.15; }
+.ordseg button b { font-size: 13.5px; font-weight: 700; letter-spacing: .02em; color: var(--text); }
+.ordseg button small { font-size: 10.5px; }
+.ordseg button[aria-pressed="true"] { background: var(--accent-strong); color: #e9e2ff; }
+.ordseg button[aria-pressed="true"] b { color: #fff; }
+.lenrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.step { display: inline-flex; align-items: center; gap: 2px; }
+.step output { min-width: 2ch; text-align: center; font-weight: 700; }
+.tfield { display: inline-flex; align-items: center; gap: 6px; }
+.tfield .input { width: 74px; min-height: 28px; }
+.chk { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
+.chk input { accent-color: var(--accent-strong); width: 15px; height: 15px; margin: 0; }
+select.small { min-height: 28px; width: auto; font-size: 12.5px; }
+.chips5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 3px; }
+.chips5 button { min-height: 30px; padding: 0 2px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); font-size: 12px; font-weight: 700; letter-spacing: .02em; }
+.chips5 button[aria-pressed="true"] { background: var(--accent-strong); border-color: transparent; color: #fff; }
+.nochip { font-size: 11.5px; color: var(--amber-text); }
+.lpv { display: flex; flex-direction: column; gap: 4px; }
+.lpr { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; }
+.lpr small { width: 42px; font-size: 10.5px; color: var(--muted); }
+.lp { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px 1px 2px; border-radius: 999px; background: color-mix(in srgb, var(--c) 22%, var(--surface-2)); border: 1px solid color-mix(in srgb, var(--c) 60%, transparent); font-size: 11.5px; }
+.lp b { font-weight: 700; } .lp i { font-style: normal; color: var(--muted); font-size: 10.5px; margin-left: 1px; }
+.lp .alien { border-radius: 50%; }
+.lptxt { font-size: 11.5px; color: var(--muted); letter-spacing: .04em; }
+.rrnote { font-size: 11.5px; color: var(--accent-text); }
+
+/* ---------- The stage card ---------- */
+.stagecard { padding: 14px 18px 16px; display: flex; flex-direction: column; gap: 10px; }
+.stagecard.playing { background: linear-gradient(var(--surface), var(--surface)) padding-box, var(--live) border-box; border: 1px solid transparent; box-shadow: 0 0 22px -8px var(--mood-1); }
+.stagecard .top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.turnline { display: inline-flex; align-items: center; gap: 7px; font-size: 15px; font-weight: 650; }
+.turnline .alien { border-radius: 50%; }
+.stagecard .row { display: flex; align-items: center; gap: 18px; }
+.sart { width: 96px; height: 96px; flex: none; border-radius: var(--radius); overflow: hidden; }
+.sart .cover, .sart .ktile, .sart .qtile { width: 96px !important; height: 96px !important; border-radius: var(--radius); }
+.swho { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.stitle { font-size: 21px; font-weight: 700; letter-spacing: -0.01em; }
+.sowner { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.sowner .alien { border-radius: 50%; }
+.sprog { height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; margin-top: 6px; }
+.sprog i, .drain i { display: block; height: 100%; background: var(--live); border-radius: 2px; }
+.stime { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+.drain { height: 3px; border-radius: 2px; background: var(--border); overflow: hidden; }
+.drain.over i { background: var(--amber); }
+.sbtns { display: flex; flex-direction: column; gap: 6px; flex: none; }
+.ktile, .qtile { display: inline-grid; place-items: center; border-radius: 8px; flex: none; }
+.ktile { width: 44px; height: 44px; background: var(--surface); color: var(--muted); border: 1px solid var(--border); }
+.qtile { background: color-mix(in srgb, var(--skin) 28%, var(--surface)); color: color-mix(in srgb, var(--skin) 85%, var(--text)); border: 1px solid color-mix(in srgb, var(--skin) 45%, transparent); }
+.stagecard .idle { color: var(--muted); }
+
+/* ---------- Ready to play: cards per source, turns per member ---------- */
+.ready { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.rowhead { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; min-height: 30px; }
+.rowhead .rule { flex: 0 1 auto; font-size: 12.5px; color: var(--muted); }
+.rowhead .rule b { color: var(--text); font-weight: 600; }
+.tstrip { display: flex; align-items: center; gap: 4px; margin-left: auto; flex-wrap: wrap; }
+.tstrip .tlabel { font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); padding: 0 4px 0 6px; }
+.tstrip .tlabel:first-child { padding-left: 0; }
+.tn { position: relative; display: flex; flex-direction: column; align-items: center; width: 34px; gap: 0; }
+.tn .alien { border-radius: 50%; display: block; }
+.tn .tl { margin-top: 4px; font-size: 9.5px; font-weight: 700; color: var(--muted); line-height: 1.1; }
+.tn .x { position: absolute; top: -5px; right: -3px; font-size: 9px; font-weight: 700; padding: 0 3px; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); line-height: 1.3; }
+.tn.past, .tn.skip { opacity: .42; }
+.tn.skip .alien { filter: grayscale(1); }
+.tn.skip::after { content: ""; position: absolute; left: 3px; right: 3px; top: 11px; height: 2px; background: var(--red-text); transform: rotate(-30deg); border-radius: 1px; }
+.tn.now .alien { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
+.tn.now .tl { color: var(--accent-text); }
+.tn.nxt .alien { box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px color-mix(in srgb, var(--accent) 55%, transparent); }
+.tn.fut { opacity: .5; }
+.tn.fut .alien { filter: saturate(.6); }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(214px, 1fr)); gap: 8px; align-items: start; }
+.src { position: relative; padding: 9px 10px; border-radius: 12px; background: var(--surface-2); border: 1px solid transparent; display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+.src .who { display: flex; align-items: center; gap: 6px; font-size: 12px; min-height: 20px; min-width: 0; }
+.src .who .name { font-weight: 600; flex: 1; }
+.src .who .chip { margin-left: auto; }
+.src .who .via { color: var(--muted); display: inline-flex; align-items: center; gap: 4px; flex: 1; min-width: 0; }
+.src .who .alien { border-radius: 50%; flex: none; }
+.src .body { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.src .art { flex: none; width: 44px; height: 44px; border-radius: 8px; overflow: hidden; display: grid; place-items: center; }
+.src .art .cover { display: block; width: 44px; height: 44px; }
+.src .text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.src .title { font-weight: 600; font-size: 13.5px; }
+.src .sub { font-size: 12px; color: var(--muted); }
+.src.mine { background: color-mix(in srgb, var(--surface-2) 88%, var(--accent)); }
+.src.on-stage { background: linear-gradient(var(--surface-2), var(--surface-2)) padding-box, var(--live) border-box; box-shadow: 0 0 20px -8px var(--mood-1); }
+.src.next { border-color: color-mix(in srgb, var(--accent) 55%, transparent); border-style: dashed; }
+.src.dim { opacity: .55; }
+.turnno { width: 17px; height: 17px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 10.5px; font-weight: 700; background: var(--bg); border: 1px solid var(--border); color: var(--muted); flex: none; }
+.on-stage .turnno { background: var(--live); color: #fff; border-color: transparent; }
+.next .turnno { border-color: var(--accent); color: var(--accent-text); }
+.crown { color: var(--amber-text); vertical-align: -1px; margin-left: 3px; }
+.hint { font-size: 11.5px; color: var(--amber-text); }
+.qstack { position: relative; width: 44px; height: 44px; flex: none; }
+.qstack .qtile { position: absolute; }
+.qstack .qtile:nth-child(1) { left: 8px; top: 0; opacity: .45; } .qstack .qtile:nth-child(2) { left: 4px; top: 4px; opacity: .7; } .qstack .qtile:nth-child(3) { left: 0; top: 8px; }
+.empty-sources { padding: 14px 10px; text-align: center; color: var(--muted); font-size: 13px; border: 1px dashed var(--border); border-radius: 12px; }
+.toast { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 70; padding: 9px 14px; border-radius: 12px; background: var(--surface); border: 1px solid var(--accent); box-shadow: var(--shadow); font-weight: 600; font-size: 13px; animation: drop .2s ease-out; }
+
+/* ---------- The timeline panel ---------- */
+.tlpanel { width: min(var(--w, 1100px), 100%); padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 10px; }
+.tlpanel .th { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.say { font-size: 13px; padding: 7px 10px; border-radius: 9px; background: var(--live-soft); border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border)); min-height: 34px; }
+.log { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 1px; }
+.rnd { display: grid; grid-template-columns: 104px 1fr; gap: 10px; align-items: center; padding: 6px 8px; border-radius: 10px; }
+.rnd.cur { background: color-mix(in srgb, var(--accent) 9%, transparent); outline: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); }
+.rnd .rh { display: flex; flex-direction: column; gap: 0; }
+.rnd .rh b { font-size: 13px; }
+.rnd .rh .pat { font-size: 11px; color: var(--muted); letter-spacing: .08em; overflow-wrap: anywhere; }
+.rnd .rh small { font-size: 10.5px; color: var(--muted); }
+.rnd.nxt { opacity: .6; border: 1px dashed var(--border); }
+.rnd.old { opacity: .9; }
+.blks { display: flex; flex-wrap: wrap; gap: 5px 9px; align-items: center; min-height: 52px; }
+.tg { display: flex; gap: 2px; padding: 3px; border-radius: 10px; background: color-mix(in srgb, var(--c) 9%, transparent); }
+.blk { position: relative; width: 38px; height: 50px; border-radius: 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; background: color-mix(in srgb, var(--c) 26%, var(--surface-2)); border: 1px solid color-mix(in srgb, var(--c) 65%, transparent); overflow: visible; }
+.blk.wide { width: 58px; }
+.blk .alien { border-radius: 50%; display: block; }
+.blk b { font-size: 12px; line-height: 1; }
+.blk small { font-size: 10px; color: var(--muted); line-height: 1; }
+.blk.done > .alien, .blk.done > b, .blk.done > small { opacity: .55; }
+.blk.done { background: color-mix(in srgb, var(--c) 12%, var(--surface-2)); }
+.blk.void { border-style: dashed; background: repeating-linear-gradient(135deg, transparent 0 4px, color-mix(in srgb, var(--c) 22%, transparent) 4px 5px); opacity: .85; }
+.blk.void > .alien, .blk.void > b { opacity: .45; }
+.blk.now { border: 2px solid var(--text); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 55%, transparent), 0 0 14px color-mix(in srgb, var(--c) 70%, transparent); z-index: 2; }
+.blk.now::after { content: "now"; position: absolute; bottom: -17px; left: 50%; transform: translateX(-50%); font-size: 10px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--accent-text); }
+.blk .bp { position: absolute; left: 3px; right: 3px; bottom: 3px; height: 3px; border-radius: 2px; background: rgba(0,0,0,.25); overflow: hidden; }
+.blk .bp i { display: block; height: 100%; background: var(--c); }
+.rnd.nxt .blk { border-style: dashed; }
+.mk { position: absolute; top: -7px; right: -7px; width: 17px; height: 17px; border-radius: 50%; display: grid; place-items: center; background: var(--surface); border: 1.5px solid var(--mc, var(--muted)); color: var(--mc, var(--muted)); }
+.mk-ended { --mc: var(--green-text); } .mk-skipped { --mc: var(--amber-text); } .mk-nothing { --mc: var(--muted); } .mk-left { --mc: var(--red-text); }
+.mk-paused { --mc: var(--amber-text); } .mk-cut, .mk-limit { --mc: var(--red-text); } .mk-passed { --mc: var(--accent-text); } .mk-stopped { --mc: var(--red-text); } .mk-dropped { --mc: var(--amber-text); }
+.newrib { position: absolute; top: -7px; left: -5px; font-size: 8.5px; font-weight: 800; letter-spacing: .04em; padding: 0 4px; border-radius: 5px; background: var(--accent-strong); color: #fff; line-height: 14px; z-index: 3; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 11.5px; color: var(--muted); padding-top: 4px; border-top: 1px solid var(--border); }
+.legend span { display: inline-flex; align-items: center; gap: 5px; }
+.legend .mk { position: static; width: 16px; height: 16px; flex: none; }
+.about { font-size: 12.5px; color: var(--muted); } .about summary { cursor: pointer; } .about p { margin-top: 6px; max-width: 90ch; }
+
+/* ---------- Settings, as in app/src/lib/Settings.svelte ---------- */
+.settings { width: min(820px, calc(100vw - 32px)); height: min(640px, calc(100vh - 32px)); padding: 0; margin: auto; display: grid; grid-template-columns: 196px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); color: var(--text); box-shadow: var(--shadow); overflow: hidden; }
+.settings:not([open]) { display: none; }
+.settings::backdrop { background: rgba(5, 6, 10, 0.6); backdrop-filter: blur(3px); }
+.settings .x { position: absolute; top: 14px; right: 14px; z-index: 1; }
+.rail { display: flex; flex-direction: column; gap: 14px; padding: 18px 10px 14px; min-height: 0; overflow: auto; background: var(--bg); border-right: 1px solid var(--border); }
+.rail h2 { padding: 0 8px; font-size: 17px; }
+.tabs { display: flex; flex-direction: column; gap: 2px; }
+.tab { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 0 10px; background: transparent; border: 0; border-radius: 8px; color: var(--muted); font-weight: 500; text-align: left; white-space: nowrap; }
+.tab:hover { color: var(--text); background: var(--surface-2); }
+.tab[aria-selected="true"] { color: var(--text); background: var(--live-soft); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
+.tab[aria-selected="true"] svg { color: var(--accent-text); }
+.ver { margin: auto 0 0; padding: 0 10px; font-size: 12px; color: var(--muted); }
+.main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.head { display: flex; align-items: center; min-height: 58px; padding: 14px 56px 12px 24px; border-bottom: 1px solid var(--border); }
+.head h3 { font-size: 17px; font-weight: 650; }
+.panels { flex: 1; min-height: 0; overflow: auto; }
+.panel { padding: 18px 24px 24px; max-width: 620px; display: flex; flex-direction: column; gap: 14px; }
+.group { display: flex; flex-direction: column; gap: 14px; }
+.setting { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.setting-label { font-weight: 500; }
+.help { font-size: 12px; color: var(--muted); }
+.rrbox { display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg); }
+.rrbox .ordseg { max-width: 360px; background: var(--surface); }
+.rrbox .rrsub { border: 0; padding: 0; margin: 0; font-size: 13px; }
+.rrbox .rrsub .input { background: var(--surface); }
+.rrbox .ctl.inline { justify-content: flex-start; gap: 14px; }
+
+[data-motion="reduce"] *, [data-motion="reduce"] *::before, [data-motion="reduce"] *::after { animation: none !important; transition: none !important; }
+@container room (max-width: 719px) { .stagecard .row { flex-wrap: wrap; } .tstrip { margin-left: 0; } .rnd { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="rig" id="rig" role="region" aria-label="Prototype controls"></div>
+<div class="stagewrap">
+  <div class="frame" id="frame">
+    <div class="room">
+      <header class="header" id="header"></header>
+      <div class="page"><main class="col-main"><div id="stage"></div><div id="ready"></div></main></div>
+    </div>
+    <div id="toast" role="status"></div>
+  </div>
+  <section class="card tlpanel" aria-labelledby="tl-h">
+    <div class="th"><h2 class="card-title" id="tl-h">Timeline: the turns the rule plays</h2><span id="tlchip" class="chip"></span></div>
+    <p class="say" id="announce" role="status" aria-live="polite"></p>
+    <div id="tlbody"></div>
+    <ol class="log" id="log" aria-label="Earlier events"></ol>
+    <details class="about"><summary>About this prototype</summary>
+      <p>A throwaway page for the owner to review. It plays the rules in README.md with a virtual clock (the Clock group in the bar above: Off, x1, x30). Every member, song and artist is made up. The room starts on Snake with 2 songs a turn so the first view shows a pattern; the README's default is In turn with 1 song. Dee shares "Everything", which shows no song, so it counts a song every 4 minutes. Fen's share is a 41-minute mix, so it meets the long-song limit.</p>
+    </details>
+  </section>
+</div>
+<dialog id="settings" class="settings card" aria-labelledby="st-title"></dialog>
+<script>
+"use strict";
+
+// ---------- Icons ----------
+const P = {
+  check: "M5 12l5 5L20 7", plus: "M12 5v14 M5 12h14", minus: "M5 12h14", chevron: "M6 9l6 6 6-6", close: "M6 6l12 12 M18 6L6 18",
+  repeat: "M17 2l4 4-4 4 M3 11V9a3 3 0 0 1 3-3h15 M7 22l-4-4 4-4 M21 13v2a3 3 0 0 1-3 3H3",
+  apps: "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z", system: "M3 5h18v11H3z M8 20h8 M12 16v4",
+  file: "M9 18V5l12-2v13 M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6z M18 13a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
+  stage: "M6 4l14 8-14 8z", list: "M9 6h11 M9 12h11 M9 18h11 M4.5 6h.01 M4.5 12h.01 M4.5 18h.01",
+  ballot: "M4 21h16 M5 21v-8h14v8 M9 8.5l2 2 4-4.5", crown: "M3 8l4 4 5-7 5 7 4-4-2 11H5z",
+  link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7 M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7",
+  leave: "M9 21H5V3h4 M16 17l5-5-5-5 M21 12H9", bars: "M4 10v4 M8 7v10 M12 4v16 M16 8v8 M20 11v2",
+  gear: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z",
+  skip: "M5 4l10 8-10 8z M19 5v14", pause: "M8 5v14 M16 5v14", stop: "M6 6h12v12H6z",
+  cut: "M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M20 4L8.1 15.9 M14.5 14.5L20 20 M8.1 8.1L12 12",
+  limit: "M6 2h12 M6 22h12 M8 2v4l4 4-4 4v4 M16 2v4l-4 4 4 4v4", none: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M5 5l14 14",
+  pass: "M5 12h12 M12 6l6 6-6 6 M21 5v14", drop: "M4 4l16 16 M5 12.5a10 10 0 0 1 3-2 M10 17a3 3 0 0 1 4 0 M12 21h.01",
+  user: "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2 M12 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z", speaker: "M11 5L6 9H2v6h4l5 4z M15.5 8.5a5 5 0 0 1 0 7 M19 5a10 10 0 0 1 0 14",
+  users: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M22 21v-2a4 4 0 0 0-3-3.9 M16 3.1a4 4 0 0 1 0 7.8",
+  library: "M5 4v16 M9.5 4v16 M14 4v16 M17.5 5.5l3.5 14", palette: "M12 22a10 10 0 1 1 10-10c0 3-2 4-4 4h-2a2 2 0 0 0-1 3.7c.6.8.2 2.3-3 2.3z M7.5 11h.01 M10.5 7h.01 M15.5 8h.01",
+  chat: "M21 12a8 8 0 0 1-11.6 7.1L3 21l1.9-5.5A8 8 0 1 1 21 12z", info: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M12 16v-4 M12 8h.01",
+};
+const icon = (n, s = 16, cls = "") => `<svg class="${cls}" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="${P[n]}"/></svg>`;
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const alienFace = (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M8.6 6.4 6.8 3.2 M15.4 6.4l1.8-3.2"/><circle cx="6.6" cy="2.8" r="1.2" fill="currentColor" stroke="none"/><circle cx="17.4" cy="2.8" r="1.2" fill="currentColor" stroke="none"/><path d="M12 5.6c4.6 0 8 3 8 7.1 0 4.6-4 8.2-8 8.2s-8-3.6-8-8.2c0-4.1 3.4-7.1 8-7.1z"/><ellipse cx="8.9" cy="12.6" rx="1.7" ry="2.3" fill="currentColor" stroke="none"/><ellipse cx="15.1" cy="12.6" rx="1.7" ry="2.3" fill="currentColor" stroke="none"/><path d="M10.3 17.1q1.7 1 3.4 0"/></svg>`;
+
+// ---------- Aliens and covers (the app's own avatar rules, drawn from numbers) ----------
+const SKIN = { lime: "#a3e635", mint: "#6ee7b7", aqua: "#5eead4", sky: "#7dd3fc", periwinkle: "#a5b4fc", lilac: "#c4b5fd", orchid: "#e879f9", bubblegum: "#f9a8d4", coral: "#ff8a65", tangerine: "#fb923c", lemon: "#fde047", silver: "#cbd5e1" };
+const BACK = { night: "#1e1b4b", nebula: "#4c1d95", deep: "#0c4a6e", forest: "#14532d", plum: "#701a75", cream: "#fef3c7", dawn: "#fed7aa", rose: "#fecdd3", ice: "#e0f2fe", sand: "#f1e4c3" };
+const INK = "#1e1433";
+const HEADS = {
+  round: "M50 24 A32 32 0 1 1 49.99 24 Z",
+  egg: "M50 22 C70 22 80 48 80 62 C80 80 66 90 50 90 C34 90 20 80 20 62 C20 48 30 22 50 22 Z",
+  bean: "M50 34 C74 30 88 44 86 62 C84 80 68 88 50 86 C32 88 16 80 14 62 C12 44 26 30 50 34 Z",
+  bulb: "M50 18 C76 18 88 34 86 50 C84 62 72 66 68 74 C64 84 58 90 50 90 C42 90 36 84 32 74 C28 66 16 62 14 50 C12 34 24 18 50 18 Z",
+  blob: "M50 24 C62 20 76 28 80 40 C86 50 84 60 82 68 C80 80 70 90 56 88 C48 92 36 90 28 84 C18 76 14 64 18 54 C16 42 24 30 34 28 C40 24 44 26 50 24 Z",
+  square: "M30 26 H70 Q82 26 82 38 V76 Q82 88 70 88 H30 Q18 88 18 76 V38 Q18 26 30 26 Z",
+};
+function eyeSpots(e) {
+  return { one: [{ x: 50, y: 50, r: 13 }], two: [{ x: 38, y: 50, r: 9.5 }, { x: 62, y: 50, r: 9.5 }], three: [{ x: 32, y: 53, r: 7.5 }, { x: 50, y: 45, r: 8 }, { x: 68, y: 53, r: 7.5 }], four: [{ x: 28, y: 54, r: 6 }, { x: 42, y: 47, r: 6.5 }, { x: 58, y: 47, r: 6.5 }, { x: 72, y: 54, r: 6 }] }[e];
+}
+function star(cx, cy, r) { const p = []; for (let i = 0; i < 10; i++) { const rr = i % 2 ? r * 0.45 : r; const t = (Math.PI / 5) * i - Math.PI / 2; p.push(`${(cx + rr * Math.cos(t)).toFixed(2)},${(cy + rr * Math.sin(t)).toFixed(2)}`); } return p.join(" "); }
+function spiral(cx, cy, r) { const p = []; for (let i = 0; i <= 40; i++) { const t = (i / 40) * Math.PI * 6, rr = (i / 40) * r; p.push(`${(cx + rr * Math.cos(t)).toFixed(2)} ${(cy + rr * Math.sin(t)).toFixed(2)}`); } return `M${p.join(" L")}`; }
+let uid = 0;
+function alien(a, size, cls = "") {
+  const u = "a" + uid++, skin = SKIN[a.skin], bg = BACK[a.backdrop], head = HEADS[a.head];
+  const TOP = {
+    bare: "",
+    antennae: `<path d="M40 42 L30 11 M60 42 L70 11" fill="none" stroke-width="6"/><path d="M40 42 L30 11 M60 42 L70 11" fill="none" stroke="${skin}" stroke-width="2.5"/><circle cx="30" cy="11" r="5.5"/><circle cx="70" cy="11" r="5.5"/>`,
+    antenna: `<path d="M50 42 L50 9" fill="none" stroke-width="6"/><path d="M50 42 L50 9" fill="none" stroke="${skin}" stroke-width="2.5"/><circle cx="50" cy="9" r="6"/>`,
+    pointyEars: `<path d="M32 58 L3 24 L42 38 Z M68 58 L97 24 L58 38 Z"/>`,
+    roundEars: `<circle cx="14" cy="46" r="12"/><circle cx="86" cy="46" r="12"/>`,
+    fins: `<path d="M34 44 Q35 14 50 2 Q65 14 66 44 Z"/>`,
+  };
+  const EXTRA = {
+    plain: "", horn: "",
+    spots: `<g fill="${INK}" fill-opacity="0.16"><circle cx="27" cy="62" r="5"/><circle cx="74" cy="66" r="4"/><circle cx="62" cy="32" r="3.5"/></g>`,
+    freckles: `<g fill="${INK}" fill-opacity="0.55"><circle cx="27" cy="61" r="1.4"/><circle cx="31" cy="64" r="1.4"/><circle cx="24" cy="65" r="1.4"/><circle cx="73" cy="61" r="1.4"/><circle cx="69" cy="64" r="1.4"/><circle cx="76" cy="65" r="1.4"/></g>`,
+    blush: `<g fill="#f43f5e" fill-opacity="0.45"><ellipse cx="26" cy="64" rx="6.5" ry="3.5"/><ellipse cx="74" cy="64" rx="6.5" ry="3.5"/></g>`,
+  };
+  const eyes = eyeSpots(a.eyes).map((e) => {
+    if (a.look === "dot") return `<circle cx="${e.x}" cy="${e.y}" r="${e.r * 0.6}" fill="${INK}"/><circle cx="${e.x + e.r * 0.2}" cy="${e.y - e.r * 0.2}" r="${e.r * 0.18}" fill="#fff"/>`;
+    let inner = "";
+    if (a.look === "googly") inner = `<circle cx="${e.x + e.r * 0.25}" cy="${e.y + e.r * 0.2}" r="${e.r * 0.5}" fill="${INK}"/><circle cx="${e.x + e.r * 0.38}" cy="${e.y + e.r * 0.05}" r="${e.r * 0.14}" fill="#fff"/>`;
+    else if (a.look === "sleepy") inner = `<circle cx="${e.x}" cy="${e.y + e.r * 0.3}" r="${e.r * 0.45}" fill="${INK}"/><path d="M${e.x - e.r} ${e.y} A${e.r} ${e.r} 0 0 1 ${e.x + e.r} ${e.y} Z" fill="${skin}" stroke="${INK}" stroke-width="2"/>`;
+    else if (a.look === "starry") inner = `<polygon points="${star(e.x, e.y, e.r * 0.78)}" fill="#facc15" stroke="${INK}" stroke-width="1.2"/>`;
+    else if (a.look === "spiral") inner = `<path d="${spiral(e.x, e.y, e.r * 0.8)}" fill="none" stroke="${INK}" stroke-width="1.6"/>`;
+    return `<circle cx="${e.x}" cy="${e.y}" r="${e.r}" fill="#fff" stroke="${INK}" stroke-width="2"/>${inner}`;
+  }).join("");
+  const MOUTH = {
+    smile: `<path d="M38 69 Q50 81 62 69" fill="none"/>`,
+    grin: `<path d="M34 67 Q50 87 66 67 Z" fill="#fff" stroke-width="2.5"/>`,
+    ooh: `<ellipse cx="50" cy="73" rx="5" ry="6.5" fill="${INK}" stroke="none"/>`,
+    fangs: `<path d="M42 73.4 L44.5 80.5 L47 74.8 Z M58 73.4 L55.5 80.5 L53 74.8 Z" fill="#fff" stroke-width="1.5"/><path d="M36 70 Q50 80 64 70" fill="none"/>`,
+    tongue: `<path d="M37 67 Q50 85 63 67 Z" fill="${INK}" stroke-width="2.5"/><path d="M44 74.5 Q50 87 56 74.5 Q50 77 44 74.5 Z" fill="#fb7185" stroke="none"/>`,
+    zigzag: `<path d="M35 71 L41 66 L47 72 L53 66 L59 72 L65 66" fill="none" stroke-width="2.5"/>`,
+  };
+  const horn = a.extra === "horn" ? `<path d="M43 41 Q47 24 50 10 Q53 24 57 41 Z" fill="#fff7ed" stroke="${INK}" stroke-width="2.5" stroke-linejoin="round"/>` : "";
+  return `<svg class="alien ${cls}" viewBox="0 0 100 100" width="${size}" height="${size}" aria-hidden="true" focusable="false"><defs><clipPath id="${u}d"><circle cx="50" cy="50" r="50"/></clipPath><clipPath id="${u}h"><path d="${head}"/></clipPath></defs><g clip-path="url(#${u}d)"><circle cx="50" cy="50" r="50" fill="${bg}"/><g fill="${skin}" stroke="${INK}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round">${TOP[a.top]}</g><path d="${head}" fill="${skin}" stroke="${INK}" stroke-width="3" stroke-linejoin="round"/><g clip-path="url(#${u}h)">${EXTRA[a.extra]}</g>${horn}<g>${eyes}</g><g stroke="${INK}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">${MOUTH[a.mouth]}</g></g></svg>`;
+}
+
+// ---------- Covers, drawn from a number: free to use, nothing copied ----------
+function cover(seed, size, cls = "") {
+  const u = "c" + uid++;
+  const h1 = (seed * 67) % 360, h2 = (h1 + 60 + ((seed * 37) % 90)) % 360;
+  const a = `hsl(${h1} 70% 42%)`, b = `hsl(${h2} 75% 26%)`, c = `hsl(${(h1 + 170) % 360} 90% 72%)`;
+  let art = "";
+  switch (seed % 4) {
+    case 0: art = `<circle cx="62" cy="44" r="24" fill="${c}" opacity=".92"/>` + [0, 1, 2, 3, 4].map((i) => `<rect x="0" y="${60 + i * 8}" width="100" height="${3 + i * 0.7}" fill="${b}" opacity=".9"/>`).join(""); break;
+    case 1: art = [0, 1, 2, 3].map((i) => `<path d="M-5 ${38 + i * 14} Q25 ${24 + i * 14} 50 ${38 + i * 14} T105 ${38 + i * 14}" fill="none" stroke="${c}" stroke-width="${4 - i * 0.7}" opacity="${0.95 - i * 0.18}"/>`).join(""); break;
+    case 2: art = [10, 22, 34, 46].map((r, i) => `<circle cx="50" cy="50" r="${r}" fill="none" stroke="${c}" stroke-width="${4 - i * 0.7}" opacity="${0.9 - i * 0.18}"/>`).join("") + `<circle cx="50" cy="50" r="4" fill="${c}"/>`; break;
+    case 3: art = `<path d="M0 70 L50 52 L100 70 L100 100 L0 100Z" fill="${b}"/>` + [0, 1, 2, 3, 4, 5, 6].map((i) => `<line x1="${i * 16.6}" y1="100" x2="50" y2="52" stroke="${c}" stroke-width="1" opacity=".7"/>`).join("") + [0, 1, 2].map((i) => `<line x1="0" y1="${74 + i * 9}" x2="100" y2="${74 + i * 9}" stroke="${c}" stroke-width="1" opacity=".6"/>`).join("") + `<circle cx="50" cy="34" r="14" fill="${c}"/>`; break;
+  }
+  return `<svg class="cover ${cls}" viewBox="0 0 100 100" width="${size}" height="${size}" aria-hidden="true" focusable="false"><defs><linearGradient id="${u}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs><rect width="100" height="100" fill="url(#${u})"/>${art}</svg>`;
+}
+
+
+// ---------- Eight made-up friends and their made-up music ----------
+const A_ = (head, eyes, look, mouth, top, extra, skin, backdrop) => ({ head, eyes, look, mouth, top, extra, skin, backdrop });
+const DEF = [
+  { name: "Ada", col: "#a3e635", av: A_("bulb", "two", "googly", "smile", "antennae", "plain", "lime", "night"), queue: [],
+    live: { app: "Cider", kind: "apps", songs: [["Glass Harbor", "Lumen Drift", 232000, 11], ["Salt Lamp", "Lumen Drift", 185000, 3], ["Ferry Lights", "Lumen Drift", 250000, 7]] } },
+  { name: "Bo", col: "#38bdf8", av: A_("round", "one", "dot", "grin", "antenna", "freckles", "sky", "deep"), queue: [["Cardboard Moon", 195000]],
+    live: { app: "Spotify", kind: "apps", songs: [["Paper Satellites", "The Quiet Static", 208000, 6], ["Hollow Parade", "The Quiet Static", 221000, 2], ["Night Kettle", "Marrow & Moth", 177000, 13]] } },
+  { name: "Cy", col: "#e879f9", av: A_("egg", "three", "starry", "ooh", "fins", "spots", "orchid", "plum"), live: null,
+    queue: [["Velvet Comet", 221000], ["Satellite Picnic", 178000], ["Moss & Neon", 200000], ["Kite Season", 252000], ["Harbor Static", 190000], ["Lantern Parade", 233000], ["Cloud Ledger", 207000], ["Tin Roof Rain", 171000], ["Marble Sunday", 244000], ["Paper Boats", 198000]] },
+  { name: "Dee", col: "#fb7185", av: A_("bean", "two", "sleepy", "smile", "roundEars", "blush", "bubblegum", "rose"), queue: [], live: { app: "Everything", kind: "system", songs: null } },
+  { name: "Eli", col: "#fb923c", av: A_("square", "four", "dot", "zigzag", "pointyEars", "plain", "tangerine", "forest"), live: null, queue: [["Sunday Gravity", 167000], ["Saltwater Static", 245000], ["Slow Meteor", 211000], ["Copper Hour", 186000], ["Wild Linen", 229000], ["Soft Circuits", 195000], ["Quiet Comet", 202000], ["Neon Orchard", 238000]] },
+  { name: "Fen", col: "#2dd4bf", av: A_("blob", "two", "spiral", "tongue", "bare", "horn", "mint", "nebula"), queue: [],
+    live: { app: "Firefox", kind: "apps", songs: [["Orbit Café (live set)", "Kepler Lounge", 2480000, 9]] } },
+  { name: "Gus", col: "#facc15", av: A_("round", "two", "googly", "fangs", "antennae", "spots", "lemon", "night"), queue: [],
+    live: { app: "mpv", kind: "apps", songs: [["Low Tide", "Marrow & Moth", 213000, 4], ["Rooftop Static", "Marrow & Moth", 189000, 1]] } },
+  { name: "Hana", col: "#a5b4fc", av: A_("egg", "one", "googly", "smile", "antenna", "freckles", "periwinkle", "dawn"), live: null, queue: [["Porch Light", 190000]] },
+];
+const LETTERS = "ABCDEFGHIJ";
+const ORDL = { inTurn: ["ABAB", "in turn", "In turn"], snake: ["ABBA", "snake", "Snake"], shuffle: ["Shuffle", "new order each round", "Shuffle"] };
+const ORDERS = ["inTurn", "snake", "shuffle"];
+const MODES = [["open", "Open", "stage", "Anyone puts a share on stage"], ["elected", "Elected", "ballot", "The most votes hold the stage"], ["roundRobin", "Round robin", "repeat", "Each member plays in turn"], ["queue", "Queue", "list", "Queued songs play in turn, one each"], ["multi", "Multi", "apps", "Up to four play at once"]];
+const MARKS = {
+  ended: ["check", "Song ended"], skipped: ["skip", "Song skipped"], nothing: ["none", "Member skipped, nothing ready"], left: ["leave", "Left"],
+  paused: ["pause", "Paused 30 s"], cut: ["cut", "Cut when time was up"], limit: ["limit", "Cut at the long-song limit"], passed: ["pass", "Passed"],
+  stopped: ["stop", "Stopped the share"], dropped: ["drop", "Connection dropped"],
+};
+const memLite = (i) => ({ idx: i, name: DEF[i].name, av: DEF[i].av, col: DEF[i].col, seq: i });
+
+// ---------- State ----------
+const q = new URLSearchParams(location.search);
+const num = (k, d) => (q.has(k) ? +q.get(k) : d);
+const S = {};
+function setup() {
+  const def = { mode: "roundRobin", order: q.get("order") || "snake", by: q.get("by") || "songs", songs: num("songs", 2), timeSec: num("time", 30), longMin: num("long", 10), cut: q.get("cut") === "1" };
+  Object.assign(S, {
+    n: S.n ?? num("n", 4), viewer: S.viewer ?? (q.get("viewer") || "host"), layout: S.layout ?? (q.get("layout") || "b"),
+    theme: S.theme ?? (q.get("theme") || "dark"), motion: S.motion ?? (q.get("motion") || "full"), clock: S.clock ?? num("clock", 1),
+    rig: S.rig ?? q.get("rig") !== "0", w: S.w ?? num("w", 1100), target: "stage", pop: null, settings: S.settings ?? false, tab: S.tab ?? "rooms",
+    def, rule: { ...def }, act: { ...def }, seed: 7, round: 0, ruleRound: 0, rounds: [], at: -1, turn: null, idle: false, last: null,
+    all: {}, present: [], nextSeq: 0, say: "", log: [], dirty: true,
+  });
+  S.def = def; S.rule = { ...def }; S.act = { ...def };
+  for (let i = 0; i < S.n; i++) addMember(i);
+  newRound(); advance(); flush();
+}
+function addMember(i) {
+  const d = structuredClone(DEF[i]);
+  S.all[i] = { idx: i, name: d.name, av: d.av, col: d.col, seq: S.nextSeq++, away: false, nothing: false, queue: d.queue.map(([title, dur], k) => ({ title, dur, id: i * 10 + k })), live: d.live ? { ...d.live, i: 0 } : null };
+  S.present.push(i);
+}
+const mem = (i) => S.all[i];
+const nm = (i) => S.all[i].name;
+const present = (i) => S.present.includes(i);
+const sortedIds = () => S.present.slice().sort((a, b) => mem(a).seq - mem(b).seq);
+const ready = (i) => present(i) && !mem(i).away && !mem(i).nothing && (mem(i).queue.length > 0 || !!mem(i).live);
+const anyReady = () => S.present.some(ready);
+const cur = () => S.rounds[S.rounds.length - 1];
+const letter = (i) => LETTERS[mem(i).seq];
+const me = () => (S.viewer === "host" ? 0 : 1);
+const srcOf = (m) => (mem(m).queue.length ? "queue" : mem(m).live ? "live" : null);
+const fmt = (ms) => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+const secLabel = (s) => (s < 60 ? `${s} s` : s % 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s / 60} min`);
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const entriesOf = (R, m) => R.entries.filter((e) => e.m === m);
+let SAY = [];
+const say = (t) => { SAY.push(t); S.dirty = true; };
+function flush() {
+  if (!SAY.length) return;
+  S.say = SAY.join(" "); S.log.unshift(S.say); S.log.length = Math.min(S.log.length, 5); SAY = [];
+}
+
+// ---------- The rules (README: Orders, Turn length, When a turn ends, Who goes next) ----------
+function rng(a) { return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+/** One round's order of members. Pure: the same rule, members, round, seed and last member give the same order. */
+function roundOrder(order, ids, rr, seed, last) {
+  if (order === "inTurn") return ids.slice();
+  if (order === "snake") return rr % 2 ? ids.slice() : ids.slice().reverse();
+  const r = rng(Math.imul(seed, 0x85ebca6b) ^ Math.imul(rr, 0x9e3779b1)), a = ids.slice(); r(); r();
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  if (a.length > 1 && a[0] === last) { const j = 1 + Math.floor(r() * (a.length - 1)); [a[0], a[j]] = [a[j], a[0]]; }
+  return a;
+}
+function mkEntries(R, m) {
+  const L = S.rule, k = L.by === "songs" ? L.songs : 1;
+  return Array.from({ length: k }, (_, i) => ({ m, slot: i + 1, of: L.by === "songs" ? k : 0, st: "plan", mark: null, joined: R.joined.has(m) && i === 0, n: 0 }));
+}
+/** Entries for the turns after position `from`, with the length that applies from the next turn. */
+function buildTail(R, from) {
+  const keep = new Set(R.order.slice(0, from));
+  R.entries = R.entries.filter((e) => keep.has(e.m));
+  R.order.slice(from).filter(present).forEach((m) => R.entries.push(...mkEntries(R, m)));
+}
+function nextRoundOrder() {
+  const R = cur(), rr = S.rule.order !== S.act.order ? 1 : S.ruleRound + 1;
+  const last = [...R.order].reverse().find((m) => present(m) && ready(m)) ?? S.last;
+  return roundOrder(S.rule.order, sortedIds(), rr, S.seed, last);
+}
+function newRound() {
+  if (S.rule.order !== S.act.order) { S.act.order = S.rule.order; S.ruleRound = 1; } else S.ruleRound++;
+  const R = { n: ++S.round, order: roundOrder(S.act.order, sortedIds(), S.ruleRound, S.seed, S.last), kind: S.act.order, rr: S.ruleRound, entries: [], joined: new Set(), skipped: new Map() };
+  S.rounds.push(R); S.at = -1; S.idle = false; buildTail(R, 0);
+  return R;
+}
+function advance() {
+  S.turn = null; let R = cur();
+  for (let guard = 0; guard < 3; guard++) {
+    for (let k = S.at + 1; k < R.order.length; k++) {
+      const m = R.order[k]; if (!present(m)) continue;
+      if (ready(m)) return begin(k);
+      S.at = k; R.skipped.set(m, mem(m).away ? "away" : "nothing");
+      entriesOf(R, m).forEach((e, j) => { e.st = "void"; if (!j) e.mark = mem(m).away ? "dropped" : "nothing"; });
+      say(mem(m).away ? `${nm(m)} is away, so the stage skips them.` : `${nm(m)} has nothing to play, so the stage skips them.`);
+    }
+    if (!anyReady()) { S.idle = true; S.at = R.order.length - 1; say("Nobody has anything to play, so the stage stays empty. The first share or queued song starts a turn."); return; }
+    R = newRound();
+  }
+}
+function wake() { if (S.idle && !S.turn && anyReady()) { newRound(); advance(); } }
+function begin(k) {
+  const R = cur(), m = R.order[k], A = S.act, L = S.rule;
+  S.at = k; S.last = m; S.idle = false;
+  Object.assign(A, { by: L.by, songs: L.songs, timeSec: L.timeSec, longMin: L.longMin, cut: L.cut });
+  S.turn = { m, src: srcOf(m), done: 0, prog: 0, el: 0, paused: false, pauseMs: 0, over: false };
+  entriesOf(R, m)[0].st = "now";
+  const what = S.turn.src === "queue" ? "their queue plays" : `${mem(m).live.app} is on stage`;
+  say(`${nm(m)}'s turn starts: ${what}.`);
+  if (m === me() && S.viewer !== "old") toast(`Your turn: ${S.turn.src === "queue" ? "your queue plays now." : `${mem(m).live.app} is on stage.`}`);
+}
+function songInfo() {
+  const T = S.turn, M = mem(T.m);
+  if (T.src === "queue") { const e = M.queue[0]; return { title: e.title, artist: null, dur: e.dur, seed: null, q: true, info: true }; }
+  const L = M.live;
+  if (!L.songs) return { title: L.app, artist: null, dur: 240000, info: false, kind: L.kind, app: L.app };
+  const s = L.songs[L.i % L.songs.length];
+  return { title: s[0], artist: s[1], dur: s[2], seed: s[3], info: true, kind: L.kind, app: L.app };
+}
+/** Mark the turn's slots and clear the stage. `afterSong`: the song already counted. */
+function closeTurn(reason, afterSong) {
+  const T = S.turn, R = cur(), es = entriesOf(R, T.m), A = S.act;
+  if (A.by === "time") { const e = es[0]; e.st = "done"; e.n = T.done; e.mark = reason; }
+  else {
+    const i = afterSong ? T.done : Math.min(T.done, es.length - 1);
+    es.forEach((e, j) => { if (j < i) return; if (j === i) { e.st = afterSong ? "void" : "done"; e.mark = reason; } else e.st = "void"; });
+  }
+  S.turn = null;
+}
+function endTurn(reason, text, afterSong) { closeTurn(reason, afterSong); say(text); advance(); }
+function songOver(kind) {
+  const T = S.turn, R = cur(), es = entriesOf(R, T.m), A = S.act, M = mem(T.m), s = songInfo();
+  const e = es[A.by === "songs" ? Math.min(T.done, es.length - 1) : 0];
+  T.done++;
+  if (T.src === "queue") M.queue.shift(); else if (M.live.songs) M.live.i++;
+  e.mark = kind; e.n = T.done; if (A.by === "songs") e.st = "done";
+  say(kind === "skipped" ? `${s.title} was skipped.` : s.info ? `${s.title} ended.` : `Four minutes of ${nm(T.m)}'s ${s.title} counted as a song.`);
+  if (A.by === "songs" ? T.done >= A.songs : T.over) { if (A.by === "time") e.st = "done"; S.turn = null; advance(); return; }
+  const next = srcOf(T.m);
+  if (!next) return endTurn("nothing", `${nm(T.m)} has nothing left to play, so the turn passes.`, true);
+  T.src = next; T.prog = 0;
+  if (A.by === "songs") es[T.done].st = "now";
+}
+const curDur = () => songInfo().dur;
+function step(dt) {
+  const T = S.turn; if (!T) return;
+  if (T.paused) { T.pauseMs += dt; if (T.pauseMs >= 30000) endTurn("paused", `${nm(T.m)}'s player stayed paused for 30 s, so the turn passes.`, false); return; }
+  T.prog += dt; T.el += dt;
+  const A = S.act, s = songInfo();
+  if (A.by === "time" && !T.over && T.el >= A.timeSec * 1000) {
+    T.over = true;
+    if (A.cut || !s.info) return endTurn("cut", A.cut ? `Time is up, so ${s.title} is cut and the stage moves on.` : `Time is up, so the stage moves on.`, false);
+    say(`Time is up. ${s.title} finishes, then the stage moves.`);
+  }
+  if ((A.by === "songs" || !A.cut) && s.dur > A.longMin * 60000 && T.prog >= A.longMin * 60000) {
+    if (T.src === "queue") mem(T.m).queue.shift();
+    return endTurn("limit", `${s.title} reached ${A.longMin} min, so ${nm(T.m)}'s turn ends.`, false);
+  }
+  if (T.prog >= s.dur + (s.q || !s.info ? 0 : 250)) songOver("ended");
+}
+function advanceClock(ms) { while (ms > 0) { const d = Math.min(1000, ms); ms -= d; step(d); } }
+
+// ---------- Events ----------
+const stageM = () => S.turn?.m ?? null;
+function nextM() {
+  const R = cur(); if (!R || !S.turn) return null;
+  for (let k = S.at + 1; k < R.order.length; k++) if (ready(R.order[k])) return R.order[k];
+  return nextRoundOrder().find(ready) ?? null;
+}
+function tgt() {
+  const t = S.target === "stage" ? stageM() : S.target === "next" ? nextM() : +S.target;
+  return t == null || !present(t) ? null : t;
+}
+const EV = {
+  songEnds() { if (!S.turn) return say("Nobody is on stage."); songOver("ended"); },
+  skip() { if (!S.turn) return say("Nobody is on stage."); say(`${S.viewer === "host" ? "The host" : "Someone"} pressed Skip.`); songOver("skipped"); },
+  pause() { if (!S.turn) return say("Nobody is on stage."); S.turn.paused = true; S.turn.pauseMs = 0; say(`${nm(S.turn.m)}'s player is paused.`); advanceClock(30000); },
+  stopShare() {
+    const T = S.turn; if (!T) return say("Nobody is on stage."); const M = mem(T.m);
+    if (!M.live) return say(`${M.name} shares nothing to stop.`);
+    const app = M.live.app; M.live = null;
+    if (T.src === "live") endTurn("stopped", `${M.name} stopped sharing ${app}, so the turn ends.`, false); else say(`${M.name} stopped sharing ${app}. Their queue keeps playing.`);
+  },
+  queueOut() {
+    const T = S.turn; if (!T) return say("Nobody is on stage."); const M = mem(T.m);
+    if (T.src === "queue") { M.queue.length = 1; say(`${M.name}'s queue runs out.`); songOver("ended"); } else { M.queue = []; say(`${M.name}'s queue is empty.`); }
+  },
+  join() {
+    const idx = [6, 7].find((x) => !S.all[x]); if (idx === undefined) return say("The room is full in this prototype.");
+    addMember(idx); const R = cur();
+    if (S.idle) { say(`${nm(idx)} joined, and the stage was empty.`); wake(); return; }
+    R.order.push(idx); R.joined.add(idx); buildTail(R, S.at + 1);
+    say(`${nm(idx)} joined and goes last in round ${R.n}.`);
+    if (!ready(idx)) say(`${nm(idx)} has nothing to play yet.`);
+  },
+  leave() {
+    const t = tgt(); if (t == null) return say("Nobody to leave."); if (t === 0 || t === me()) return say(`${nm(t)} stays in this prototype.`);
+    const R = cur(), was = stageM() === t;
+    if (was) closeTurn("left", false);
+    S.present = S.present.filter((x) => x !== t);
+    entriesOf(R, t).forEach((e, j) => { if (e.st === "plan") { e.st = "void"; if (!j) e.mark = "left"; } });
+    say(`${nm(t)} left${was ? ", so the next turn starts at once" : " and leaves the order"}.`);
+    if (was) advance();
+  },
+  drop() {
+    const t = tgt(); if (t == null) return say("Nobody to drop.");
+    if (mem(t).away) { mem(t).away = false; say(`${nm(t)} is back.`); wake(); return; }
+    mem(t).away = true;
+    if (stageM() === t) endTurn("dropped", `${nm(t)}'s connection dropped, so the turn ends.`, false); else say(`${nm(t)}'s connection dropped. They are away and skipped.`);
+  },
+  pass() { if (!S.turn) return say("Nobody is on stage."); endTurn("passed", `${nm(S.turn.m)}'s turn was passed.`, false); },
+  plus1() { advanceClock(60000); say("One minute passed."); },
+  plus10() { advanceClock(600000); say("Ten minutes passed."); },
+};
+function toggleNothing(i) {
+  const M = mem(i); if (!M) return; M.nothing = !M.nothing;
+  if (M.nothing) { if (stageM() === i) endTurn("nothing", `${M.name} has nothing left to play, so the turn passes at once.`, false); else say(`${M.name} has nothing to play.`); }
+  else { say(`${M.name} has something to play again.`); wake(); }
+}
+function setVal(sc, key, val) {
+  const o = sc === "room" ? S.rule : S.def;
+  if (key === "songs") val = Math.max(1, Math.min(9, val | 0)); if (key === "timeSec") val = Math.max(10, Math.min(3600, val | 0 || 30)); if (key === "longMin") val = +val;
+  if (o[key] === val) return;
+  o[key] = val;
+  if (sc !== "room") return;
+  if (key === "order") S.seed += 1013;
+  const R = cur(); if (R && S.turn) buildTail(R, S.at + 1);
+  say(key === "order" ? `The order is ${ORDL[val][2]}. It applies from the next round.` : "The turn length changed. It applies from the next turn.");
+}
+function reset() { for (const k of Object.keys(S)) if (!["n", "viewer", "layout", "theme", "motion", "clock", "rig", "w"].includes(k)) delete S[k]; SAY = []; setup(); }
+
+// ---------- Rendering helpers ----------
+const $ = (id) => document.getElementById(id);
+const qtile = (m, size) => `<span class="qtile" style="--skin:${SKIN[mem(m).av.skin]};width:${size}px;height:${size}px" aria-hidden="true">${icon("file", Math.max(12, Math.round(size * 0.4)))}</span>`;
+const ktile = (kind, s) => `<span class="ktile" aria-hidden="true">${icon(kind === "system" ? "system" : "apps", s)}</span>`;
+function turnLabel(A, T) { return A.by === "songs" ? `song ${Math.min(T.done + 1, A.songs)} of ${A.songs}` : T.over ? "time's up" : `${fmt(Math.max(0, A.timeSec * 1000 - T.el))} left`; }
+/** Progress numbers, shared by render and the clock's light update. */
+function prog() {
+  const T = S.turn; if (!T) return null;
+  const A = S.act, s = songInfo(), lim = A.by === "songs" ? A.longMin * 60000 : Infinity, endAt = Math.min(s.dur, lim), cut = s.dur > lim;
+  return { pct: Math.min(100, (T.prog / endAt) * 100), ptxt: `${fmt(T.prog)} / ${fmt(endAt)}`, cut, turnPct: A.by === "time" ? Math.min(100, (T.el / (A.timeSec * 1000)) * 100) : 0, left: turnLabel(A, T) };
+}
+function tickUI() {
+  const p = prog(); if (!p) return;
+  document.querySelectorAll("[data-bar]").forEach((e) => (e.style.width = p.pct + "%"));
+  document.querySelectorAll("[data-txt='ptxt']").forEach((e) => (e.textContent = p.ptxt));
+  document.querySelectorAll("[data-turn]").forEach((e) => (e.style.width = p.turnPct + "%"));
+  document.querySelectorAll("[data-txt='left']").forEach((e) => (e.textContent = p.left));
+}
+let toastTimer;
+function toast(t) { const el = $("toast"); el.innerHTML = `<p class="toast">${esc(t)}</p>`; clearTimeout(toastTimer); toastTimer = setTimeout(() => (el.innerHTML = ""), 4200); }
+
+/** A letter pill with the member's own alien, for the order previews. */
+const pill = (m, per) => `<span class="lp" style="--c:${m.col}">${alien(m.av, 16)}<b>${LETTERS[m.seq]}${per > 1 ? `<i>×${per}</i>` : ""}</b></span>`;
+function preview(o, members, compact) {
+  const ids = members.map((m) => m.idx), by = Object.fromEntries(members.map((m) => [m.idx, m])), per = o.by === "songs" ? o.songs : 1;
+  const r1 = roundOrder(o.order, ids, 1, S.seed, null), r2 = roundOrder(o.order, ids, 2, S.seed, r1[r1.length - 1]);
+  const txt = (r) => r.map((i) => LETTERS[by[i].seq].repeat(per)).join(" ");
+  return `<div class="lpv" role="img" aria-label="${o.order === "shuffle" ? "For example, " : ""}Round 1: ${txt(r1)}. Round 2: ${txt(r2)}">
+    ${compact ? "" : `<span class="lpr" aria-hidden="true"><small>Round 1</small>${r1.map((i) => pill(by[i], per)).join("")}</span>
+    <span class="lpr" aria-hidden="true"><small>Round 2</small>${r2.map((i) => pill(by[i], per)).join("")}</span>`}
+    <span class="lptxt mono" aria-hidden="true">${o.order === "shuffle" ? "e.g. " : ""}${txt(r1)} · ${txt(r2)}</span></div>`;
+}
+function atMost(o) { return o.by === "songs" ? `Turns last at most ${Math.min(o.songs * o.longMin, 60)} min.` : o.cut ? `Turns last ${secLabel(o.timeSec)}.` : `Turns last ${secLabel(o.timeSec)}, plus the rest of the song that plays, ${o.longMin} min at most.`; }
+
+/** The round robin controls, for the chip's menu (sc "room") and for Settings (sc "def"). Layout A or B. */
+function rrControls(sc) {
+  const o = sc === "room" ? S.rule : S.def, A = S.layout === "a", p = sc;
+  const stepper = `<span class="step" role="group" aria-label="Songs a turn"><button class="icon-btn" data-act="step:${sc}:-1" aria-label="One song fewer" ${o.songs <= 1 ? 'aria-disabled="true"' : ""}>${icon("minus", 14)}</button><output class="num">${o.songs}</output><button class="icon-btn" data-act="step:${sc}:1" aria-label="One song more" ${o.songs >= 9 ? 'aria-disabled="true"' : ""}>${icon("plus", 14)}</button></span><span class="muted">${o.songs === 1 ? "song" : "songs"}</span>`;
+  const time = `<label class="tfield"><input class="input num" type="number" min="10" max="3600" step="1" value="${o.timeSec}" data-set="${sc}:timeSec" aria-label="Turn length in seconds"><span class="muted">s</span></label>`;
+  let h = "";
+  if (!A) {
+    h += `<div class="ctl"><span class="clabel" id="${p}-ol">Order</span><span class="ordseg" role="group" aria-labelledby="${p}-ol">${ORDERS.map((v) => `<button data-act="set:${sc}:order:${v}" aria-pressed="${o.order === v}"><b>${ORDL[v][0]}</b><small>${ORDL[v][1]}</small></button>`).join("")}</span></div>
+      <div class="ctl"><span class="clabel" id="${p}-ll">Turn length</span><span class="lenrow"><span class="seg" role="group" aria-labelledby="${p}-ll">${[["songs", "Songs"], ["time", "Time"]].map(([v, t]) => `<button data-act="set:${sc}:by:${v}" aria-pressed="${o.by === v}">${t}</button>`).join("")}</span>${o.by === "songs" ? stepper : time}</span></div>`;
+  } else {
+    const on = { ABAB: o.by === "songs" && o.order === "inTurn" && o.songs === 1, ABBA: o.by === "songs" && o.order === "snake" && o.songs === 1, AABB: o.by === "songs" && o.order === "inTurn" && o.songs >= 2, Shuffle: o.by === "songs" && o.order === "shuffle" && o.songs === 1, Timer: o.by === "time" };
+    const none = !Object.values(on).some(Boolean);
+    h += `<div class="ctl"><span class="clabel" id="${p}-ol">Pattern</span><span class="chips5" role="group" aria-labelledby="${p}-ol">${Object.keys(on).map((k) => `<button data-act="chip:${sc}:${k}" aria-pressed="${on[k]}">${k}</button>`).join("")}</span></div>`;
+    if (on.AABB) h += `<div class="lenrow">${stepper}</div>`;
+    if (on.Timer) h += `<div class="lenrow"><span class="muted">Turn</span>${time}</div>`;
+    if (none) h += `<p class="nochip">${ORDL[o.order][2]} with ${plural(o.songs, "song")} a turn has no chip in this layout.</p>`;
+  }
+  const long = `<label class="ctl inline"><span class="clabel">A long song ends after</span><select class="input small" data-set="${sc}:longMin" aria-label="A long song ends after">${[5, 8, 10, 15, 20, 30].map((v) => `<option value="${v}" ${o.longMin === v ? "selected" : ""}>${v} min</option>`).join("")}</select></label>`;
+  h += o.by === "songs" ? long : `<label class="chk"><input type="checkbox" data-set="${sc}:cut" ${o.cut ? "checked" : ""}><span>Cut the song when time is up</span></label>${o.cut ? "" : long}`;
+  return h;
+}
+
+// ---------- The rig ----------
+function rigHTML() {
+  const seg = (key, opts, val, label) => `<span class="grp"><span>${label}</span><span class="seg" role="group" aria-label="${label}">${opts.map(([v, t]) => `<button data-act="rig:${key}:${v}" aria-pressed="${String(val) === String(v)}">${t}</button>`).join("")}</span></span>`;
+  const b = (a, t, dis, extra = "") => `<button data-act="ev:${a}" ${dis ? 'aria-disabled="true"' : ""} ${extra}>${t}</button>`;
+  const none = !S.turn, t = tgt(), away = t != null && mem(t).away;
+  const tg = [["stage", "The one on stage"], ["next", "The next one"], ...S.present.map((i) => [i, nm(i)])];
+  return `<span class="tagp">PROTOTYPE</span>
+    ${seg("n", [2, 3, 4, 5, 6].map((v) => [v, v]), S.n, "Members")}
+    ${seg("viewer", [["host", "Host"], ["member", "Member"], ["old", "Member on 0.4.0"]], S.viewer, "Viewer")}
+    ${seg("layout", [["a", "A letter chips"], ["b", "B two choices (pick)"]], S.layout, "Host controls")}
+    ${seg("theme", [["dark", "Dark"], ["light", "Light"]], S.theme, "Theme")}
+    ${seg("motion", [["full", "Full"], ["reduce", "Reduced"]], S.motion, "Motion")}
+    ${seg("clock", [[0, "Off"], [1, "×1"], [30, "×30"]], S.clock, "Clock")}
+    <button class="rbtn" data-act="reset">Reset</button><span class="sp"></span>
+    <span class="grp ev"><span>Events</span>${b("songEnds", "Song ends", none)}${b("skip", "Skip song", none)}${b("pause", "Pause 30 s", none)}${b("stopShare", "Stop share", none)}${b("queueOut", "Queue runs out", none)}${b("join", "Join", !!S.all[6] && !!S.all[7])}${b("leave", "Leave", t == null)}${b("drop", away ? "Come back" : "Drop connection", t == null)}${b("pass", "Pass", none)}${b("plus1", "+1 min", false)}${b("plus10", "+10 min", false)}</span>
+    <label class="grp"><span>on</span><select data-set="rig:target" aria-label="Who Leave and Drop act on">${tg.map(([v, n]) => `<option value="${v}" ${String(S.target) === String(v) ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+    <span class="grp nt"><span>Nothing to play</span>${S.present.map((i) => `<button data-act="nothing:${i}" aria-pressed="${mem(i).nothing}">${alien(mem(i).av, 16)}${nm(i)}</button>`).join("")}</span>`;
+}
+
+// ---------- The top bar and the mode chip ----------
+function chipSub() {
+  const L = S.rule;
+  if (S.viewer === "old") return `· ${secLabel(Math.round(oldTurnMs() / 1000))}`;
+  return `· ${ORDL[L.order][0]} · ${L.by === "time" ? secLabel(L.timeSec) : plural(L.songs, "song")}`;
+}
+const oldTurnMs = () => (S.act.by === "songs" ? Math.min(S.act.songs * S.act.longMin, 60) * 60000 : S.act.timeSec * 1000);
+/** The rule in one sentence, for members. */
+function ruleSentence() {
+  const L = S.rule, ord = { inTurn: "in the same order every round", snake: "and the order reverses each round, so the last member goes first next", shuffle: "in a new random order each round, and nobody goes twice in a row" }[L.order];
+  if (L.by === "time") return `Each member plays for ${secLabel(L.timeSec)}, ${ord}. ${L.cut ? "The song is cut when time is up." : "The song that plays finishes first."}`;
+  return `Each member plays ${L.songs === 1 ? "1 song" : `${L.songs} songs`} a turn, ${ord}. A turn ends when its songs do.`;
+}
+function modeControl() {
+  const old = S.viewer === "old", host = S.viewer === "host", open = S.pop === "mode";
+  const face = `${icon("repeat", 15, "mi")}<span class="sr-only">Room mode: </span>Round robin <span class="sub">${chipSub()}</span>`;
+  if (!host) {
+    const sent = old ? `Every ${secLabel(Math.round(oldTurnMs() / 1000))} the stage moves to the next member down this list.` : ruleSentence();
+    return `<span class="modebox"><button id="chip" class="modechip ro" aria-expanded="${open}" aria-controls="modepop" data-act="pop:mode">${face}${icon("info", 14, "chev")}</button>${open ? `<div class="pop modepop ro" id="modepop" role="group" aria-label="Round robin rule"><p>${sent}</p><p class="help" style="margin-top:6px">The host sets the mode.</p></div>` : ""}</span>`;
+  }
+  const T = S.turn, pending = S.rule.order !== S.act.order || S.rule.by !== S.act.by || S.rule.songs !== S.act.songs || S.rule.timeSec !== S.act.timeSec || S.rule.cut !== S.act.cut || S.rule.longMin !== S.act.longMin;
+  const opts = MODES.map(([k, name, ic, rule]) => {
+    const rr = k === "roundRobin";
+    return `<button class="mopt" data-act="${rr ? "noop" : "othermode"}" ${rr ? "" : 'aria-disabled="true"'} aria-pressed="${rr}" aria-describedby="mrule-${k}"><span class="mi">${icon(ic, 16)}</span><span class="mname">${name}${k === "multi" ? `<span class="tag" aria-hidden="true">#151</span>` : ""}</span>${icon("check", 14, "tick")}<span class="mrule" id="mrule-${k}">${rule}</span></button>${rr ? `<div class="rrsub" id="rrsub">${rrControls("room")}${preview(S.rule, sortedIds().map(mem), true)}<p class="rrnote">Applies from the next turn${pending ? ` (${S.rule.order !== S.act.order ? "the order, from the next round" : "pending"})` : ""}.</p><button class="btn btn-sm" id="popass" data-act="ev:pass" ${T ? "" : 'aria-disabled="true"'}>${icon("pass", 14)}Pass${T ? `: ${esc(nm(T.m))}'s turn ends now` : ""}</button></div>` : ""}`;
+  }).join("");
+  return `<span class="modebox"><button id="chip" class="modechip" aria-expanded="${open}" aria-controls="modepop" data-act="pop:mode">${face}${icon("chevron", 14, "chev")}</button>${open ? `<div class="pop modepop" id="modepop" role="group" aria-label="Room mode">${opts}</div>` : ""}</span>`;
+}
+function headerHTML() {
+  const away = S.present.some((i) => mem(i).away);
+  return `<span class="word">${icon("bars", 18)}<span>Audio<b>Mosh</b></span></span>${modeControl()}<span class="spacer"></span>
+    <button class="crewbtn" aria-label="Everyone here, ${S.present.length} members" title="Everyone here">${alienFace(18)}<span class="num" aria-hidden="true">${S.present.length}</span>${away ? `<i class="dot" style="background:var(--amber)" aria-hidden="true"></i>` : ""}</button>
+    ${S.viewer === "host" ? `<button class="hbtn" aria-label="Copy invite link">${icon("link", 15)}Copy invite link</button>` : ""}
+    <button class="hbtn leave" aria-label="Leave">${icon("leave", 15)}Leave</button>
+    <button class="hbtn icon" id="gear" data-act="settings" aria-label="Settings" title="Settings">${icon("gear", 16)}</button>`;
+}
+
+// ---------- The stage card ----------
+function stageHTML() {
+  const T = S.turn, old = S.viewer === "old";
+  if (!T) return `<section class="card stagecard" aria-labelledby="stage-h"><div class="top"><h2 class="card-title" id="stage-h">Stage</h2></div><div class="row"><div class="swho"><p class="stitle idle">Nothing on stage</p><p class="muted">${old ? "Share some audio, or queue a song." : "The first member to share or queue starts a turn."}</p></div></div></section>`;
+  const A = S.act, M = mem(T.m), s = songInfo(), p = prog(), R = cur(), isMe = T.m === me();
+  const art = s.q ? qtile(T.m, 96) : s.seed != null ? cover(s.seed, 96, T.paused ? "art-paused" : "") : ktile(s.kind, 36);
+  const may = S.viewer === "host" || isMe;
+  const turn = old ? "" : `<span class="turnline">${alien(M.av, 22)}${esc(M.name)}'s turn · ${p.left.replace(/^\d/, (d) => d)}</span><span class="chip num">Round ${R.n}</span>`;
+  const note = s.q ? "From their queue" : s.info ? "" : "No song shown: counts a song every 4 min";
+  const clip = p.cut ? ` · cut at ${A.longMin} min (long-song limit)` : "";
+  return `<section class="card stagecard playing" aria-labelledby="stage-h">
+    <div class="top"><h2 class="card-title" id="stage-h">Stage</h2>${turn}${T.paused ? `<span class="chip chip-warn">Paused · passes at 0:30</span>` : ""}</div>
+    <div class="row"><div class="sart">${art}</div>
+      <div class="swho"><p class="stitle trunc"><bdi>${esc(s.title)}</bdi></p><p class="sowner">${s.q ? icon("file", 14) : icon(s.kind, 14)}<span class="trunc">${s.artist ? `<bdi>${esc(s.artist)}</bdi> · ` : ""}${alien(M.av, 16)} <bdi>${esc(M.name)}</bdi>${isMe ? " (you)" : ""} · ${s.q ? "queue" : esc(s.app)}</span></p>
+        ${old ? "" : `<div class="sprog" aria-hidden="true"><i data-bar style="width:${p.pct}%"></i></div>
+        <div class="stime num"><span data-txt="ptxt">${p.ptxt}</span><span>${esc(note)}${clip}</span></div>`}
+        ${A.by === "time" && !old ? `<div class="drain ${T.over ? "over" : ""}" aria-hidden="true" style="margin-top:6px"><i data-turn style="width:${p.turnPct}%"></i></div><div class="stime"><span>${T.over ? `Time's up: ${A.cut ? "the song is cut" : "the song finishes"}` : `<span data-txt="left">${p.left}</span> in the turn`}</span></div>` : ""}
+      </div>
+      ${old ? "" : `<div class="sbtns"><button class="btn btn-sm" data-act="ev:skip">${icon("skip", 14)}Skip</button>${may ? `<button class="btn btn-sm" data-act="ev:pass">${icon("pass", 14)}Pass</button>` : ""}</div>`}
+    </div></section>`;
+}
+
+// ---------- Ready to play ----------
+function cardList() {
+  const out = [];
+  for (const m of sortedIds()) { const M = mem(m); if (M.nothing) continue; if (M.queue.length) out.push({ m, s: "queue" }); if (M.live) out.push({ m, s: "live" }); }
+  return out;
+}
+function cardHTML(c, nx) {
+  const { m, s } = c, M = mem(m), R = cur(), T = S.turn, old = S.viewer === "old", A = S.act;
+  const on = !!T && T.m === m && T.src === s, first = srcOf(m) === s, isNext = !old && nx === m && first && !on;
+  const place = R.order.filter(present).indexOf(m) + 1;
+  let art, title, sub;
+  if (s === "queue") {
+    const q = M.queue, tot = q.reduce((t, e) => t + e.dur, 0);
+    art = `<span class="qstack">${q.slice(0, 3).reverse().map(() => qtile(m, 36)).join("")}</span>`; title = esc(q[0].title); sub = `${m === me() ? "Your queue" : "Queue"} · ${plural(q.length, "song")} · ${fmt(tot)}`;
+  } else if (M.live.songs) { const so = M.live.songs[M.live.i % M.live.songs.length]; art = `<span class="art">${cover(so[3], 44)}</span>`; title = esc(so[0]); sub = `${esc(so[1])} · ${esc(M.live.app)}`; }
+  else { art = `<span class="art">${ktile(M.live.kind, 20)}</span>`; title = "Everything on their computer"; sub = "No song shown · Everything"; }
+  let chip = "";
+  if (on) chip = `<span class="chip chip-stage"><span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>On stage</span>`;
+  else if (M.away) chip = `<span class="chip chip-warn">Away</span>`;
+  else if (isNext) chip = `<span class="chip chip-next">Next${A.by === "songs" && T && T.done + 1 >= A.songs || T?.over ? " · after this song" : A.by === "time" && T ? ` · <span class="num" data-txt="left">${fmt(Math.max(0, A.timeSec * 1000 - T.el))}</span>` : ""}</span>`;
+  else if (!old && R.skipped.has(m) && ready(m)) chip = `<span class="chip" title="Their turn in this round has passed">Skipped this round</span>`;
+  else if (!old && !first) chip = `<span class="chip">After their queue</span>`;
+  else if (s === "live") chip = `<span class="chip chip-live"><i class="dot live"></i>Live</span>`;
+  const via = s === "queue" ? `${icon("file", 12)}${m === me() ? "Your queue" : "Queue"}` : `${icon(M.live.kind, 12)}<bdi>${esc(M.live.app)}</bdi>`;
+  return `<li class="src ${on ? "on-stage" : ""} ${isNext ? "next" : ""} ${m === me() ? "mine" : ""} ${M.away ? "dim" : ""}">
+    <div class="who">${old ? "" : `<span class="turnno num" aria-label="Turn ${place}">${place}</span>`}${alien(M.av, 18)}<span class="name trunc"><bdi>${esc(M.name)}</bdi>${m === me() ? " (you)" : ""}${m === 0 ? `<span class="crown" title="Host">${icon("crown", 11)}</span><span class="sr-only">, host</span>` : ""}</span>${chip}</div>
+    <div class="body">${art}<span class="text"><span class="title trunc">${title}</span><span class="sub trunc">${sub}</span></span></div></li>`;
+}
+function stripHTML() {
+  const R = cur(), nx = nextM(), per = (m) => (S.rule.by === "songs" ? S.rule.songs : 1);
+  const item = (m, st, txt, x) => `<li class="tn ${st}" style="--c:${mem(m).col}">${alien(mem(m).av, 24)}<span class="tl" aria-hidden="true">${letter(m)}${x > 1 ? `×${x}` : ""}</span><span class="sr-only">${esc(nm(m))}, ${txt}${x > 1 ? `, ${x} songs` : ""}</span></li>`;
+  const here = R.order.filter(present).map((m, _, a) => {
+    const k = R.order.indexOf(m), sk = R.skipped.get(m), on = S.turn?.m === m;
+    const x = S.act.by === "songs" ? entriesOf(R, m).length : 1;
+    if (sk) return item(m, "skip", sk === "away" ? "skipped, away" : "skipped, nothing to play", x);
+    if (on) return item(m, "now", "on stage", x);
+    if (S.turn ? k < S.at : S.idle) return item(m, "past", "played", x);
+    return item(m, m === nx ? "nxt" : "plan", m === nx ? "next" : "waiting", x);
+  }).join("");
+  const next = nextRoundOrder().map((m) => item(m, "fut", "next round", per(m))).join("");
+  return `<ol class="tstrip" aria-label="Turn order"><li class="tlabel">Round ${R.n}</li>${here}<li class="tlabel">Round ${R.n + 1}</li>${next}</ol>`;
+}
+function readyHTML() {
+  const old = S.viewer === "old", cards = cardList(), R = cur(), T = S.turn, A = S.act, nx = nextM();
+  let line;
+  if (old) line = `Every <b class="num">${secLabel(Math.round(oldTurnMs() / 1000))}</b> the stage moves to the next member down this list.`;
+  else if (T) line = `<b>Round ${R.n}</b> · ${esc(nm(T.m))}'s turn, <span data-txt="left">${turnLabel(A, T)}</span>${nx != null ? ` · Next: ${esc(nm(nx))}` : ""}`;
+  else line = `<b>Round ${R.n}</b> · The stage is empty. The first member to share or queue starts a turn.`;
+  return `<section class="card ready" aria-labelledby="ready-title">
+    <div class="rowhead"><h2 class="card-title" id="ready-title">Ready to play</h2><span class="chip num">${cards.length}</span><p class="rule"><span class="sr-only">Round robin mode. </span>${line}</p>${old ? "" : stripHTML()}</div>
+    ${cards.length ? `<ul class="cards" aria-label="Sources">${cards.map((c) => cardHTML(c, nx)).join("")}</ul>` : `<p class="empty-sources">Nobody shares or queues yet.</p>`}</section>`;
+}
+
+// ---------- The timeline ----------
+function blockHTML(e, R, cls) {
+  const M = mem(e.m), mk = e.mark && MARKS[e.mark], T = S.turn, now = e.st === "now";
+  const label = `Round ${R.n}, ${M.name}${e.of ? `, song ${e.slot} of ${e.of}` : ", timed turn"}: ${e.st === "now" ? "on stage" : e.st === "plan" ? "planned" : mk ? mk[1].toLowerCase() : e.st === "void" ? "not played" : "done"}${e.joined ? ", joined this round" : ""}`;
+  const p = now && prog();
+  return `<li class="blk ${cls || e.st} ${e.of ? "" : "wide"}" style="--c:${M.col}" aria-label="${esc(label)}" title="${esc(label)}">${e.joined ? `<span class="newrib" aria-hidden="true">NEW</span>` : ""}${alien(M.av, 20)}<b aria-hidden="true">${letter(e.m)}</b>${e.of ? "" : `<small>${e.st === "now" ? "" : e.n ? plural(e.n, "song") : secLabel(S.rule.timeSec)}</small>`}${mk ? `<span class="mk mk-${e.mark}" aria-hidden="true">${icon(mk[0], 10)}</span>` : ""}${now ? `<span class="bp"><i data-bar style="width:${p.pct}%"></i></span>` : ""}</li>`;
+}
+function roundHTML(R, cls, name, entries, kind, rr) {
+  const groups = []; for (const e of entries) { const g = groups[groups.length - 1]; if (g && g.m === e.m) g.es.push(e); else groups.push({ m: e.m, es: [e] }); }
+  const pat = groups.map((g) => letter(g.m).repeat(g.es.length)).join(" ");
+  const kn = kind === "snake" ? (rr % 2 ? "Snake, forward" : "Snake, reversed") : ORDL[kind][2];
+  const cap = cls === "cur" && S.turn ? `now: ${nm(S.turn.m)}` : "";
+  return `<div class="rnd ${cls}" role="group" aria-label="${esc(name)}"><div class="rh"><b>${name}</b><span class="pat mono">${pat}</span><small>${kn}${cap ? ` · ${esc(cap)}` : ""}</small></div>
+    <ol class="blks">${groups.map((g) => `<li class="tg" style="--c:${mem(g.m).col}"><ol style="display:flex;gap:2px">${g.es.map((e) => blockHTML(e, R, cls === "nxt" ? "plan" : "")).join("")}</ol></li>`).join("")}</ol></div>`;
+}
+function timelineHTML() {
+  const R = cur(), past = S.rounds.slice(0, -1), shown = past.slice(-3), L = S.rule;
+  const nr = { n: R.n + 1, joined: new Set(), skipped: new Map() }, ord = nextRoundOrder();
+  const ne = ord.flatMap((m) => mkEntries(nr, m));
+  const head = past.length > shown.length ? `<p class="muted" style="font-size:12px">${past.length - shown.length} earlier ${past.length - shown.length === 1 ? "round" : "rounds"} not shown</p>` : "";
+  const nrr = S.rule.order !== S.act.order ? 1 : S.ruleRound + 1;
+  return head + shown.map((r) => roundHTML(r, "old", `Round ${r.n}`, r.entries, r.kind, r.rr)).join("") + roundHTML(R, "cur", `Round ${R.n}`, R.entries, R.kind, R.rr) +
+    roundHTML(nr, "nxt", `Round ${nr.n} (planned)`, ne, S.rule.order, nrr) +
+    `<div class="legend" aria-label="Marks">${Object.entries(MARKS).map(([k, [ic, t]]) => `<span><i class="mk mk-${k}" style="position:static">${icon(ic, 10)}</i>${t}</span>`).join("")}<span><i class="newrib" style="position:static">NEW</i>Joined, goes last in the round</span><span><i class="blk void" style="width:14px;height:14px;display:inline-block"></i>Not played</span></div>`;
+}
+
+// ---------- Settings ----------
+const TABS = [["profile", "Profile", "user"], ["audio", "Audio", "speaker"], ["rooms", "Rooms", "users"], ["library", "Library", "library"], ["appearance", "Appearance", "palette"], ["discord", "Discord", "chat"], ["about", "About", "info"]];
+function settingsHTML() {
+  const d = S.def, sample = [0, 1, 2, 3].map(memLite);
+  const rooms = `<div class="group" role="group" aria-labelledby="g-host"><h4 id="g-host" class="card-title">Hosting</h4>
+    <div class="setting"><label class="setting-label" for="set-mode">Mode for rooms you host</label>
+      <select id="set-mode" class="input" data-set="def:mode">${MODES.slice(0, 4).map(([k, n]) => `<option value="${k}" ${d.mode === k ? "selected" : ""}>${n}</option>`).join("")}</select>
+      <p class="help">These are the defaults. A room's mode chip changes that room only.</p></div>
+    ${d.mode === "roundRobin" ? `<div class="rrbox" role="group" aria-labelledby="g-rr"><h5 id="g-rr" class="clabel" style="margin:0">Round robin</h5><div class="rrsub">${rrControls("def")}</div>
+      <div class="ctl"><span class="clabel">With 4 members</span>${preview(d, sample)}</div><p class="help">${atMost(d)}</p></div>` : `<p class="help">Round robin's order and turn length show here when it is the mode.</p>`}
+  </div>`;
+  const body = S.tab === "rooms" ? rooms : `<p class="help">Not part of this prototype.</p>`;
+  return `<button type="button" class="icon-btn x" id="stclose" data-act="stclose" aria-label="Close settings">${icon("close", 16)}</button>
+    <div class="rail"><h2 id="st-title">Settings</h2><div role="tablist" aria-label="Settings sections" aria-orientation="vertical" class="tabs">${TABS.map(([k, n, ic]) => `<button type="button" role="tab" class="tab" id="tab-${k}" aria-selected="${S.tab === k}" aria-controls="panel" tabindex="${S.tab === k ? 0 : -1}" data-act="tab:${k}">${icon(ic, 16)}<span>${n}</span></button>`).join("")}</div><p class="ver">AudioMosh 0.4.0</p></div>
+    <div class="main"><div class="head"><h3>${TABS.find((t) => t[0] === S.tab)[1]}</h3></div><div class="panels"><div class="panel" role="tabpanel" id="panel" aria-labelledby="tab-${S.tab}">${body}</div></div></div>`;
+}
+
+// ---------- Render ----------
+function render() {
+  const f = document.activeElement, key = f && (f.dataset?.act || f.dataset?.set || f.id);
+  const root = document.documentElement;
+  root.dataset.theme = S.theme; root.dataset.motion = S.motion;
+  document.body.classList.toggle("shot", !S.rig);
+  $("rig").hidden = !S.rig; $("frame").style.setProperty("--w", S.w + "px");
+  $("rig").innerHTML = rigHTML(); $("header").innerHTML = headerHTML(); $("stage").innerHTML = stageHTML(); $("ready").innerHTML = readyHTML();
+  $("tlbody").innerHTML = timelineHTML();
+  $("tlchip").textContent = S.rule.by === "time" ? `${ORDL[S.rule.order][2]} · ${secLabel(S.rule.timeSec)} turns` : `${ORDL[S.rule.order][2]} · ${plural(S.rule.songs, "song")} a turn`;
+  $("announce").textContent = S.say;
+  $("log").innerHTML = S.log.slice(1).map((t) => `<li>${esc(t)}</li>`).join("");
+  $("settings").innerHTML = settingsHTML();
+  if (key) { const el = document.querySelector(`[data-act="${CSS.escape(key)}"]`) || document.querySelector(`[data-set="${CSS.escape(key)}"]`) || document.getElementById(key); if (el && el !== document.activeElement) el.focus({ preventScroll: true }); }
+}
+function commit() { flush(); if (S.dirty) { S.dirty = false; render(); } else tickUI(); }
+
+// ---------- Input ----------
+function closePop(focus) { if (!S.pop) return; S.pop = null; render(); if (focus) $("chip")?.focus(); }
+const CHIPS = { ABAB: { by: "songs", order: "inTurn", songs: 1 }, ABBA: { by: "songs", order: "snake", songs: 1 }, AABB: { by: "songs", order: "inTurn", songs: 2 }, Shuffle: { by: "songs", order: "shuffle", songs: 1 }, Timer: { by: "time", order: "inTurn" } };
+document.addEventListener("click", (ev) => {
+  if (S.pop && !ev.target.closest(".modebox")) { S.pop = null; S.dirty = true; }
+  const t = ev.target.closest("[data-act]");
+  if (t && t.getAttribute("aria-disabled") !== "true") {
+    const [a, ...r] = t.dataset.act.split(":");
+    switch (a) {
+      case "rig": { const [k, v] = r; if (k === "n") { S.n = +v; reset(); } else { S[k] = ["clock"].includes(k) ? +v : v; S.dirty = true; if (k === "viewer") S.pop = null; } break; }
+      case "ev": EV[r[0]](); break;
+      case "nothing": toggleNothing(+r[0]); break;
+      case "reset": reset(); break;
+      case "pop": S.pop = S.pop === r[0] ? null : r[0]; S.dirty = true; break;
+      case "othermode": say("Only Round robin is built in this prototype."); break;
+      case "set": { const [sc, k, v] = r; setVal(sc, k, k === "by" || k === "order" ? v : +v); S.dirty = true; break; }
+      case "step": setVal(r[0], "songs", (r[0] === "room" ? S.rule : S.def).songs + +r[1]); S.dirty = true; break;
+      case "chip": { const [sc, k] = r; for (const [kk, v] of Object.entries(CHIPS[k])) { if (k === "AABB" && kk === "songs" && (sc === "room" ? S.rule : S.def).songs >= 2 && (sc === "room" ? S.rule : S.def).by === "songs") continue; setVal(sc, kk, v); } S.dirty = true; break; }
+      case "settings": S.settings = true; S.pop = null; render(); $("settings").showModal(); $("tab-" + S.tab)?.focus(); return;
+      case "stclose": $("settings").close(); return;
+      case "tab": S.tab = r[0]; S.dirty = true; break;
+    }
+  }
+  commit();
+});
+document.addEventListener("change", (ev) => {
+  const t = ev.target.closest("[data-set]"); if (!t) return;
+  const [sc, k] = t.dataset.set.split(":"), v = t.type === "checkbox" ? t.checked : t.value;
+  if (sc === "rig") S.target = v; else if (sc === "def" && k === "mode") S.def.mode = v; else setVal(sc, k, k === "cut" ? v : k === "order" || k === "by" ? v : +v);
+  S.dirty = true; commit();
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape" && S.pop && !$("settings").open) { ev.preventDefault(); closePop(true); }
+  const tab = ev.target.closest?.('[role="tab"]');
+  if (tab && ["ArrowDown", "ArrowUp", "Home", "End"].includes(ev.key)) {
+    ev.preventDefault(); const i = TABS.findIndex((t) => t[0] === S.tab), n = TABS.length;
+    S.tab = TABS[ev.key === "Home" ? 0 : ev.key === "End" ? n - 1 : (i + (ev.key === "ArrowDown" ? 1 : n - 1)) % n][0]; render(); $("tab-" + S.tab).focus();
+  }
+});
+$("settings").addEventListener("close", () => { S.settings = false; $("gear")?.focus(); });
+setInterval(() => { if (S.clock && S.turn && !document.hidden) { advanceClock(250 * S.clock); commit(); } }, 250);
+
+setup(); flush(); S.dirty = false; render();
+if (q.get("pop") === "1") { S.pop = "mode"; render(); }
+if (q.get("settings") === "1") { S.settings = true; render(); $("settings").showModal(); }
+window.__proto = { S, EV, render, commit, reset, toggleNothing, setVal };
+</script>
+</body>
+</html>
