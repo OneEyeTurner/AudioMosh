@@ -8,9 +8,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use iroh::endpoint::{IdleTimeout, QuicTransportConfig, presets};
-use iroh::{Endpoint, RelayMode, SecretKey};
-use mosh_core::wire::{ALPN, MAX_CONTROL_FRAME};
+use iroh::endpoint::{
+    ConnectError, ConnectOptions, Connection, IdleTimeout, QuicTransportConfig, presets,
+};
+use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
+use mosh_core::wire::{ALPN, ALPNS, MAX_CONTROL_FRAME, Version};
 
 /// Receive window of the control stream, and of the whole connection, since that stream is the
 /// only one a peer may open.
@@ -83,10 +85,27 @@ pub async fn bind(secret: SecretKey, relays: Relays) -> Result<Endpoint> {
     };
     Ok(builder
         .secret_key(secret)
-        .alpns(vec![ALPN.to_vec()])
+        .alpns(ALPNS.iter().map(|a| a.to_vec()).collect())
         .transport_config(transport())
         .bind()
         .await?)
+}
+
+/// Dials `addr`, offering every protocol this build speaks. The accepting side picks one, and
+/// [`version`] reads which.
+pub(crate) async fn connect(
+    endpoint: &Endpoint,
+    addr: impl Into<EndpointAddr>,
+) -> Result<Connection, ConnectError> {
+    let older = ALPNS.iter().filter(|a| **a != ALPN).map(|a| a.to_vec());
+    let opts = ConnectOptions::new().with_additional_alpns(older.collect());
+    Ok(endpoint.connect_with_opts(addr, ALPN, opts).await?.await?)
+}
+
+/// The protocol version a connection negotiated. Both sides offer only [`ALPNS`], so it is one
+/// of them; anything else would get the oldest, which sends nothing newer.
+pub(crate) fn version(conn: &Connection) -> Version {
+    Version::from_alpn(conn.alpn()).unwrap_or(Version::V20)
 }
 
 /// Caps what a peer, with or without an invite, can make this endpoint buffer, in either

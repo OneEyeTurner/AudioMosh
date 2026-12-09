@@ -105,9 +105,12 @@ SHOTS=(
   "A a-elected-me Elected, the app's own share on stage"
   "A a-queue-other Queue, the guest's queued track on stage"
   "B b-bars the stage card while mosh host plays 440 Hz: the bars stand at the tone's band, not a canned animation"
+  "C c-progress the stage card at rest: the line above the stage bar shows how far the queued track has played, and the time left"
   "C c-repeat stage bar looping the track on stage"
   "C c-again queue entry set to play 3 times, after the looping track on stage"
+  "C c-scrub the line opened by the keyboard on its slider, the pointer at 61%: the bubble names 0:24, and the time left counts from there"
   "C c-effects stage card with Nightcore on and the effects panel open"
+  "C c-fx-tip the effects chip's tip, opened by a click: the preset, Nightcore, and a row per effect"
   "C c-effects-pitch stage card with the pitch apart from the speed: 125%, +2 semitones"
   "C c-effects-queue queued entry with Slowed + reverb and its effects panel"
   "C c-fallback Queue mode with the queue empty: a live share holds the stage, and the card says until when"
@@ -131,6 +134,7 @@ SHOTS=(
   "E e-heard spectrogram, 0 to 2 kHz, of what the friend heard: one step per tone, the gap is the mute, a thin line marks each change"
   "F f-timeline mpv's track and play state as mosh join presses Next, Previous and Play/Pause twice, each with its delay from press to player"
   "G g-room the room while mosh host plays the beat from its queue"
+  "G g-late the app as a late guest: the line mid-song, where the host's queue has reached, with no slider"
   "G g-chart each bar's height against its band of the input the app recorded, with Pearson r"
   "H h-turn Open mode: the guest's own queue holds the stage, its track on the guest's card, and the app's queue panel lists only its own tracks"
   "H h-spotlight the guest's queue ran out: the stage stays free although the app's share is live, and the spotlight toast offers to take it"
@@ -154,6 +158,7 @@ SHOTS=(
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
 CLIPS=(
+  "C c-scrub 20,15,10 the stage card as the pointer aims across the line, the bubble naming the time under it, then a click seeks back to 30%"
   "D d-dance 8,6,4,3,2 the app hearts Night Drive: its alien cheers, then dances, beside the guest's, which loves it too"
   "D d-theme 10,8,6,4,3 the window as mpv moves to its second track: the accent and the drifting ground fade from one cover's colors to the other's"
   "G g-bars 20,15,10 the stage card while the beat plays: each bar rises with its band and falls in the rests"

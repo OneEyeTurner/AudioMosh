@@ -21,6 +21,7 @@ use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use mosh_core::invite::{Gate, InviteId, InvitePolicy, InviteToken, KnockId};
 use mosh_core::love::{self, Play};
 use mosh_core::playing::{self, Playing, Shown};
+use mosh_core::progress::{self, Progress};
 use mosh_core::remote::{Desk, MediaAction, MediaResult, Remote};
 use mosh_core::room::{
     Intent, Profile, Reject, RoomState, SourceInfo, join, move_host, promote, succession,
@@ -303,6 +304,23 @@ impl Presses {
     }
 }
 
+/// How far a share has played, as of `at` on this machine's clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timed {
+    pub progress: Progress,
+    pub at: Instant,
+}
+
+impl Timed {
+    /// Where the play stands now.
+    pub fn now(&self) -> Progress {
+        self.progress.after(self.at.elapsed().as_millis() as u64)
+    }
+}
+
+/// How far each share has played, for the room.
+pub type Progresses = BTreeMap<StreamKey, Timed>;
+
 /// Where the handle sends intents, subscriptions and audio right now.
 pub(crate) enum Link {
     Host {
@@ -328,6 +346,8 @@ struct Replay {
     sources: BTreeMap<SourceId, SourceInfo>,
     /// What each of those sources plays, restated after them.
     playing: BTreeMap<SourceId, Playing>,
+    /// How far each of those sources has played, restated aged after the songs.
+    progress: BTreeMap<SourceId, Timed>,
     /// This member's alien as it last chose it. Every `Hello` carries it, and a new host whose
     /// state shows another hears it again.
     avatar: Avatar,
@@ -345,6 +365,7 @@ impl Replay {
             Intent::Unpublish(id) => {
                 self.sources.remove(id);
                 self.playing.remove(id);
+                self.progress.remove(id);
             }
             Intent::SetAvatar(avatar) => self.avatar = *avatar,
             _ => {}
@@ -357,6 +378,14 @@ impl Replay {
             .iter()
             .filter(|(id, _)| self.sources.contains_key(id))
             .map(|(id, p)| (*id, p.clone()))
+    }
+
+    /// How far each published source has played now, for a new host. It shows none until told.
+    fn progresses(&self) -> impl Iterator<Item = (SourceId, Progress)> + '_ {
+        self.progress
+            .iter()
+            .filter(|(id, _)| self.sources.contains_key(id))
+            .map(|(id, t)| (*id, t.now()))
     }
 
     /// The intents that make `state` list `me`'s sources as the member published them, and show
@@ -435,6 +464,8 @@ pub struct Room {
     state: watch::Receiver<RoomState>,
     /// What each share plays, as the host shows it to the room.
     playing: watch::Receiver<Shown>,
+    /// How far each share has played, as the host shows it to the room.
+    progress: watch::Receiver<Progresses>,
     /// The bubbles the room shows, as the host lets them through.
     bubbles: broadcast::Sender<Said>,
     /// The invites and knocks while this member hosts. Empty otherwise.
@@ -574,6 +605,7 @@ impl Room {
     ) -> Room {
         let (state_tx, state_rx) = watch::channel(state);
         let (playing_tx, playing_rx) = watch::channel(Shown::new());
+        let (progress_tx, progress_rx) = watch::channel(Progresses::new());
         let (bubbles_tx, _) = broadcast::channel(BUBBLE_QUEUE);
         let (gate_view, gate) = watch::channel(GateView::default());
         let (audio_tx, audio) = mpsc::channel(AUDIO_QUEUE);
@@ -589,6 +621,7 @@ impl Room {
             shared: shared.clone(),
             state_tx,
             playing_tx,
+            progress_tx,
             bubbles_tx: bubbles_tx.clone(),
             gate_view,
             clock,
@@ -603,6 +636,7 @@ impl Room {
             peer,
             state: state_rx,
             playing: playing_rx,
+            progress: progress_rx,
             bubbles: bubbles_tx,
             gate,
             audio: audio.into(),
@@ -669,6 +703,65 @@ impl Room {
             }
             Link::Guest { cmd, .. } => {
                 if cmd.try_send(GuestMsg::Playing(source, song)).is_err() {
+                    return Err("the room is busy");
+                }
+            }
+            Link::Down => {}
+        }
+        Ok(())
+    }
+
+    /// How far each share in the room has played, as the host shows it: only shares the state
+    /// lists, each changing at most every 2 s, and each as of when it arrived, so a reader
+    /// advances it with [`Timed::now`]. Empty for a moment after a host change, until each member
+    /// restates its own, and always empty in a room whose host runs AudioMosh 0.4.0.
+    pub fn progress(&self) -> watch::Receiver<Progresses> {
+        self.progress.clone()
+    }
+
+    /// Says how far one of this member's shares, the queue source included, has played, or
+    /// `None` to show nothing. The host shows a change at most every 2 s per share, the last one
+    /// always, aged by its wait. Every new host hears it again, aged. Refuses a progress outside
+    /// the wire's limits and a source this member has not published or has unpublished since.
+    /// A host on AudioMosh 0.4.0 hears nothing. Errs too when a guest's command queue is full:
+    /// the host has not heard it then, so the caller says it again later.
+    pub fn set_progress(
+        &self,
+        source: SourceId,
+        progress: Option<Progress>,
+    ) -> Result<(), &'static str> {
+        if let Some(p) = &progress {
+            progress::check(p)?;
+        }
+        let mut replay = self.shared.replay();
+        // As with songs: a progress for a share this member has stopped could land on a later
+        // share that reuses its id.
+        if !replay.sources.contains_key(&source) {
+            return Err("this member does not share that source");
+        }
+        match progress {
+            Some(progress) => replay.progress.insert(
+                source,
+                Timed {
+                    progress,
+                    at: Instant::now(),
+                },
+            ),
+            None => replay.progress.remove(&source),
+        };
+        let me = self.me();
+        match &*self.shared.link.read().unwrap_or_else(|e| e.into_inner()) {
+            Link::Host { cmd, .. } => {
+                let _ = cmd.send(HostCmd::Progress {
+                    who: me,
+                    session: LOCAL_SESSION,
+                    source,
+                    progress,
+                });
+            }
+            // A link to a host on `audiomosh/20` drops it unsent.
+            Link::Guest { cmd, .. } => {
+                if cmd.try_send(GuestMsg::Progress(source, progress)).is_err() {
                     return Err("the room is busy");
                 }
             }
@@ -1143,6 +1236,7 @@ struct Driver {
     shared: Arc<Shared>,
     state_tx: watch::Sender<RoomState>,
     playing_tx: watch::Sender<Shown>,
+    progress_tx: watch::Sender<Progresses>,
     bubbles_tx: broadcast::Sender<Said>,
     gate_view: watch::Sender<GateView>,
     /// The gate's clock, for every term this member hosts.
@@ -1189,10 +1283,10 @@ impl Driver {
                 handed_off,
             } => Ready::Search(trusted, from, handed_off),
             Next::Guest(c) => {
-                // Each host shows its own board, which starts empty. Cleared before `replay` is
+                // Each host shows its own boards, which start empty. Cleared before `replay` is
                 // taken, so a caller that holds a borrow of `playing` while it calls in cannot
                 // deadlock with this.
-                self.playing_tx.send_replace(Shown::new());
+                self.clear_boards();
                 let replay = self.shared.replay();
                 let (cmd, cmd_rx) = mpsc::channel(CMD_QUEUE);
                 let _ = cmd.try_send(GuestMsg::Subscribe(replay.subs.clone()));
@@ -1201,6 +1295,9 @@ impl Driver {
                 }
                 for (source, song) in replay.songs() {
                     let _ = cmd.try_send(GuestMsg::Playing(source, Some(song)));
+                }
+                for (source, p) in replay.progresses() {
+                    let _ = cmd.try_send(GuestMsg::Progress(source, Some(p)));
                 }
                 let _ = cmd.try_send(GuestMsg::LovesCurrent(replay.loves_current));
                 tokio::spawn(guest::datagram_reader(
@@ -1232,6 +1329,7 @@ impl Driver {
         let router = Arc::new(Router::new(
             self.state_tx.clone(),
             self.playing_tx.clone(),
+            self.progress_tx.clone(),
             self.bubbles_tx.clone(),
         ));
         router.sinks.write().unwrap().insert(
@@ -1258,6 +1356,14 @@ impl Driver {
                 session: LOCAL_SESSION,
                 source,
                 playing: Some(song),
+            });
+        }
+        for (source, p) in replay.progresses() {
+            let _ = local_tx.send(HostCmd::Progress {
+                who: me,
+                session: LOCAL_SESSION,
+                source,
+                progress: Some(p),
             });
         }
         let _ = local_tx.send(HostCmd::LovesCurrent {
@@ -1300,16 +1406,18 @@ impl Driver {
             lost: Default::default(),
             heard: Default::default(),
             board: Default::default(),
+            progress: Default::default(),
             loves: Default::default(),
             loved_mine: Default::default(),
             fans: Default::default(),
         };
         // The old host's songs go before the new state, which may no longer list their shares.
-        self.playing_tx.send_replace(Shown::new());
+        self.clear_boards();
         // The flags the old host set are for its view of the stage: each member says its word again.
         actor.follow_play();
         actor.publish();
         actor.publish_playing();
+        actor.publish_progress();
         // Told once the link is up and the state names this member, so the handle can invite.
         if let Some(changed) = changed {
             let _ = self.events.try_send(changed);
@@ -1328,6 +1436,7 @@ impl Driver {
             endpoint: &self.endpoint,
             state_tx: &self.state_tx,
             playing_tx: &self.playing_tx,
+            progress_tx: &self.progress_tx,
             bubbles_tx: &self.bubbles_tx,
             cmd_rx,
             events: &self.events,
@@ -1418,7 +1527,7 @@ impl Driver {
                     && trusted.term == c.state.term;
                 self.shared.me.store(c.me.0, Relaxed);
                 // The old room's songs go before the new state names its shares.
-                self.playing_tx.send_replace(Shown::new());
+                self.clear_boards();
                 self.state_tx.send_replace(c.state.clone());
                 let _ = self.events.try_send(if same {
                     RoomEvent::Reconnected
@@ -1450,13 +1559,19 @@ impl Driver {
     fn stepped_down(&self, c: Connected) -> Next {
         self.shared.me.store(c.me.0, Relaxed);
         // The old room's songs go before the new state names its shares.
-        self.playing_tx.send_replace(Shown::new());
+        self.clear_boards();
         self.state_tx.send_replace(c.state.clone());
         let _ = self.events.try_send(RoomEvent::HostChanged {
             from: None,
             lost: true,
         });
         Next::Guest(c)
+    }
+
+    /// Forgets what the last host showed of each share: its song and its progress.
+    fn clear_boards(&self) {
+        self.playing_tx.send_replace(Shown::new());
+        self.progress_tx.send_replace(Progresses::new());
     }
 
     async fn lost(&self) -> Next {

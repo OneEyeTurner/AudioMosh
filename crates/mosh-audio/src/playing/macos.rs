@@ -13,7 +13,7 @@ use objc2_app_kit::NSRunningApplication;
 use objc2_foundation::NSString;
 
 use super::osa::{self, Player};
-use super::{Found, MAX_ART_SOURCE, PlayingError, Target, shows_paused};
+use super::{MAX_ART_SOURCE, Now, PlayingError, Target, shows_paused};
 use crate::capture;
 
 const OSASCRIPT: &str = "/usr/bin/osascript";
@@ -21,12 +21,12 @@ const OSASCRIPT: &str = "/usr/bin/osascript";
 const TIMEOUT: Duration = Duration::from_secs(3);
 /// All the players of one read, inside the watcher's 5 s limit.
 const BUDGET: Duration = Duration::from_secs(4);
-/// A song's three fields and an art URL.
+/// A song's three fields, an art URL, and its position and duration.
 const MAX_NOW: usize = 64 * 1024;
 
 /// Asks only the players that run, which also keeps a script from launching one. The script
 /// names the app, so it compiles only against an app that is installed.
-pub fn read(target: &Target) -> Result<Option<Found>, PlayingError> {
+pub fn read(target: &Target) -> Result<Option<Now>, PlayingError> {
     // Only to match an app share by bundle id, so a failure falls back to names.
     let apps = capture::list_apps().unwrap_or_default();
     let players: Vec<&'static Player> = osa::candidates(target, &apps)
@@ -44,7 +44,7 @@ pub fn read(target: &Target) -> Result<Option<Found>, PlayingError> {
             TIMEOUT.min(left),
             MAX_NOW,
         )?;
-        Ok(osa::parse_now(&out, p).filter(|s| !s.paused || paused_shows))
+        Ok(osa::parse_now(&out, p).filter(|n| !n.song.paused || paused_shows))
     })
     .map_err(|e| PlayingError::Backend(e.to_string()))
 }

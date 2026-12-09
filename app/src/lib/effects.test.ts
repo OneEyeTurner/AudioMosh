@@ -2,7 +2,7 @@
 // syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BASS, NONE, PITCH, PRESETS, REVERB, SPEED, effectsLabel, effectsWords, isNone, pitchOfSpeed, playMs, presetOf, respeed, semis, trackPos, valid } from "./effects.ts";
+import { BASS, NONE, PITCH, PRESETS, REVERB, SPEED, effectsLabel, effectsTip, effectsWords, isNone, pitchOfSpeed, playMs, presetOf, semis, valid } from "./effects.ts";
 
 test("each preset is within the room's limits and names itself", () => {
   for (const p of PRESETS) {
@@ -42,14 +42,34 @@ test("a track plays for its length over its speed", () => {
   assert.equal(playMs(40_000, { speed: 80, pitch: null, bassDb: 0, reverb: 0 }), 50_000);
 });
 
-test("the clock follows a speed change from when it happens", () => {
-  let m = { since: 1000, at: 0, speed: 100 };
-  assert.equal(trackPos(m, 3000), 2000);
-  m = respeed(m, 150, 3000);
-  assert.deepEqual(m, { since: 3000, at: 2000, speed: 150 });
-  assert.equal(trackPos(m, 5000), 5000, "2 s more at 1.5 times is 3 s of track");
-  assert.equal(respeed(m, 150, 9000), m, "the same speed keeps the mark");
-  assert.equal(trackPos(m, 2000), 2000, "never before its mark");
+test("a 1:48 track shows the time it takes at 85, 100 and 105 %", () => {
+  const at = (speed: number) => ({ speed, pitch: null, bassDb: 0, reverb: 0 });
+  assert.equal(playMs(108_000, at(85)), 127_058, "2:07");
+  assert.equal(playMs(108_000, at(100)), 108_000, "1:48");
+  assert.equal(playMs(108_000, at(105)), 102_857, "1:43, nearly");
+});
+
+test("the effects tip names the preset and lists each effect that is on", () => {
+  const slowed = PRESETS.find((p) => p.name === "Slowed + reverb")!.effects;
+  assert.deepEqual(effectsTip(slowed, false), {
+    preset: "Slowed + reverb",
+    rows: [
+      { name: "Speed", value: "85%" },
+      { name: "Pitch", value: "\u22122.8 st", note: "moves with speed" },
+      { name: "Reverb", value: "40%" },
+    ],
+  });
+  assert.deepEqual(effectsTip({ speed: 125, pitch: 0, bassDb: 6, reverb: 0 }, true), {
+    preset: null,
+    rows: [
+      { name: "Speed", value: "125%" },
+      { name: "Pitch", value: "kept", note: "apart from speed" },
+      { name: "Bass boost", value: "+6 dB" },
+      { name: "Loop", value: "on" },
+    ],
+  });
+  assert.deepEqual(effectsTip({ speed: 100, pitch: -3, bassDb: 0, reverb: 0 }, false).rows, [{ name: "Pitch", value: "\u22123 st" }]);
+  assert.deepEqual(effectsTip(NONE, false), { preset: null, rows: [] });
 });
 
 test("a pitch apart from the speed shows on the chip and in words", () => {
