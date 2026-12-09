@@ -466,11 +466,14 @@ mod tests {
             Some(Play::Queued { entry: dusk })
         );
 
-        // In Elected mode the queue source names no entry.
         let mut elected = queued();
         go(&mut elected, 0, Intent::SetMode(ModeKind::Elected));
         assert_eq!(elected.stage, Some(key(1, SourceId::QUEUE.0)));
-        assert_eq!(current_play(&elected, None), None);
+        let first = elected.queue.iter().find(|e| e.owner == m(1)).unwrap().id;
+        assert_eq!(
+            current_play(&elected, None),
+            Some(Play::Queued { entry: first })
+        );
         assert_eq!(current_play(&RoomState::default(), Some(&one)), None);
     }
 

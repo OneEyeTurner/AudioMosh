@@ -1614,6 +1614,7 @@ impl Driver {
             loves: Default::default(),
             loved_mine: Default::default(),
             fans: Default::default(),
+            start_wait: None,
             // Shots and menus do not outlive their host: members say their menus again.
             volley: Volley::default(),
             at_work: busy::Board::default(),

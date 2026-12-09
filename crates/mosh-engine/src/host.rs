@@ -22,8 +22,8 @@ use mosh_core::playing::{self, Board, Playing, Shown};
 use mosh_core::progress::{self, Progress};
 use mosh_core::remote::{Answered, Desk, Forward, MediaAction, MediaResult};
 use mosh_core::room::{
-    Intent, Profile, Reject, RoomState, apply, away, expired, forget_former, join, leave,
-    move_host, move_target, tick, transfer,
+    Intent, Profile, Reject, RoomState, Start, StartWait, apply, away, check_start, expired,
+    forget_former, join, leave, move_host, move_target, tick, transfer,
 };
 use mosh_core::shot::{self, Feel, Shot, Target, Volley};
 use mosh_core::wire::{
@@ -392,6 +392,7 @@ pub(crate) struct Actor {
     pub loved_mine: Loves,
     /// The play the members' `loves_current` flags are for.
     pub fans: Fans,
+    pub start_wait: Option<StartWait>,
     /// The lasers on their way out. See [`mosh_core::shot`].
     pub volley: Volley,
     /// Who works in which menu. See [`mosh_core::busy`].
@@ -450,7 +451,9 @@ impl Actor {
         prober.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let (probed_tx, mut probed_rx) = mpsc::channel(MAX_MEMBERS * 2);
         let mut joining = false;
+        self.watch_start(None, None, now_ms_since(self.started));
         let ending = loop {
+            let before = self.state.stage;
             let mut handing = None;
             // A drag that settles or a board that may go: shots and menus leave on time.
             let wake = self.lasers_due();
@@ -502,6 +505,7 @@ impl Actor {
                     break Ending::Transferred(to, closing);
                 }
             }
+            self.watch_start(None, before, now_ms_since(self.started));
             self.board.retain(&self.state);
             self.progress.retain(&self.state);
             self.looks.retain(&self.state);
@@ -595,6 +599,7 @@ impl Actor {
             self.lost.pop_front();
         }
         tick(&mut self.state, now_ms);
+        self.check_start(now_ms);
         for late in self.desk.expire(&self.state, now_ms) {
             self.tell_presser(late);
         }
@@ -645,6 +650,36 @@ impl Actor {
             && shot::is_seek(&before, &after)
         {
             self.shoot(key.member, Target::seek_to(&after), Feel::Drag, now_ms);
+        }
+    }
+
+    fn watch_start(&mut self, by: Option<MemberIdx>, before: Option<StreamKey>, now_ms: u64) {
+        let stage = self.state.stage;
+        if stage != before && self.start_wait.is_none_or(|w| Some(w.key) != stage) {
+            self.start_wait = StartWait::after_move(&self.state, by, before, now_ms);
+        }
+    }
+
+    fn version_of(&self, who: MemberIdx) -> Version {
+        match self.router.sinks.read().unwrap().get(&who).map(|s| &s.out) {
+            Some(Out::Conn(c)) => crate::net::version(c),
+            _ => Version::NEWEST,
+        }
+    }
+
+    fn check_start(&mut self, now_ms: u64) {
+        let Some(wait) = self.start_wait else {
+            return;
+        };
+        match check_start(&mut self.state, wait, now_ms) {
+            Start::Waits => {}
+            Start::Over => self.start_wait = None,
+            Start::Late => {
+                self.start_wait = None;
+                if let Some(by) = wait.by {
+                    self.reject(by, Reject::UnknownStream(wait.key));
+                }
+            }
         }
     }
 
@@ -1169,18 +1204,27 @@ impl Actor {
                     },
                     intent => intent,
                 };
+                // An app before `audiomosh/24` plays no queue in Elected, so its queue takes no
+                // vote.
+                if let Intent::Vote(Some(k)) = intent
+                    && k.source == SourceId::QUEUE
+                    && self.version_of(k.member) < Version::V24
+                {
+                    return self.reject(who, Reject::UnknownStream(k));
+                }
                 let before = self.state.clone();
                 match apply(&mut self.state, who, intent.clone(), now_ms) {
                     Err(reject) => self.reject(who, reject),
-                    // Only a change shoots: a no-op, such as a stale Skip, fires nothing.
-                    Ok(()) if self.state.epoch != before.epoch => {
-                        if let Some((target, feel)) =
-                            shot::of_intent(&before, &self.state, who, &intent)
+                    Ok(()) => {
+                        // Only a change shoots: a no-op, such as a stale Skip, fires nothing.
+                        if self.state.epoch != before.epoch
+                            && let Some((target, feel)) =
+                                shot::of_intent(&before, &self.state, who, &intent)
                         {
                             self.shoot(who, target, feel, now_ms);
                         }
+                        self.watch_start(Some(who), before.stage, now_ms);
                     }
-                    Ok(()) => {}
                 }
             }
             HostCmd::Subscribe { who, session, keys } => {
@@ -3090,6 +3134,7 @@ mod tests {
             loves: Loves::default(),
             loved_mine: Loves::default(),
             fans: Fans::default(),
+            start_wait: None,
             volley: Volley::default(),
             at_work: busy::Board::default(),
             seen_track: None,

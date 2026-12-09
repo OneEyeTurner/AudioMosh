@@ -15,6 +15,7 @@
   "motion": "reduce",
   "textSize": "large",
   "stageBars": "wave",
+  "stageVisual": "moons",
   "discordPresence": true,
   "discordJoin": true,
   "avatar": {

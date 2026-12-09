@@ -7,6 +7,8 @@
   import Avatar from "./Avatar.svelte";
   import StageBar from "./StageBar.svelte";
   import StageBars from "./StageBars.svelte";
+  import StageVisual from "./StageVisual.svelte";
+  import { SHAPE, isVisual, lookOf } from "./visuals.ts";
   import FavoriteButton from "./FavoriteButton.svelte";
   import FavoritesButton from "./FavoritesButton.svelte";
   import { queueNote } from "./notice";
@@ -26,6 +28,15 @@
   const song = $derived(np?.kind === "live" ? store.songFor(np.key) : undefined);
   // The sharer's player holds the song paused: the card says so instead of Playing.
   const paused = $derived(store.stagePaused);
+  const stage = $derived(paused ? "paused" : playing ? "playing" : "idle");
+
+  const look = $derived(lookOf(store.settings));
+  const visual = $derived(isVisual(look) ? look : null);
+  const shape = $derived(visual ? SHAPE[visual] : null);
+  let rowEl: HTMLElement | undefined = $state();
+  let coverEl: HTMLElement | undefined = $state();
+  // A ring visual holds its place with a disc while the song has no cover.
+  const disc = $derived(!song?.art && !!np && !!shape?.ring);
 
   // The room takes its color from the song's cover. `App` turns the palette into the root's tokens.
   const art = $derived(song?.art ?? null);
@@ -46,14 +57,27 @@
   });
 </script>
 
-<section class="pane stage" data-testid="stage-card" data-aim={AIM.stage} data-state={paused ? "paused" : playing ? "playing" : "idle"} aria-labelledby="stage-title">
+<section
+  class="pane stage"
+  data-testid="stage-card"
+  data-aim={AIM.stage}
+  data-state={stage}
+  data-look={look}
+  data-visual={visual ? "" : null}
+  data-ring={shape?.ring ? "" : null}
+  data-under={shape?.under ? "" : null}
+  data-thump={shape?.thump ? "" : null}
+  aria-labelledby="stage-title"
+>
+  {#if visual}<StageVisual {visual} {stage} row={rowEl} cover={coverEl} hasCover={!!song?.art} />{/if}
   <div class="top">
     <h2 class="card-title" id="stage-title" tabindex="-1" bind:this={heading}>Stage</h2>
     <!-- What you hear sits with what is on stage. Mix's volumes are on the sources in "In the room". -->
     <span class="listen"><span class="muted lab" aria-hidden="true">Listen</span><ListenControl /></span>
   </div>
-  <div class="row">
-    {#if song?.art}<div class="art-glow"><img class="art" class:art-paused={paused} src={song.art} alt="" width="112" height="112" data-testid="stage-art" /></div>{/if}
+  <div class="row" bind:this={rowEl}>
+    {#if song?.art}<div class="art-glow" bind:this={coverEl}><img class="art" class:art-paused={paused} src={song.art} alt="" width="112" height="112" data-testid="stage-art" /></div>
+    {:else if disc}<div class="art-glow" bind:this={coverEl}><div class="art-none" aria-hidden="true" data-testid="stage-art-none">♪</div></div>{/if}
     <div class="who">
       {#if np && owner}
         {@const title = song?.title ?? np.title}
@@ -63,7 +87,7 @@
         <p class="title idle-text">Nothing on stage</p>
         <p class="owner muted" data-testid={note ? "stage-queue-note" : null}>{note ?? "Share some audio, or take the stage from a member's source."}</p>
       {/if}
-      <StageBars sounding={playing && !paused} />
+      <StageBars />
     </div>
     <!-- The heart sits under the state, so the title keeps its width. -->
     <div class="side">
@@ -84,7 +108,9 @@
 </section>
 
 <style>
-  .stage { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+  /* A stacking context of its own, so a visual's canvases can sit under the card's text and over it. */
+  .stage { position: relative; isolation: isolate; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+  .stage[data-visual] { overflow: hidden; }
   .top { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; min-height: 20px; }
   .listen { display: inline-flex; align-items: center; gap: 8px; }
   .lab { font-size: 12px; }
@@ -94,7 +120,19 @@
   .idle-text { color: var(--muted); }
   /* The wrapper holds the art's place while the image loads. The art floats on the ground. */
   .art-glow { position: relative; flex: none; width: 112px; height: 112px; }
+  /* What a visual needs around the row (`SHAPE` in `visuals.ts`). One that runs under the title
+     moves the title up and keeps the row's lower half for itself, as the bars have it. One that
+     rings the cover gives it 10 px more room above and below. A visual's button floats at the
+     row's bottom right, out of the ribbons' way. */
+  .stage[data-visual] .row { position: relative; min-height: 112px; }
+  .stage[data-under] .who { align-self: flex-start; padding-top: 10px; }
+  .stage[data-ring] .row { margin: 10px 0; }
+  .stage[data-ring] .art-glow { margin-left: 8px; }
+  .stage[data-thump] .art-glow { will-change: transform; }
   .art { position: relative; display: block; width: 112px; height: 112px; border-radius: var(--radius); object-fit: cover; background: var(--row); box-shadow: var(--art-shadow); }
+  /* The place of a cover that is not there, so the ring has something to ring. It floats on the
+     ground as the art does. */
+  .art-none { position: relative; display: grid; place-items: center; width: 112px; height: 112px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--mood-2) 55%, var(--surface)), color-mix(in srgb, var(--mood-1) 60%, var(--surface-2)) 70%); color: #fff; font-size: 34px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12), var(--art-shadow); }
   .owner { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
   .owner :global(svg) { flex: none; }
   .side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }

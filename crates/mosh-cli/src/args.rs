@@ -109,6 +109,11 @@ pub struct Common {
     /// they play now, in order. The stage is left free for anyone when they run out.
     #[arg(long, requires = "queue")]
     pub play_queue: bool,
+    /// In Elected mode, vote once joined: `queue` for your own queue, once the host lists your
+    /// `--queue` tracks, or `<member>:<source>` for that stream. The host refuses a vote for a
+    /// stream that cannot win, such as one nobody shares.
+    #[arg(long, value_parser = parse_vote)]
+    pub vote: Option<VoteFor>,
     /// stage, solo:<member>:<source> or mix.
     #[arg(long, value_parser = parse_listen, default_value = "stage")]
     pub listen: Listen,
@@ -370,6 +375,23 @@ pub fn parse_listen(s: &str) -> Result<Listen> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoteFor {
+    OwnQueue,
+    Stream(StreamKey),
+}
+
+pub fn parse_vote(s: &str) -> Result<VoteFor> {
+    Ok(match s.split(':').collect::<Vec<_>>()[..] {
+        ["queue"] => VoteFor::OwnQueue,
+        [member, source] => VoteFor::Stream(StreamKey {
+            member: MemberIdx(member.parse().context("vote member is a number 0 to 255")?),
+            source: SourceId(source.parse().context("vote source is a number 0 to 255")?),
+        }),
+        _ => bail!("vote is queue or <member>:<source>"),
+    })
+}
+
 /// A key from `--keys-from-stdin`: next, previous or play-pause.
 pub fn parse_key(s: &str) -> Result<MediaAction> {
     Ok(match s.trim() {
@@ -583,6 +605,19 @@ mod tests {
             "mix:1",
         ] {
             assert!(parse_listen(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn votes() {
+        let k = StreamKey {
+            member: MemberIdx(0),
+            source: SourceId(0),
+        };
+        assert_eq!(parse_vote("queue").unwrap(), VoteFor::OwnQueue);
+        assert_eq!(parse_vote("0:0").unwrap(), VoteFor::Stream(k));
+        for bad in ["", "queue:1", "0", "0:", "x:0", "256:0", "0:0:0"] {
+            assert!(parse_vote(bad).is_err(), "{bad}");
         }
     }
 

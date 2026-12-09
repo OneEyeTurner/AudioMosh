@@ -1,5 +1,6 @@
 <script lang="ts">
   import { store } from "./store.svelte";
+  import SayBox from "./SayBox.svelte";
   import Avatar from "./Avatar.svelte";
 
   const hosting = $derived(store.view?.me === store.view?.host);
@@ -15,7 +16,8 @@
   <span class="item">Out <b data-testid="stat-out">{Math.round(store.outPps)}</b> pkt/s</span>
   <span class="item" class:warn={store.underruns > 0}>Underruns <b data-testid="stat-underruns">{store.underruns}</b></span>
   <span class="item" class:warn={store.dropsTotal > 0} title={detail}>Host drops <b data-testid="stat-drops">{store.dropsTotal}</b></span>
-  <!-- At the right end, clear of anything pinned to the bottom left. -->
+  <div class="say-slot"><SayBox /></div>
+  <!-- At the right end, after the say box, clear of anything pinned to the bottom left. -->
   <button
     type="button"
     class="btn btn-sm temper"
@@ -32,11 +34,12 @@
 
 <style>
   .status {
-    display: flex; flex-wrap: wrap; gap: 4px 20px; padding: 7px 16px; font-size: 12px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; padding: 6px 16px; font-size: 12px;
     color: var(--muted); background: var(--bar); border-top: 1px solid transparent;
   }
   .item { display: inline-flex; align-items: center; gap: 6px; }
-  .temper { margin-left: auto; padding: 0 11px 0 4px; color: var(--text); }
+  .say-slot { margin-left: auto; flex: 0 1 480px; min-width: min(240px, 100%); }
+  .temper { padding: 0 11px 0 4px; color: var(--text); }
   .temper[aria-expanded="true"] { border-color: var(--accent); }
   /* In a narrow window only the face shows; the button keeps its name for screen readers. */
   @media (max-width: 560px) { .label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; } .temper { padding: 0 4px; } }

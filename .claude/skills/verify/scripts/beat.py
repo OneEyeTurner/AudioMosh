@@ -37,7 +37,7 @@ HOP_S = 0.01
 WINDOW_S = 0.05
 SHOWN = [(0, "Bass bar", "20–88 Hz"), (3, "Mid bar", "426–937 Hz"), (6, "Treble bar", "4.5–16 kHz")]
 PASS_R = 0.8
-SECONDS = 150  # the beat's length; verify.sh's G host runs 120 s of it
+SECONDS = 180  # the beat's length; verify.sh's G host runs 150 s of it
 
 
 def make(path):

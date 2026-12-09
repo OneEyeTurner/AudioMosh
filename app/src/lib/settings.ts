@@ -5,6 +5,7 @@
 import type { Intent, ModeKind } from "./api";
 import type { Avatar } from "./avatar";
 import type { BarStyle } from "./bars";
+import type { Visual } from "./visuals.ts";
 import { DEFAULT_TEMPERAMENT, DEFAULT_TINT, type Temperament, type Tint } from "./feelings.ts";
 
 export type Theme = "system" | "light" | "dark";
@@ -15,6 +16,9 @@ export type TextSize = "normal" | "large";
 export type UpdateChannel = "stable" | "dev";
 /** How often your alien speaks on its own. `off` also hides the other aliens' quips and answers. */
 export type Chatter = "off" | "rare" | "lively";
+
+/** Which look the stage card shows: `bars`, drawn in the style `stageBars` names, or a canvas visual. */
+export type StageVisual = "bars" | Visual;
 
 /** As `get_settings` returns it. The Rust `Settings` struct, in camelCase. */
 export interface Settings {
@@ -35,8 +39,12 @@ export interface Settings {
   albumAccent: boolean;
   motion: Motion;
   textSize: TextSize;
-  /** How the stage card draws its bars on this device. */
+  /** How the stage card draws its bars on this device, when `stageVisual` is `bars`. */
   stageBars: BarStyle;
+  /** The look of the stage card on this device: the bars in `stageBars`, or a canvas visual. A
+   * field of its own, because older builds reset a `stageBars` they do not know. Halo + Ribbons
+   * by default. `visuals.ts` joins the two into one look. */
+  stageVisual: StageVisual;
   /** Show AudioMosh on my Discord profile. Off by default. */
   discordPresence: boolean;
   /** Let Discord friends ask to join, through an invite that always asks the host first. Only
@@ -91,6 +99,7 @@ export const DEFAULT_SETTINGS: Settings = {
   motion: "system",
   textSize: "normal",
   stageBars: "bars",
+  stageVisual: "haloRibbons",
   discordPresence: false,
   discordJoin: false,
   // The Rust side always sends a saved avatar; this stands in only until settings load. It is

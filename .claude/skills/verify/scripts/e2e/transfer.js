@@ -14,33 +14,37 @@
     await click("share-tab-tone");
     await type("tone-hz", "523");
     await click("share-submit");
-    await wait("my-share-0", 10000);
+    await openIn("audio-toggle", "my-share-0", 10000);
+    await closeIn("audio-toggle");
     // The link asks first, so the guest knocks and waits for Admit.
     let knock = null;
     for (let i = 0; i < 300 && !knock; i++) { knock = document.querySelector('[data-testid^="knock-admit-"]'); if (!knock) await sleep(100); }
     if (!knock) throw new Error("timeout waiting for a knock");
     knock.click();
-    await wait("member-1", 30000);
+    await openIn("crew-button", "member-1", 30000);
+    await closeIn("crew-button");
     await click("solo-1-0");
     await sleep(3000);
-    // What the page shows of the room: who hosts, who is me, my share, the host's controls, the stage card's solo note.
+    // What the page shows of the room: who hosts and who is me in Everyone here, my share, the host's controls, the stage card's solo note.
     // A name sits in <bdi>, and a toast's text carries direction marks around a name, which the check does not read.
     const bare = (s) => (s ?? "").replace(/[⁨⁩]/g, "").trim();
     const nameOf = (idx) => bare(q("member-" + idx)?.querySelector(".name bdi")?.textContent) || "none";
-    const seen = () => {
+    // Your audio and Everyone here are popovers, and one opens at a time: read the share, then the members.
+    const seen = async () => {
+      const share = (await openIn("audio-toggle", "my-share-0")).dataset.state;
+      await openIn("crew-button", "member-1");
       const host = [...document.querySelectorAll('[data-testid^="member-"]')].find((m) => m.querySelector(".chip-host"));
       const me = [...document.querySelectorAll('[data-testid^="member-"]')].find((m) => m.querySelector(".chip-you"));
-      const modes = ["open", "elected", "roundRobin", "queue"].map((k) => q("mode-" + k));
       return "host=" + (host ? bare(host.querySelector(".name bdi")?.textContent) : "none") +
         " me=" + (me ? me.dataset.testid.replace("member-", "") + ":" + bare(me.querySelector(".name bdi")?.textContent) : "none") +
-        " share=" + (q("my-share-0")?.dataset.state ?? "none") +
+        " share=" + share +
         " copyInvite=" + !!q("copy-invite") +
-        " modesDisabled=" + modes.filter((b) => b?.disabled).length + "/" + modes.filter(Boolean).length +
+        " modeChip=" + !!q("mode-chip") +
         " why=" + (q("mode-why") ? JSON.stringify(bare(q("mode-why").textContent)) : "none") +
         " hostMenu=" + !!q("host-menu-1") +
         " solo=" + JSON.stringify(bare(q("listen-solo-note")?.textContent) || "none");
     };
-    await report("BEFORE " + seen());
+    await report("BEFORE " + (await seen()));
     const shown = async (line) => { await report(line); await sleep(2500); };
     await click("host-menu-1");
     await wait("make-host-1");
@@ -56,14 +60,14 @@
     // The room moves: the guest's chip reads Host, and a toast says so.
     const moved = () => !!q("member-1")?.querySelector(".chip-host") && !!document.querySelector('[data-testid="toast"]');
     for (let i = 0; i < 300 && !moved(); i++) await sleep(100);
-    if (!moved()) throw new Error("timeout waiting for the guest to host, the page reads " + seen());
-    for (let i = 0; i < 100 && q("my-share-0")?.dataset.state !== "live"; i++) await sleep(100);
+    if (!moved()) throw new Error("timeout waiting for the guest to host, the page reads " + (await seen()));
+    for (let i = 0; i < 100 && (await openIn("audio-toggle", "my-share-0")).dataset.state !== "live"; i++) await sleep(100);
     const toasts = [...document.querySelectorAll('[data-testid="toast"] .text')].map((t) => bare(t.textContent));
-    await shown("HANDED " + seen() + " confirm=" + !!q("transfer-confirm-1") + " toasts=" + JSON.stringify(toasts));
+    await shown("HANDED " + (await seen()) + " confirm=" + !!q("transfer-confirm-1") + " toasts=" + JSON.stringify(toasts));
     // verify.sh measures what each side hears from here on, so stay and keep sending.
     await sleep(9000);
     const st = await invoke("stats");
-    await report("STILL " + seen() + " rx=" + (st.packetsReceived > 0) + " tx=" + (st.packetsSent > 0));
+    await report("STILL " + (await seen()) + " rx=" + (st.packetsReceived > 0) + " tx=" + (st.packetsSent > 0));
     await report("EXIT 0");
   } catch (e) { await report("FAIL " + e.message); await report("EXIT 1"); }
 })();

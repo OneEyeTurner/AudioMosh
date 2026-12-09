@@ -73,11 +73,13 @@ export function firstShown<T extends Element>(els: readonly T[]): T | undefined 
 }
 
 /** Where a member's alien is: the one at work in a menu while there is one, else the alien on the
- * member's card, or the edge of the list it scrolled out of. `home` asks for the card's alone. Null
- * when the member has none here. */
+ * member's card, or the edge of the list it scrolled out of, else the button that holds every alien
+ * (`data-aliens`). `home` passes over the one at work. Null when none of these is here. */
 export function alienAt(member: number, home = false): Pt | null {
   const els = [...document.querySelectorAll(`[data-alien="${member}"]`)];
   const out = els.filter((el) => el.hasAttribute("data-presence"));
-  const el = firstShown(out.length && !home ? out : els.filter((e) => !e.hasAttribute("data-presence")));
+  const el =
+    firstShown(out.length && !home ? out : els.filter((e) => !e.hasAttribute("data-presence"))) ??
+    firstShown([...document.querySelectorAll("[data-aliens]")]);
   return el ? (pointOn(el, center)?.point ?? null) : null;
 }

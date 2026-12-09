@@ -1,23 +1,19 @@
 <script lang="ts">
   import { store } from "./store.svelte";
-  import { MODE_LABEL, QUEUE_SOURCE, fmtTurn } from "./util";
-  import { queueRow } from "./spotlight";
-  import { AIM, MENU_LABEL } from "./lasers";
   import Icon from "./Icon.svelte";
-  import SayBox from "./SayBox.svelte";
   import TalkingAlien from "./TalkingAlien.svelte";
-  import SourceRow from "./SourceRow.svelte";
+  import { AIM, MENU_LABEL } from "./lasers";
   import { tick } from "svelte";
   import { hostMenuItems, transferConfirmLines } from "./transfer";
 
   const v = $derived(store.view!);
-  const mode = $derived(v.mode);
   let confirming = $state<number | null>(null);
   let menuFor = $state<number | null>(null);
   let transferFor = $state<number | null>(null);
   /** The confirm's go button waits for the host's answer. The confirm closes when this member stops hosting. */
   let handingOver = $state(false);
   const hosting = $derived(v.me === v.host);
+  const busy = $derived(new Map(store.busy.filter((b) => b.member !== v.me).map((b) => [b.member, b.menu])));
 
   const find = (testid: string) => document.querySelector<HTMLElement>(`[data-testid="${testid}"]`);
   const focusTo = async (testid: string) => { await tick(); find(testid)?.focus(); };
@@ -72,7 +68,7 @@
     handingOver = false;
     transferFor = null;
     await tick();
-    (find(`host-menu-${idx}`) ?? document.getElementById("members-title"))?.focus();
+    (find(`host-menu-${idx}`) ?? document.getElementById("crew-title"))?.focus();
   }
   $effect(() => { if (!hosting) { transferFor = null; menuFor = null; handingOver = false; } });
   // A hand-off can remove the control that had focus: move it to the list's heading.
@@ -83,27 +79,17 @@
     seenHost = host;
     void tick().then(() => {
       const held = document.activeElement;
-      if (!held || held === document.body || !held.isConnected) document.getElementById("members-title")?.focus({ preventScroll: true });
+      if (!held || held === document.body || !held.isConnected) document.getElementById("crew-title")?.focus({ preventScroll: true });
     });
   });
-  const busy = $derived(new Map(store.busy.filter((b) => b.member !== v.me).map((b) => [b.member, b.menu])));
 </script>
 
 <svelte:window onclick={(e) => { if (menuFor !== null && !(e.target as Element).closest("[data-menu]")) menuFor = null; }} />
 
-<section class="pane list" data-aim={AIM.members}>
-  <h2 class="card-title" id="members-title" tabindex="-1">In the room <span class="num">{v.members.length}</span></h2>
-  <!-- What the mode means for the buttons on the sources below. The header's switch shows the mode. -->
-  <p class="rule" data-testid="room-mode" data-mode={mode.kind}>
-    <span class="sr-only">{MODE_LABEL[mode.kind]} mode.</span>
-    {#if mode.kind === "open"}Press <Icon name="stage" size={13} /><span class="sr-only">the Put on stage button</span> on any source to take the stage.
-    {:else if mode.kind === "elected"}Vote with <Icon name="check" size={13} /><span class="sr-only">a source's Vote button</span>, one vote each. The most voted source takes the stage.
-    {:else if mode.kind === "roundRobin"}Every <b class="num">{fmtTurn(mode.turnMs)}</b> the stage moves to the next member down this list.
-    {:else}The stage plays the queue, each friend's songs in turn.{/if}
-  </p>
+<section class="list" aria-labelledby="crew-title">
+  <div class="poph"><h2 class="card-title" id="crew-title" tabindex="-1">Everyone here</h2><span class="chip num">{v.members.length}</span></div>
   <ul class="members">
     {#each v.members as m (m.idx)}
-      {@const queue = queueRow(v, m.idx)}
       <li class="member" data-testid={`member-${m.idx}`} data-aim={AIM.member(m.idx)}>
         <div class="head">
           <TalkingAlien member={m} />
@@ -134,7 +120,6 @@
             <button class="icon-btn" data-testid={`kick-${m.idx}`} aria-label={`Kick ${m.name}`} title="Kick" onclick={() => { transferFor = null; confirming = m.idx; }}><Icon name="kick" /></button>
           {/if}
         </div>
-        {#if m.idx === v.me}<SayBox />{/if}
         {#if confirming === m.idx}
           <div class="confirm" role="group" aria-label={`Confirm kicking ${m.name}`}>
             <span>Remove <bdi>{m.name}</bdi>?</span>
@@ -156,34 +141,22 @@
             </div>
           </div>
         {/if}
-        {#if m.sources.length || queue}
-          <ul class="sources">
-            {#each m.sources as s (s.id)}<SourceRow member={m} source={s} />{/each}
-            {#if queue}<SourceRow member={m} source={{ id: QUEUE_SOURCE, label: queue.label, kind: "file" }} next={queue.next} />{/if}
-          </ul>
-        {:else}
-          <p class="empty muted">Not sharing</p>
-        {/if}
       </li>
     {/each}
   </ul>
-  <!-- What the aliens say, read out politely and a little at a time (see `bubbles.ts`). -->
-  <p class="sr-only" aria-live="polite" data-testid="bubble-said">{store.bubbleSaid}</p>
 </section>
 
 <style>
-  .list { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
-  .rule { font-size: 13px; color: var(--muted); margin-top: -2px; }
-  .rule :global(svg) { vertical-align: -2px; color: var(--text); }
-  .rule b { color: var(--text); font-weight: 600; }
+  .list { display: flex; flex-direction: column; gap: 6px; }
+  .poph { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px 2px; }
   .members { display: flex; flex-direction: column; gap: 6px; }
   .member { padding: 8px; border-radius: var(--radius-sm); background: var(--row); }
-  .head { display: flex; align-items: center; gap: 8px; }
+  .head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .name { font-weight: 600; flex: 1; }
   .confirm { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0 2px; font-size: 13px; }
   .confirm span { flex: 1; min-width: 100px; }
-  .crown { position: relative; display: inline-flex; }
-  .menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; width: 188px; padding: 4px; display: flex; flex-direction: column; background: var(--surface); box-shadow: var(--shadow); }
+  .crown { display: contents; }
+  .menu { order: 1; flex-basis: 100%; padding: 4px; display: flex; flex-direction: column; background: var(--surface); box-shadow: var(--shadow); }
   .item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 7px 10px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text); text-align: left; cursor: pointer; font: inherit; }
   .item:hover, .item:focus-visible { background: var(--surface-2); }
   .item[aria-disabled="true"] { color: var(--muted); cursor: not-allowed; }
@@ -192,6 +165,4 @@
   .transfer { flex-direction: column; align-items: stretch; }
   .transfer .lines { display: flex; flex-direction: column; gap: 3px; padding-left: 18px; list-style: disc; }
   .transfer .buttons { display: flex; gap: 8px; }
-  .sources { margin-top: 6px; display: flex; flex-direction: column; gap: 2px; }
-  .empty { padding: 4px 0 0 40px; font-size: 13px; }
 </style>

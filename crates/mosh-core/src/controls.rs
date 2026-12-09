@@ -307,16 +307,17 @@ mod tests {
     }
 
     #[test]
-    fn a_queue_source_where_no_queue_plays_has_no_entry_to_skip() {
+    fn a_queue_that_wins_the_vote_has_the_controls_it_has_in_open() {
         let mut s = room();
         enqueue(&mut s, 1);
-        publish(&mut s, 1, SourceId::QUEUE.0, SourceKind::File);
         go(&mut s, 0, Intent::SetMode(ModeKind::Elected));
         go(&mut s, 2, Intent::Vote(Some(key(1, SourceId::QUEUE.0))));
+        publish(&mut s, 1, SourceId::QUEUE.0, SourceKind::File);
+        let head = Some(s.queue[0].id);
         let c = controls(&s, 2);
         assert_eq!(
-            (c.kind, c.entry, c.skip, c.repeat, c.effects, c.seek),
-            (StageKind::Queued, None, false, false, false, false)
+            (c.kind, c.entry, c.skip, c.repeat),
+            (StageKind::Queued, head, true, false)
         );
     }
 

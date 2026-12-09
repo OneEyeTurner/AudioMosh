@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use args::{Cli, Cmd, Common, QueueItem, parse_key};
+use args::{Cli, Cmd, Common, QueueItem, VoteFor, parse_key};
 use mosh_audio::control::Target;
 use mosh_audio::{capture, playback};
 use mosh_core::avatar::Avatar;
@@ -368,6 +368,16 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
             member: me,
             source: SourceId::QUEUE,
         }));
+    }
+    if let Some(vote) = c.vote {
+        let key = match vote {
+            VoteFor::OwnQueue => StreamKey {
+                member: session.room().me(),
+                source: SourceId::QUEUE,
+            },
+            VoteFor::Stream(key) => key,
+        };
+        session.room().intent(Intent::Vote(Some(key)));
     }
 
     let mut state = session.room().state();

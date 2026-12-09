@@ -21,14 +21,13 @@
     await report("BAD_FILES " + bad.length);
     const failed = await invoke("enqueue_files", { paths: ["__TRACK__", "__TRACK__", "__TRACK__"] });
     await report("QUEUED failed=" + failed.length);
-    // Skip is enabled only while a track plays: nothing is on stage until Queue mode starts.
     await wait("queue-count");
-    const skipOutside = q("queue-skip").disabled;
-    await click("mode-queue");
-    await wait("queue-current", 20000);
+    const skipOutside = (await openIn("queue-toggle", "queue-skip")).disabled;
+    await clickIn("mode-chip", "mode-queue");
+    await openIn("queue-toggle", "queue-current", 20000);
     await report("SKIP outside=" + skipOutside + " queue=" + q("queue-skip").disabled);
     await report("ON_STAGE");
-    await wait("member-1", 30000);
+    await openIn("crew-button", "member-1", 30000);
     await report("GUEST_JOINED");
     // Owners take turns after the playing head, so the guest's track lands behind the host's next one.
     const queueNow = async () => (await invoke("current_room")).room.queue;
@@ -43,7 +42,7 @@
     await report("ORDER " + queue.map((e) => e.owner).join(","));
     // The host may remove anyone's entry.
     const theirs = queue.find((e) => e.owner === 1);
-    const removeTheirs = theirs && q("queue-remove-" + theirs.id);
+    const removeTheirs = theirs && (await openIn("queue-toggle", "queue-remove-" + theirs.id));
     removeTheirs?.click();
     for (let i = 0; i < 50 && theirs && q("queue-entry-" + theirs.id); i++) await sleep(100);
     await report("HOST_REMOVED button=" + !!removeTheirs + " gone=" + !(theirs && q("queue-entry-" + theirs.id)));
@@ -87,7 +86,7 @@
     await sleep(1500);
     const next = (await queueNow())[1];
     for (const chip of ["×2", "×3"]) {
-      await click("queue-again-" + next.id);
+      await clickIn("queue-toggle", "queue-again-" + next.id);
       for (let i = 0; i < 50 && q("queue-repeat-" + next.id)?.textContent.trim() !== chip; i++) await sleep(100);
     }
     await report("AGAIN chip=" + q("queue-repeat-" + next.id)?.textContent.trim() + " fewer=" + (!!q("queue-fewer-" + next.id) && q("queue-fewer-" + next.id).getAttribute("aria-disabled") !== "true"));
@@ -104,10 +103,10 @@
     await report("STATS " + JSON.stringify({ tx: st.packetsSent, underruns: st.underruns }));
     await report("UI stage=" + q("stage-card").dataset.state + " queue-share=" + (q("my-share-255") ? "shown" : "hidden"));
     await report("READY");
-    for (let i = 0; i < 300 && q("member-1"); i++) await sleep(100);
+    for (let i = 0; i < 300 && crewCount() > 1; i++) await sleep(100);
     // Two presses before the next state arrives both name the same head, as when two members press
     // Skip at once. The host skips that track once, though it loops: Skip ends it, repeats and all.
-    const skip = q("queue-skip");
+    const skip = await openIn("queue-toggle", "queue-skip");
     skip.click();
     skip.click();
     await sleep(1500);
@@ -152,9 +151,11 @@
     // what it was. A sampler watches the fill every 50 ms for a jump until the length changes. The
     // time left over the share still to play is the length it counts against, before and after.
     const was = { f: played(), left: leftS(), max: heardMs() };
-    let sampling = true, step = 0;
+    // An abort signal, not a `let` flag: WebKitGTK 2.52's DFG JIT can keep reading the flag as true.
+    const sampling = new AbortController();
+    let step = 0;
     const sampler = (async () => {
-      for (let prev = was.f; sampling; await sleep(50)) {
+      for (let prev = was.f; !sampling.signal.aborted; await sleep(50)) {
         const f = played();
         if (Number.isNaN(f)) continue;
         step = Math.max(step, Math.abs(f - prev));
@@ -166,7 +167,7 @@
     for (let i = 0; i < 50 && chip("stage-effects") !== "Nightcore"; i++) await sleep(100);
     for (let i = 0; i < 50 && heardMs() === was.max; i++) await sleep(100);
     await sleep(300);
-    sampling = false;
+    sampling.abort();
     await sampler;
     const now = { f: played(), left: leftS(), max: heardMs() };
     const fits = (s) => Math.abs(s.left / (1 - s.f) - s.max / 1000) <= 3;
@@ -201,7 +202,7 @@
     await sleep(2500);
     await click("stage-effects-open");
     const later = (await queueNow())[1];
-    await click("queue-fx-" + later.id);
+    await clickIn("queue-toggle", "queue-fx-" + later.id);
     await click("queue-fx-panel-" + later.id + "-preset-slowed-reverb");
     for (let i = 0; i < 50 && chip("queue-effects-" + later.id) !== "Slowed + reverb"; i++) await sleep(100);
     q("queue-fx-panel-" + later.id).scrollIntoView({ block: "center" });
@@ -233,7 +234,7 @@
     await click("share-tab-tone");
     await type("tone-hz", "523");
     await click("share-submit");
-    await wait("my-share-0", 10000);
+    await openIn("audio-toggle", "my-share-0", 10000);
     for (let i = 0; i < 50 && !q("stage-queue-note"); i++) await sleep(100);
     for (let i = 0; i < 30 && q("stage-card").dataset.state !== "playing"; i++) await sleep(100);
     q("stage-card").closest(".body")?.scrollTo(0, 0);
@@ -247,18 +248,18 @@
     await report("QUEUE_BACK failed=" + again.length + " stage=" + (await stageOf()) + " note=" + noteOf());
     await sleep(2500);
     const playing = (await queueNow())[0];
-    if (playing) q("queue-remove-" + playing.id)?.click();
+    if (playing) (await openIn("queue-toggle", "queue-remove-" + playing.id)).click();
     await settle("0:0", (n) => n !== "none");
     await report("SHARE_BACK stage=" + (await stageOf()) + " note=" + noteOf());
-    // A stopped share stays listed under "Your audio", no longer live.
     const before = noteOf();
-    await click("stop-share-0");
-    const live = () => q("my-share-0")?.dataset.state === "live";
+    await clickIn("audio-toggle", "stop-share-0");
+    const live = () => !!q("audio-toggle");
     for (let i = 0; i < 50 && live(); i++) await sleep(100);
     await settle("none", (n) => n !== before);
     await report("SHARE_STOPPED live=" + live() + " stage=" + (await stageOf()) + " note=" + noteOf());
     // verify.sh screenshots the window after each YT_ line, so each one waits for that.
     const shown = async (line) => { await report(line); await sleep(2500); };
+    q("queue-link-input").focus();
     const optin = await wait("youtube-enable");
     optin.scrollIntoView({ block: "center" });
     const hint = q("queue-link-ytdlp");
@@ -283,6 +284,7 @@
     for (let i = 0; i < 100 && q("youtube-settings").dataset.installed !== "false"; i++) await sleep(100);
     await report("YT_REMOVED installed=" + q("youtube-settings").dataset.installed + " left=" + (await invoke("tools_status")).managed);
     await click("settings-close");
+    q("queue-link-input").focus();
     await wait("youtube-enable");
     await report("YT_OFFER_AGAIN");
     // The Keep button. Save every download is still off, so the pasted song is a temporary
@@ -293,13 +295,15 @@
     await click("queue-link-add");
     for (let i = 0; i < 300 && (await queueSize()) === 0; i++) await sleep(100);
     const mine = (await queueNow())[0];
-    const keepFirst = (await wait("queue-keep-" + mine.id, 10000)).dataset.state;
+    const keepFirst = (await openIn("queue-toggle", "queue-keep-" + mine.id, 10000)).dataset.state;
+    await closeIn("queue-toggle");
     const stageFirst = (await wait("stage-keep", 10000)).dataset.state;
     q("stage-card").scrollIntoView({ block: "center" });
     await click("stage-keep");
     for (let i = 0; i < 100 && q("stage-keep")?.dataset.state !== "kept"; i++) await sleep(100);
     const pressed = (b) => "state=" + b?.dataset.state + " pressed=" + b?.getAttribute("aria-pressed") + " disabled=" + b?.getAttribute("aria-disabled");
     await shown("STAGE_KEEP first=" + stageFirst + " " + pressed(q("stage-keep")) + " " + cardAt());
+    await openIn("queue-toggle", "queue-keep-" + mine.id);
     q("queue-panel").scrollIntoView({ block: "center" });
     await shown("KEEP_PRESSED first=" + keepFirst + " " + pressed(q("queue-keep-" + mine.id)));
     // The song ends and leaves the queue. The library holds it, its file there.
@@ -313,6 +317,7 @@
     for (let i = 0; i < 50 && (await queueSize()) === 0; i++) await sleep(100);
     await click("library-close");
     await report("KEEP_REQUEUED queued=" + (await queueSize()) + " stage=" + (await stageOf()));
+    await openIn("queue-toggle", "queue-panel");
     // Empty the queue, so nothing holds the file, then remove the entry: the checks below expect
     // an empty library.
     for (let n = 0, e; n < 10 && (e = document.querySelector('[data-testid^="queue-remove-"]')); n++) { e.click(); await sleep(500); }
@@ -351,6 +356,7 @@
     // Save every download is on, so the new row says Kept.
     const pasted = await paste();
     const row = (await queueNow()).at(-1);
+    await openIn("queue-toggle", "queue-panel");
     for (let i = 0; i < 50 && q("queue-keep-" + row?.id)?.dataset.state !== "kept"; i++) await sleep(100);
     await report("LIB_LINK queued=" + pasted + " keep=" + q("queue-keep-" + row?.id)?.dataset.state);
     // A local file is listed where it is. A folder and a missing file are refused.
@@ -376,6 +382,7 @@
     for (let i = 0; i < 50 && (await queueNow()).length === inQueue; i++) await sleep(100);
     await click("library-close");
     const pastedAgain = await paste();
+    await openIn("queue-toggle", "queue-panel");
     q("queue-panel").scrollIntoView({ block: "center" });
     await report("LIB_AGAIN queued=" + ((await queueNow()).length - inQueue) + " pasted=" + pastedAgain);
     await sleep(2500); // verify.sh screenshots the queue after LIB_AGAIN

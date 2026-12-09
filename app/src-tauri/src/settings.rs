@@ -76,6 +76,24 @@ pub enum BarStyle {
     Wave,
 }
 
+/// Which look the stage card shows. `Bars` means the style in `Settings::stage_bars`; the others
+/// are the canvas visuals. A field of its own beside `stage_bars`, whose enum older builds read and
+/// reset when it holds a variant they do not know. This device's choice only, so it never goes on
+/// the wire.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StageVisual {
+    Bars,
+    Ribbons,
+    Halo,
+    Moons,
+    Sparks,
+    Aurora,
+    River,
+    #[default]
+    HaloRibbons,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -100,8 +118,11 @@ pub struct Settings {
     pub album_accent: bool,
     pub motion: Motion,
     pub text_size: TextSize,
-    /// How the stage card draws its bars.
+    /// How the stage card draws its bars, when `stage_visual` is `Bars`.
     pub stage_bars: BarStyle,
+    /// The look of the stage card: the bars in `stage_bars`, or one of the canvas visuals. A new
+    /// file shows Halo + Ribbons.
+    pub stage_visual: StageVisual,
     /// Whether Discord shows AudioMosh on the user's profile while they are in a room.
     pub discord_presence: bool,
     /// Whether a host lets Discord friends ask to join, through an ask-first invite. Only while
@@ -163,6 +184,7 @@ impl Default for Settings {
             motion: Motion::default(),
             text_size: TextSize::default(),
             stage_bars: BarStyle::default(),
+            stage_visual: StageVisual::default(),
             discord_presence: false,
             discord_join: false,
             avatar: Avatar::default(),
@@ -332,6 +354,7 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         _ => d.last_apps,
     };
     let accent = field(&obj, "accent", |_: &Accent| true).unwrap_or(d.accent);
+    let stage_bars = field(&obj, "stageBars", |_: &BarStyle| true).unwrap_or(d.stage_bars);
     let temperament = read_temperament(&obj, field(&obj, "chatter", |_: &Chatter| true));
     let settings = Settings {
         name: field(&obj, "name", |n: &String| name_ok(n.trim()))
@@ -351,7 +374,16 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
             .unwrap_or(accent == Accent::Violet),
         motion: field(&obj, "motion", |_: &Motion| true).unwrap_or(d.motion),
         text_size: field(&obj, "textSize", |_: &TextSize| true).unwrap_or(d.text_size),
-        stage_bars: field(&obj, "stageBars", |_: &BarStyle| true).unwrap_or(d.stage_bars),
+        stage_bars,
+        // Older builds never write this field. A file that chose a bar style other than the first
+        // keeps the bars it chose; every other file gets the new default.
+        stage_visual: field(&obj, "stageVisual", |_: &StageVisual| true).unwrap_or(
+            if stage_bars == BarStyle::Bars {
+                d.stage_visual
+            } else {
+                StageVisual::Bars
+            },
+        ),
         discord_presence,
         discord_join: discord_presence
             && field(&obj, "discordJoin", |_: &bool| true).unwrap_or(d.discord_join),
@@ -634,6 +666,7 @@ mod tests {
             motion: Motion::Reduce,
             text_size: TextSize::Large,
             stage_bars: BarStyle::Wave,
+            stage_visual: StageVisual::Moons,
             discord_presence: true,
             discord_join: true,
             avatar: Avatar::random([9, 9, 9, 9, 9, 9, 9, 9]),
@@ -924,6 +957,7 @@ mod tests {
             "motion": null,
             "textSize": "huge",
             "stageBars": "confetti",
+            "stageVisual": "confetti",
             "discordPresence": "on",
             "discordJoin": 1,
             "updateChannel": "nightly",
@@ -989,6 +1023,78 @@ mod tests {
             parse(r#"{"stageBars":4}"#).unwrap().stage_bars,
             BarStyle::Bars
         );
+    }
+
+    #[test]
+    fn each_stage_visual_loads_by_name_and_a_bad_one_takes_the_default_alone() {
+        assert_eq!(
+            Settings::fresh(DRAWN).stage_visual,
+            StageVisual::HaloRibbons
+        );
+        for (name, visual) in [
+            ("bars", StageVisual::Bars),
+            ("ribbons", StageVisual::Ribbons),
+            ("halo", StageVisual::Halo),
+            ("moons", StageVisual::Moons),
+            ("sparks", StageVisual::Sparks),
+            ("aurora", StageVisual::Aurora),
+            ("river", StageVisual::River),
+            ("haloRibbons", StageVisual::HaloRibbons),
+        ] {
+            let text = format!(r#"{{"stageVisual":"{name}","stageBars":"peaks","accent":"rose"}}"#);
+            let s = parse(&text).unwrap();
+            assert_eq!(
+                (s.stage_visual, s.stage_bars, s.accent),
+                (visual, BarStyle::Peaks, Accent::Rose),
+                "{name}"
+            );
+            let saved = serde_json::to_value(&s).unwrap();
+            assert_eq!(
+                saved["stageVisual"], name,
+                "{name} is saved under its own name"
+            );
+        }
+        // A name that is not one of the eight falls back alone, by the rule for a missing field.
+        let s = parse(r#"{"stageVisual":"Halo","accent":"rose","volume":50}"#).unwrap();
+        assert_eq!(
+            (s.stage_visual, s.accent, s.volume),
+            (StageVisual::HaloRibbons, Accent::Rose, 50)
+        );
+        assert_eq!(
+            parse(r#"{"stageVisual":4,"stageBars":"wave"}"#)
+                .unwrap()
+                .stage_visual,
+            StageVisual::Bars
+        );
+    }
+
+    #[test]
+    fn a_file_from_an_older_build_keeps_the_bar_style_its_owner_chose() {
+        // Older builds never write `stageVisual`. Mirror, Peaks and Wave were choices, so they stay.
+        for style in ["mirror", "peaks", "wave"] {
+            let s = parse(&format!(r#"{{"stageBars":"{style}"}}"#)).unwrap();
+            assert_eq!(s.stage_visual, StageVisual::Bars, "{style}");
+        }
+        // Bars is also what a member who never chose has, so the new default takes it.
+        for text in [
+            "{}",
+            r#"{"stageBars":"bars"}"#,
+            r#"{"stageBars":"confetti"}"#,
+        ] {
+            assert_eq!(
+                parse(text).unwrap().stage_visual,
+                StageVisual::HaloRibbons,
+                "{text}"
+            );
+        }
+        // A saved choice wins over the rule, whichever bar style sits beside it.
+        let s = parse(r#"{"stageVisual":"halo","stageBars":"wave"}"#).unwrap();
+        assert_eq!(
+            (s.stage_visual, s.stage_bars),
+            (StageVisual::Halo, BarStyle::Wave)
+        );
+        let s = parse(r#"{"stageVisual":"bars","stageBars":"bars"}"#).unwrap();
+        assert_eq!(s.stage_visual, StageVisual::Bars);
     }
 
     #[test]

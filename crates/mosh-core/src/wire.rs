@@ -4,6 +4,7 @@
 //! limits below and an over-limit message is an error, never clamped. The one exception is the
 //! `Hello` name, which `room::join` checks, so a bad name gets a typed `BadName` reply.
 
+use std::borrow::Cow;
 use std::marker::PhantomData;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -23,20 +24,25 @@ use crate::shot::Aim;
 
 /// The newest protocol version, which this build offers first.
 pub const ALPN: &[u8] = b"audiomosh/25";
-/// The protocol of the builds with felt words and looks, which this build still speaks: it
-/// differs only in the messages it lacks (see [`Message::since`]).
+/// The protocol of the builds with queue votes, which this build still speaks: it differs only in
+/// the messages it lacks (see [`Message::since`]).
+pub const ALPN_24: &[u8] = b"audiomosh/24";
+/// The protocol of the builds with temperament, which this build still speaks: it gets the room
+/// state as 0.4.0 checks it (see [`state_for`]).
 pub const ALPN_23: &[u8] = b"audiomosh/23";
 /// The protocol of the builds with the aliens' new lines, which this build still speaks: it
-/// differs only in the messages it lacks (see [`Message::since`]).
+/// differs only in the messages it lacks (see [`Message::since`]), and gets the room state as 0.4.0
+/// checks it (see [`state_for`]).
 pub const ALPN_22: &[u8] = b"audiomosh/22";
 /// The protocol of the builds with song progress, which this build still speaks: it differs only
-/// in the messages it lacks (see [`Message::since`]).
+/// in the messages it lacks (see [`Message::since`]), and gets the room state as 0.4.0 checks it
+/// (see [`state_for`]).
 pub const ALPN_21: &[u8] = b"audiomosh/21";
 /// The protocol of AudioMosh 0.4.0, which this build still speaks: it differs only in the
 /// messages it lacks (see [`Message::since`]).
 pub const ALPN_20: &[u8] = b"audiomosh/20";
 /// Every protocol this build speaks, newest first: the order an accepting endpoint prefers.
-pub const ALPNS: [&[u8]; 5] = [ALPN, ALPN_23, ALPN_22, ALPN_21, ALPN_20];
+pub const ALPNS: [&[u8]; 6] = [ALPN, ALPN_24, ALPN_23, ALPN_22, ALPN_21, ALPN_20];
 
 /// A protocol version this build speaks. A connection speaks the one its ALPN negotiated, and
 /// never carries a message newer than that.
@@ -50,6 +56,8 @@ pub enum Version {
     V22,
     /// `audiomosh/23`: felt words and looks (see [`GuestMsg::SayFelt`], [`GuestMsg::Looks`]).
     V23,
+    /// `audiomosh/24`: a vote for, and an Elected stage on, a queue that has not started.
+    V24,
     /// `audiomosh/25`: action lasers and menu presence (see [`HostMsg::Shot`], [`GuestMsg::Busy`]).
     V25,
 }
@@ -61,6 +69,7 @@ impl Version {
     pub fn from_alpn(alpn: &[u8]) -> Option<Version> {
         match alpn {
             ALPN => Some(Version::V25),
+            ALPN_24 => Some(Version::V24),
             ALPN_23 => Some(Version::V23),
             ALPN_22 => Some(Version::V22),
             ALPN_21 => Some(Version::V21),
@@ -257,11 +266,16 @@ pub enum HostMsg {
 }
 
 /// A control message that can be framed and that knows its own limits.
-pub trait Message: Serialize + DeserializeOwned {
+pub trait Message: Serialize + DeserializeOwned + Clone {
     fn validate(&self) -> Result<(), WireError>;
     /// The first version that knows this message. A variant added later goes last in its enum,
     /// so every older message keeps its bytes, and registers its version here.
     fn since(&self) -> Version;
+    /// This message as a peer that speaks `version`, and knows it, reads it. A message whose
+    /// meaning grew says here what an older peer gets instead.
+    fn for_version(&self, _version: Version) -> Cow<'_, Self> {
+        Cow::Borrowed(self)
+    }
     /// What a connection on an older version gets in this message's place, when there is
     /// something an older peer shows as much as it can. `None` sends such a peer nothing.
     fn older(&self) -> Option<Self> {
@@ -407,6 +421,42 @@ impl Message for HostMsg {
             _ => None,
         }
     }
+
+    fn for_version(&self, version: Version) -> Cow<'_, Self> {
+        let state = match self {
+            HostMsg::Welcome { state, .. } | HostMsg::State(state) => state,
+            _ => return Cow::Borrowed(self),
+        };
+        let Cow::Owned(state) = state_for(state, version) else {
+            return Cow::Borrowed(self);
+        };
+        Cow::Owned(match self {
+            HostMsg::Welcome { you, .. } => HostMsg::Welcome { you: *you, state },
+            _ => HostMsg::State(state),
+        })
+    }
+}
+
+/// The room state as a peer that speaks `version` checks it. Before `audiomosh/24`, a peer refuses
+/// a vote for an unpublished stream, and an Elected stage on a queue its owner has not started. It
+/// gets no vote for such a queue, and an empty stage until the queue starts.
+pub fn state_for(state: &RoomState, version: Version) -> Cow<'_, RoomState> {
+    if version >= Version::V24 {
+        return Cow::Borrowed(state);
+    }
+    let unseen = |k: StreamKey| !state.is_published(k);
+    let unseen_stage = state.mode == crate::room::Mode::Elected && state.stage.is_some_and(unseen);
+    if !unseen_stage && !state.members.values().any(|m| m.vote.is_some_and(unseen)) {
+        return Cow::Borrowed(state);
+    }
+    let mut seen = state.clone();
+    for m in seen.members.values_mut() {
+        m.vote = m.vote.filter(|k| !unseen(*k));
+    }
+    if unseen_stage {
+        seen.stage = None;
+    }
+    Cow::Owned(seen)
 }
 
 /// True when `s` has between 1 and `max` chars (chars, not bytes) and none of them can break or
@@ -658,7 +708,11 @@ pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
         for info in m.sources.values() {
             check_info(info)?;
         }
-        if m.vote.is_some_and(|v| !state.is_published(v)) {
+        let queue_vote =
+            |v: StreamKey| v.source == SourceId::QUEUE && state.members.contains_key(&v.member);
+        if m.vote
+            .is_some_and(|v| !state.is_published(v) && !queue_vote(v))
+        {
             return Err(WireError::Limit("vote for unpublished stream"));
         }
     }
@@ -670,10 +724,12 @@ pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
             return Err(WireError::Limit("queue entry without owner"));
         }
     }
-    // In Open mode a member's own queue holds the stage while it has a track, before its owner
-    // publishes the queue source.
+    // In Open and Elected mode a member's own queue holds the stage while it has a track, before
+    // its owner publishes the queue source.
     let queue_turn = |k: StreamKey| {
-        state.mode == Mode::Open && k.source == SourceId::QUEUE && state.has_queued(k.member)
+        matches!(state.mode, Mode::Open | Mode::Elected)
+            && k.source == SourceId::QUEUE
+            && state.has_queued(k.member)
     };
     if state
         .stage
@@ -696,12 +752,12 @@ pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
     Ok(())
 }
 
-/// The frame of `msg` for a connection that speaks `version`. A message newer than that goes as
-/// [`Message::older`] says, or not at all, so a peer never reads a message its version does not
-/// know.
+/// The frame of `msg` for a connection that speaks `version`, as [`Message::for_version`] has it. A
+/// message newer than that goes as [`Message::older`] says, or not at all, so a peer never reads a
+/// message its version does not know.
 pub fn encode_frame_for<T: Message>(msg: &T, version: Version) -> Option<Vec<u8>> {
     if msg.since() <= version {
-        return Some(encode_frame(msg));
+        return Some(encode_frame(msg.for_version(version).as_ref()));
     }
     msg.older()
         .filter(|older| older.since() <= version)
@@ -1650,6 +1706,7 @@ mod tests {
     fn each_alpn_names_its_version_and_the_newest_comes_first() {
         let alpns = [
             b"audiomosh/25".as_slice(),
+            b"audiomosh/24",
             b"audiomosh/23",
             b"audiomosh/22",
             b"audiomosh/21",
@@ -1658,19 +1715,22 @@ mod tests {
         assert_eq!(ALPNS, alpns);
         assert_eq!(Version::from_alpn(ALPN), Some(Version::NEWEST));
         assert_eq!(Version::from_alpn(ALPN), Some(Version::V25));
+        assert_eq!(Version::from_alpn(ALPN_24), Some(Version::V24));
         assert_eq!(Version::from_alpn(ALPN_23), Some(Version::V23));
         assert_eq!(Version::from_alpn(ALPN_22), Some(Version::V22));
         assert_eq!(Version::from_alpn(ALPN_21), Some(Version::V21));
         assert_eq!(Version::from_alpn(ALPN_20), Some(Version::V20));
+        assert_eq!(Version::from_alpn(ALPN_22), Some(Version::V22));
         assert!(Version::V20 < Version::V21 && Version::V21 < Version::V22);
-        assert!(Version::V22 < Version::V23 && Version::V23 < Version::V25);
+        assert!(Version::V22 < Version::V23 && Version::V23 < Version::V24);
+        assert!(Version::V24 < Version::V25);
         for other in [&b"audiomosh/19"[..], b"audiomosh/26", b"audiomosh/2", b""] {
             assert_eq!(Version::from_alpn(other), None);
         }
     }
 
     /// The messages `audiomosh/25` adds come after `Looks` in each enum, and these are their
-    /// bytes. A connection on `/21` or `/20` never carries one.
+    /// bytes. A connection on `/24` or older never carries one.
     #[test]
     fn the_lasers_messages_keep_their_bytes_and_skip_older_connections() {
         let guest = [
@@ -1703,20 +1763,26 @@ mod tests {
         fn check<T: Message + std::fmt::Debug>(m: &T, want: &str) {
             assert_eq!(hex(&postcard::to_stdvec(m).unwrap()), want, "{m:?}");
             assert_eq!(m.since(), Version::V25, "{m:?}");
-            for old in [Version::V20, Version::V21, Version::V22, Version::V23] {
+            for old in [
+                Version::V20,
+                Version::V21,
+                Version::V22,
+                Version::V23,
+                Version::V24,
+            ] {
                 assert_eq!(encode_frame_for(m, old), None, "{m:?} on {old:?}");
             }
             assert_eq!(encode_frame_for(m, Version::V25), Some(encode_frame(m)));
         }
         for (m, want) in &guest {
             check(m, want);
-            let mut d = FrameDecoder::<GuestMsg>::speaking(Version::V23);
+            let mut d = FrameDecoder::<GuestMsg>::speaking(Version::V24);
             d.push(&encode_frame(m));
             assert_eq!(d.next_msg(), Err(WireError::TooNew), "{m:?}");
         }
         for (m, want) in &host {
             check(m, want);
-            let mut d = FrameDecoder::<HostMsg>::speaking(Version::V23);
+            let mut d = FrameDecoder::<HostMsg>::speaking(Version::V24);
             d.push(&encode_frame(m));
             assert_eq!(d.next_msg(), Err(WireError::TooNew), "{m:?}");
         }
@@ -1778,6 +1844,78 @@ mod tests {
         let msg = HostMsg::Progress(key(0, 0), Some(progress()));
         d.push(&encode_frame(&msg));
         assert_eq!(d.next_msg(), Ok(Some(msg)));
+    }
+
+    #[test]
+    fn a_peer_before_24_gets_no_vote_or_elected_stage_for_a_queue_that_has_not_started() {
+        let mut s = RoomState::default();
+        for i in 0..3u8 {
+            join(
+                &mut s,
+                PeerId([i + 1; 32]),
+                format!("m{i}").into(),
+                PeerAddr::default(),
+            )
+            .unwrap();
+        }
+        let go = |s: &mut RoomState, who: u8, i: Intent| {
+            crate::room::apply(s, MemberIdx(who), i, 0).unwrap();
+        };
+        let queue = key(1, SourceId::QUEUE.0);
+        go(&mut s, 0, Intent::Publish(SourceId(0), info("music")));
+        let song = Intent::Enqueue {
+            title: "a".into(),
+            duration_ms: None,
+        };
+        go(&mut s, 1, song);
+        go(&mut s, 0, Intent::SetMode(ModeKind::Elected));
+        for (voter, target) in [(0, queue), (1, queue), (2, key(0, 0))] {
+            go(&mut s, voter, Intent::Vote(Some(target)));
+        }
+        assert_eq!(s.stage, Some(queue));
+        let read = |s: &RoomState, version| {
+            let mut d = FrameDecoder::<HostMsg>::speaking(version);
+            d.push(&encode_frame_for(&HostMsg::State(s.clone()), version).unwrap());
+            match d.next_msg() {
+                Ok(Some(HostMsg::State(state))) => state,
+                other => panic!("{other:?}"),
+            }
+        };
+        for v in [Version::V24, Version::V25] {
+            assert_eq!(read(&s, v), s, "a peer on {v:?} gets it all");
+        }
+
+        let old = read(&s, Version::V20);
+        for v in [Version::V21, Version::V22, Version::V23] {
+            assert_eq!(read(&s, v), old, "a dev build on {v:?} gets 0.4.0's view");
+        }
+        // Before /24, a reader refuses a vote for an unpublished stream, and an Elected stage on one.
+        assert!(
+            old.members
+                .values()
+                .all(|m| m.vote.is_none_or(|k| old.is_published(k)))
+        );
+        assert_eq!(old.stage, None, "an empty stage until the queue starts");
+        let vote = |s: &RoomState, m: u8| s.members[&MemberIdx(m)].vote;
+        assert_eq!((vote(&old, 0), vote(&old, 1)), (None, None));
+        assert_eq!(
+            vote(&old, 2),
+            Some(key(0, 0)),
+            "a vote for a live share stays"
+        );
+
+        go(&mut s, 1, Intent::Publish(SourceId::QUEUE, info("queue")));
+        for v in [Version::V20, Version::V21, Version::V22, Version::V23] {
+            assert_eq!(read(&s, v), s);
+        }
+        let welcome = HostMsg::Welcome {
+            you: MemberIdx(2),
+            state: s.clone(),
+        };
+        assert!(matches!(
+            welcome.for_version(Version::V20),
+            Cow::Borrowed(_)
+        ));
     }
 
     /// Every quip and answer 0.4.0 knows keeps its bytes, though an answer's line is now a `u16`.
@@ -1943,8 +2081,12 @@ mod tests {
             m.sources.insert(SourceId::QUEUE, info("song"));
             s.fallback = Some(key(1, 255));
         });
-        // A queue holds the stage unpublished only in Open mode, and only with a track.
-        mutate(|s| s.stage = Some(key(0, 255)));
+        // A queue holds the stage unpublished only in Open and Elected mode, and only with a
+        // track.
+        mutate(|s| {
+            s.mode = Mode::Queue;
+            s.stage = Some(key(0, 255));
+        });
         mutate(|s| {
             s.mode = Mode::Open;
             s.stage = Some(key(1, 255));
@@ -1960,6 +2102,7 @@ mod tests {
             s.claimable = true;
         });
         mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().vote = Some(key(5, 5)));
+        mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().vote = Some(key(5, 255)));
         mutate(|s| s.queue[0].owner = MemberIdx(9));
         mutate(|s| s.queue[0].repeat = Repeat::Times(0));
         mutate(|s| s.queue[0].repeat = Repeat::Times(MAX_REPEAT + 1));
