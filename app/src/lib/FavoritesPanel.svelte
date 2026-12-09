@@ -9,6 +9,7 @@
   import FavoriteRow from "./FavoriteRow.svelte";
   import Icon from "./Icon.svelte";
   import Toasts from "./Toasts.svelte";
+  import MyMenuAlien from "./MyMenuAlien.svelte";
 
   const ROW_H = 56;
   const OVERSCAN = 6;
@@ -394,6 +395,7 @@
   </footer>
 
   <Toasts />
+  <MyMenuAlien />
 </dialog>
 
 <style>

@@ -1,5 +1,5 @@
 import type { KeyView, TurnsView } from "./api";
-import { savedRule, slotOf, songs } from "./turns.ts";
+import { countdown, savedRule, slotOf, songs } from "./turns.ts";
 import { QUEUE_SOURCE, sameKey } from "./util.ts";
 
 export interface ReadyView {
@@ -16,6 +16,15 @@ export interface ReadyView {
 
 export type RowMark = { kind: "votes"; n: number } | { kind: "turn"; turns: number[] } | { kind: "place"; n: number } | { kind: "seat"; n: number } | null;
 export type State = "stage" | "next" | "live" | null;
+/** Why a row off stage and not Next waits: its member is away; in round robin, plays only from the
+ * next round, is out of the sequence, or is a share that plays after the member's queue. */
+export type Tag = "away" | "nextRound" | "out" | "afterQueue" | null;
+export const TAG_WORD: Record<NonNullable<Tag>, string> = {
+  away: "Away",
+  nextRound: "From the next round",
+  out: "Not in the sequence",
+  afterQueue: "After their queue",
+};
 export type Play =
   | { kind: "take"; disabled: boolean; name: string; title: string }
   | { kind: "vote"; pressed: boolean; disabled: boolean; name: string; title: string }
@@ -32,7 +41,7 @@ export interface Row {
   play: Play;
   tracks: Track[];
   note: string | null;
-  notInSequence: boolean;
+  tag: Tag;
 }
 
 function rotation(v: ReadyView): KeyView[] {
@@ -71,11 +80,13 @@ function turnNumbers(t: TurnsView, member: number): number[] {
   return out;
 }
 
-function inSequence(t: TurnsView, member: number): boolean {
-  return t.now.some((p) => p.member === member) || savedRule(t).blocks.some((b) => b.member === member);
+/** Whether `member` plays from the next round: a preset follows the room, so it has every member. */
+function inSavedRule(t: TurnsView, member: number): boolean {
+  const rule = savedRule(t);
+  return rule.follows !== null || rule.blocks.some((b) => b.member === member);
 }
 
-function turnNote(t: TurnsView, onStage: boolean, isNext: boolean): string | null {
+function turnNote(t: TurnsView, onStage: boolean, isNext: boolean, left: number): string | null {
   const timed = t.rule.slot.kind === "time";
   if (onStage) {
     const { n, of } = slotOf(t);
@@ -84,13 +95,14 @@ function turnNote(t: TurnsView, onStage: boolean, isNext: boolean): string | nul
   }
   if (isNext) {
     if (t.onStage === null) return null;
-    if (timed) return t.phase === "finishing" ? "after this song" : "after this turn";
+    if (timed) return t.phase === "finishing" ? "after this song" : `in ${countdown(left)}`;
     return t.slotsLeft <= 1 ? "after this song" : `in ${songs(t.slotsLeft)}`;
   }
   return null;
 }
 
-export function readyRows(v: ReadyView): Row[] {
+/** `left` is the time left in a timed turn, for Next's countdown. */
+export function readyRows(v: ReadyView, left = 0): Row[] {
   const mode = v.mode.kind;
   const turns = v.turns;
   // A 0.4.0 host sends no turns: its rotation is the old display, and its round robin plays no queue.
@@ -102,6 +114,8 @@ export function readyRows(v: ReadyView): Row[] {
     const mine = m.idx === v.me;
     const sources = m.sources.filter((s) => s.id !== QUEUE_SOURCE).map((s) => ({ id: s.id, label: s.label }));
     const owned = v.queue.filter((e) => e.owner === m.idx);
+    const firstShare = sources.length ? Math.min(...sources.map((s) => s.id)) : null;
+    const inRound = !!turns && turns.now.some((p) => p.member === m.idx);
     const entries = [...sources.map((s) => ({ ...s, queue: false })), ...(owned.length > 0 && !oldRoundRobin ? [{ id: QUEUE_SOURCE, label: "", queue: true }] : [])];
     for (const s of entries) {
       const queue = s.queue;
@@ -141,12 +155,16 @@ export function readyRows(v: ReadyView): Row[] {
         mark = { kind: "seat", n: seat };
       }
       const state: State = onStage ? "stage" : sameKey(next, m.idx, s.id) ? "next" : queue ? null : "live";
-      const note = turns ? turnNote(turns, onStage, state === "next") : null;
-      const notInSequence = !!turns && !inSequence(turns, m.idx);
+      const note = turns ? turnNote(turns, onStage, state === "next", left) : null;
+      let tag: Tag = null;
+      if (state === "stage" || state === "next") tag = null;
+      else if (m.away) tag = "away";
+      else if (turns && !inRound) tag = inSavedRule(turns, m.idx) ? "nextRound" : "out";
+      else if (turns && !queue && owned.length > 0 && s.id === firstShare) tag = "afterQueue";
       const tracks = queue
         ? owned.map((e, i) => ({ id: e.id, place: mode === "queue" ? v.queue.indexOf(e) + 1 : i + 1 }))
         : [];
-      rows.push({ member: m.idx, source: s.id, queue, mark, state, play, tracks, note, notInSequence });
+      rows.push({ member: m.idx, source: s.id, queue, mark, state, play, tracks, note, tag });
     }
   }
   return rows;

@@ -101,7 +101,7 @@ pub fn follow(app: &AppHandle, session: &Arc<Session>) -> JoinHandle<()> {
             }
         };
         let temper = || settings().temperament;
-        mosh_engine::chatter::run(session.room(), temper, roller(), show).await;
+        mosh_engine::chatter::run(session.room(), session.as_ref(), temper, roller(), show).await;
     })
 }
 

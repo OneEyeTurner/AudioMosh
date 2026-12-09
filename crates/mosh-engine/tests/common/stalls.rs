@@ -11,9 +11,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(5);
-/// A wake-up later than this is a stall. A busy runner wakes a sleeper a few ms late; a frozen
-/// one, hundreds.
-const LATE: Duration = Duration::from_millis(20);
+/// A wake-up later than this is a stall. A frozen runner wakes a sleeper hundreds of ms late. A
+/// running one wakes it up to tens of ms late: macOS CI coalesced timers so that 20 ms caught most
+/// of every run (2026-12-09). A gap of 50 ms moves a 600 ms window's level by 8%.
+const LATE: Duration = Duration::from_millis(50);
 
 pub struct Stalls {
     seen: Arc<Mutex<Vec<(Instant, Instant)>>>,

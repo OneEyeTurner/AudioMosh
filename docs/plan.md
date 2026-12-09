@@ -52,7 +52,7 @@ Status on 2026-12-09: every PR through P36 is merged. Open boxes fall in three g
 
 ## Later work
 
-These landed after P36 or beside the plan, each with its own design doc where one exists. Some are still being finished in open PRs: saucer parts and badges (#185), the album backdrop that swells with the bass (#186), each Multi seat's heart, bars and badge (#187), the on-stage marks on the turn line (#188), dragging songs in a queue (#189), alien talk (#191), the next host on every member's screen (#192) and the favorites cover sweep (#193).
+These landed after P36 or beside the plan, each with its own design doc where one exists. The work still in open PRs is on the pinned "In-flight work" issue (#91), and `node .claude/skills/inflight/scripts/inflight.cjs` prints it.
 
 | Feature | Merged as | Design |
 |---|---|---|

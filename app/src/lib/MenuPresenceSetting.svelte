@@ -13,7 +13,7 @@
   />
   <span>
     <span class="setting-label">Show the room when I'm in a menu</span>
-    <span class="help">While Settings, the Library, Share or Invite links cover your room, friends see your alien at the button that opens it. They see which menu, never what is in it.</span>
+    <span class="help">While Settings, the Library, Favorites, Share, Invite links, the Sequencer or Temperament cover your room, friends see your alien at the button that opens it. They see which menu, never what is in it.</span>
   </span>
 </label>
 

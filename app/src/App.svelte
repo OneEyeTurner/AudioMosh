@@ -71,7 +71,7 @@
   // Tells Rust which menu covers the room here, so friends see your alien at work at the control
   // that opens it. Rust keeps it for the next room, and tells the room only while "Show the room
   // when I'm in a menu" is on.
-  const menu = $derived(openMenu({ temperament: store.temperOpen, settings: store.settingsOpen, library: library.open, share: store.shareSheet, invite: store.invitePanel, sequencer: store.sequencerOpen }));
+  const menu = $derived(openMenu({ temperament: store.temperOpen, settings: store.settingsOpen, library: library.open, favorites: favorites.open, share: store.shareSheet, invite: store.invitePanel, sequencer: store.sequencerOpen }));
   $effect(() => void setMenu(menu).catch(() => {}));
 
   onMount(() => {
@@ -90,7 +90,7 @@
   });
 </script>
 
-<Backdrop ground={room.ground} {motion} />
+<Backdrop ground={room.ground} {motion} reacts={store.settings.albumAccent && store.settings.backgroundReacts} />
 <div class="shell">
   <UpdateBanner />
   <div class="view" id="main-view">{#if store.phase === "room" && store.view}<Room />{:else}<Lobby />{/if}</div>
