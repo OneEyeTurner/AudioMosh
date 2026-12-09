@@ -1,6 +1,8 @@
 // The "Ready to play" rows as pure rules over the room view: which sources get a row, the mode's
-// mark on each, its state and its play button. No imports, so `node --test` runs it as is. The
-// rules mirror `crates/mosh-core/src/room.rs`; `ReadyList.svelte` only draws what this returns.
+// mark on each, its state and its play button. The only import is a type, so `node --test` runs it
+// as is. The rules mirror `crates/mosh-core/src/room.rs`; round robin's come from the turns the host
+// sends. `ReadyList.svelte` only draws what this returns.
+import type { Rule, TurnsView } from "./api";
 
 /** The reserved source a member's queue plays on. */
 const QUEUE_SOURCE = 255;
@@ -12,10 +14,14 @@ export interface ReadyView {
   stage: Key | null;
   members: { idx: number; name: string; away: boolean; vote: Key | null; sources: { id: number; label: string }[] }[];
   queue: { id: number; owner: number }[];
+  /** Round robin's turns. Absent when the host sent none (a 0.4.0 host): the old display. */
+  turns?: TurnsView | null;
 }
 
-/** What the mode adds to a row: Elected's votes, Round robin's turn, Queue mode's place. */
-export type Mark = { kind: "votes"; n: number } | { kind: "turn"; n: number } | { kind: "place"; n: number } | null;
+/** What the mode adds to a row: Elected's votes, Round robin's turn, Queue mode's place. `n` is the
+ * first turn. `turns` is every turn the member plays this round ("Turns 2, 5"), with a 0.4.0 host's
+ * one turn alone. */
+export type Mark = { kind: "votes"; n: number } | { kind: "turn"; n: number; turns: number[] } | { kind: "place"; n: number } | null;
 /** A share is Live unless it holds the stage or is next. A paused song is shown from the song itself. */
 export type State = "stage" | "next" | "live" | null;
 /** The row's one mode button. `name` is its accessible name and `title` its tooltip. */
@@ -37,6 +43,9 @@ export interface Row {
   solo: boolean;
   /** A queue row's songs in order. Empty for a share. */
   tracks: Track[];
+  /** Round robin's words for the state column, from the turns: "song 2 of 3" on stage, "Next · after
+   * this song", "Not in the sequence". Null when the state says it all. */
+  note: string | null;
 }
 
 const same = (a: Key | null | undefined, m: number, s: number) => !!a && a.member === m && a.source === s;
@@ -45,7 +54,7 @@ const same = (a: Key | null | undefined, m: number, s: number) => !!a && a.membe
  * `RoomState::current_track`, where Round robin plays no queue. */
 const personal = (mode: string) => mode === "open" || mode === "elected";
 
-/** Each member with a live share, in member order, with the source that takes their turn: the lowest
+/** Each member with a live share, in member order (a 0.4.0 host's round robin, which sends no turns), with the source that takes their turn: the lowest
  * share that is not the queue. A member who is away is left out. Mirrors `rr_next`'s candidates. */
 function rotation(v: ReadyView): Key[] {
   const out: Key[] = [];
@@ -57,13 +66,15 @@ function rotation(v: ReadyView): Key[] {
   return out;
 }
 
-/** The row that takes the stage next, if any. Round robin: the turn after the stage's member,
- * wrapping, as `rr_next` picks it. Queue mode: the owner of the second entry, whose queue plays
+/** The row that takes the stage next, if any. Round robin without turns: the turn after the stage's
+ * member, wrapping, as `rr_next` picks it. Round robin with turns: `turnsNext`. Queue mode: the owner of the second entry, whose queue plays
  * once the head ends, as `queue_stage` follows the queue's head. Nothing when that is the row
  * already on stage. */
 function nextKey(v: ReadyView): Key | null {
   let next: Key | null = null;
-  if (v.mode.kind === "roundRobin" && v.stage) {
+  if (v.mode.kind === "roundRobin" && v.turns) {
+    next = turnsNext(v, v.turns);
+  } else if (v.mode.kind === "roundRobin" && v.stage) {
     const turns = rotation(v);
     const after = v.stage.member;
     next = turns.find((k) => k.member > after) ?? turns[0] ?? null;
@@ -74,9 +85,60 @@ function nextKey(v: ReadyView): Key | null {
   return next && !same(v.stage, next.member, next.source) ? next : null;
 }
 
+/** What `member` plays on their turn, as `turn_share` does: their queue while it has songs, else
+ * their lowest live share. */
+function turnSource(v: ReadyView, member: number): Key | null {
+  if (v.queue.some((e) => e.owner === member)) return { member, source: QUEUE_SOURCE };
+  const ids = (v.members.find((m) => m.idx === member)?.sources ?? []).map((s) => s.id).filter((id) => id !== QUEUE_SOURCE);
+  return ids.length ? { member, source: Math.min(...ids) } : null;
+}
+
+/** The row of the member who plays next. */
+function turnsNext(v: ReadyView, t: TurnsView): Key | null {
+  return t.nextUp === null ? null : turnSource(v, t.nextUp);
+}
+
+/** The turns `member` plays this round, counted over the blocks of members still in the room: a
+ * block whose member left (`member: null`) takes no number. */
+function turnNumbers(t: TurnsView, member: number): number[] {
+  const out: number[] = [];
+  let n = 0;
+  for (const p of t.now) {
+    if (p.member === null) continue;
+    n++;
+    if (p.member === member) out.push(n);
+  }
+  return out;
+}
+
+/** Whether the host's sequence, as saved, holds a block of `member`. A saved change counts at once. */
+function inSequence(t: TurnsView, member: number): boolean {
+  return t.now.some((p) => p.member === member) || (t.next ?? t.rule).blocks.some((b) => b.member === member);
+}
+
+const songs = (n: number) => (n === 1 ? "1 song" : `${n} songs`);
+
+/** The state column's words for one row of a round robin with turns. */
+function turnNote(t: TurnsView, onStage: boolean, isNext: boolean, member: number): string | null {
+  const timed = t.rule.slot.kind === "time";
+  if (onStage) {
+    const slots = t.now[t.at]?.slots ?? 1;
+    if (timed) return slots > 1 ? `slot ${Math.min(t.songsDone + 1, slots)} of ${slots}` : null;
+    return `song ${Math.min(t.songsDone + 1, slots)} of ${slots}`;
+  }
+  if (isNext) {
+    if (t.onStage === null) return "Next";
+    if (timed) return t.finishing ? "Next · after this song" : "Next · after this turn";
+    return t.slotsLeft <= 1 ? "Next · after this song" : `Next · in ${songs(t.slotsLeft)}`;
+  }
+  return inSequence(t, member) ? null : "Not in the sequence";
+}
+
 export function readyRows(v: ReadyView): Row[] {
   const mode = v.mode.kind;
-  const turns = mode === "roundRobin" ? rotation(v) : [];
+  const turns = mode === "roundRobin" ? v.turns ?? null : null;
+  // A 0.4.0 host sends no turns: its rotation is the old display.
+  const legacy = mode === "roundRobin" && !turns ? rotation(v) : [];
   const next = nextKey(v);
   const rows: Row[] = [];
   for (const m of v.members) {
@@ -84,7 +146,7 @@ export function readyRows(v: ReadyView): Row[] {
     const published = (id: number) => m.sources.some((s) => s.id === id);
     const sources = m.sources.filter((s) => s.id !== QUEUE_SOURCE).map((s) => ({ id: s.id, label: s.label }));
     const owned = v.queue.filter((e) => e.owner === m.idx);
-    const hasQueue = (personal(mode) || mode === "queue") && owned.length > 0;
+    const hasQueue = (personal(mode) || mode === "queue" || !!turns) && owned.length > 0;
     const entries = [...sources.map((s) => ({ ...s, queue: false })), ...(hasQueue ? [{ id: QUEUE_SOURCE, label: "", queue: true }] : [])];
     for (const s of entries) {
       const queue = s.queue;
@@ -111,17 +173,57 @@ export function readyRows(v: ReadyView): Row[] {
       let mark: Mark = null;
       if (mode === "elected") mark = { kind: "votes", n: v.members.filter((x) => same(x.vote, m.idx, s.id)).length };
       else if (mode === "roundRobin") {
-        const turn = turns.findIndex((k) => same(k, m.idx, s.id));
-        if (turn >= 0) mark = { kind: "turn", n: turn + 1 };
+        if (turns) {
+          const ns = turnNumbers(turns, m.idx);
+          if (ns.length) mark = { kind: "turn", n: ns[0], turns: ns };
+        } else {
+          const turn = legacy.findIndex((k) => same(k, m.idx, s.id));
+          if (turn >= 0) mark = { kind: "turn", n: turn + 1, turns: [turn + 1] };
+        }
       } else if (mode === "queue" && queue) {
         mark = { kind: "place", n: v.queue.findIndex((e) => e.owner === m.idx) + 1 };
       }
       const state: State = onStage ? "stage" : same(next, m.idx, s.id) ? "next" : queue ? null : "live";
+      const note = turns ? turnNote(turns, onStage, state === "next", m.idx) : null;
       const tracks = queue
         ? owned.map((e, i) => ({ id: e.id, place: mode === "queue" ? v.queue.indexOf(e) + 1 : i + 1 }))
         : [];
-      rows.push({ member: m.idx, source: s.id, queue, mark, state, play, solo: !mine && published(s.id), tracks });
+      rows.push({ member: m.idx, source: s.id, queue, mark, state, play, solo: !mine && published(s.id), tracks, note });
     }
   }
   return rows;
+}
+
+/** The most slots whose letters are spelled out one by one. */
+const SPELLED_SLOTS = 16;
+/** The most characters of letters the mode chip shows before it says "Custom". */
+export const CHIP_LETTERS = 14;
+
+/** `member`'s letter: A joined first, then B. A member outside `order` has none: "?". */
+function letterOf(member: number, order: number[]): string {
+  const i = order.indexOf(member);
+  return i < 0 ? "?" : String.fromCharCode(65 + i);
+}
+
+/** The sequence as letters, one group per block: "AAA B CC A D". Past 16 slots each block is its
+ * letter and count, "A×9 B×9 C×9", and a block of one slot is its letter alone. */
+export function letters(rule: Pick<Rule, "blocks">, order: number[]): string {
+  const total = rule.blocks.reduce((n, b) => n + b.slots, 0);
+  return rule.blocks
+    .map((b) => {
+      const l = letterOf(b.member, order);
+      return total <= SPELLED_SLOTS ? l.repeat(b.slots) : b.slots === 1 ? l : `${l}×${b.slots}`;
+    })
+    .join(" ");
+}
+
+/** The scheme the mode chip shows beside "Round robin": "ABAB", "ABBA", "Shuffle", or a Custom
+ * sequence's letters while they fit [`CHIP_LETTERS`] characters, else "Custom". Shuffle each round
+ * wins over the rest, since it decides the order the room plays. */
+export function scheme(rule: Pick<Rule, "blocks" | "follows" | "shuffle">, order: number[]): string {
+  if (rule.shuffle) return "Shuffle";
+  if (rule.follows === "inTurn") return "ABAB";
+  if (rule.follows === "snake") return "ABBA";
+  const spelled = letters(rule, order);
+  return spelled.length <= CHIP_LETTERS ? spelled : "Custom";
 }

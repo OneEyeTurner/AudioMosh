@@ -51,6 +51,45 @@ export interface NowPlayingView {
   effects: Effects;
   can: StageCan;
 }
+/** What happened to one slot of a round robin turn. */
+export type Mark = "ended" | "skipped" | "absent" | "paused" | "cut" | "limit" | "passed" | "stopped" | "dropped" | "left";
+/** One member's tile in the sequence: `slots` is 1 to 9. */
+export interface Block { member: number; slots: number }
+export type SlotView = { kind: "song" } | { kind: "time"; ms: number; cut: boolean };
+/** How the room plays its turns. `follows` is set while a preset fills `blocks` from the room. */
+export interface Rule { blocks: Block[]; follows: "inTurn" | "snake" | null; each: number; shuffle: boolean; slot: SlotView; longSongMs: number }
+/** `member` is null once its member left. */
+export interface Played { member: number | null; slots: number; marks: Mark[] }
+/** Round robin's turns, set exactly while the room plays them (a host on `audiomosh/21`). */
+export interface TurnsView {
+  /** The rule this round plays. */
+  rule: Rule;
+  /** A saved change, which plays from the next round: the chip shows `next ?? rule`. */
+  next: Rule | null;
+  round: number;
+  /** This round in play order. */
+  now: Played[];
+  /** The block on stage, or about to be. */
+  at: number;
+  /** Up to 3 rounds before this one, oldest first. */
+  past: Played[][];
+  /** The room's members in join order: `order[0]` is "A", `order[1]` "B". */
+  order: number[];
+  onStage: number | null;
+  nextUp: number | null;
+  /** Marks on the turn on stage. */
+  songsDone: number;
+  slotsLeft: number;
+  /** Nobody in the sequence is ready. */
+  idle: boolean;
+  /** Time slots: the time is up and the turn waits for the song. */
+  finishing: boolean;
+  /** Time slots: the turn's whole length, for the time bar. */
+  turnMs: number | null;
+  /** Time slots: the deadline less now, as the view left Rust. The host reads its own clock and a
+   * guest the clock the turns landed on, so count down from the moment the view arrived. */
+  timeLeftMs: number | null;
+}
 export interface RoomView {
   me: number;
   host: number;
@@ -68,6 +107,8 @@ export interface RoomView {
   nowPlaying: NowPlayingView | null;
   /** The link id of my own queued download on stage, never the link. */
   stageLink: string | null;
+  /** Null for any mode but round robin, and for a round robin a 0.4.0 host runs. */
+  turns: TurnsView | null;
 }
 
 /** "When someone else takes the stage", for one share. */
@@ -118,6 +159,10 @@ export type ListenMode = { kind: "stage" } | { kind: "solo"; member: number; sou
 
 export type Intent =
   | { kind: "setMode"; mode: ModeKind; turnMs?: number }
+  /** Host only: round robin plays `rule`, from the next round when it already does. */
+  | { kind: "setTurns"; rule: Rule }
+  /** The member on turn, or the host, ends the turn. */
+  | { kind: "passTurn" }
   | { kind: "takeStage"; member: number; source: number }
   | { kind: "vote"; key: KeyView | null }
   | { kind: "skip"; id: number }

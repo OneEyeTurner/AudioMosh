@@ -3,7 +3,7 @@
 // parses the file and has the last word on every field: `app/src-tauri/src/settings.rs`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_SETTINGS, MAX_TURN_SEC, MIN_TURN_SEC, accentChoice, accentPatch, hostIntent, migrate, plausibleName, turnSec } from "./settings.ts";
+import { DEFAULT_SETTINGS, MAX_TURN_SEC, MIN_TURN_SEC, accentChoice, accentPatch, hostIntent, hostRule, migrate, plausibleName, turnSec } from "./settings.ts";
 import { DEFAULT_AVATAR } from "./avatar.ts";
 
 const ch = (...cps) => String.fromCodePoint(...cps);
@@ -52,7 +52,10 @@ test("the host intent puts a new room in the default mode", () => {
   assert.equal(hostIntent(DEFAULT_SETTINGS), null, "a new room is already open");
   assert.deepEqual(hostIntent({ ...DEFAULT_SETTINGS, hostMode: "queue" }), { kind: "setMode", mode: "queue" });
   assert.deepEqual(hostIntent({ ...DEFAULT_SETTINGS, hostMode: "elected" }), { kind: "setMode", mode: "elected" });
-  assert.deepEqual(hostIntent({ ...DEFAULT_SETTINGS, hostMode: "roundRobin", turnSec: 90 }), { kind: "setMode", mode: "roundRobin", turnMs: 90_000 });
+  assert.deepEqual(hostIntent({ ...DEFAULT_SETTINGS, hostMode: "roundRobin" }), {
+    kind: "setTurns",
+    rule: { blocks: [], follows: "inTurn", each: 1, shuffle: false, slot: { kind: "song" }, longSongMs: 600_000 },
+  }, "a new round robin room plays one song each, in turn");
 });
 
 test("a turn length is a whole number of seconds in range", () => {
@@ -62,6 +65,16 @@ test("a turn length is a whole number of seconds in range", () => {
   for (const bad of [null, MIN_TURN_SEC - 1, MAX_TURN_SEC + 1, 60.5, NaN, Infinity, -60]) assert.equal(turnSec(bad), null, String(bad));
 });
 
+test("hostIntent builds each preset, its count, the slot and the long-song limit", () => {
+  const rr = { ...DEFAULT_SETTINGS, hostMode: "roundRobin" };
+  assert.deepEqual(hostRule({ ...rr, rrPreset: "snake", rrEach: 2 }), { blocks: [], follows: "snake", each: 2, shuffle: false, slot: { kind: "song" }, longSongMs: 600_000 });
+  assert.deepEqual(hostRule({ ...rr, rrPreset: "shuffle", rrEach: 3 }), { blocks: [], follows: "inTurn", each: 3, shuffle: true, slot: { kind: "song" }, longSongMs: 600_000 }, "Shuffle is In turn with its switch on");
+  assert.deepEqual(hostRule({ ...rr, rrSlot: "time", turnSec: 90, rrCut: true, rrLongSongMin: 30 }).slot, { kind: "time", ms: 90_000, cut: true });
+  assert.equal(hostRule({ ...rr, rrSlot: "time", rrLongSongMin: 30 }).longSongMs, 1_800_000);
+  assert.deepEqual(hostRule({ ...rr, rrSlot: "song", rrCut: true, turnSec: 90 }).slot, { kind: "song" }, "song slots ignore the time and the cut");
+  assert.equal(hostIntent({ ...DEFAULT_SETTINGS, hostMode: "open", rrPreset: "snake" }), null, "the rr fields change no other mode");
+});
+
 test("the defaults match the Rust defaults", () => {
   assert.deepEqual(DEFAULT_SETTINGS, {
     name: "",
@@ -69,6 +82,11 @@ test("the defaults match the Rust defaults", () => {
     volume: 100,
     hostMode: "open",
     turnSec: 60,
+    rrPreset: "inTurn",
+    rrEach: 1,
+    rrSlot: "song",
+    rrLongSongMin: 10,
+    rrCut: false,
     rememberShare: true,
     lastApps: [],
     theme: "system",
