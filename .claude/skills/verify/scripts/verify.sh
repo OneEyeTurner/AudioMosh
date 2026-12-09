@@ -1263,7 +1263,7 @@ PY
   kill -INT "$bo" "$cy" 2>/dev/null; wait "$bo" "$cy" 2>/dev/null
   sleep 0.5
   check "I app exit 0" "$rc" "exit $rc"
-  grep -q '^E2E CHATTER level=lively bubbles=true checked=true$' "$log"; check "I Settings sets the app's alien to Lively, with bubbles on" $? "$(grep '^E2E CHATTER' "$log")"
+  grep -q '^E2E CHATTER level=lively bubbles=true chatty=4 slider=4$' "$log"; check "I the temperament sheet sets the app's alien to Chatty at Lively, with bubbles on" $? "$(grep '^E2E CHATTER' "$log")"
   grep -q '^E2E MEMBERS 0:ada,1:bo,2:cy$' "$log"; check "I both guests joined" $? "$(grep '^E2E MEMBERS' "$log")"
   grep -q '^E2E QUEUED failed=0$' "$log"; check "I the tone queued 16 times" $?
   grep -q '^E2E WORDS shown=true cleared=true bdi=true$' "$log"; check "I words typed in the say box show over the app's alien, in <bdi>" $? "$(grep '^E2E WORDS' "$log")"
@@ -1287,6 +1287,99 @@ PY
   grep -q '^same=1 ' <<<"$r"; check "I both guests saw the same words, quips and answers as the app" $? "$(grep '^same=' <<<"$r")"
 }
 
+# AudioMosh's last stable `mosh`, built once from the tag in downgrade/LAST_STABLE into its own target
+# folder, for L's 0.4.0 guest. CI's proof job takes a prebuilt one if build-app uploaded it.
+MOSH_OLD=${VERIFY_MOSH_OLD:-$ROOT/target/last-stable/debug/mosh}
+build_last_stable() {
+  [ -x "$MOSH_OLD" ] && return 0
+  [ -n "$CI_MODE" ] && return 1
+  local tag src=$ROOT/target/last-stable/src
+  tag=$(tr -d '[:space:]' <"$ROOT/downgrade/LAST_STABLE")
+  {
+    git -C "$ROOT" rev-parse -q --verify "refs/tags/$tag" >/dev/null ||
+      git -C "$ROOT" fetch --no-tags --depth=1 origin "+refs/tags/$tag:refs/tags/$tag"
+    [ -d "$src" ] || git -C "$ROOT" worktree add --detach "$src" "$tag"
+    CARGO_TARGET_DIR=$ROOT/target/last-stable cargo build --manifest-path "$src/Cargo.toml" -p mosh-cli
+  } >"$OUT/last-stable.log" 2>&1
+}
+
+# Run L: the temperament sheet from Settings and from the status bar, a preset and a slider, the
+# bubble tint, the Everyone tab, a feeling bubble from a guest of this build, the app's own words in
+# the feeling the say box guesses, and reduced motion. cy is the last stable release's `mosh`, on
+# `audiomosh/20`: it must see bo's and the app's words as plain words and stay in the room.
+run_app_tempers() {
+  say "--- L: app's temperament, a guest's feeling bubble, the tint, reduced motion, and a 0.4.0 guest"
+  local log=$OUT/l-app.log; : >"$log"
+  local old=1; build_last_stable && old=0
+  if [ -z "$CI_MODE" ]; then
+    check "L the last stable release's mosh is built" "$old" "$MOSH_OLD (build log: $OUT/last-stable.log)"
+  elif [ "$old" != 0 ]; then
+    say "L CI has no last stable mosh: cy runs this build, and the 0.4.0 checks are skipped"
+  fi
+  cat "$E2E/lib.js" "$E2E/temper.js" >"$OUT/l-script.js"
+  rec_start l
+  APP_TIMEOUT=150 launch_app none "$OUT/l-script.js" "$SECRET/l-app.key" "$OUT/l-app.fifo" "$OUT/l-app.err"
+  local app=$LAUNCHED
+  wait_for 60 has_line "$log" LOBBY
+  wait_for 30 has_line "$log" ROW && shot l-settings
+  wait_for 30 has_line "$log" PRESET && shot l-sheet
+  wait_for 60 has_file "$SECRET/l.ticket"; check "L app hosted (ticket issued)" $?
+  [ -s "$SECRET/l.ticket" ] || { kill "$app" 2>/dev/null; return; }
+  # cy, on 0.4.0, joins first and only listens; then bo says one line in a feeling as it joins, so
+  # cy is in the room to see it.
+  local cy=
+  if [ "$old" = 0 ]; then
+    "$MOSH_OLD" join - --name cy --identity "$SECRET/l-cy.key" --relays disabled --duration 120 --output none \
+      <"$SECRET/l.ticket" >/dev/null 2>"$OUT/l-cy.err" &
+    cy=$!; PIDS+=("$cy")
+  else
+    launch_mosh none "$SECRET/l.ticket" /dev/null "$OUT/l-cy.err" \
+      join - --name cy --identity "$SECRET/l-cy.key" --relays disabled --duration 120
+    cy=$LAUNCHED
+  fi
+  wait_for 30 grep -q '^joined as member' "$OUT/l-cy.err"
+  launch_mosh none "$SECRET/l.ticket" /dev/null "$OUT/l-bo.err" \
+    join - --name bo --identity "$SECRET/l-bo.key" --relays disabled --duration 120 "--say=no way, which planet is this from?" --feel=confused
+  local bo=$LAUNCHED
+  wait_for 60 has_line "$log" THEIRS && shot l-feeling
+  wait_for 30 has_line "$log" TINT && shot l-tint
+  wait_for 30 has_line "$log" EVERYONE && shot l-everyone
+  wait_for 30 has_line "$log" MINE && shot l-mine
+  wait_for 60 has_line "$log" STILL && shot l-still
+  wait "$app"; local rc=$?
+  rec_stop
+  local cy_alive=1; kill -0 "$cy" 2>/dev/null && cy_alive=0
+  kill -INT "$bo" "$cy" 2>/dev/null; wait "$bo" "$cy" 2>/dev/null
+  sleep 0.5
+  check "L app exit 0" "$rc" "exit $rc"
+  grep -q '^E2E ROW button=true$' "$log"; check "L Settings, Profile shows the temperament with its Tweak button" $? "$(grep '^E2E ROW' "$log")"
+  grep -q '^E2E PRESET traits=4,4,4,4,2 chatter=lively$' "$log"
+  check "L the Hype preset sets the five traits and saves chatter as lively for older builds" $? "$(grep '^E2E PRESET' "$log")"
+  grep -q '^E2E SLIDER party=3 text=Dancer, 4 of 5$' "$log"; check "L the Party slider saves its step and names it" $? "$(grep '^E2E SLIDER' "$log")"
+  grep -q '^E2E FOCUS settings-temper-open$' "$log"; check "L closing the sheet gives focus back to Tweak temperament" $? "$(grep '^E2E FOCUS' "$log")"
+  grep -q '^E2E MEMBERS 0:ada,1:cy,2:bo$' "$log"; check "L both guests joined" $? "$(grep '^E2E MEMBERS' "$log")"
+  grep -q '^E2E THEIRS feeling=confused kind=words$' "$log"; check "L bo's words show in the feeling bo gave them" $? "$(grep '^E2E THEIRS' "$log")"
+  grep -q '^E2E TINT finish=glow color=pink$' "$log"; check "L the sheet saves the bubble tint" $? "$(grep '^E2E TINT' "$log")"
+  local shared=3; [ "$old" = 0 ] && shared=2
+  grep -q "^E2E EVERYONE rows=3 shared=$shared\$" "$log"
+  check "L the Everyone tab lists the three members, and a 0.4.0 one as sharing no temperament" $? "$(grep '^E2E EVERYONE' "$log")"
+  grep -q '^E2E CLOSED focus=temper-open$' "$log"; check "L closing the sheet gives focus back to the status bar's button" $? "$(grep '^E2E CLOSED' "$log")"
+  grep -q '^E2E CHIP excited auto=true$' "$log"; check "L the say box guesses Excited for the app's words" $? "$(grep '^E2E CHIP' "$log")"
+  grep -q '^E2E MINE feeling=excited finish=glow tint=pink$' "$log"
+  check "L the app's words show excited, inside its pink glow" $? "$(grep '^E2E MINE' "$log")"
+  grep -q '^E2E STILL feeling=confused motion=reduce animations=0$' "$log"
+  check "L with reduced motion the bubble holds its still look and runs no animation" $? "$(grep '^E2E STILL' "$log")"
+  grep -qE '^bubble [0-9]+ from "ada": words \([0-9]+ graphemes\) feeling=excited$' "$OUT/l-bo.err"
+  check "L bo, on this build, sees the app's words as excited" $? "$(grep -E 'from "ada": words' "$OUT/l-bo.err" | head -n1)"
+  if [ "$old" = 0 ]; then
+    grep -qE '^bubble [0-9]+ from "ada": words \([0-9]+ graphemes\)$' "$OUT/l-cy.err" &&
+      grep -qE '^bubble [0-9]+ from "bo": words \([0-9]+ graphemes\)$' "$OUT/l-cy.err"
+    check "L cy, on 0.4.0, sees bo's and the app's words as plain words" $? "$(grep -cE ': words ' "$OUT/l-cy.err") words"
+    [ "$cy_alive" = 0 ] && ! grep -qiE 'protocol|refused|error' "$OUT/l-cy.err"
+    check "L cy, on 0.4.0, stays in the room to the end" $? "$(grep -iE 'protocol|refused|error|left' "$OUT/l-cy.err" | head -n1)"
+  fi
+}
+
 mode=${1:-run}
 case $mode in doctor | run) ;; *) echo "usage: verify.sh [doctor|run]" >&2; exit 2 ;; esac
 mkdir -p "$OUT"; chmod 700 "$OUT"
@@ -1308,7 +1401,7 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
@@ -1323,6 +1416,7 @@ strip "$SECRET/i.ticket" "$OUT/i-app.log" <"$OUT/i-app.fifo" & PIDS+=($!)
 strip "$SECRET/j.ticket" "$OUT/j-app.log" <"$OUT/j-app.fifo" & PIDS+=($!)
 strip "$SECRET/k.ticket" "$OUT/k-app.log" <"$OUT/k-app.fifo" & PIDS+=($!)
 strip "$SECRET/k.ticket" "$OUT/k-restart.log" <"$OUT/k-restart.fifo" & PIDS+=($!)
+strip "$SECRET/l.ticket" "$OUT/l-app.log" <"$OUT/l-app.fifo" & PIDS+=($!)
 
 run_app_hosts
 run_app_joins
@@ -1335,6 +1429,7 @@ run_personal_queue
 run_app_chatters
 run_app_offers_keys
 run_app_closes_reminder
+run_app_tempers
 rec_stop
 
 cleanup

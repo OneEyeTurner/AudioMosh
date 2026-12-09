@@ -21,16 +21,21 @@
     if (await refuseDuringDiscordShare()) return;
     await report("LOBBY");
     await sleep(1500);
-    // Settings, Your alien: Lively quips at most once in 2 minutes, Rare once in 5.
+    // Settings, Profile, the temperament sheet: Chatty at Lively quips at most once in 2 minutes,
+    // Rare once in 5.
     await click("settings-button");
     await click("settings-tab-profile");
-    const lively = await wait("settings-chatter-lively");
-    lively.closest("fieldset").scrollIntoView({ block: "center" });
-    lively.click();
+    await click("settings-temper-open");
+    const chatty = await wait("temper-trait-chatty");
+    await type("temper-trait-chatty", "4");
     let s = (await invoke("get_settings")).settings;
     for (let i = 0; i < 50 && s.chatter !== "lively"; i++) { await sleep(100); s = (await invoke("get_settings")).settings; }
-    await report("CHATTER level=" + s.chatter + " bubbles=" + s.bubbles + " checked=" + lively.checked);
+    await report("CHATTER level=" + s.chatter + " bubbles=" + s.bubbles + " chatty=" + s.temperament.chatty + " slider=" + chatty.value);
     await sleep(2500);
+    // Escape, as the browser does it on a modal dialog: `cancel`, then close.
+    const sheet = q("temper-sheet");
+    if (sheet.dispatchEvent(new Event("cancel", { cancelable: true })) && sheet.open) sheet.close();
+    await sleep(300);
     await click("settings-close");
     await type("name-input", "ada");
     await click("host-button");
