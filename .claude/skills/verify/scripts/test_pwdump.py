@@ -121,7 +121,7 @@ class Doctor(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         fake = os.path.join(cls.tmp.name, "pw-dump")
         with open(fake, "w") as f:
-            f.write('#!/bin/sh\n[ -n "$FAKE_PW_DUMP_RC" ] && exit "$FAKE_PW_DUMP_RC"\nexec cat "$FAKE_PW_DUMP"\n')
+            f.write('#!/bin/sh\ncat "$FAKE_PW_DUMP"\nexit "${FAKE_PW_DUMP_RC:-0}"\n')
         os.chmod(fake, stat.S_IRWXU)
 
     @classmethod
@@ -156,7 +156,7 @@ class Doctor(unittest.TestCase):
             ("empty", {"text": ""}),
             ("cut", {"text": cut(text)}),
             ("removals only", {"text": removals_only(text)}),
-            ("pw-dump fails", {"rc": 1}),
+            ("pw-dump fails after a clean dump", {"text": text, "rc": 1}),
         ):
             self.assertEqual(self.discord_check(**kw), "FAIL", label)
 
