@@ -10,7 +10,7 @@ import { DEFAULT_LINK_SETTINGS, EMPTY_GATE, copiedText, nextSettle, settleCards,
 import { hostChangedText, iso, lovedText } from "./notice";
 import { turnToast } from "./turns";
 import { claimFor, claimLabel, NO_ENDS, spotlightFreed, type MyEnds } from "./spotlight";
-import { joinOffer, multiNotice } from "./join";
+import { joinOffer, multiNotice, seatMoves, takenOff } from "./join";
 import { modeToast } from "./modes";
 import { SEAT_LEVEL_MS, throttle, type Throttled } from "./throttle";
 import { holdsStage } from "./seats";
@@ -148,6 +148,8 @@ class RoomStore {
   board = $state<Board>(EMPTY_BOARD);
   /** The last bubble a screen reader heard, for the polite live region. */
   bubbleSaid = $state("");
+  /** Who last took or gave up a seat in Multi, for the stage card's polite live region. */
+  stageSaid = $state("");
   /** Why the say box or the reaction picker cannot send yet, or "". */
   sayError = $state("");
   /** The room's chat history, newest last (`addLine` keeps `LOG_MAX`). */
@@ -837,7 +839,7 @@ class RoomStore {
     this.streamPps = {};
     clearTimeout(this.#boardTimer);
     this.board = EMPTY_BOARD;
-    this.bubbleSaid = this.sayError = "";
+    this.bubbleSaid = this.stageSaid = this.sayError = "";
     this.chat = [];
     this.unread = 0;
     this.chatOpen = false;
@@ -1150,7 +1152,12 @@ class RoomStore {
     if (v && offer) void this.takeStage(v.me, offer.source);
   }
   /** Gives up the seat `k` holds: its member's own, or any seat for the host. */
-  leaveStage = (k: KeyView) => this.intent({ kind: "leaveStage", member: k.member, source: k.source });
+  leaveStage = (k: KeyView) => {
+    if (k.member === this.view?.me) this.#gaveUp = k;
+    return this.intent({ kind: "leaveStage", member: k.member, source: k.source });
+  };
+  /** The seat I gave up myself, so its going is no "took your … off" toast. */
+  #gaveUp: KeyView | null = null;
 
   /** A seat's level while its slider moves, by `keyOf`. The slider shows it until the room's own
    * level catches up. */
@@ -1200,6 +1207,16 @@ class RoomStore {
   }
 
   #multiNotices(prev: RoomView | null, v: RoomView) {
+    const off = takenOff(prev, v, this.#gaveUp);
+    if (off) {
+      const what = off.source === QUEUE_SOURCE ? "queue" : (findMember(v, v.me)?.sources.find((s) => s.id === off.source)?.label ?? "share");
+      this.toast(`${iso(findMember(v, v.host)?.name ?? "The host")} took your ${what} off the stage.`, "info");
+    }
+    if (!v.seats.some((s) => s.key.member === v.me)) this.#gaveUp = null;
+    const moves = seatMoves(prev, v);
+    const said = (idx: number, view: RoomView, did: string) => `${idx === v.me ? "You" : iso(findMember(view, idx)?.name ?? "Someone")} ${did} the stage.`;
+    const lines = [...moves.joined.map((m) => said(m, v, "joined")), ...moves.left.map((m) => said(m, prev!, "left"))];
+    if (lines.length) this.stageSaid = relive(this.stageSaid, lines.join(" "));
     const notice = multiNotice(prev, v);
     if (notice) {
       this.#endOffers("join");

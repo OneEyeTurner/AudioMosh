@@ -2,7 +2,7 @@
 // syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { joinOffer, multiNotice, ownNote, rowState, seatFreed, seatNumber } from "./join.ts";
+import { joinOffer, multiNotice, otherSeat, ownNote, rowState, seatFreed, seatMoves, seatNumber, takenOff } from "./join.ts";
 
 const Q = 255;
 const seat = (member, source = 0) => ({ key: { member, source } });
@@ -112,4 +112,38 @@ test("a freed seat tells those who could join, with the same offer", () => {
   const n = multiNotice(view({ seats: [seat(2), seat(3)] }), view({ seats: [seat(3)] }));
   assert.deepEqual(n, { text: "A seat on stage is free.", offer: { source: 0, label: "Cider" } });
   assert.equal(multiNotice(view({ seats: [seat(1), seat(3)] }), view({ seats: [seat(3)] })), null, "not the member who left");
+});
+
+test("a share with no seat says which seat my queue or my other share holds", () => {
+  const queued = view({ seats: [seat(2), seat(1, Q)], queue: [{ id: 3, owner: 1, title: "Night Drive" }] });
+  assert.deepEqual(otherSeat(queued, 0), { seat: 2, label: "Your queue" });
+  assert.equal(otherSeat(queued, Q), null, "the queue's own seat is no other seat");
+  const two = view({ seats: [seat(1, 1)], members: [{ idx: 1, sources: [{ id: 0, label: "Cider" }, { id: 1, label: "Spotify" }] }] });
+  assert.deepEqual(otherSeat(two, 0), { seat: 1, label: "Spotify" });
+  assert.equal(otherSeat(view({ mode: { kind: "open" }, seats: [seat(1, Q)] }), 0), null, "outside Multi");
+  const base = { seat: null, taken: 2, held: "paused", label: "Cider", everything: false };
+  assert.equal(ownNote({ ...base, other: { seat: 2, label: "Your queue" } }), "Your queue holds seat 2");
+  assert.equal(ownNote({ ...base, seat: 1, other: { seat: 2, label: "Your queue" } }), "Seat 1 of 4 · not played back to you");
+});
+
+test("members who take or give up a seat are named once, and a swap names no one", () => {
+  const before = view({ seats: [seat(2), seat(3)] });
+  assert.deepEqual(seatMoves(before, view({ seats: [seat(2), seat(4)] })), { joined: [4], left: [3] });
+  assert.deepEqual(seatMoves(before, view({ seats: [seat(2, 1), seat(3)] })), { joined: [], left: [] }, "a swap");
+  assert.deepEqual(seatMoves(null, before), { joined: [], left: [] }, "the first state");
+  assert.deepEqual(seatMoves(view({ mode: { kind: "open" }, seats: [seat(2)] }), before), { joined: [], left: [] }, "a mode change");
+});
+
+test("the host taking my seat away is told, and my own leave, a swap or a stopped share is not", () => {
+  const seated = view({ seats: [seat(2), seat(1)] });
+  const gone = view({ seats: [seat(2)] });
+  assert.deepEqual(takenOff(seated, gone, null), { member: 1, source: 0 });
+  assert.equal(takenOff(seated, gone, { member: 1, source: 0 }), null, "I left it myself");
+  assert.equal(takenOff(seated, view({ seats: [seat(2), seat(1, Q)] }), null), null, "I swapped my queue in");
+  assert.equal(takenOff(seated, view({ seats: [seat(2)], members: [{ idx: 1, sources: [] }] }), null), null, "my share stopped");
+  assert.equal(takenOff(view({ seats: [seat(1, Q)] }), view({ seats: [] }), null), null, "my queue ran out");
+  const queued = [{ id: 3, owner: 1, title: "Night Drive" }];
+  assert.deepEqual(takenOff(view({ seats: [seat(1, Q)], queue: queued }), view({ queue: queued }), null), { member: 1, source: Q });
+  assert.equal(takenOff(view({ seats: [seat(1)], host: 1 }), view({ host: 1 }), null), null, "the host left its own seat");
+  assert.equal(takenOff(seated, view({ mode: { kind: "open" }, seats: [seat(2)] }), null), null, "a mode change");
 });
