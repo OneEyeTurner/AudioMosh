@@ -1186,7 +1186,7 @@ PY
   local js; js=$(cat "$E2E/lib.js" "$E2E/chatter.js"); js=${js//__TRACK__/$track}
   printf '%s' "${js//__TRACKS__/16}" >"$OUT/i-script.js"
   rec_start i
-  MOSH_E2E_ROLL=0 APP_TIMEOUT=180 launch_app none "$OUT/i-script.js" "$SECRET/i-app.key" "$OUT/i-app.fifo" "$OUT/i-app.err"
+  MOSH_E2E_ROLL=400 APP_TIMEOUT=180 launch_app none "$OUT/i-script.js" "$SECRET/i-app.key" "$OUT/i-app.fifo" "$OUT/i-app.err"
   local app=$LAUNCHED
   wait_for 60 has_line "$log" LOBBY && shot i-lobby
   wait_for 30 has_line "$log" CHATTER && shot i-settings
@@ -1195,12 +1195,12 @@ PY
   # The guests' aliens talk as eagerly as the app's. As it joins, cy pops one reaction and bo four
   # at once, one past the burst, so the host hushes at least one try whatever the timing.
   launch_mosh none "$SECRET/i.ticket" /dev/null "$OUT/i-bo.err" \
-    join - --name bo --identity "$SECRET/i-bo.key" --relays disabled --duration 170 --chatter lively --chatter-roll 0 \
+    join - --name bo --identity "$SECRET/i-bo.key" --relays disabled --duration 170 --chatter lively --chatter-roll 400 \
     --react ufo --react planet --react comet --react invader
   local bo=$LAUNCHED
   wait_for 30 grep -q '^joined as member' "$OUT/i-bo.err"
   launch_mosh none "$SECRET/i.ticket" /dev/null "$OUT/i-cy.err" \
-    join - --name cy --identity "$SECRET/i-cy.key" --relays disabled --duration 170 --chatter lively --chatter-roll 0 --react flyby
+    join - --name cy --identity "$SECRET/i-cy.key" --relays disabled --duration 170 --chatter lively --chatter-roll 400 --react flyby
   local cy=$LAUNCHED
   wait_for 90 has_line "$log" QUIP && shot i-room
   wait_for 30 has_line "$log" REPLY && shot i-reply

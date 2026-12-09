@@ -101,17 +101,6 @@ class Timeline(unittest.TestCase):
         out, code, _ = run([(150, 3, 0, "quip join"), (7450, 4, 1, "reply to 3 line 2")])
         self.assertEqual((code, verdict(out, "quip")), (1, "quip=0"), out)
 
-    def test_a_guest_that_joined_after_the_first_bubble_passes(self):
-        late = ['bubble 4 from "bo": reply to 3 line 2', 'bubble 5 from "ada": words (5 graphemes)']
-        full = ['bubble 3 from "ada": quip songChange 0'] + late
-        out, code, _ = run(GOOD, guests=[full, late])
-        self.assertEqual((code, verdict(out, "same")), (0, "same=1"), out)
-
-    def test_a_guest_that_missed_a_bubble_after_its_first_fails(self):
-        gap = ['bubble 3 from "ada": quip songChange 0', 'bubble 5 from "ada": words (5 graphemes)']
-        out, code, _ = run(GOOD, guests=[gap, gap])
-        self.assertEqual((code, verdict(out, "same")), (1, "same=0"), out)
-
     def test_a_guest_that_saw_other_bubbles_fails(self):
         seen = ['bubble 3 from "ada": quip songChange 0', 'bubble 4 from "bo": reply to 3 line 2']
         out, code, _ = run(GOOD, guests=[seen, seen])

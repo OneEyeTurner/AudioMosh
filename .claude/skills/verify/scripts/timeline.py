@@ -9,13 +9,11 @@ host's floor dropped. Each guest's stderr holds the bubbles `mosh join` saw, as
 Prints one line per check, then a summary:
   quip=1      the first quip about a new song (its cue, from the guests' lines, starts a song) came
               within 3 s of a song change. The app polls the stage every 250 ms while the aliens hear
-              the change at once, so its log can show the quip first: up to 1 s early counts. A
-              welcome to a guest can come before it.
-  answer=1    another alien answered the first quip, of any cue, once, 7 to 10 s after it showed.
+              the change at once, so its log can show the quip first: up to 1 s early counts.
+  answer=1    another alien answered that quip once, 7 to 10 s after it showed.
   apart=1     no automatic bubble showed within 7 s of another, so two never shared the screen, and
               no alien showed two within 2 minutes.
-  same=1      every guest saw the same words, quips and answers as the app, with the same ids, from
-              the first one it saw: a guest that joined later missed what came before.
+  same=1      every guest saw the same words, quips and answers as the app, with the same ids.
 Draws a timeline of the song changes and of what each alien showed. Exit 0 when every check holds.
 Never reads what a bubble says: the logs hold only kinds and ids.
 """
@@ -102,12 +100,7 @@ def checks(cues, shown, guests):
     ok = all(g >= BUBBLE_MS - SLACK_MS for g in gaps) and all(g >= OWN_MS - SLACK_MS for g in own)
     out["apart"] = (ok, f"min_gap_ms={min(gaps) if gaps else None} min_own_ms={min(own) if own else None}")
     app = {b["id"]: b["kind"] for b in shown}
-
-    def saw_same(g):
-        mine = {i: v[0] for i, v in g.items()}
-        return bool(mine) and mine == {i: k for i, k in app.items() if i >= min(mine)}
-
-    same = bool(guests) and all(saw_same(g) for g in guests)
+    same = all({i: v[0] for i, v in g.items()} == app for g in guests) and bool(guests)
     out["same"] = (same, " ".join(f"guest{n}={len(g)}" for n, g in enumerate(guests)) + f" app={len(app)}")
     return out
 
