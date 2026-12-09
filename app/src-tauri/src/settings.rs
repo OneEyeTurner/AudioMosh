@@ -376,7 +376,6 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         temperament,
         bubble_tint: read_tint(&obj),
         bubbles: field(&obj, "bubbles", |_: &bool| true).unwrap_or(d.bubbles),
-        // A mark this build does not know reads as the ring, and never touches the avatar.
         stage_mark: field(&obj, "stageMark", |_: &StageMark| true).unwrap_or(d.stage_mark),
         others_marks: field(&obj, "othersMarks", |_: &OthersMarks| true).unwrap_or(d.others_marks),
     };

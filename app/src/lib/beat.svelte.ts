@@ -81,7 +81,6 @@ class Beat {
         };
       });
 
-      // Ask while the page wants levels. A page that asks again starts at rest, as the backend does.
       let asked = false;
       $effect(() => {
         const want = this.want;

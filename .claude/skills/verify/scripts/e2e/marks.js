@@ -24,7 +24,6 @@
       return r.stage ? r.stage.member + ":" + r.stage.source : "none";
     };
     const saved = async () => (await invoke("get_settings")).settings;
-    // The animations running inside an element, CSS ones included.
     const running = (el) => document.getAnimations().filter((a) => a.playState === "running" && el.contains(a.effect?.target)).length;
 
     // 1. Settings, Profile: from the checked card to Party hat, one card at a time.

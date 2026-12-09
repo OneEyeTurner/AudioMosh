@@ -26,7 +26,6 @@
 
   const uid = $props.id();
   const art = $derived(mark ? drawMark(mark, { a: safe(avatar), size, id: uid }) : null);
-  // A mark that moves keeps the beat loop running while it shows.
   $effect(() => {
     if (mark && moves(mark)) return beat.show();
   });
