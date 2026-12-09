@@ -1,8 +1,10 @@
 // pr-title.cjs: lints a PR title. AudioMosh squash-merges each PR with its title as the commit
 // subject on main, so every title becomes history as written. A title is untrusted input: this file
 // reads it from the event payload, never runs it, and prints it only JSON-quoted after a prefix,
-// cut to a bounded length, with control and bidi characters stripped. The `::error` line names the
-// rule and never the title, so a title cannot inject a workflow command.
+// cut to a bounded length, with control and bidi characters stripped and every `#[` broken, since the
+// runner reads a legacy `##[name]` command anywhere in a line. The `::error` line names the rule and
+// never the title, so a title cannot inject a workflow command. The step summary shows title text
+// only inside code, so a title cannot add markup there either.
 //
 //   node pr-title.cjs check <event.json>
 //     The pr-title job (.github/workflows/pr-title.yml). Fails when the title breaks the rule and
@@ -42,9 +44,10 @@ const CLASS = RANGES.map(([a, b]) => `${String.fromCharCode(a)}-${String.fromCha
 const STRIP = new RegExp(`[${CLASS}]`, "g");
 const CONTROL = new RegExp(`[${CLASS}]`);
 
-// show(text): text safe to print: controls and bidi stripped, backticks softened, cut to MAX_SHOWN.
+// show(text): text safe to print: controls and bidi stripped, backticks softened, `#[` broken to
+// `# [`, cut to MAX_SHOWN.
 function show(text) {
-  const t = String(text).replace(STRIP, "").replace(/`/g, "'");
+  const t = String(text).replace(STRIP, "").replace(/`/g, "'").replace(/#\[/g, "# [");
   return t.length > MAX_SHOWN ? t.slice(0, MAX_SHOWN - 1) + "…" : t;
 }
 const q = (text) => JSON.stringify(show(text));
@@ -194,7 +197,7 @@ function check(eventFile) {
   console.log(`::error title=PR title::${found[0].rule}`);
   console.log(["pr-title: FAIL.", `title: ${q(title)}`, "", ...problems, "", RULE_TEXT, "", "Fix it with either of these, then the check runs again:", "", fix.replace(/^/gm, "    ")].join("\n"));
   if (summary) {
-    fs.appendFileSync(summary, `### PR title: FAIL\n\n\`\`\`\ntitle: ${q(title)}\n\`\`\`\n\n${problems.map((p) => `- ${p.replace(/^Problem: /, "")}`).join("\n")}\n\n${RULE_TEXT}\n\nFix it with either of these:\n\n\`\`\`bash\n${fix}\n\`\`\`\n`);
+    fs.appendFileSync(summary, `### PR title: FAIL\n\n\`\`\`\ntitle: ${q(title)}\n\`\`\`\n\n${found.map((r) => `- ${r.rule}${r.fix ? ` \`${r.fix}\`` : ""}`).join("\n")}\n\n${RULE_TEXT}\n\nFix it with either of these:\n\n\`\`\`bash\n${fix}\n\`\`\`\n`);
   }
   return 1;
 }
