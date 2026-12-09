@@ -4,13 +4,13 @@ The owner asked on 2026-12-08: "I think that the listening mode should be a host
 
 This is the design for sign-off. Nothing is built yet.
 
-The layout follows the owner's call of 2026-12-08, which #147 designs: the room mode becomes one compact control in the header, "Your audio" becomes a compact bar in the header, the member list becomes a header popover, and the source cards become a row under the stage. This proposal puts Multi inside that mode control, puts Join on those row cards, and draws the stage card for a full-width page. The prototype marks #147's parts with a dashed amber tag and draws them only far enough to show where Multi goes.
+The layout follows the owner's call of 2026-12-08, which #147 designs: the room mode becomes one compact control in the header, "Your audio" becomes a compact bar in the header, the member list becomes a header popover, and the source cards sit under the stage. This proposal puts Multi inside that mode control, puts Join on those cards, and draws the stage card for a full-width page. #147 drew its side at `73f5fcd` on its branch, and agreed every text below. The prototype copies #147's stills for those parts, marks them with a dashed amber tag, and draws them only far enough to show where Multi goes.
 
 `index.html` beside it is the prototype: one page with no external requests. Its top bar, which is not part of the app, switches the design (A or B), who you are (Ada the host, Bo a member, or Cy on 0.4.0), how many are on stage, motion, theme and width. Its buttons make Eve start a share, make a friend leave the stage, and, when you are not the host, make the host switch modes or take you off the stage. `index.html?tour=1` plays the tour in `shots/tour.webp`. Covers are drawn from numbers and every song is made up.
 
 ## The pick
 
-Multi is a fifth room mode. The host picks it in the header's compact mode control, in a group of its own below Open, Elected, Round robin and Queue. Up to four members are on stage at once, one seat each, and everyone hears every seat. Solo and Mix go away, and so does the Listen switch on the stage card. A member who is not the host sees the mode as a name, and a toast tells them when the host changes it: "Multi: everyone on stage plays at once."
+Multi is a fifth room mode. The host picks it in the header's mode chip, in a group of its own below Open, Elected, Round robin and Queue. Up to four members are on stage at once, one seat each, and everyone hears every seat. Solo and Mix go away, and so does the Listen switch on the stage card. A member who is not the host sees the mode as a name, and a toast tells them when the host changes it: "Multi: up to four play at once."
 
 ## Options
 
@@ -28,14 +28,16 @@ A wins. Elected and Round robin each pick one stream, so with four seats they mo
 
 ## The host's mode control and the toast
 
-- #147's compact mode control is a button in the header, "Mode Multi ▾", that opens a menu. Each item is the mode's name and its rule. The four modes sit under "One at a time" and Multi under "Everyone at once", so the menu says what Multi changes before the host picks it. No confirm: switching in adds nothing to the stage, and switching out keeps the first seat.
-- Other members see the same place as a chip, "Mode Multi", with no menu. Its tooltip is the mode's rule.
-- When the mode changes, every member but the host gets an info toast, `role="status"`, gone after 7 s like other info toasts:
-  - Open: "Open: anyone can put a share on stage."
-  - Elected: "Elected: the most votes take the stage."
-  - Round robin: "Round robin: each share plays 2 min in turn." (the turn the host set)
-  - Queue: "Queue: queued songs play in turn."
-  - Multi: "Multi: everyone on stage plays at once."
+- #147's mode chip is a button in the header: the mode's icon and name, "Multi ▾", which a screen reader hears as "Room mode: Multi". It opens a menu. Each item is the mode's icon, name and rule. The four modes sit in a group headed "One at a time" and Multi in one headed "Everyone at once", so the menu says what Multi changes before the host picks it. No confirm: switching in adds nothing to the stage, and switching out keeps the first seat.
+- Other members see the same face as a label with no menu. Its tooltip, and its screen-reader text, is the mode's rule.
+- The rules live in one map beside the mode names, `MODE_RULE` in #147's chip. The menu, the tooltip and the toast all read it.
+- When the mode changes, every member but the host gets an info toast, gone after 7 s like other info toasts. Its text is the mode's name and rule:
+  - "Open: anyone puts a share on stage."
+  - "Elected: the most votes hold the stage."
+  - "Round robin: each member plays in turn."
+  - "Queue: queued songs play in turn, one each."
+  - "Multi: up to four play at once."
+- A screen reader hears the toast once, through the room's one live region. #153 proposes that region in its status bar. The toast itself is not a live region.
 - A member with a live share or queued tracks gets the Multi toast with a **Join with Spotify** button (the share's label, else "your queue") while a seat is free. A toast with a button stays until it is used, dismissed, or the seat fills, like the spotlight toast.
 
 ## Multi's rules
@@ -68,9 +70,15 @@ The stage card spans the page above the row of source cards. It keeps its height
 
 ## Joining from the row and the header
 
-On #147's row of source cards, Multi gives a member's own share or queue a **Join** button, which becomes **Leave** with an "On stage" badge once seated. A member's other card reads **Swap in** while it holds a seat. With four seats taken it reads "Stage full" and is disabled. A friend's card shows "On stage" when seated and no button. The row's note reads "Join with your own audio. Up to 4 play at once."
+On #147's source cards, Multi gives a member's own share or queue a **Join** button, which becomes **Leave** with an "On stage" badge once seated. A member's other card reads **Swap in** while it holds a seat. With four seats taken it reads "Stage full" and is disabled. A friend's card shows "On stage" when seated and no button. The cards take an action, `join`, `swap`, `leave` or `full`, beside #147's `take` and `vote`, and call `store.joinStage(member, source)` and `store.leaveStage(key)`. The cards' note reads "Up to four play at once. Join with your own share or queue."
 
-The header's Your audio bar shows the share's state in Multi: **Join** while a seat is free, "Seat 2 of 4" once seated, and "Stage full" when it is not. The member popover marks each seated member.
+#147's Your audio bar shows the share's state on its second line:
+
+- Seated: "Seat 2 of 4 · not played back to you".
+- A seat free: **Join** beside Stop, or **Swap in** while the member's queue holds its seat. Swap in keeps the seat's number.
+- No seat while other seats play: the hand-off holds the share, as off stage today. The line reads "Cider paused while others are on stage", or "Cider paused · Stage full" when no seat is free, with "muted" for a muted app and no note when the hand-off is off.
+
+#147's member popover, "Everyone here", gives each seated member a small badge of eq bars, read as "On stage". It marks whoever holds the stage in the other modes too.
 
 ## How many seats
 
@@ -136,7 +144,7 @@ After sign-off, this PR becomes `feat(room): ...` and adds:
 - `crates/mosh-audio`: an analyzer per seat for the bars.
 - `crates/mosh-cli`: `--mode multi`, joining and leaving the stage.
 - `app/src-tauri/src`: `view.rs`, `commands.rs`, `levels.rs`, and the presence text.
-- `app/src/lib`: `StageCard.svelte` (the seats), #147's mode control (the Multi group, the chip), `store.svelte.ts` and `spotlight.ts` (the toasts), and the removal of `ListenControl.svelte`, `ListenNote.svelte` and the solo buttons. Join, Swap in, Leave and Stage full land in #147's row cards and Your audio bar, agreed with that session.
+- `app/src/lib`: `StageCard.svelte` (the seats), #147's mode chip (the Multi group and its rule), `store.svelte.ts` and `spotlight.ts` (the toasts), and the removal of `ListenControl.svelte`, `ListenNote.svelte` and the solo buttons. Join, Swap in, Leave and Stage full land in #147's row cards and Your audio bar, agreed with that session.
 - `ARCHITECTURE.md`, and `docs/design/multi-stage.md` in place of this folder.
 - Tests: the `/21` and `/20` parse limits for the seats, a property test that every room keeps its seat rules through the reducer, an engine test with a `/20` guest in a Multi room, a run of the 0.4.0 `mosh` CLI from the `v0.4.0` tag against the new host, and verify journeys with one, two and four seats.
 

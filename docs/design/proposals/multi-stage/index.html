@@ -55,8 +55,9 @@ button:disabled { cursor: default; }
 .app { position: relative; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; min-height: 680px; }
 .header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--border); flex-wrap: wrap; position: relative; z-index: 20; }
 .header .grp { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.wordmark { font-weight: 700; font-size: 17px; display: inline-flex; align-items: center; gap: 6px; }
-.wordmark i { width: 14px; height: 14px; border-radius: 3px; background: var(--live); display: inline-block; }
+.wordmark { font-weight: 500; font-size: 17px; display: inline-flex; align-items: center; gap: 6px; }
+.wordmark > svg { color: var(--accent-text); }
+.wordmark b { font-weight: 800; }
 .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 10px; padding: 3px; gap: 2px; background: var(--surface); }
 .seg button { padding: 5px 11px; border-radius: 7px; color: var(--muted); font-size: 13px; }
 .seg button[aria-pressed="true"] { background: var(--accent-strong); color: #fff; }
@@ -68,6 +69,7 @@ button:disabled { cursor: default; }
 .chip.live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
 .chip.queued { color: var(--accent-text); }
 .chip.onstage { background: var(--live); color: #fff; border: 0; font-weight: 600; }
+.icon-btn.round { border-radius: 50%; background: var(--surface); width: 32px; height: 32px; }
 .btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface-2); font-size: 13px; white-space: nowrap; }
 .btn:hover:not(:disabled) { border-color: var(--accent); }
 .btn.primary { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
@@ -80,49 +82,67 @@ svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-widt
 .card-title { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
 .note { font-size: 12px; color: var(--muted); }
 .theirs { position: relative; }
+.people.theirs::after { right: auto; left: 0; }
 .theirs::after { content: attr(data-owner); position: absolute; top: -7px; right: 6px; font-size: 9px; font-weight: 700; letter-spacing: .04em; color: var(--amber-text); background: var(--bg); padding: 0 4px; border-radius: 4px; border: 1px dashed var(--amber); white-space: nowrap; }
 
 /* The compact mode control: #147 owns it. Multi sits inside it. */
-.modebtn { display: inline-flex; align-items: center; gap: 8px; padding: 6px 10px 6px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); font-size: 13px; }
-.modebtn b { color: var(--accent-text); }
-.modebtn:hover { border-color: var(--accent); }
-.modechip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); font-size: 13px; color: var(--muted); }
-.modechip b { color: var(--accent-text); }
-.menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; width: 330px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); padding: 6px; display: flex; flex-direction: column; gap: 2px; }
-.menu .grouplab { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 8px 10px 4px; }
-.menu .item { display: grid; grid-template-columns: 18px 1fr; gap: 2px 8px; text-align: left; padding: 7px 10px; border-radius: 8px; }
+.modebtn, .modechip { display: inline-flex; align-items: center; gap: 8px; padding: 6px 10px 6px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); font-size: 14px; font-weight: 600; }
+.modebtn > svg:first-child, .modechip > svg:first-child { color: var(--accent-text); }
+.modebtn:hover, .modebtn[aria-expanded="true"] { border-color: var(--accent); }
+.modechip { padding-right: 12px; }
+.menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; width: 320px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.menu .grouplab { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); padding: 8px 10px 4px; font-weight: 600; }
+.menu .item { display: flex; align-items: flex-start; gap: 10px; width: 100%; text-align: left; padding: 8px 10px; border-radius: 8px; }
+.menu .item > svg:first-child { margin-top: 2px; color: var(--muted); }
+.menu .item .nm { flex: 1; display: flex; flex-direction: column; gap: 1px; }
 .menu .item:hover { background: var(--surface); }
-.menu .item[aria-checked="true"] { background: color-mix(in srgb, var(--accent) 18%, transparent); }
-.menu .item .tick { grid-row: span 2; color: var(--accent-text); padding-top: 1px; }
-.menu .item b { font-size: 13px; }
+.menu .item[aria-checked="true"] { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.menu .item .tick { color: var(--accent-text); }
+.menu .item b { font-size: 14px; }
 .menu .item span.r { font-size: 12px; color: var(--muted); }
 .menu hr { border: 0; border-top: 1px solid var(--border); margin: 4px 6px; }
 .menu .seg { margin: 2px 8px 6px; }
 .anchor { position: relative; }
 
-/* Your audio, as a compact bar in the header. */
-.yabar { display: inline-flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); font-size: 13px; }
-.yabar .lbl { font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+/* Your audio, #147's bar in the header. */
+.yabar { flex: 1 1 340px; max-width: 520px; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 5px 6px 5px 5px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); font-size: 13px; }
 .yabar.on { border-color: transparent; background: linear-gradient(var(--surface), var(--surface)) padding-box, var(--live) border-box; }
-.people { display: inline-flex; align-items: center; padding: 3px 8px 3px 4px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); gap: 6px; font-size: 12px; color: var(--muted); }
-.people .stack { display: inline-flex; }
-.people .stack svg { margin-left: -5px; border-radius: 50%; box-shadow: 0 0 0 2px var(--surface); }
-.people .stack svg:first-child { margin-left: 0; }
-.pop { position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; width: 250px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); padding: 8px; display: flex; flex-direction: column; gap: 4px; }
-.pop .m { display: flex; align-items: center; gap: 8px; padding: 4px 6px; font-size: 13px; }
+.yabar .t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.yabar .l1, .yabar .l2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.yabar .l1 { color: var(--muted); }
+.yabar .l1 b { color: var(--text); }
+.yabar .l2 { font-size: 12px; }
+.yabar .acc { color: var(--accent-text); }
+.yabar .held { color: var(--amber-text); }
+.yabar .live { color: var(--green-text); }
+.yabar .stop { color: var(--red-text); }
+.yabar > svg { color: var(--muted); }
+.people { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px 5px 8px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); font-weight: 700; }
+.people[aria-expanded="true"] { border-color: var(--accent); }
+.pop { position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; width: 300px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+.pophead { display: flex; justify-content: space-between; align-items: center; padding: 0 4px 4px; }
+.pop .m { display: flex; align-items: center; gap: 8px; padding: 4px; font-size: 13px; }
+.pop .m .who { display: flex; flex-direction: column; }
 .pop .m .sp { flex: 1; }
+.eq { display: inline-grid; place-items: center; width: 26px; height: 18px; border-radius: 999px; background: var(--live); color: #fff; }
+.chip.host { color: var(--amber-text); border-color: var(--amber); }
+.chip.you { color: var(--accent-text); border-color: var(--accent); }
+.btn.danger { color: var(--red-text); }
+.statusbar { border-top: 1px solid var(--border); padding: 8px 16px; font-size: 12px; color: var(--muted); }
+.pastebar { padding: 8px 10px; display: flex; gap: 14px; align-items: center; font-size: 13px; }
+.pastebar .paste { flex: 1; display: inline-flex; gap: 8px; align-items: center; color: var(--muted); background: var(--bg); border-radius: 10px; padding: 8px 10px; }
+.pastebar .muted { display: inline-flex; gap: 4px; align-items: center; }
 
 /* The page: the stage, then the source cards in a row, then the queue bar. */
 .page { max-width: 1140px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 16px; }
 .app.w-narrow .page { padding: 12px; }
 
 /* Source cards in a row, after #147. Only Multi's Join, Swap in, Leave and Stage full are this proposal. */
-.rowhead { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-.cardrow { display: flex; gap: 10px; overflow-x: auto; padding: 8px 2px 6px; scroll-snap-type: x proximity; mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent); }
-.cardrow::after { content: ""; flex: 0 0 24px; }
-.rowsec { padding-top: 8px; }
-.src { flex: 0 0 262px; scroll-snap-align: start; padding: 10px; display: flex; flex-direction: column; gap: 8px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); }
-.src.seated { background: linear-gradient(var(--surface), var(--surface)) padding-box, var(--live) border-box; border: 1px solid transparent; }
+.rowsec { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.rowhead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.cardgrid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
+.src { padding: 10px; display: flex; flex-direction: column; gap: 8px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--border); min-width: 0; }
+.src.seated { background: linear-gradient(var(--surface-2), var(--surface-2)) padding-box, var(--live) border-box; border: 1px solid transparent; }
 .src .who { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; min-width: 0; }
 .src .who b { color: var(--text); font-weight: 600; }
 .src .who .sp { flex: 1; }
@@ -203,7 +223,6 @@ svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-widt
 .app[data-motion="reduce"] .bars i { animation: none; }
 .app[data-motion="reduce"] .tile.enter, .app[data-motion="reduce"] .toast { animation: none; }
 
-.queuebar { padding: 10px 14px; display: flex; gap: 10px; align-items: center; border-style: dashed; color: var(--muted); font-size: 13px; }
 
 /* Toasts, after Toasts.svelte. */
 .toasts { position: absolute; right: 16px; bottom: 16px; z-index: 50; display: flex; flex-direction: column; gap: 8px; width: min(380px, calc(100% - 32px)); }
@@ -260,6 +279,13 @@ const I = {
   chev: '<path d="M6 9l6 6 6-6"/>',
   check: '<path d="M5 12l5 5 9-10"/>',
   upload: '<path d="M12 16V4M7 9l5-5 5 5M5 20h14"/>',
+  ballot: '<path d="M4 20h16M6 20v-7h12v7"/><path d="M10 13V6h4v7"/>',
+  turns: '<path d="M4 9h14l-3-3M20 15H6l3 3"/>',
+  list: '<path d="M9 6h11M9 12h11M9 18h11M4 6h1M4 12h1M4 18h1"/>',
+  eq: '<path d="M6 18v-5M10 18V8M14 18v-8M18 18v-4"/>',
+  chevup: '<path d="M6 15l6-6 6 6"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  wave: '<path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/>',
 };
 const icon = (n, size = 16) => `<svg class="i" viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true">${I[n]}</svg>`;
 
@@ -299,13 +325,13 @@ const MAX = 4;
 const MODES = [["open", "Open"], ["elected", "Elected"], ["roundRobin", "Round robin"], ["queue", "Queue"]];
 const LABEL = { open: "Open", elected: "Elected", roundRobin: "Round robin", queue: "Queue", multi: "Multi" };
 const RULE = {
-  open: "Anyone can put a share on stage.",
-  elected: "The most votes take the stage.",
-  roundRobin: "Each share plays 2 min in turn.",
-  queue: "Queued songs play in turn.",
-  multi: "Everyone on stage plays at once.",
+  open: "Anyone puts a share on stage",
+  elected: "The most votes hold the stage",
+  roundRobin: "Each member plays in turn",
+  queue: "Queued songs play in turn, one each",
+  multi: "Up to four play at once",
 };
-const toastText = (mode) => `${LABEL[mode]}: ${RULE[mode][0].toLowerCase()}${RULE[mode].slice(1)}`;
+const toastText = (mode) => `${LABEL[mode]}: ${RULE[mode][0].toLowerCase()}${RULE[mode].slice(1)}.`;
 const B_RULE = {
   open: "Open + Multi: anyone joins with their own audio, up to 4.",
   elected: "Elected + Multi: the 4 most-voted shares play. With one vote each, every share that gets a vote plays.",
@@ -347,6 +373,7 @@ function toast(text, opts = {}) {
   const id = ++S.tid;
   S.toasts = [...S.toasts.filter((t) => !(opts.kind && t.kind === opts.kind)), { id, text, ...opts }];
   if (!opts.action && !opts.peek) setTimeout(() => dismiss(id), 7000);
+  if (!opts.peek) announce(text);
   render();
 }
 function dismiss(id) { S.toasts = S.toasts.filter((t) => t.id !== id); render(); }
@@ -472,45 +499,61 @@ window.pickWidth = (v) => { S.width = Number(v); render(); };
 window.toggleMenu = () => { S.menu = !S.menu; S.people = false; render(); };
 window.togglePeople = () => { S.people = !S.people; S.menu = false; render(); };
 
-// #147 designs the compact mode control. This draws where Multi goes in it.
+// #147 designs the header and the cards (73f5fcd on its branch). These mocks follow its stills,
+// and draw only what Multi adds: the "Everyone at once" group, Join, Swap in, Leave, Stage full, the seat.
+const MODE_ICON = { open: "play", elected: "ballot", roundRobin: "turns", queue: "list", multi: "apps" };
 function modeControl() {
   const shown = S.mode;
-  if (!isHost()) {
-    const name = S.design === "A" ? LABEL[shown] : `${LABEL[shown]}${multi() ? " · Multi" : ""}`;
-    const rule = S.design === "A" || !multi() ? RULE[shown] : B_RULE[shown];
-    return `<span class="modechip theirs" data-owner="#147's control" title="${esc(rule)}" aria-describedby="mode-rule">Mode <b>${name}</b></span><span class="sr-only" id="mode-rule">${esc(rule)}</span>`;
-  }
-  const label = S.design === "A" ? LABEL[shown] : `${LABEL[shown]}${multi() ? " · Multi" : ""}`;
-  const item = (v) => `<button class="item" role="menuitemradio" aria-checked="${shown === v}" onclick="setMode('${v}','me')"><span class="tick">${shown === v ? icon("check", 14) : ""}</span><b>${LABEL[v]}</b><span class="r">${RULE[v]}</span></button>`;
+  const name = S.design === "A" ? LABEL[shown] : `${LABEL[shown]}${multi() ? " · Multi" : ""}`;
+  const rule = S.design === "A" || !multi() ? RULE[shown] : B_RULE[shown];
+  const face = `${icon(MODE_ICON[shown])}<span aria-hidden="true">${name}</span><span class="sr-only">Room mode: ${name}</span>`;
+  if (!isHost()) return `<span class="modechip theirs" data-owner="#147's chip" title="${esc(rule)}">${face}<span class="sr-only">. ${esc(rule)}</span></span>`;
+  const item = (v) => `<button class="item" role="menuitemradio" aria-checked="${shown === v}" onclick="setMode('${v}','me')">${icon(MODE_ICON[v])}<span class="nm"><b>${LABEL[v]}</b><span class="r">${RULE[v]}</span></span><span class="tick">${shown === v ? icon("check", 16) : ""}</span></button>`;
+  const group = (id, title, items) => `<div role="group" aria-labelledby="${id}"><div class="grouplab" id="${id}">${title}</div>${items}</div>`;
   let menu = "";
   if (S.menu) {
     menu = S.design === "A"
-      ? `<div class="menu" role="menu" aria-label="Room mode"><div class="grouplab">One at a time</div>${MODES.map(([v]) => item(v)).join("")}<hr><div class="grouplab">Everyone at once</div>${item("multi")}</div>`
-      : `<div class="menu" role="menu" aria-label="Room mode"><div class="grouplab">Listening</div><div class="seg" role="group" aria-label="Listening"><button aria-pressed="${S.listening === "stage"}" onclick="setListening('stage','me')">Stage</button><button aria-pressed="${S.listening === "multi"}" onclick="setListening('multi','me')">Multi</button></div><hr><div class="grouplab">Mode</div>${MODES.map(([v]) => item(v)).join("")}</div>`;
+      ? `<div class="menu" role="menu" aria-label="Room mode">${group("g1", "One at a time", MODES.map(([v]) => item(v)).join(""))}<hr>${group("g2", "Everyone at once", item("multi"))}</div>`
+      : `<div class="menu" role="menu" aria-label="Room mode"><div class="grouplab">Listening</div><div class="seg" role="group" aria-label="Listening"><button aria-pressed="${S.listening === "stage"}" onclick="setListening('stage','me')">Stage</button><button aria-pressed="${S.listening === "multi"}" onclick="setListening('multi','me')">Multi</button></div><hr>${group("g1", "Mode", MODES.map(([v]) => item(v)).join(""))}</div>`;
   }
-  return `<span class="anchor"><button class="modebtn theirs" data-owner="#147's control" aria-haspopup="menu" aria-expanded="${S.menu}" onclick="toggleMenu()">Mode <b>${label}</b>${icon("chev", 14)}</button>${menu}</span>`;
+  return `<span class="anchor"><button class="modebtn theirs" data-owner="#147's chip" aria-haspopup="menu" aria-expanded="${S.menu}" onclick="toggleMenu()">${face}${icon(S.menu ? "chevup" : "chev", 14)}</button>${menu}</span>`;
 }
 
+// The second line of #147's bar. Multi adds the seat, Join or Swap in, and Stage full. A share with no seat
+// while other seats play is held by the hand-off, paused here, as off stage today.
 function yourAudioBar() {
   const id = S.viewer, m = M[id], seat = seatOf(id);
-  if (!(S.sharing[id] && m.share)) return `<span class="yabar"><span class="muted">Nothing shared</span><button class="btn sm primary">${icon("upload", 14)}Share</button></span>`;
+  if (!(S.sharing[id] && m.share)) return `<span class="yabar theirs" data-owner="#147's bar"><span class="muted">Nothing shared</span><button class="btn sm primary">${icon("upload", 14)}Share</button></span>`;
   const here = seat && seat.src === "share";
-  let st;
-  if (here) st = `<span class="chip onstage">${icon("stage", 12)}${multi() ? `Seat ${S.seats.indexOf(seat) + 1} of ${MAX}` : "On stage"}</span>`;
-  else if (!multi()) st = `<span class="chip live">Live</span>`;
-  else if (S.seats.length >= MAX) st = `<span class="chip" title="Paused until a seat frees">Stage full</span>`;
-  else st = `<button class="btn sm primary" onclick="join('${id}','share')">${icon("join", 14)}Join</button>`;
-  return `<span class="yabar theirs${here ? " on" : ""}" data-owner="#147's bar">${icon("apps")}<span class="lbl">${m.share.label}</span>${st}<button class="btn sm">Share</button></span>`;
+  const others = S.seats.filter((x) => x.m !== id).length;
+  let line, btn = "";
+  if (here) line = `<span class="acc">${multi() ? `Seat ${S.seats.indexOf(seat) + 1} of ${MAX}` : "On stage"} · not played back to you</span>`;
+  else if (!multi()) line = S.seats.length ? `<span class="held">${m.share.label} paused while ${M[S.seats[0].m].name} is on stage</span>` : `<span class="live">Live</span>`;
+  else if (seat) { line = `<span class="acc">Your queue holds seat ${S.seats.indexOf(seat) + 1}</span>`; btn = `<button class="btn sm primary" onclick="join('${id}','share')">Swap in</button>`; }
+  else if (S.seats.length >= MAX) line = `<span class="held">${m.share.label} paused · Stage full</span>`;
+  else {
+    line = others ? `<span class="held">${m.share.label} paused while others are on stage</span>` : `<span class="live">Live</span>`;
+    btn = `<button class="btn sm primary" onclick="join('${id}','share')">${icon("join", 14)}Join</button>`;
+  }
+  return `<span class="yabar theirs${here ? " on" : ""}" data-owner="#147's bar">${cover(m.share.seed, 34)}<span class="t"><span class="l1"><b>${m.share.label}</b> · ${esc(m.share.title)}</span><span class="l2" role="status">${line}</span></span>${btn}${icon("chev", 14)}<button class="icon-btn stop" aria-label="Stop sharing ${m.share.label}">${icon("stop", 12)}</button></span>`;
 }
 
+// Everyone here: the eq badge marks whoever is on stage, in every mode.
 function peopleButton() {
-  const pop = S.people ? `<div class="pop">${ORDER.map((id) => `<div class="m">${alien(M[id], 20)}<span>${M[id].name}${id === S.viewer ? " (you)" : ""}</span><span class="sp"></span>${M[id].host ? `<span class="chip">Host</span>` : ""}${M[id].old ? `<span class="chip">0.4.0</span>` : ""}${seatOf(id) && multi() ? `<span class="chip onstage">${icon("stage", 11)}</span>` : ""}</div>`).join("")}</div>` : "";
-  return `<span class="anchor"><button class="people theirs" data-owner="#147's popover" aria-expanded="${S.people}" aria-label="5 people in the room" onclick="togglePeople()"><span class="stack">${ORDER.map((id) => alien(M[id], 20)).join("")}</span>5</button>${pop}</span>`;
+  const sub = (id) => [S.sharing[id] && M[id].share ? `Sharing ${M[id].share.label}` : "", M[id].queue ? `${M[id].queue.length} queued` : ""].filter(Boolean).join(" · ") || "Not sharing";
+  const row = (id) => `<div class="m">${alien(M[id], 26)}<span class="who"><b>${M[id].name}</b><span class="note">${sub(id)}</span></span><span class="sp"></span>${seatOf(id) ? `<span class="eq" role="img" aria-label="On stage">${icon("eq", 13)}</span>` : ""}${M[id].host ? `<span class="chip host">${icon("crown", 11)}Host</span>` : ""}${id === S.viewer ? `<span class="chip you">You</span>` : ""}${M[id].old ? `<span class="chip">0.4.0</span>` : ""}</div>`;
+  const pop = S.people ? `<div class="pop"><div class="pophead"><span class="card-title">Everyone here</span><span class="chip">5</span></div>${ORDER.map(row).join("")}</div>` : "";
+  return `<span class="anchor"><button class="people theirs" data-owner="#147's popover" aria-expanded="${S.people}" aria-label="Everyone here: 5" onclick="togglePeople()">${alien(M[S.viewer], 20)}5</button>${pop}</span>`;
 }
 
 function header() {
-  return `<div class="header"><div class="grp"><span class="wordmark"><i></i>Audio<b>Mosh</b></span>${modeControl()}</div>
-    <div class="grp">${yourAudioBar()}${peopleButton()}${isHost() ? `<button class="btn">${icon("link")}Invite</button>` : ""}<button class="btn">Leave</button></div></div>`;
+  return `<div class="header"><div class="grp"><span class="wordmark">${icon("wave", 18)}Audio<b>Mosh</b></span>${modeControl()}</div>
+    ${yourAudioBar()}
+    <div class="grp">${peopleButton()}${isHost() ? `<button class="btn">${icon("link")}Copy invite link</button>` : ""}<button class="btn danger">${icon("leave", 14)}Leave</button></div></div>`;
+}
+
+function pasteBar() {
+  return `<div class="card pastebar theirs" data-owner="#147"><span class="paste">${icon("link")}Paste a link to a song or video</span><span class="muted">${icon("join", 14)} Files</span><span class="chip">Your queue ${M[S.viewer].queue ? M[S.viewer].queue.length : 0}</span></div>`;
 }
 
 function sourceRow() {
@@ -524,24 +567,24 @@ function sourceRow() {
       const here = seat && seat.src === src;
       let act = "";
       if (multi()) {
-        if (me && here) act = `<button class="btn sm" onclick="leave('${id}')">${icon("leave", 14)}Leave</button>`;
-        else if (me && seat) act = `<button class="btn sm" onclick="join('${id}','${src}')" aria-label="Swap your seat to ${src === "share" ? m.share.label : "your queue"}">${icon("join", 14)}Swap in</button>`;
+        if (me && here) act = `<button class="btn sm" onclick="leave('${id}')">Leave</button>`;
+        else if (me && seat) act = `<button class="btn sm primary" onclick="join('${id}','${src}')" aria-label="Swap your seat to ${src === "share" ? m.share.label : "your queue"}">Swap in</button>`;
         else if (me && S.seats.length >= MAX) act = `<button class="btn sm" disabled title="The stage is full: 4 of 4 seats are taken">Stage full</button>`;
-        else if (me) act = `<button class="btn sm primary" onclick="join('${id}','${src}')">${icon("join", 14)}Join</button>`;
+        else if (me) act = `<button class="btn sm primary" onclick="join('${id}','${src}')">Join</button>`;
       } else if (S.mode === "open" && (src === "share" || me)) {
-        act = `<button class="icon-btn" aria-label="Put on stage" onclick="takeStage('${id}','${src}')">${icon("play")}</button>`;
+        act = `<button class="icon-btn round" aria-label="Put on stage" onclick="takeStage('${id}','${src}')">${icon("play")}</button>`;
       }
-      const badge = here ? `<span class="chip onstage">${icon("stage", 12)}On stage</span>` : src === "share" ? `<span class="chip live">Live</span>` : "";
-      return `<div class="src${here ? " seated" : ""}"><div class="who">${alien(m, 16)}${nm}<span>· ${src === "share" ? m.share.label : "Queue"}</span><span class="sp"></span>${badge}</div>
+      const badge = here ? `<span class="chip onstage">${icon("eq", 12)}On stage</span>` : src === "share" ? `<span class="chip live">Live</span>` : "";
+      return `<div class="src${here ? " seated" : ""}"><div class="who">${alien(m, 16)}${nm}<span>· ${src === "share" ? m.share.label : me ? "Your queue" : "Queue"}</span><span class="sp"></span>${badge}</div>
         <div class="what">${art}<div class="t"><p class="ti">${esc(what)}</p><p class="ar">${esc(sub)}</p></div>${act}</div></div>`;
     };
     if (S.sharing[id] && m.share) cards.push(card("share", m.share.title, m.share.artist, cover(m.share.seed, 44)));
     if (m.queue) cards.push(card("queue", m.queue[0].title, `${m.queue.length} songs`, queueCover(m, 44)));
   }
   const line = multi()
-    ? (S.design === "A" || S.mode === "open" ? "Join with your own audio. Up to 4 play at once." : B_RULE[S.mode])
-    : RULE[S.mode];
-  return `<section class="theirs rowsec" data-owner="#147's row: only Join, Swap in, Leave and Stage full are this proposal"><div class="rowhead"><h2 class="card-title">Ready to play</h2><span class="note">${line}</span></div><div class="cardrow">${cards.join("")}</div></section>`;
+    ? (S.design === "A" || S.mode === "open" ? "Up to four play at once. Join with your own share or queue." : B_RULE[S.mode])
+    : RULE[S.mode] + ".";
+  return `<section class="card rowsec theirs" data-owner="#147's cards: only Join, Swap in, Leave and Stage full are this proposal"><div class="rowhead"><h2 class="card-title">Ready to play</h2><span class="chip">${cards.length}</span><span class="note">${line}</span></div><div class="cardgrid">${cards.join("")}</div></section>`;
 }
 window.takeStage = (id, src) => { S.seats = [{ m: id, src }]; S.fresh.add(`${id}:${src}`); render(); };
 
@@ -628,7 +671,7 @@ function oldRoom() {
   const own = seatOf("cy");
   const s = own ?? S.seats[0];
   const as = multi() ? "open" : S.mode;
-  const head = `<div class="header"><div class="grp"><span class="wordmark"><i></i>Audio<b>Mosh</b></span><div class="seg" role="group" aria-label="Room mode">${MODES.map(([v, l]) => `<button disabled aria-pressed="${as === v}">${l}</button>`).join("")}</div><span class="muted">The host sets the mode</span></div><div class="grp"><button class="btn">Leave</button></div></div>`;
+  const head = `<div class="header"><div class="grp"><span class="wordmark">${icon("wave", 18)}Audio<b>Mosh</b></span><div class="seg" role="group" aria-label="Room mode">${MODES.map(([v, l]) => `<button disabled aria-pressed="${as === v}">${l}</button>`).join("")}</div><span class="muted">The host sets the mode</span></div><div class="grp"><button class="btn">Leave</button></div></div>`;
   const rows = ORDER.filter((id) => S.sharing[id] && M[id].share).map((id) => {
     const on = s && s.m === id && s.src === "share";
     return `<div class="oldrow${on ? " on" : ""}">${alien(M[id], 18)}<span>${M[id].name}${id === "cy" ? " (you)" : ""} · ${M[id].share.label}</span><span class="sp"></span><button class="icon-btn" aria-label="Put on stage" onclick="oldTake('${id}')">${icon("play")}</button></div>`;
@@ -651,7 +694,7 @@ window.oldTake = (id) => {
 };
 
 function toasts() {
-  return `<div class="toasts" aria-live="polite">${S.toasts.map((t) => `<div class="toast${t.peek ? " peek" : ""}${t.kind === "error" ? " error" : ""}" role="${t.kind === "error" ? "alert" : "status"}" data-kind="${t.kind}">${t.peek ? `<span class="who">${t.peek}</span>` : ""}${icon(t.kind === "free" || t.kind === "mode-join" ? "stage" : t.kind === "error" ? "close" : "info")}<span class="text">${esc(t.text).replace(/^(\w[\w ]*):/, "<b>$1:</b>")}</span>${t.action ? `<button class="btn sm primary" onclick="runToast(${t.id})">${esc(t.action.label)}</button>` : ""}<button class="icon-btn" aria-label="Dismiss" onclick="dismiss(${t.id})">${icon("close", 14)}</button></div>`).join("")}</div>`;
+  return `<div class="toasts">${S.toasts.map((t) => `<div class="toast${t.peek ? " peek" : ""}${t.kind === "error" ? " error" : ""}" data-kind="${t.kind}">${t.peek ? `<span class="who">${t.peek}</span>` : ""}${icon(t.kind === "free" || t.kind === "mode-join" ? "stage" : t.kind === "error" ? "close" : "info")}<span class="text">${esc(t.text).replace(/^(\w[\w ]*):/, "<b>$1:</b>")}</span>${t.action ? `<button class="btn sm primary" onclick="runToast(${t.id})">${esc(t.action.label)}</button>` : ""}<button class="icon-btn" aria-label="Dismiss" onclick="dismiss(${t.id})">${icon("close", 14)}</button></div>`).join("")}</div>`;
 }
 window.runToast = (id) => { const t = S.toasts.find((x) => x.id === id); if (!t) return; dismiss(id); t.action.run(); };
 
@@ -659,10 +702,10 @@ function caption() {
   const n = S.seats.length;
   const lines = [];
   lines.push(S.design === "A"
-    ? `<b>A, the pick.</b> Multi is a fifth mode, in its own group of #147's compact mode control. Members who are not the host see the mode's name and get a toast when it changes. Solo, Mix and the Listen switch are gone.`
+    ? `<b>A, the pick.</b> Multi is a fifth mode, in its own group of #147's mode menu. Members who are not the host see the mode's name and get a toast when it changes. Solo, Mix and the Listen switch are gone.`
     : `<b>B.</b> A Listening choice at the top of #147's mode control, beside the four modes. Each mode needs its own rule for four seats: switch the mode to read them.`);
-  lines.push(`The layout follows the owner's call of 2026-12-08: the mode control and Your audio in the header, the members in a popover, and the source cards in a row under the stage. Dashed amber tags mark what other sessions design.`);
-  if (multi()) lines.push(n === 0 ? "Nobody is on stage. Members with audio see Join." : n === MAX ? "The stage is full. Ada's own cards say Stage full. A friend who leaves frees a seat, and members who could join get a toast." : `${n} of ${MAX} seats. Each seat has its own volume, heart, keys and bars. Its owner, and the host, can take it off.`);
+  lines.push(`The layout follows the owner's call of 2026-12-08 as #147 draws it (73f5fcd): the mode chip and Your audio in the header, the members in a popover, the cards under the stage. Dashed amber tags mark what other sessions design. The stage card is this proposal.`);
+  if (multi()) lines.push(n === 0 ? "Nobody is on stage. Members with audio see Join." : n === MAX ? "The stage is full. Ada's own cards and her bar say Stage full, and the hand-off holds her player. A friend who leaves frees a seat, and members who could join get a toast." : `${n} of ${MAX} seats. Each seat has its own volume, heart, keys and bars. Its owner, and the host, can take it off.`);
   if (M[S.viewer].old) lines.push("Cy runs 0.4.0: its old room, no toast, the mode reads Open, and its Listen switch still works on its side.");
   lines.push(`<span style="color:#717a90">Prototype. Covers are drawn from numbers, and every song is made up.</span>`);
   return lines.map((l) => `<p>${l}</p>`).join("");
@@ -677,7 +720,7 @@ function render() {
   document.getElementById("chrome").innerHTML = chrome();
   app.innerHTML = M[S.viewer].old
     ? `${oldRoom()}${toasts()}`
-    : `${header()}<div class="page">${stageCard()}${sourceRow()}<div class="card queuebar theirs" data-owner="#147">${icon("link")}Queue bar: #147's design</div></div>${toasts()}`;
+    : `${header()}<div class="page">${stageCard()}${pasteBar()}${sourceRow()}</div><div class="statusbar theirs" data-owner="#153">Status bar and chat: #153. Its one live region reads the toasts.</div>${toasts()}`;
   document.getElementById("caption").innerHTML = caption();
   // A seat is fresh for one render: it grows in, or with reduced motion it keeps an outline for 1.5 s.
   if (S.fresh.size) {
