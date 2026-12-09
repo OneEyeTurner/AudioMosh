@@ -2,16 +2,11 @@
 // syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BAR_STYLES, PEAK_FALL, STILL, capsFalling, holdPeaks, nextStyle, wavePath } from "./bars.ts";
+import { BAR_STYLES, PEAK_FALL, STILL, capsFalling, holdPeaks, wavePath } from "./bars.ts";
 import { BARS, CALM, barHeights } from "./levels.ts";
 
-test("the style button walks through all four styles and comes back", () => {
+test("there are four bar styles, in the order the Rust enum has them", () => {
   assert.deepEqual(BAR_STYLES, ["bars", "mirror", "peaks", "wave"]);
-  let s = "bars";
-  const seen = [];
-  for (let i = 0; i < 4; i++) { seen.push(s); s = nextStyle(s); }
-  assert.deepEqual(seen, ["bars", "mirror", "peaks", "wave"]);
-  assert.equal(s, "bars");
 });
 
 test("a cap jumps up with its bar and falls slowly after it", () => {

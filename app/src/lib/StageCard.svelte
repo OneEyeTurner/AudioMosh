@@ -7,6 +7,8 @@
   import Avatar from "./Avatar.svelte";
   import StageBar from "./StageBar.svelte";
   import StageBars from "./StageBars.svelte";
+  import StageVisual from "./StageVisual.svelte";
+  import { SHAPE, isVisual, lookOf } from "./visuals.ts";
   import FavoriteButton from "./FavoriteButton.svelte";
   import { queueNote } from "./notice";
   import ListenControl from "./ListenControl.svelte";
@@ -24,6 +26,17 @@
   const song = $derived(np?.kind === "live" ? store.songFor(np.key) : undefined);
   // The sharer's player holds the song paused: the card says so instead of Playing.
   const paused = $derived(store.stagePaused);
+  const stage = $derived(paused ? "paused" : playing ? "playing" : "idle");
+
+  // This member's look for the card. A visual says what room it needs around the row (`SHAPE`),
+  // and `StageVisual` draws it from the row's and the cover's boxes.
+  const look = $derived(lookOf(store.settings));
+  const visual = $derived(isVisual(look) ? look : null);
+  const shape = $derived(visual ? SHAPE[visual] : null);
+  let rowEl: HTMLElement | undefined = $state();
+  let coverEl: HTMLElement | undefined = $state();
+  // A visual that rings the cover holds its place with a disc while the song has no cover.
+  const disc = $derived(!song?.art && !!np && !!shape?.ring);
 
   // The room takes its color from the song's cover. `App` turns the palette into the root's tokens.
   const art = $derived(song?.art ?? null);
@@ -44,14 +57,27 @@
   });
 </script>
 
-<section class="card stage" data-testid="stage-card" data-state={paused ? "paused" : playing ? "playing" : "idle"} aria-labelledby="stage-title">
+<section
+  class="card stage"
+  data-testid="stage-card"
+  data-state={stage}
+  data-look={look}
+  data-visual={visual ? "" : null}
+  data-ring={shape?.ring ? "" : null}
+  data-own-glow={shape?.ownGlow ? "" : null}
+  data-under={shape?.under ? "" : null}
+  data-thump={shape?.thump ? "" : null}
+  aria-labelledby="stage-title"
+>
+  {#if visual}<StageVisual {visual} {stage} row={rowEl} cover={coverEl} hasCover={!!song?.art} />{/if}
   <div class="top">
     <h2 class="card-title" id="stage-title" tabindex="-1" bind:this={heading}>Stage</h2>
     <!-- What you hear sits with what is on stage. Mix's volumes are on the sources in "In the room". -->
     <span class="listen"><span class="muted lab" aria-hidden="true">Listen</span><ListenControl /></span>
   </div>
-  <div class="row">
-    {#if song?.art}<div class="art-glow"><img class="art" class:art-paused={paused} src={song.art} alt="" width="112" height="112" data-testid="stage-art" /></div>{/if}
+  <div class="row" bind:this={rowEl}>
+    {#if song?.art}<div class="art-glow" bind:this={coverEl}><img class="art" class:art-paused={paused} src={song.art} alt="" width="112" height="112" data-testid="stage-art" /></div>
+    {:else if disc}<div class="art-glow" bind:this={coverEl}><div class="art-none" aria-hidden="true" data-testid="stage-art-none">♪</div></div>{/if}
     <div class="who">
       {#if np && owner}
         {@const title = song?.title ?? np.title}
@@ -81,7 +107,9 @@
 </section>
 
 <style>
-  .stage { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; background: var(--surface); }
+  /* A stacking context of its own, so a visual's canvases can sit under the card's text and over it. */
+  .stage { position: relative; isolation: isolate; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; background: var(--surface); }
+  .stage[data-visual] { overflow: hidden; }
   .stage[data-state="playing"] { border-color: var(--accent); background: linear-gradient(var(--surface), var(--surface)) padding-box, var(--live) border-box; border: 1px solid transparent; box-shadow: 0 0 22px -8px var(--mood-1); }
   .top { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; min-height: 20px; }
   .listen { display: inline-flex; align-items: center; gap: 8px; }
@@ -91,10 +119,22 @@
   .title { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .idle-text { color: var(--muted); }
   .art-glow { position: relative; flex: none; width: 112px; height: 112px; }
+  /* What a visual needs around the row (`SHAPE` in `visuals.ts`). One that draws its own glow drops
+     the cover's blur. One that runs under the title moves the title up and keeps the row's lower
+     half for itself, as the bars have it. One that rings the cover gives it 10 px more room above
+     and below. A visual's button floats at the row's bottom right, out of the ribbons' way. */
+  .stage[data-visual] .row { position: relative; min-height: 112px; }
+  .stage[data-own-glow] .art-glow::before { display: none; }
+  .stage[data-under] .who { align-self: flex-start; padding-top: 10px; }
+  .stage[data-ring] .row { margin: 10px 0; }
+  .stage[data-ring] .art-glow { margin-left: 8px; }
+  .stage[data-thump] .art-glow { will-change: transform; }
   /* The cover's mood color, blurred behind it. */
   .art-glow::before { content: ""; position: absolute; inset: 6px; border-radius: 50%; background: linear-gradient(135deg, var(--mood-1), var(--mood-2)); filter: blur(22px); opacity: 0.55; }
   :global(:root[data-theme="light"]) .art-glow::before { opacity: 0.4; }
   .art { position: relative; display: block; width: 112px; height: 112px; border-radius: var(--radius); object-fit: cover; background: var(--surface-2); }
+  /* The place of a cover that is not there, so the ring has something to ring. */
+  .art-none { position: relative; display: grid; place-items: center; width: 112px; height: 112px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--mood-2) 55%, var(--surface)), color-mix(in srgb, var(--mood-1) 60%, var(--surface-2)) 70%); color: #fff; font-size: 34px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12); }
   .owner { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
   .owner :global(svg) { flex: none; }
   .side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }

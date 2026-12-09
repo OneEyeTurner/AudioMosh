@@ -1,19 +1,11 @@
-// The stage bars' four styles as pure functions: which style comes next, where the peak caps ride,
-// the wave's path, and the calm frame each style holds under reduced motion. `StageBars.svelte`
-// draws them from the heights `levels.ts` works out.
+// The stage bars' four styles as pure functions: where the peak caps ride, the wave's path, and the
+// calm frame each style holds under reduced motion. `StageBars.svelte` draws them from the heights
+// `levels.ts` works out. `visuals.ts` joins them with the canvas visuals into the looks a member picks.
 
 import { BARS, CALM } from "./levels.ts";
 
 export const BAR_STYLES = ["bars", "mirror", "peaks", "wave"] as const;
 export type BarStyle = (typeof BAR_STYLES)[number];
-
-/** The style after `s`, wrapping around: what the style button does. */
-export function nextStyle(s: BarStyle): BarStyle {
-  return BAR_STYLES[(BAR_STYLES.indexOf(s) + 1) % BAR_STYLES.length];
-}
-
-/** The label of each style, for the button's name. */
-export const STYLE_LABEL: Record<BarStyle, string> = { bars: "Bars", mirror: "Mirror", peaks: "Peaks", wave: "Wave" };
 
 /** How fast a peak cap falls, in bar heights a second. */
 export const PEAK_FALL = 0.6;
