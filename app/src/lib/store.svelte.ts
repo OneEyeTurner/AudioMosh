@@ -1,5 +1,5 @@
 import * as api from "./api";
-import type { AppEntry, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Held, Intent, KeyView, ListenMode, MemberView, ModeKind, ProgressView, RoomView, ShareSpec, SongView, SourceKind } from "./api";
+import type { AppEntry, AppInfo, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Held, Intent, KeyView, ListenMode, MemberView, ModeKind, ProgressView, RoomView, ShareSpec, SongView, SourceKind } from "./api";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./util";
@@ -11,8 +11,8 @@ import { hostChangedText, iso, lovedText } from "./notice";
 import { claimFor, claimLabel, NO_ENDS, spotlightFreed, type MyEnds } from "./spotlight";
 import { heard, type Heard } from "./progress";
 import {
-  EMPTY_BOARD, FRESH_LIMITS, MAX_WORDS, announces, expire, nextExpiry, reactWait, reacted, receive, relive, spoken, typed,
-  typedWait, wordsOk, type Board, type Limits, type ReactionName,
+  EMPTY_BOARD, FRESH_LIMITS, MAX_WORDS, addLine, announces, expire, lineOf, nextExpiry, reactWait, reacted, receive, relive, spoken, typed,
+  typedWait, wordsOk, type Board, type ChatLine, type Limits, type ReactionName,
 } from "./bubbles";
 import type { RecentRoom } from "./recent";
 import { loveKey, matchingKeys, stageSong, type FavoriteView, type StageSong } from "./favorites";
@@ -86,6 +86,8 @@ class RoomStore {
   settingsReady = $state(false);
   outputDevices = $state<string[]>([]);
   os = $state("");
+  /** What the build says of itself, or null before it answers. The sky listens for its end-to-end events only while `e2e` is true. */
+  appInfo = $state<AppInfo | null>(null);
   lobbyError = $state("");
   lobbyNotice = $state("");
   lobbyDetail = $state("");
@@ -141,6 +143,12 @@ class RoomStore {
   bubbleSaid = $state("");
   /** Why the say box or the reaction picker cannot send yet, or "". */
   sayError = $state("");
+  /** The room's last 50 lines, for the chat history in the status bar. */
+  chat = $state<ChatLine[]>([]);
+  /** How many lines came since the history was last open. */
+  unread = $state(0);
+  /** The chat history is open. */
+  chatOpen = $state(false);
 
   /** The temperament sheet is open. `App` shows it, over Settings when that is open. */
   temperOpen = $state(false);
@@ -284,6 +292,10 @@ class RoomStore {
         this.board = receive(expire(this.board, now), b, now);
         this.#armBoard();
         const from = findMember(v, b.from);
+        if (from) {
+          this.chat = addLine(this.chat, lineOf(b, from.name, Date.now()));
+          if (!this.chatOpen) this.unread++;
+        }
         if (from && announces(b, this.#heardAt, now)) {
           this.bubbleSaid = relive(this.bubbleSaid, spoken(b, from.name, b.from === v.me));
           this.#heardAt = now;
@@ -341,6 +353,7 @@ class RoomStore {
     });
     api.appInfo().then(
       (info) => {
+        this.appInfo = info;
         this.os = info.os;
         this.discord = info.discordShare;
         this.presenceAvailable = info.discordPresence;
@@ -808,6 +821,9 @@ class RoomStore {
     clearTimeout(this.#boardTimer);
     this.board = EMPTY_BOARD;
     this.bubbleSaid = this.sayError = "";
+    this.chat = [];
+    this.unread = 0;
+    this.chatOpen = false;
     this.#heardAt = null;
     this.#limits = FRESH_LIMITS;
   }

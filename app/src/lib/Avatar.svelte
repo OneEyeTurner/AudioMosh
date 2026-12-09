@@ -16,8 +16,10 @@
     label?: string;
     /** Staggers the idle blink, so a list of aliens does not blink in step. */
     seed?: number;
+    /** The alien alone, with no backdrop disc: a rider in a saucer's dome. */
+    bare?: boolean;
   }
-  let { avatar, size = 32, mood = "idle", sway = 1, label, seed = 0 }: Props = $props();
+  let { avatar, size = 32, mood = "idle", sway = 1, label, seed = 0, bare = false }: Props = $props();
 
   const uid = $props.id();
   const a = $derived(safe(avatar ?? DEFAULT_AVATAR));
@@ -65,8 +67,8 @@
     <clipPath id="{uid}-disc"><circle cx="50" cy="50" r="50" /></clipPath>
     <clipPath id="{uid}-head"><path d={head} /></clipPath>
   </defs>
-  <g clip-path="url(#{uid}-disc)">
-    <circle cx="50" cy="50" r="50" fill={bg} />
+  <g clip-path={bare ? undefined : `url(#${uid}-disc)`}>
+    {#if !bare}<circle cx="50" cy="50" r="50" fill={bg} />{/if}
     <g class="body">
       <!-- What grows on top sits behind the head, so the head hides its roots. -->
       <g class="top" fill={skin} stroke={INK} stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round">

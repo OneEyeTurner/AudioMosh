@@ -3,7 +3,6 @@
   import { MODE_LABEL, QUEUE_SOURCE, fmtTurn } from "./util";
   import { queueRow } from "./spotlight";
   import Icon from "./Icon.svelte";
-  import SayBox from "./SayBox.svelte";
   import TalkingAlien from "./TalkingAlien.svelte";
   import SourceRow from "./SourceRow.svelte";
 
@@ -40,7 +39,6 @@
             <button class="icon-btn" data-testid={`kick-${m.idx}`} aria-label={`Kick ${m.name}`} title="Kick" onclick={() => (confirming = m.idx)}><Icon name="kick" /></button>
           {/if}
         </div>
-        {#if m.idx === v.me}<SayBox />{/if}
         {#if confirming === m.idx}
           <div class="confirm" role="group" aria-label={`Confirm kicking ${m.name}`}>
             <span>Remove <bdi>{m.name}</bdi>?</span>

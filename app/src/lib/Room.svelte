@@ -10,6 +10,7 @@
   import Icon from "./Icon.svelte";
   import KnockCards from "./KnockCards.svelte";
   import InvitePanel from "./InvitePanel.svelte";
+  import Sky from "./Sky.svelte";
 
   // AudioMosh cannot see a Discord share on macOS, so a room there reminds the user until they
   // close the reminder.
@@ -54,10 +55,12 @@
   <StatusBar />
   {#if store.dragging}<DropTarget />{/if}
   {#if store.invitePanel}<InvitePanel onclose={() => (store.invitePanel = false)} />{/if}
+  <!-- The saucers fly over everything and take no pointer events. -->
+  <Sky />
 </div>
 
 <style>
-  .room { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+  .room { position: relative; height: 100%; display: flex; flex-direction: column; min-height: 0; }
   .banner {
     display: flex; align-items: center; gap: 10px; padding: 8px 16px; font-size: 13px;
     background: var(--amber-bg); color: var(--amber-text); border-bottom: 1px solid var(--amber);
