@@ -26,7 +26,6 @@ const QUALITIES: [u8; 6] = [85, 75, 65, 55, 45, 40];
 pub const COVER_SIDE: u16 = 64;
 /// The most bytes a cover file may hold.
 pub const MAX_COVER_BYTES: usize = 4 * 1024;
-/// JPEG qualities to try, best first, until the cover fits [`MAX_COVER_BYTES`].
 const COVER_QUALITIES: [u8; 4] = [80, 70, 60, 50];
 /// The most an art download may bring.
 pub const MAX_FETCH_BYTES: usize = 2 * 1024 * 1024;

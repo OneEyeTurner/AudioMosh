@@ -188,24 +188,23 @@ pub struct Favorites {
     /// None when changes cannot be saved: no config folder, or a file that could not be read or
     /// kept aside, which saving would overwrite.
     path: Option<PathBuf>,
-    list: Mutex<Vec<Favorite>>,
-    /// The folder of covers. None when `path` is, as covers are saved with the list.
     covers: Option<PathBuf>,
-    /// The last removal, with each favorite's cover, for Undo. Taken after `list`, never before.
-    removed: Mutex<Vec<(Favorite, Option<Vec<u8>>)>>,
+    state: Mutex<Inner>,
     /// What went wrong at load, for the UI to say once.
     notice: Mutex<Option<String>>,
 }
 
-/// What loading the file left.
-struct Read {
+struct Inner {
+    list: Vec<Favorite>,
+    /// The last removal, with each favorite's cover, for Undo.
+    removed: Vec<(Favorite, Option<Vec<u8>>)>,
+}
+
+struct Loaded {
     path: Option<PathBuf>,
     list: Vec<Favorite>,
     notice: Option<String>,
-    /// The file was missing or read in full, so `list` is every favorite there is and a cover
-    /// that is none of theirs is an orphan. A file kept aside as a backup may be restored, with
-    /// its covers.
-    complete: bool,
+    may_sweep: bool,
 }
 
 /// The file's bytes, or why they could not be read. A missing file reads as `Ok(None)`.
@@ -225,14 +224,14 @@ impl Favorites {
     /// `now_secs` names the backup of a file that does not read in full.
     pub fn load(path: Option<PathBuf>, covers: Option<PathBuf>, now_secs: u64) -> Self {
         let read = match path {
-            None => Read {
+            None => Loaded {
                 path: None,
                 list: Vec::new(),
                 notice: Some(
                     "AudioMosh found no folder for its favorites, so new ones last until it closes."
                         .to_owned(),
                 ),
-                complete: false,
+                may_sweep: false,
             },
             Some(path) => Self::read(path, now_secs),
         };
@@ -240,32 +239,34 @@ impl Favorites {
             eprintln!("mosh: {n}");
         }
         let covers = covers.filter(|_| read.path.is_some());
-        if let Some(dir) = covers.as_deref().filter(|_| read.complete) {
+        if let Some(dir) = covers.as_deref().filter(|_| read.may_sweep) {
             sweep_covers(dir, &wanted_covers(&read.list));
         }
         Favorites {
             path: read.path,
-            list: Mutex::new(read.list),
             covers,
-            removed: Mutex::new(Vec::new()),
+            state: Mutex::new(Inner {
+                list: read.list,
+                removed: Vec::new(),
+            }),
             notice: Mutex::new(read.notice),
         }
     }
 
-    fn read(path: PathBuf, now_secs: u64) -> Read {
-        let unsaved = |list, notice| Read {
+    fn read(path: PathBuf, now_secs: u64) -> Loaded {
+        let unsaved = |list, notice| Loaded {
             path: None,
             list,
             notice: Some(notice),
-            complete: false,
+            may_sweep: false,
         };
         let bytes = match read_capped(&path) {
             Ok(None) => {
-                return Read {
+                return Loaded {
                     path: Some(path),
                     list: Vec::new(),
                     notice: None,
-                    complete: true,
+                    may_sweep: true,
                 };
             }
             Ok(Some(b)) => b,
@@ -287,11 +288,11 @@ impl Favorites {
                 favorites,
                 left_out: 0,
             }) => {
-                return Read {
+                return Loaded {
                     path: Some(path),
                     list: favorites,
                     notice: None,
-                    complete: true,
+                    may_sweep: true,
                 };
             }
             Some(p) => (p.favorites, false),
@@ -315,14 +316,14 @@ impl Favorites {
                 } else {
                     "could not read every favorite in its file"
                 };
-                Read {
+                Loaded {
                     path: Some(path),
                     list,
                     notice: Some(format!(
                         "AudioMosh {what}. The old file was kept as {}.",
                         file_name(&backup)
                     )),
-                    complete: false,
+                    may_sweep: false,
                 }
             }
             Err(e) => unsaved(
@@ -335,11 +336,11 @@ impl Favorites {
     }
 
     pub fn list(&self) -> Vec<Favorite> {
-        self.lock().clone()
+        self.lock().list.clone()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Favorite>> {
-        self.list.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Saves `next` in place of `list`, or leaves both as they were.
@@ -356,19 +357,19 @@ impl Favorites {
     /// stays as it is and nothing is added, as the heart, which shows full then, would have it. A
     /// cover that cannot be written leaves the favorite without one.
     pub fn add(&self, f: Favorite, cover: Option<Vec<u8>>) -> Res<Vec<Favorite>> {
-        let mut list = self.lock();
-        if already(&list, &f) {
-            return Ok(list.clone());
+        let mut state = self.lock();
+        if already(&state.list, &f) {
+            return Ok(state.list.clone());
         }
-        if list.len() >= MAX_FAVORITES {
+        if state.list.len() >= MAX_FAVORITES {
             return Err(format!(
                 "You have {MAX_FAVORITES} favorites. Remove one to add another."
             ));
         }
-        let mut next = Vec::with_capacity(list.len() + 1);
+        let mut next = Vec::with_capacity(state.list.len() + 1);
         next.push(f.clone());
-        next.extend(list.iter().cloned());
-        let saved = self.save(&mut list, next)?;
+        next.extend(state.list.iter().cloned());
+        let saved = self.save(&mut state.list, next)?;
         if let Some(cover) = cover {
             self.write_cover(&f, &cover);
         }
@@ -378,14 +379,17 @@ impl Favorites {
     /// Removes every favorite whose key is in `keys`, deletes their covers, and keeps them and
     /// their covers in memory for [`Favorites::undo_remove`], in place of the last removal's.
     pub fn remove(&self, keys: &[String]) -> Res<Vec<Favorite>> {
-        let mut list = self.lock();
-        let (gone, next): (Vec<Favorite>, Vec<Favorite>) =
-            list.iter().cloned().partition(|f| keys.contains(&f.key()));
+        let mut state = self.lock();
+        let (gone, next): (Vec<Favorite>, Vec<Favorite>) = state
+            .list
+            .iter()
+            .cloned()
+            .partition(|f| keys.contains(&f.key()));
         if gone.is_empty() {
-            return Ok(list.clone());
+            return Ok(state.list.clone());
         }
-        let saved = self.save(&mut list, next)?;
-        let stash = gone
+        let saved = self.save(&mut state.list, next)?;
+        state.removed = gone
             .into_iter()
             .map(|f| {
                 let cover = self.read_cover(&f);
@@ -393,40 +397,41 @@ impl Favorites {
                 (f, cover)
             })
             .collect();
-        *self.stash() = stash;
         Ok(saved)
     }
 
     /// Puts the last removal back, with its covers. Refuses, keeping it, when the list would pass
     /// [`MAX_FAVORITES`]. With nothing to put back the list stays as it is.
     pub fn undo_remove(&self) -> Res<Vec<Favorite>> {
-        let mut list = self.lock();
-        let mut stash = self.stash();
-        if stash.is_empty() {
-            return Ok(list.clone());
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        if state.removed.is_empty() {
+            return Ok(state.list.clone());
         }
-        let next = merge_removed(&list, &stash)?;
-        let back: Vec<_> = stash.iter().filter(|(f, _)| !already(&list, f)).collect();
-        let saved = self.save(&mut list, next);
+        let next = merge_removed(&state.list, &state.removed)?;
+        let back: Vec<_> = (state.removed.iter())
+            .filter(|(f, _)| !already(&state.list, f))
+            .collect();
+        let saved = self.save(&mut state.list, next);
         if saved.is_ok() {
             for (f, cover) in back {
                 if let Some(cover) = cover {
                     self.write_cover(f, cover);
                 }
             }
-            stash.clear();
+            state.removed.clear();
         }
         saved
     }
 
     /// Drops the last removal, as the manager does when it closes.
     pub fn forget_removed(&self) {
-        self.stash().clear();
+        self.lock().removed.clear();
     }
 
     /// The favorite named by `key`.
     pub fn get(&self, key: &str) -> Option<Favorite> {
-        self.lock().iter().find(|f| f.key() == key).cloned()
+        self.lock().list.iter().find(|f| f.key() == key).cloned()
     }
 
     /// The key and cover of every favorite whose cover file reads and is a cover.
@@ -435,10 +440,6 @@ impl Favorites {
         list.iter()
             .filter_map(|f| Some((f.key(), self.read_cover(f)?)))
             .collect()
-    }
-
-    fn stash(&self) -> std::sync::MutexGuard<'_, Vec<(Favorite, Option<Vec<u8>>)>> {
-        self.removed.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn cover_path(&self, f: &Favorite) -> Option<PathBuf> {
@@ -484,7 +485,6 @@ pub fn covers_path(app: &AppHandle) -> Option<PathBuf> {
     crate::files::beside_identity(app.path().app_config_dir(), COVERS)
 }
 
-/// A favorite's cover file: its key's id, which no peer chooses.
 fn cover_name(key: &str) -> String {
     format!("{}.jpg", link_id(key))
 }
@@ -493,18 +493,15 @@ fn wanted_covers(list: &[Favorite]) -> HashSet<String> {
     list.iter().map(|f| cover_name(&f.key())).collect()
 }
 
-/// Whether a favorite already is the song `f` names.
 fn already(list: &[Favorite], f: &Favorite) -> bool {
     list.iter()
         .any(|x| x.matches(&f.title, &f.artist, f.url.as_deref()))
 }
 
-/// What an entry of the covers folder is, judged without following a link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     File,
     Folder,
-    /// A link, or anything else that is neither.
     Other,
 }
 
@@ -522,9 +519,6 @@ impl Kind {
     }
 }
 
-/// Whether the sweep keeps an entry of the covers folder: a regular file named for a favorite
-/// (`wanted`), at most [`MAX_COVER_BYTES`] long, that is a cover. `bytes` is what the file holds,
-/// read only for a small regular file.
 fn keeps_cover(
     name: &str,
     kind: Kind,
@@ -538,7 +532,6 @@ fn keeps_cover(
         && bytes.is_some_and(art::is_cover)
 }
 
-/// At most [`MAX_COVER_BYTES`] of a cover file, and `None` when it is longer or will not read.
 fn read_cover_file(path: &Path) -> Option<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
@@ -550,9 +543,6 @@ fn read_cover_file(path: &Path) -> Option<Vec<u8>> {
     (bytes.len() <= MAX_COVER_BYTES).then_some(bytes)
 }
 
-/// Deletes what the covers folder holds that is not a cover of a favorite in `wanted`: links and
-/// folders (never followed), other names, oversize files and files that are not covers. A folder
-/// that is missing or will not list is left alone.
 fn sweep_covers(dir: &Path, wanted: &HashSet<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -581,8 +571,6 @@ fn sweep_covers(dir: &Path, wanted: &HashSet<String>) {
     }
 }
 
-/// `list` with the last removal put back, newest first. A removed favorite that a favorite now
-/// matches stays out. Refused when the list would pass [`MAX_FAVORITES`].
 fn merge_removed(list: &[Favorite], removed: &[(Favorite, Option<Vec<u8>>)]) -> Res<Vec<Favorite>> {
     let mut next = list.to_vec();
     next.extend(
@@ -600,9 +588,6 @@ fn merge_removed(list: &[Favorite], removed: &[(Favorite, Option<Vec<u8>>)]) -> 
     Ok(next)
 }
 
-/// What Copy puts on the clipboard: "title by artist", or the title alone when there is no
-/// artist, a line for each favorite in `keys`, in the order given. A key no favorite has gives no
-/// line.
 fn copy_text(list: &[Favorite], keys: &[String]) -> String {
     keys.iter()
         .filter_map(|k| list.iter().find(|f| f.key() == *k))
@@ -710,7 +695,6 @@ pub async fn add_favorite(
     let session = crate::commands::current_session(&state).await.ok();
     let url = song.entry.and_then(|id| session.as_ref()?.entry_origin(id));
     let f = checked(&song.title, &song.artist, url, now_ms())?;
-    // The art is this machine's own copy of what the room shows, never bytes from the webview.
     let art = session.as_ref().and_then(|s| {
         let room = s.room();
         let state = room.state().borrow().clone();
@@ -761,8 +745,6 @@ pub async fn set_loves_current(state: State<'_, AppState>, song: Option<SongIn>)
     }
 }
 
-/// The art of the live song on stage, when `song` is the one the UI favorited. A queued track has
-/// none: the room carries its title alone.
 fn stage_art(state: &RoomState, shown: &Shown, song: &SongIn) -> Option<Art> {
     match stage_play_of(state, shown, song)? {
         Play::Live { .. } => love::stage_song(state, shown)?.art.clone(),
@@ -811,7 +793,6 @@ pub async fn remove_favorites(
     store.remove(&keys).map(views)
 }
 
-/// A `data:` URL for each cover, by its favorite's key. The CSP allows `data:` images.
 fn cover_urls(covers: Vec<(String, Vec<u8>)>) -> HashMap<String, String> {
     use base64::Engine as _;
     covers
@@ -1386,12 +1367,10 @@ mod tests {
         out
     }
 
-    /// A cover made as `add_favorite` makes one, from 128 px art.
     fn cover(seed: u8) -> Vec<u8> {
         art::cover(&Art(jpeg(128, seed))).unwrap()
     }
 
-    /// The names in `dir`, sorted; none when it is missing.
     fn names(dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(dir)
             .map(|d| {
@@ -1403,7 +1382,6 @@ mod tests {
         names
     }
 
-    /// A store with a covers folder, as the app opens one.
     fn with_covers(d: &Dir) -> (Favorites, PathBuf) {
         let covers = d.0.join(COVERS);
         let store = Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), 1);
@@ -1500,7 +1478,6 @@ mod tests {
         want.sort();
         assert_eq!(got, want, "b never had one");
         assert_eq!(names(&covers).len(), 2);
-        // The stash is spent: a second undo changes nothing.
         assert_eq!(store.undo_remove().unwrap(), back);
     }
 
@@ -1544,7 +1521,7 @@ mod tests {
         assert!(e.contains("500"), "{e}");
         assert_eq!(store.list().len(), MAX_FAVORITES);
         assert_eq!(names(&covers), Vec::<String>::new());
-        assert_eq!(store.stash().len(), 1, "kept for when there is room");
+        assert_eq!(store.lock().removed.len(), 1, "kept for when there is room");
     }
 
     #[test]
@@ -1595,23 +1572,22 @@ mod tests {
         std::fs::create_dir_all(&covers).unwrap();
         let name = |i: usize| covers.join(cover_name(&list[i].key()));
         let valid = cover(1);
-        std::fs::write(name(0), &valid).unwrap(); // kept
-        std::fs::write(covers.join("0123456789abcdef.jpg"), &valid).unwrap(); // an orphan
+        std::fs::write(name(0), &valid).unwrap();
+        std::fs::write(covers.join("0123456789abcdef.jpg"), &valid).unwrap();
         let mut oversize = valid.clone();
         oversize.resize(MAX_COVER_BYTES + 1, 0);
         std::fs::write(name(1), oversize).unwrap();
         std::fs::write(name(2), b"GIF89a not a jpeg").unwrap();
-        std::fs::write(name(3), jpeg(128, 2)).unwrap(); // a 128 px JPEG
+        std::fs::write(name(3), jpeg(128, 2)).unwrap();
         std::fs::create_dir_all(covers.join("folder")).unwrap();
         std::fs::write(covers.join("folder").join("x.jpg"), &valid).unwrap();
-        std::fs::create_dir_all(name(4)).unwrap(); // a folder where a cover belongs
+        std::fs::create_dir_all(name(4)).unwrap();
         std::fs::write(covers.join("left.jpg.1234.tmp"), &valid).unwrap();
         let outside = d.0.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("secret.jpg"), &valid).unwrap();
         #[cfg(unix)]
         {
-            // A link under a favorite's own name, and a link to a folder.
             std::os::unix::fs::symlink(outside.join("secret.jpg"), name(5)).unwrap();
             std::os::unix::fs::symlink(&outside, covers.join("dirlink")).unwrap();
         }
@@ -1632,7 +1608,6 @@ mod tests {
         let covers = cover_dir(&d, &[&fav("a", "", None, 1)]);
         Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), 1);
         assert_eq!(names(&covers), Vec::<String>::new());
-        // A missing folder is fine.
         std::fs::remove_dir_all(&covers).unwrap();
         Favorites::load(Some(d.0.join(FILE)), Some(covers), 2);
     }
