@@ -113,22 +113,22 @@ class Command(unittest.TestCase):
             self.assertEqual((r.returncode, r.stdout), (1, b""), label)
 
 
-class Doctor(unittest.TestCase):
-    """`verify.sh doctor` with a pw-dump that prints a given output, or fails."""
+class FakePwDump(unittest.TestCase):
+    """A `pw-dump` first on PATH that prints a given output, then exits with a given status."""
 
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         fake = os.path.join(cls.tmp.name, "pw-dump")
         with open(fake, "w") as f:
-            f.write('#!/bin/sh\n[ -n "$FAKE_PW_DUMP_RC" ] && exit "$FAKE_PW_DUMP_RC"\nexec cat "$FAKE_PW_DUMP"\n')
+            f.write('#!/bin/sh\ncat "$FAKE_PW_DUMP"\nexit "${FAKE_PW_DUMP_RC:-0}"\n')
         os.chmod(fake, stat.S_IRWXU)
 
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def discord_check(self, text=None, rc=None):
+    def env(self, text, rc=None):
         out = os.path.join(self.tmp.name, "out.txt")
         with open(out, "w") as f:
             f.write(text or "")
@@ -136,6 +136,14 @@ class Doctor(unittest.TestCase):
         env.update(PATH=f"{self.tmp.name}:{env['PATH']}", FAKE_PW_DUMP=out)
         if rc is not None:
             env["FAKE_PW_DUMP_RC"] = str(rc)
+        return env
+
+
+class Doctor(FakePwDump):
+    """`verify.sh doctor` with a pw-dump that prints a given output, or fails."""
+
+    def discord_check(self, text=None, rc=None):
+        env = self.env(text, rc)
         r = subprocess.run([VERIFY, "doctor"], cwd=HERE, env=env, capture_output=True, text=True, timeout=60)
         lines = [l for l in r.stdout.splitlines() if " no Discord share live" in l]
         self.assertEqual(len(lines), 1, r.stdout + r.stderr)
@@ -156,9 +164,44 @@ class Doctor(unittest.TestCase):
             ("empty", {"text": ""}),
             ("cut", {"text": cut(text)}),
             ("removals only", {"text": removals_only(text)}),
-            ("pw-dump fails", {"rc": 1}),
+            ("pw-dump fails after a clean dump", {"text": text, "rc": 1}),
         ):
             self.assertEqual(self.discord_check(**kw), "FAIL", label)
+
+
+class NullSink(FakePwDump):
+    """verify.sh's null_sink and its pw_objects, cut out with sed, since running verify.sh runs journeys."""
+
+    SINK = {
+        "id": 501,
+        "type": "PipeWire:Interface:Node",
+        "version": 3,
+        "info": {"props": {"node.name": "mosh-verify-null", "factory.name": "support.null-audio-sink"}},
+    }
+    GONE = {"id": 501, "info": None}
+
+    def null_sink(self, docs):
+        script = 'set -uo pipefail; HERE=$1; source <(sed -n "/^pw_objects()/p; /^null_sink() {/,/^}/p" "$2"); null_sink mosh-verify-null'
+        return subprocess.run(["bash", "-c", script, "-", HERE, VERIFY], env=self.env(dump(docs)), timeout=30).returncode
+
+    def with_sink(self, name):
+        docs = [d for d, _, _ in arrays(CAPTURES[name])]
+        k = next(i for i, d in enumerate(docs) if any(o.get("type") == "PipeWire:Interface:Core" for o in d))
+        docs[k] = docs[k] + [self.SINK]
+        return docs
+
+    def test_counts_a_sink_the_full_array_holds(self):
+        for name in CAPTURES:
+            self.assertEqual(self.null_sink(self.with_sink(name)), 0, name)
+
+    def test_skips_a_sink_a_later_removal_names(self):
+        docs = self.with_sink("after")
+        self.assertEqual(self.null_sink(docs + [[self.GONE]]), 1, "in an array of its own")
+        docs[-1] = docs[-1] + [self.GONE]
+        self.assertEqual(self.null_sink(docs), 1, "beside another removal")
+
+    def test_counts_a_sink_whose_id_an_earlier_removal_named(self):
+        self.assertEqual(self.null_sink([[self.GONE]] + self.with_sink("before")), 0)
 
 
 if __name__ == "__main__":

@@ -44,6 +44,7 @@ NULL_MODULE=
 MEDIA_SINK= # the null sink mpv plays into, once media_sink found or loaded it
 MPV_DIR= # holds mpv's IPC socket, short enough for the 108-byte limit
 PIDS=()
+PLAYERS=() # mpv and E's tone app: cleanup ends them before it unloads their null sink
 FAILS=0
 
 say() { printf '%s\n' "$*" | tee -a "$REPORT"; }
@@ -56,10 +57,39 @@ app_errors_to_job_log() { # app_errors_to_job_log <rc> <app stderr>
   grep -E 'panicked|ERROR|WARN' "$2" 2>/dev/null | tail -n 20 | sed 's/^/  app: /' >&2
 }
 
-cleanup() {
+# True while a player cleanup signalled is still alive.
+players_alive() {
   local p
+  for p in "${PLAYERS[@]:-}"; do [ -n "$p" ] && kill -0 "$p" 2>/dev/null && return 0; done
+  return 1
+}
+# Waits up to 2 s for the players to exit, kills any left with SIGKILL, and waits up to 1 s more.
+# Returns 1 if one is still alive.
+end_players() {
+  local i p
+  for ((i = 0; i < 40; i++)); do players_alive || return 0; sleep 0.05; done
+  for p in "${PLAYERS[@]:-}"; do [ -n "$p" ] && kill -KILL "$p" 2>/dev/null; done
+  for ((i = 0; i < 20; i++)); do players_alive || return 0; sleep 0.05; done
+  return 1
+}
+
+# mpv goes to volume 0 first, then every child gets SIGTERM. Unloading a null sink while a stream
+# still plays into it would let WirePlumber move that stream to the default output, so the module
+# is unloaded only once every player is gone, and stays loaded if one outlives SIGKILL.
+cleanup() {
+  local p s
+  if [ -n "$MPV_DIR" ]; then
+    for s in "$MPV_DIR"/*; do [ -S "$s" ] && mpv_quiet "$s"; done
+  fi
   for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done
-  if [ -n "$NULL_MODULE" ]; then sleep 0.3; pactl unload-module "$NULL_MODULE" 2>/dev/null; NULL_MODULE=; fi
+  if [ -n "$NULL_MODULE" ]; then
+    if end_players; then
+      pactl unload-module "$NULL_MODULE" 2>/dev/null
+    else
+      echo "a player outlived SIGKILL, so the null sink $MEDIA_SINK stays loaded" >&2
+    fi
+    NULL_MODULE=
+  fi
   if [ -n "$MPV_DIR" ]; then rm -r -f -- "$MPV_DIR"; MPV_DIR=; fi
   rm -r -f -- "$SECRET"
 }
@@ -256,48 +286,59 @@ null_sink() {
   pw_objects | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
+# A removal pw-dump prints after an object, {"id": N, "info": null}, means it went away while it read.
+gone = lambda i, n: any(r.get("id") == n and "info" in r and r["info"] is None for r in d[i + 1:])
 sys.exit(0 if any(o.get("type") == "PipeWire:Interface:Node"
                   and o.get("info", {}).get("props", {}).get("node.name") == sys.argv[1]
                   and o["info"]["props"].get("factory.name") == "support.null-audio-sink"
-                  for o in d) else 1)' "$1"
+                  and not gone(i, o.get("id"))
+                  for i, o in enumerate(d)) else 1)' "$1"
 }
-# The only way to start mpv. It plays at volume 0, into the null sink $1 only, with no window;
-# loud_player alone turns it up.
+# The only way to start mpv. It plays at volume 0, into the null sink $1 only, with no window, and
+# never moves to another sink; loud_player alone turns it up.
 # launch_player <null sink> <ipc socket> <log> <files...>; sets LAUNCHED to the pid
 launch_player() {
   local sink=$1 ipc=$2 log=$3; shift 3
   null_sink "$sink" || { echo "refusing to play: $sink is not a null sink" >&2; exit 1; }
   if discord_live; then echo "refusing to play: a Discord share with audio is live, or PipeWire is unreadable" >&2; exit 1; fi
-  mpv --no-config --script="$(mpris_plugin)" --no-terminal --vid=no --force-window=no --volume=0 \
+  PIPEWIRE_PROPS='{ node.dont-reconnect = true node.dont-fallback = true }' \
+    mpv --no-config --script="$(mpris_plugin)" --no-terminal --vid=no --force-window=no --volume=0 \
     --ao=pipewire --audio-device="pipewire/$sink" --input-ipc-server="$ipc" --log-file="$log" "$@" \
     </dev/null >/dev/null 2>&1 &
-  LAUNCHED=$!; PIDS+=("$LAUNCHED")
+  LAUNCHED=$!; PIDS+=("$LAUNCHED"); PLAYERS+=("$LAUNCHED")
 }
 
-# loud_player <ipc socket> <reason file>: the only way to turn mpv up, to 100 for D's beat, still into
-# the null sink launch_player checked. A Discord share that started after mpv launched would capture
-# it, so it checks for one again first. While mpv is loud, a loop checks every 2 s and, on a share,
-# turns mpv back to 0. Either refusal writes its reason to the file. Returns 1 when it refuses.
+# mpv_quiet <ipc socket>: asks mpv for volume 0. Fails when mpv cannot be reached.
+mpv_quiet() { mpv_ipc "$1" '["set_property", "volume", 0]' 2>/dev/null; }
+
+# loud_player <mpv pid> <ipc socket> <reason file>: the only way to turn mpv up, to 100 for D's beat,
+# still into the null sink launch_player checked. A Discord share that started after mpv launched
+# would capture it, so it checks for one again first. While mpv is loud, a loop checks every 2 s and
+# stops mpv on a share or an unreadable PipeWire. A loop that ends any other way turns mpv down as it
+# goes, or stops it when mpv cannot be reached. Either refusal writes its reason to the file.
+# Returns 1 when it refuses.
 loud_player() {
-  local ipc=$1 why=$2
+  local pid=$1 ipc=$2 why=$3
   if discord_live; then
     echo "a Discord share with audio is live, or PipeWire is unreadable, so mpv stays at volume 0" >"$why"
     return 1
   fi
   mpv_ipc "$ipc" '["set_property", "volume", 100]' || return 1
   (
+    trap 'mpv_quiet "$ipc" || kill "$pid" 2>/dev/null' EXIT
     while sleep 2; do
       discord_live || continue
-      mpv_ipc "$ipc" '["set_property", "volume", 0]'
-      echo "a Discord share with audio started while mpv played at 100, so it went back to volume 0" >"$why"
+      kill "$pid" 2>/dev/null
+      echo "a Discord share with audio started, or PipeWire became unreadable, while mpv played at 100, so mpv was stopped" >"$why"
       exit
     done
   ) &
   LOUD_GUARD=$!; PIDS+=("$LOUD_GUARD")
 }
-# quiet_player <ipc socket>: mpv back to volume 0, and loud_player's loop stops.
+# quiet_player <mpv pid> <ipc socket>: mpv back to volume 0, or stopped when it cannot be reached,
+# and loud_player's loop stops.
 quiet_player() {
-  mpv_ipc "$1" '["set_property", "volume", 0]'
+  mpv_quiet "$2" || kill "$1" 2>/dev/null
   [ -n "${LOUD_GUARD:-}" ] && kill "$LOUD_GUARD" 2>/dev/null
   LOUD_GUARD=
 }
@@ -315,7 +356,7 @@ launch_tone() {
   timeout 40 pw-play --target "$sink" \
     -P '{ application.name = "mosh-level-tone" media.role = "mosh-level-tone" node.dont-reconnect = true node.dont-fallback = true }' \
     "$wav" </dev/null >"$log" 2>&1 &
-  LAUNCHED=$!; PIDS+=("$LAUNCHED")
+  LAUNCHED=$!; PIDS+=("$LAUNCHED"); PLAYERS+=("$LAUNCHED")
 }
 # The PipeWire node of E's tone app, once it plays.
 tone_node() {
@@ -780,7 +821,7 @@ media_sink() {
 mpv_ipc() {
   python3 -I -c '
 import socket, sys
-s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
+s = socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect(sys.argv[1])
 s.sendall(b"{\"command\": " + sys.argv[2].encode() + b"}\n")' "$1" "$2"
 }
 
@@ -841,7 +882,7 @@ run_app_shows_playing() {
     if wait_for 60 has_line "$log" GLOW_READY; then
       mpv_ipc "$ipc" '["playlist-next"]'
       check "D mpv moved to the beat" $?
-      loud_player "$ipc" "$loud"
+      loud_player "$player" "$ipc" "$loud"
       check "D mpv plays the beat at 100, into the null sink, only after a second Discord check" $? "$(cat "$loud" 2>/dev/null)"
       local side secs rec xpid xjob; xpid=$(pgrep -o -x Xvfb)
       for side in on off; do
@@ -858,7 +899,7 @@ run_app_shows_playing() {
         fi
       done
       wait_for 90 has_line "$log" "GLOW still "
-      quiet_player "$ipc"
+      quiet_player "$player" "$ipc"
     fi
     wait_for 40 has_line "$log" FAVMGR && shot d-favorites
     wait_for 20 has_line "$log" APPEARANCE && shot d-appearance
