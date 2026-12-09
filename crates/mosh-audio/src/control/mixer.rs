@@ -9,7 +9,7 @@
 
 use crate::capture::{AppInfo, AppMatch, CaptureTarget, selected};
 
-use super::{ControlError, Muted};
+use super::{ControlError, Muted, Unmuted};
 
 /// What the audio server listed: the app streams it could read, each with whether it is muted,
 /// and why a part of it could not be read, such as one output device on Windows.
@@ -136,11 +136,13 @@ pub fn check(mixer: &impl Mixer, muted: &mut Muted, own_pid: u32) -> Result<bool
     Ok(true)
 }
 
-/// Unmutes every muted stream of the apps except those the user had muted. Returns how many
-/// streams the apps have now: with none, WirePlumber may still hold the stored mute, and only the
-/// app's next stream can be unmuted. A part that could not be read fails it after the rest is
-/// unmuted, since that part may still hold the mute.
-pub fn unmute(mixer: &impl Mixer, muted: &Muted, own_pid: u32) -> Result<usize, ControlError> {
+/// Unmutes every muted stream of the apps except those the user had muted. With every part read,
+/// says how many streams the apps have now: with none, WirePlumber may still hold the stored
+/// mute, and only the app's next stream can be unmuted. With a part left out, the streams read
+/// are unmuted and the mute that part may still hold is left: a later try then leaves the
+/// streams read alone, so it never undoes a mute the user puts on one of them. With no stream of
+/// the apps read, nothing changed, and the part's error says why.
+pub fn unmute(mixer: &impl Mixer, muted: &Muted, own_pid: u32) -> Result<Unmuted, ControlError> {
     let Listing { streams, unread } = mixer.streams();
     let streams = streams_of(mixer, streams, &muted.apps, &muted.ours, own_pid);
     let changes: Vec<(u32, bool)> = streams
@@ -149,7 +151,20 @@ pub fn unmute(mixer: &impl Mixer, muted: &Muted, own_pid: u32) -> Result<usize, 
         .map(|&(n, _)| (n, false))
         .collect();
     mixer.set_mute(&changes)?;
-    unread.map_or(Ok(streams.len()), Err)
+    match unread {
+        None => Ok(Unmuted::Whole(streams.len())),
+        Some(e) if streams.is_empty() => Err(e),
+        Some(_) => {
+            let mut left = muted.clone();
+            for (n, _) in streams {
+                left.ours.retain(|&o| o != n);
+                if !left.theirs.contains(&n) {
+                    left.theirs.push(n);
+                }
+            }
+            Ok(Unmuted::Part(left))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -272,7 +287,7 @@ mod tests {
             (&[1][..], &[2][..])
         );
         assert!(m.muted(1) && !m.muted(3));
-        assert_eq!(unmute(&m, &muted, OWN).unwrap(), 2);
+        assert_eq!(unmute(&m, &muted, OWN).unwrap(), Unmuted::Whole(2));
         assert!(!m.muted(1));
         assert!(m.muted(2), "the user muted that stream");
         assert_eq!(*m.changes.borrow(), [(1, true), (1, false)]);
@@ -305,7 +320,7 @@ mod tests {
         assert_eq!(muted.ours, [4, 5]);
         m.set(4, false);
         assert!(!check(&m, &mut muted, OWN).unwrap());
-        assert_eq!(unmute(&m, &muted, OWN).unwrap(), 2);
+        assert_eq!(unmute(&m, &muted, OWN).unwrap(), Unmuted::Whole(2));
         assert!(!m.muted(5));
     }
 
@@ -335,7 +350,7 @@ mod tests {
             ours: vec![1],
             theirs: vec![],
         };
-        assert_eq!(unmute(&m, &muted, OWN).unwrap(), 0);
+        assert_eq!(unmute(&m, &muted, OWN).unwrap(), Unmuted::Whole(0));
         assert!(m.changes.borrow().is_empty());
     }
 
@@ -351,26 +366,44 @@ mod tests {
         );
         assert!(f.muted(2));
         assert_eq!(m.ours, [1, 2]);
-        assert_eq!(unmute(&f, &m, OWN).unwrap(), 2);
+        assert_eq!(unmute(&f, &m, OWN).unwrap(), Unmuted::Whole(2));
         assert!(!f.muted(1) && !f.muted(2));
     }
 
     /// Windows: an output device that cannot be read keeps the mute it holds, and only that one,
-    /// until a retry reads it. The engine keeps the journal entry while the unmute fails.
+    /// until a later try reads it. The streams the first try read are the user's from then on.
     #[test]
-    fn an_unmute_reaches_every_device_it_can_read_and_reports_the_other() {
+    fn an_unmute_reaches_every_device_it_can_read_and_leaves_the_other_to_a_later_try() {
         let f = Fake::with(&[(1, "Spotify", false), (2, "Spotify", false)]);
         let m = mute(&f, &spotify(), OWN, &mut |_| true).unwrap();
-        f.unreadable.borrow_mut().push(2);
-        let unmuted = unmute(&f, &m, OWN);
-        assert!(!f.muted(1), "the device that can be read is unmuted");
+        f.unreadable.borrow_mut().extend([1, 2]);
         assert!(
-            unmuted.is_err(),
-            "the other device may still hold the mute, so it is tried again"
+            unmute(&f, &m, OWN).is_err(),
+            "no stream read, nothing reached"
         );
+        assert!(f.muted(1) && f.muted(2));
+
+        f.unreadable.borrow_mut().retain(|&n| n == 2);
+        let Unmuted::Part(left) = unmute(&f, &m, OWN).unwrap() else {
+            panic!("the other device may still hold the mute");
+        };
+        assert!(!f.muted(1), "the device that can be read is unmuted");
+        assert_eq!(
+            (left.ours.as_slice(), left.theirs.as_slice()),
+            (&[2][..], &[1][..])
+        );
+        // The user mutes the app on the device that reads: a later try leaves it muted.
+        f.set(1, true);
+        assert!(matches!(unmute(&f, &left, OWN).unwrap(), Unmuted::Part(_)));
+        assert!(f.muted(1), "the user's mute holds");
         f.unreadable.borrow_mut().clear();
-        assert_eq!(unmute(&f, &m, OWN).unwrap(), 2, "the retry reads both");
-        assert!(!f.muted(2), "the retry unmutes the other device");
+        assert_eq!(
+            unmute(&f, &left, OWN).unwrap(),
+            Unmuted::Whole(2),
+            "the try that reads both"
+        );
+        assert!(!f.muted(2), "unmutes the other device");
+        assert!(f.muted(1), "and leaves the user's mute");
     }
 
     #[test]
@@ -425,7 +458,7 @@ mod tests {
             theirs: vec![],
             ..planned.unwrap()
         };
-        assert_eq!(unmute(&f, &left, OWN).unwrap(), 2);
+        assert_eq!(unmute(&f, &left, OWN).unwrap(), Unmuted::Whole(2));
         assert!(!f.muted(1));
     }
 
@@ -442,10 +475,10 @@ mod tests {
             f.streams.borrow_mut()[0].0 = app(2, "Game", 2);
             let seen = unmute(&f, &m, OWN).unwrap();
             if keeps {
-                assert_eq!(seen, 1);
+                assert_eq!(seen, Unmuted::Whole(1));
                 assert!(!f.muted(2));
             } else {
-                assert_eq!(seen, 0, "left to repair, as on Linux");
+                assert_eq!(seen, Unmuted::Whole(0), "left to repair, as on Linux");
                 assert!(f.muted(2));
             }
         }
