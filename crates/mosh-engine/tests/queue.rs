@@ -775,10 +775,10 @@ async fn the_room_hears_a_live_share_again_after_the_last_track() {
     };
     let end = (0..windows).rev().find(|&i| loud(i, 440.0));
     let end = end.expect("the track never played") + 1;
-    let heard = (end..windows).find(|&i| loud(i, 660.0) && !loud(i, 440.0));
+    let heard = (end..windows).find(|&i| loud(i, 660.0));
     let heard = heard.expect("the share never came back after the track");
     assert!(
-        heard - end <= 10,
+        heard - end <= 6,
         "the share came back {} ms after the track ended (the guest saw it back {back:?} after it started)",
         (heard - end) * 100
     );
@@ -841,7 +841,14 @@ async fn in_open_mode_my_queue_plays_its_tracks_then_frees_the_stage() {
     let started = Instant::now();
     g.room().intent(Intent::TakeStage(key(me, 255)));
     wait_state(h.room(), |st| st.stage == Some(key(me, 255))).await;
-    let st = wait_state(h.room(), |st| st.claimable).await;
+    // Both tracks open and play before the stage is freed, which a slow runner stretches past
+    // `WAIT`: `late` below bounds the free.
+    let mut state = h.room().state();
+    let st = tokio::time::timeout(Duration::from_secs(15), state.wait_for(|st| st.claimable))
+        .await
+        .expect("the stage was never freed")
+        .unwrap()
+        .clone();
     let freed = started.elapsed();
     assert_eq!(
         st.stage, None,
