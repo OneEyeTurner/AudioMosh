@@ -314,6 +314,9 @@ select.small { min-height: 28px; width: auto; font-size: 12.5px; }
 .ordseg button b { font-size: 13.5px; color: var(--text); } .ordseg button small { font-size: 10.5px; letter-spacing: .06em; }
 .ordseg button[aria-pressed="true"] { background: var(--accent-strong); color: #e9e2ff; } .ordseg button[aria-pressed="true"] b { color: #fff; }
 .pkind { margin-left: auto; font-size: 13px; font-weight: 600; color: var(--accent-text); }
+.slotsrow { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; }
+.slotsrow .clabel { margin: 0; }
+.fitnote { margin: -4px 0 0; font-size: 12.5px; font-weight: 600; color: var(--amber-text); }
 .sechead { display: flex; align-items: baseline; gap: 10px; margin-bottom: 6px; }
 .sechead small { color: var(--muted); font-size: 12px; }
 .tray { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -595,18 +598,19 @@ const secLabel = (s) => (s < 60 ? `${s} s` : s % 60 ? `${Math.floor(s / 60)} min
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const total = (bs) => bs.reduce((t, b) => t + b.n, 0);
 const blk = () => S.now[S.at];
-const unit = (n, slot = S.rule.slot) => (slot === "song" ? plural(n, "song") : plural(n, "slot"));
+const unit = (n, slot = S.act.slot) => (slot === "song" ? plural(n, "song") : plural(n, "slot"));
 let SAY = [];
 const say = (t) => { SAY.push(t); S.dirty = true; };
 function flush() { if (!SAY.length) return; S.say = SAY.join(" "); S.log.unshift(S.say); S.log.length = Math.min(S.log.length, 5); SAY = []; }
 
 // ---------- The sequence (README: The sequence) ----------
 function rng(a) { return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
-/** A preset's row: join order, then for Snake the same reversed. Stops before the block that would pass 64 slots. */
+/** The largest count a preset can give every member without passing 64 slots (Snake plays each member twice). */
+const fitEach = (preset, count) => Math.max(1, Math.min(MAXB, Math.floor(MAXS / (Math.max(1, count) * (preset === "snake" ? 2 : 1)))));
+/** A preset's row: join order, then for Snake the same reversed. It never drops a member: it lowers its count to what fits. */
 function fill(preset, idl, each) {
-  const one = idl.map((m) => ({ m, n: each })), all = preset === "snake" ? one.concat(one.slice().reverse()) : one, out = [];
-  for (const b of all) { if (total(out) + b.n > MAXS) break; out.push(b); }
-  return out;
+  const e = Math.min(each, fitEach(preset, idl.length)), one = idl.map((m) => ({ m, n: e }));
+  return preset === "snake" ? one.concat(one.slice().reverse()) : one;
 }
 const seqBlocks = (sq, idl) => (sq.follows ? fill(sq.follows, idl, sq.each) : sq.blocks.filter((b) => idl.includes(b.m)));
 /** One round's blocks. Pure: the same sequence, members, round, seed and last member give the same row. */
@@ -624,11 +628,16 @@ const asPlayed = (bs) => bs.map((b) => ({ m: b.m, n: b.n, marks: [], joined: fal
 const outside = (sq, idl) => idl.filter((m) => !seqBlocks(sq, idl).some((b) => b.m === m));
 const lettersOf = (bs) => bs.filter((b) => b.m != null).map((b) => letter(b.m).repeat(b.n)).join(" ");
 const kindOf = (sq) => (sq.follows ? `${sq.follows === "snake" ? "Snake" : sq.shuffle ? "Shuffle" : "In turn"} · follows the room` : "Custom");
+const eachNow = (sq) => (sq.follows ? Math.min(sq.each, fitEach(sq.follows, S.present.length)) : sq.each);
 const seqSeq = () => seqBlocks(S.rule.seq, sortedIds());
 const lastPlayer = () => [...S.now].reverse().find((b) => b.m != null && ready(b.m))?.m ?? S.endedBy;
 function newRound() {
   if (S.now.length) S.hist.push({ n: S.round, blocks: S.now, kind: S.kind });
-  const sq = S.rule.seq;
+  const sq = S.rule.seq, fit = sq.follows ? fitEach(sq.follows, S.present.length) : MAXB;
+  const e = Math.min(sq.each, fit);
+  if (S.round > 0 && sq.follows && e < (S.eachWas ?? e)) say(`The room grew, so each member now plays ${unit(e, S.rule.slot)}: the most that fits ${MAXS} slots.`);
+  S.eachWas = e;
+  Object.assign(S.act, { slot: S.rule.slot, timeSec: S.rule.timeSec, longMin: S.rule.longMin, cut: S.rule.cut });
   S.round++; S.pending = false; S.kind = sq.follows ? kindOf(sq).split(" · ")[0] : "Custom"; if (sq.shuffle && sq.follows !== "inTurn") S.kind += ", shuffled";
   S.now = asPlayed(roundBlocks(sq, sortedIds(), S.round, S.seed, S.endedBy)); S.at = -1; S.idle = false;
 }
@@ -650,9 +659,8 @@ function advance() {
 function wake() { if (S.idle && !S.turn && seqReady()) { newRound(); advance(); } }
 const turnMs = (B) => Math.min(B.n * S.act.timeSec * 1000, 3600000);
 function begin(k) {
-  const m = S.now[k].m, L = S.rule;
+  const m = S.now[k].m;
   S.at = k; S.endedBy = m; S.idle = false;
-  Object.assign(S.act, { slot: L.slot, timeSec: L.timeSec, longMin: L.longMin, cut: L.cut });
   S.turn = { m, src: srcOf(m), done: 0, prog: 0, el: 0, paused: false, pauseMs: 0, over: false, sk: false };
   say(`${nm(m)}'s turn starts: ${S.turn.src === "queue" ? "their queue plays" : `${mem(m).live.app} is on stage`}.`);
   if (m === me() && S.viewer !== "old") toast(`Your turn: ${S.turn.src === "queue" ? "your queue plays now." : `${mem(m).live.app} is on stage.`}`);
@@ -728,12 +736,13 @@ const EV = {
   },
   join() {
     const idx = [6, 7].find((x) => !S.all[x]); if (idx === undefined) return say("The room is full in this prototype.");
-    addMember(idx); const sq = S.rule.seq, n = sq.follows ? sq.each : 1;
-    const room = total(S.now) + n <= MAXS && (sq.follows || total(sq.blocks) + n <= MAXS);
+    addMember(idx); const sq = S.rule.seq, n = sq.follows ? Math.min(sq.each, MAXS - total(S.now)) : 1;
+    const room = n >= 1 && (sq.follows || (total(S.now) + 1 <= MAXS && total(sq.blocks) + 1 <= MAXS));
     if (!sq.follows && room) sq.blocks.push({ m: idx, n });
     if (S.idle) { say(`${nm(idx)} joined, and the stage was empty.`); wake(); return; }
     if (room) { S.now.push({ m: idx, n, marks: [], joined: true }); say(`${nm(idx)} joined and gets a block of ${unit(n)} at the end of round ${S.round}.`); }
-    else say(`${nm(idx)} joined. The sequence is full at 64 slots, so they wait outside it until the host adds them.`);
+    else if (sq.follows) say(`${nm(idx)} joined. This round is full at ${MAXS} slots, so they play from the next round.`);
+    else say(`${nm(idx)} joined. The sequence is full at ${MAXS} slots, so they wait outside it until the host adds them.`);
     if (!ready(idx)) say(`${nm(idx)} has nothing to play yet.`);
   },
   leave() {
@@ -741,7 +750,7 @@ const EV = {
     const was = stageM() === t, sq = S.rule.seq, name = nm(t);
     if (was) { fillRest(blk(), "left"); S.turn = null; }
     S.present = S.present.filter((x) => x !== t);
-    for (const B of [...S.now, ...S.hist.flatMap((h) => h.blocks)]) if (B.m === t) { B.m = null; B.marks = Array(B.n).fill("left"); }
+    for (const B of [...S.now, ...S.hist.flatMap((h) => h.blocks)]) if (B.m === t) { B.m = null; fillRest(B, "left"); }
     if (!sq.follows) { sq.blocks = sq.blocks.filter((b) => b.m !== t); if (!sq.blocks.length && S.present.length) { S.rule.seq = presetSeq("inTurn", 1); if (S.viewer === "host") toast("Everyone in the sequence left, so it is In turn again."); say("Everyone in the sequence left, so it goes back to In turn."); } }
     say(`${name} left${was ? ", so the next turn starts at once" : " and their blocks leave the sequence"}.`);
     if (was) advance();
@@ -762,11 +771,9 @@ function toggleNothing(i) {
   else { say(`${M.name} has something to play again.`); wake(); }
 }
 function setVal(sc, key, val) {
-  const o = sc === "room" ? S.rule : S.def;
+  const o = S.def;
   if (key === "each") val = Math.max(1, Math.min(MAXB, val | 0)); if (key === "timeSec") val = Math.max(10, Math.min(3600, val | 0 || 30)); if (key === "longMin") val = +val;
-  if (o[key] === val) return;
   o[key] = val;
-  if (sc === "room") say("The slot rule changed. It applies from the next turn.");
 }
 function reset() { for (const k of Object.keys(S)) if (!["n", "viewer", "theme", "motion", "clock", "rig", "w"].includes(k)) delete S[k]; SAY = []; setup(); }
 
@@ -846,7 +853,6 @@ function rigHTML() {
   return `<span class="tagp">PROTOTYPE</span>
     ${seg("n", [2, 3, 4, 5, 6].map((v) => [v, v]), S.n, "Members")}
     ${seg("viewer", [["host", "Host"], ["member", "Member"], ["old", "Member on 0.4.0"]], S.viewer, "Viewer")}
-    ${seg("slot", [["song", "Songs"], ["time", "Time"]], S.rule.slot, "Room slots", "rule")}
     ${seg("theme", [["dark", "Dark"], ["light", "Light"]], S.theme, "Theme")}
     ${seg("motion", [["full", "Full"], ["reduce", "Reduced"]], S.motion, "Motion")}
     ${seg("clock", [[0, "Off"], [1, "×1"], [30, "×30"]], S.clock, "Clock")}
@@ -861,13 +867,13 @@ function chipSub() {
   const sq = S.rule.seq, L = S.rule;
   if (S.viewer === "old") return `· ${secLabel(Math.round(oldTurnMs() / 1000))}`;
   if (!sq.follows) return "· Custom";
-  return `· ${sq.follows === "snake" ? "ABBA" : sq.shuffle ? "Shuffle" : "ABAB"} · ${L.slot === "time" ? secLabel(sq.each * L.timeSec) : plural(sq.each, "song")}`;
+  return `· ${sq.follows === "snake" ? "ABBA" : sq.shuffle ? "Shuffle" : "ABAB"} · ${L.slot === "time" ? secLabel(eachNow(sq) * L.timeSec) : plural(eachNow(sq), "song")}`;
 }
 function ruleSentence() {
   const sq = S.rule.seq, L = S.rule;
   if (!sq.follows) return `The host built a sequence, ${seqSeq().length ? lettersOf(seqSeq()) : "empty"}. Each letter is one ${L.slot === "song" ? "song" : `${secLabel(L.timeSec)} slot`}.${sq.shuffle ? " The blocks play in a new order each round." : ""}`;
   const ord = sq.shuffle ? "in a new random order each round" : sq.follows === "snake" ? "in join order, then back again" : "in the same order every round";
-  return `Each member plays ${L.slot === "song" ? plural(sq.each, "song") : secLabel(sq.each * L.timeSec)} a turn, ${ord}.`;
+  return `Each member plays ${L.slot === "song" ? plural(eachNow(sq), "song") : secLabel(eachNow(sq) * L.timeSec)} a turn, ${ord}.`;
 }
 /** The sub-row under Round robin: the letters, this round's lane, and the host's two buttons. */
 function subRow(host) {
@@ -1013,7 +1019,7 @@ function render() {
   $("rig").hidden = !S.rig; $("frame").style.setProperty("--w", S.w + "px");
   $("rig").innerHTML = rigHTML(); $("header").innerHTML = headerHTML(); $("stage").innerHTML = stageHTML(); $("ready").innerHTML = readyHTML();
   $("tlbody").innerHTML = timelineHTML();
-  $("tlchip").textContent = `${kindOf(S.rule.seq).split(" · ")[0]} · ${S.rule.slot === "time" ? secLabel(S.rule.seq.each * S.rule.timeSec) : plural(S.rule.seq.each, "song")} a turn`;
+  $("tlchip").textContent = `${kindOf(S.rule.seq).split(" · ")[0]} · ${S.rule.slot === "time" ? secLabel(eachNow(S.rule.seq) * S.rule.timeSec) : plural(eachNow(S.rule.seq), "song")} a turn`;
   $("announce").textContent = S.say;
   $("log").innerHTML = S.log.slice(1).map((t) => `<li>${esc(t)}</li>`).join("");
   $("settings").innerHTML = settingsHTML();
@@ -1026,18 +1032,21 @@ function commit() { flush(); if (S.dirty) { S.dirty = false; render(); } else ti
 // ---------- The sequencer dialog ----------
 const withId = (b) => ({ id: ++S.ed.uid, m: b.m, n: b.n });
 const dpl = () => S.ed.draft;
+const eu = (n) => unit(n, dpl().slot);
 const edName = (b) => mem(b.m).name;
 const edSay = (t) => { $("sq-live").textContent = t; };
 const place = (b) => `place ${dpl().blocks.indexOf(b) + 1} of ${dpl().blocks.length}`;
 function edOpen() {
   const sq = S.rule.seq;
-  S.ed = { uid: 0, pick: null, cur: null, draft: { follows: sq.follows, each: sq.each, shuffle: sq.shuffle, blocks: [] } };
+  const R = S.rule;
+  S.ed = { uid: 0, pick: null, cur: null, draft: { follows: sq.follows, each: sq.follows ? Math.min(sq.each, fitEach(sq.follows, S.present.length)) : sq.each, shuffle: sq.shuffle, blocks: [], slot: R.slot, timeSec: R.timeSec, cut: R.cut, longMin: R.longMin } };
   dpl().blocks = seqBlocks(sq, sortedIds()).map(withId);
   $("seqdlg").showModal(); edSay(""); edRender(); $("sq-title").focus();
 }
 const touch = () => { dpl().follows = null; };
 function edTop() {
   const D = dpl(), tot = total(D.blocks), ids = sortedIds(), out = ids.filter((m) => !D.blocks.some((b) => b.m === m)), full = tot >= MAXS;
+  const fit = D.follows ? fitEach(D.follows, ids.length) : MAXB, capped = !!D.follows && D.each >= fit && fit < MAXB;
   const pressed = { inTurn: D.follows === "inTurn" && !D.shuffle, snake: D.follows === "snake", shuffle: D.follows === "inTurn" && D.shuffle };
   const tiles = out.concat(ids.filter((m) => !out.includes(m))).map((m) => {
     const M = mem(m), isOut = out.includes(m), k = D.blocks.filter((b) => b.m === m).length;
@@ -1045,8 +1054,12 @@ function edTop() {
   }).join("");
   return `<div class="sqbig"><p class="big" aria-label="Sequence letters: ${esc(lettersOf(D.blocks) || "empty")}">${letterSpans(D.blocks) || "<em>Add a member to start</em>"}</p><span class="cnt ${full ? "full" : ""}"><b class="num">${tot}</b> of ${MAXS} slots</span><span class="meter" aria-hidden="true"><i style="width:${(tot / MAXS) * 100}%"></i></span></div>
     <div class="presets"><span class="ordseg" role="group" aria-label="Presets">${PRESETS.map(([v, n, s]) => `<button data-act="ed:preset:${v}" data-fk="p:${v}" aria-pressed="${pressed[v]}"><b>${n}</b><small>${s}</small></button>`).join("")}</span>
-      ${D.follows ? `<span class="step" role="group" aria-label="Slots each member plays"><span class="clabel" style="margin-right:6px">each</span><button class="icon-btn" data-act="ed:each:-1" data-fk="e:-" aria-label="Each member, one slot fewer" ${D.each <= 1 ? 'aria-disabled="true"' : ""}>${icon("minus", 14)}</button><output class="num">×${D.each}</output><button class="icon-btn" data-act="ed:each:1" data-fk="e:+" aria-label="Each member, one slot more" ${D.each >= MAXB ? 'aria-disabled="true"' : ""}>${icon("plus", 14)}</button></span>` : ""}
+      ${D.follows ? `<span class="step" role="group" aria-label="Slots each member plays"><span class="clabel" style="margin-right:6px">each</span><button class="icon-btn" data-act="ed:each:-1" data-fk="e:-" aria-label="Each member, one slot fewer" ${D.each <= 1 ? 'aria-disabled="true"' : ""}>${icon("minus", 14)}</button><output class="num">×${D.each}</output><button class="icon-btn" data-act="ed:each:1" data-fk="e:+" aria-label="Each member, one slot more" ${D.each >= fit ? 'aria-disabled="true"' : ""}>${icon("plus", 14)}</button></span>` : ""}
       <button class="sw" role="switch" aria-checked="${D.shuffle}" data-act="ed:shuffle" data-fk="sh"><i></i>Shuffle each round</button><span class="pkind">${kindOf(D)}</span></div>
+    ${capped ? `<p class="fitnote" role="status">×${D.each} each, the most that fits ${MAXS} slots</p>` : ""}
+    <div class="slotsrow" role="group" aria-label="Slots"><span class="clabel" id="sl-l">Slots</span><span class="seg" role="group" aria-labelledby="sl-l">${[["song", "Songs"], ["time", "Time"]].map(([v, t]) => `<button data-act="ed:slot:${v}" data-fk="sl:${v}" aria-pressed="${D.slot === v}">${t}</button>`).join("")}</span>
+      ${D.slot === "time" ? `<label class="tfield"><input class="input num" type="number" min="10" max="3600" step="1" value="${D.timeSec}" data-set="ed:timeSec" data-fk="ts" aria-label="Slot length in seconds"><span class="muted">s a slot</span></label><label class="chk"><input type="checkbox" data-set="ed:cut" data-fk="cut" ${D.cut ? "checked" : ""}><span>Cut the song when time is up</span></label>` : ""}
+      ${D.slot === "song" || !D.cut ? `<label class="ctl inline"><span class="clabel">A long song ends after</span><select class="input small" data-set="ed:longMin" data-fk="lm" aria-label="A long song ends after">${[5, 8, 10, 15, 20, 30].map((v) => `<option value="${v}" ${D.longMin === v ? "selected" : ""}>${v} min</option>`).join("")}</select></label>` : ""}</div>
     <section><div class="sechead"><h3 class="card-title">Members</h3><small>${out.length && full ? `${out.map((m) => nm(m)).join(", ")} wait${out.length === 1 ? "s" : ""} outside: the sequence is full.` : "Click a tile, or drag it into the row."}</small></div><div class="tray" role="group" aria-label="Members">${tiles}</div></section>`;
 }
 function edRow() {
@@ -1057,7 +1070,7 @@ function edRow() {
   return bars.map((segs, k) => `<div class="bar">${Array.from({ length: 16 }, (_, j) => `<span class="pad ${(j >> 2) & 1 ? "g" : ""}" style="grid-column:${j + 1}" aria-hidden="true">${k * 16 + j + 1}</span>`).join("")}${!bs.length && !k ? `<span class="hint0" style="grid-column:1/-1">Drag members here, or click a tile.</span>` : ""}${segs.map(({ b, i, col, span, cont }) => {
     const M = mem(b.m), picked = S.ed.pick?.id === b.id, pos = `grid-column:${col} / span ${span};--c:${M.col}`;
     if (cont) return `<div class="bk cont" data-bid="${b.id}" style="${pos}" aria-hidden="true"><span class="lt">${letter(b.m)}</span></div>`;
-    return `<div class="bk ${picked ? "picked" : ""}" role="listitem" data-drag="block" data-bid="${b.id}" style="${pos}"><button class="bk-main" data-fk="b:${b.id}" data-bid="${b.id}" tabindex="${b === cur ? 0 : -1}" aria-pressed="${picked}" aria-label="${esc(M.name)}, ${unit(b.n)}, ${place(b)}"><span class="grip" aria-hidden="true"></span>${alien(M.av, 26)}<b class="lt" aria-hidden="true">${letter(b.m)}</b></button>
+    return `<div class="bk ${picked ? "picked" : ""}" role="listitem" data-drag="block" data-bid="${b.id}" style="${pos}"><button class="bk-main" data-fk="b:${b.id}" data-bid="${b.id}" tabindex="${b === cur ? 0 : -1}" aria-pressed="${picked}" aria-label="${esc(M.name)}, ${eu(b.n)}, ${place(b)}"><span class="grip" aria-hidden="true"></span>${alien(M.av, 26)}<b class="lt" aria-hidden="true">${letter(b.m)}</b></button>
       <span class="cnt"><button class="mini" tabindex="-1" data-act="ed:dec:${b.id}" aria-label="${esc(M.name)}, one fewer" ${b.n <= 1 ? 'aria-disabled="true"' : ""}>${icon("minus", 11)}</button><output class="num">×${b.n}</output><button class="mini" tabindex="-1" data-act="ed:inc:${b.id}" aria-label="${esc(M.name)}, one more" ${b.n >= MAXB || tot >= MAXS ? 'aria-disabled="true"' : ""}>${icon("plus", 11)}</button></span>
       <button class="mini rm" tabindex="-1" data-act="ed:rm:${b.id}" aria-label="Remove ${esc(M.name)} from the sequence">${icon("close", 10)}</button></div>`;
   }).join("")}</div>`).join("") + `<i class="dropline" id="dropline" hidden></i>`;
@@ -1084,13 +1097,13 @@ const edTotal = () => total(dpl().blocks);
 function edAdd(m, at) {
   const D = dpl(); if (edTotal() >= MAXS) return edSay(`The sequence is full: ${MAXS} of ${MAXS} slots.`);
   const b = { id: ++S.ed.uid, m, n: 1 }; D.blocks.splice(at ?? D.blocks.length, 0, b); touch(); S.ed.cur = b.id;
-  edSay(`Added ${nm(m)}, ${unit(1)}, ${place(b)}.`); edRender();
+  edSay(`Added ${nm(m)}, ${eu(1)}, ${place(b)}.`); edRender();
 }
 function edCount(id, d) {
   const b = dpl().blocks.find((x) => x.id === id); if (!b) return;
-  if (d > 0 && (b.n >= MAXB || edTotal() >= MAXS)) return edSay(b.n >= MAXB ? `${edName(b)} is at ${unit(MAXB)}, the most a block holds.` : `No room: ${MAXS} of ${MAXS} slots.`);
+  if (d > 0 && (b.n >= MAXB || edTotal() >= MAXS)) return edSay(b.n >= MAXB ? `${edName(b)} is at ${eu(MAXB)}, the most a block holds.` : `No room: ${MAXS} of ${MAXS} slots.`);
   if (d < 0 && b.n <= 1) return edSay(`${edName(b)} is at 1, the least a block holds. Delete removes it.`);
-  b.n += d; touch(); edSay(`${edName(b)}, ${unit(b.n)}.`); edRender();
+  b.n += d; touch(); edSay(`${edName(b)}, ${eu(b.n)}.`); edRender();
 }
 function edRemove(id) {
   const D = dpl(), i = D.blocks.findIndex((x) => x.id === id); if (i < 0) return; const b = D.blocks[i];
@@ -1103,21 +1116,30 @@ function edMove(id, to) {
   D.blocks.splice(i, 1); D.blocks.splice(to, 0, b); touch(); S.ed.cur = id; return true;
 }
 function edPreset(p) {
-  const D = dpl(); D.follows = p === "snake" ? "snake" : "inTurn"; D.shuffle = p === "shuffle"; D.blocks = fill(D.follows, sortedIds(), D.each).map(withId);
+  const D = dpl(); D.follows = p === "snake" ? "snake" : "inTurn"; D.shuffle = p === "shuffle"; D.each = Math.min(D.each, fitEach(D.follows, S.present.length)); D.blocks = fill(D.follows, sortedIds(), D.each).map(withId);
   edSay(`${PRESETS.find((x) => x[0] === p)[1]}: ${lettersOf(D.blocks)}. It follows the room.`); edRender();
 }
 function edAct(r) {
   const D = dpl(), [a, v] = r, id = +v;
   if (a === "add") edAdd(+v); else if (a === "inc") edCount(id, 1); else if (a === "dec") edCount(id, -1); else if (a === "rm") edRemove(id);
   else if (a === "preset") edPreset(v);
-  else if (a === "each") { if (!D.follows) return; D.each = Math.max(1, Math.min(MAXB, D.each + +v)); D.blocks = fill(D.follows, sortedIds(), D.each).map(withId); edSay(`Each member plays ${unit(D.each)}. ${lettersOf(D.blocks)}.`); edRender(); }
+  else if (a === "slot") edSet("slot", v);
+  else if (a === "each") { if (!D.follows) return; D.each = Math.max(1, Math.min(fitEach(D.follows, S.present.length), D.each + +v)); D.blocks = fill(D.follows, sortedIds(), D.each).map(withId); edSay(`Each member plays ${eu(D.each)}. ${lettersOf(D.blocks)}.`); edRender(); }
   else if (a === "shuffle") { D.shuffle = !D.shuffle; edSay(D.shuffle ? "Shuffle each round is on. The blocks play in a new order each round." : "Shuffle each round is off."); edRender(); }
   else if (a === "cancel") $("seqdlg").close();
   else if (a === "save") edSave();
 }
+function edSet(k, v) {
+  const D = dpl(); if (!D) return;
+  if (k === "timeSec") v = Math.max(10, Math.min(3600, v | 0 || 30));
+  D[k] = v;
+  edSay({ slot: v === "song" ? "A slot is one song." : `A slot is a stretch of time, ${secLabel(D.timeSec)}.`, timeSec: `A slot is ${secLabel(v)}.`, cut: v ? "The song is cut when time is up." : "The song finishes after time is up.", longMin: `A long song ends after ${v} min.` }[k]);
+  edRender();
+}
 function edSave() {
   const D = dpl(); if (!D.blocks.length) return;
   S.rule.seq = { follows: D.follows, each: D.each, shuffle: D.shuffle, blocks: D.follows ? [] : D.blocks.map(({ m, n }) => ({ m, n })) };
+  Object.assign(S.rule, { slot: D.slot, timeSec: D.timeSec, cut: D.cut, longMin: D.longMin });
   S.seed = (S.seed * 31 + 17) % 100003; S.pending = true;
   say(`Sequence saved: ${lettersOf(D.blocks)}. It plays from the next round.`); flush(); S.dirty = false; render(); $("seqdlg").close();
 }
@@ -1138,7 +1160,7 @@ function edKey(ev) {
   const el = ev.target.closest?.(".bk-main"); if (!el) return;
   const id = +el.dataset.bid, i = D.blocks.findIndex((x) => x.id === id), b = D.blocks[i], dir = ["ArrowRight", "ArrowDown"].includes(ev.key) ? 1 : ["ArrowLeft", "ArrowUp"].includes(ev.key) ? -1 : 0;
   S.ed.cur = id;
-  if (ev.key === " ") { ev.preventDefault(); if (P) { S.ed.pick = null; edSay(`Dropped ${edName(b)} at ${place(b)}.`); } else { S.ed.pick = { id, orig: structuredClone(D) }; edSay(`Picked up ${edName(b)}, ${unit(b.n)}, ${place(b)}.`); } edRender(`b:${id}`); }
+  if (ev.key === " ") { ev.preventDefault(); if (P) { S.ed.pick = null; edSay(`Dropped ${edName(b)} at ${place(b)}.`); } else { S.ed.pick = { id, orig: structuredClone(D) }; edSay(`Picked up ${edName(b)}, ${eu(b.n)}, ${place(b)}.`); } edRender(`b:${id}`); }
   else if (dir) { ev.preventDefault(); if (P) { edMove(id, i + dir); edSay(`${edName(b)}, ${place(b)}.`); edRender(`b:${id}`); } else { const o = D.blocks[i + dir]; if (o) { S.ed.cur = o.id; edRender(`b:${o.id}`); } } }
   else if (ev.key === "+" || ev.key === "=") { ev.preventDefault(); edCount(id, 1); edRender(`b:${id}`); }
   else if (ev.key === "-" || ev.key === "_") { ev.preventDefault(); edCount(id, -1); edRender(`b:${id}`); }
@@ -1198,7 +1220,6 @@ document.addEventListener("click", (ev) => {
       case "ed": edAct(r); return;
       case "seq": edOpen(); return;
       case "rig": { const [k, v] = r; if (k === "n") { S.n = +v; reset(); } else { S[k] = k === "clock" ? +v : v; S.dirty = true; if (k === "viewer") S.pop = null; } break; }
-      case "rule": setVal("room", r[0], r[1]); S.dirty = true; break;
       case "ev": EV[r[0]](); break;
       case "nothing": toggleNothing(+r[0]); break;
       case "reset": reset(); break;
@@ -1216,6 +1237,7 @@ document.addEventListener("click", (ev) => {
 document.addEventListener("change", (ev) => {
   const t = ev.target.closest("[data-set]"); if (!t) return;
   const [sc, k] = t.dataset.set.split(":"), v = t.type === "checkbox" ? t.checked : t.value;
+  if (sc === "ed") { edSet(k, k === "cut" ? v : +v); return; }
   if (sc === "rig") S.target = v; else if (sc === "def" && k === "mode") S.def.mode = v; else setVal(sc, k, k === "cut" ? v : STR.includes(k) ? v : +v);
   S.dirty = true; commit();
 });

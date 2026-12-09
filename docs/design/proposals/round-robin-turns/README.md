@@ -34,7 +34,7 @@ The host drags member tiles into a row, as on a step sequencer, and sets each ti
 
 Choosing a preset also sets the switch below: In turn and Snake turn it off, Shuffle turns it on.
 
-A preset never leaves a member out to fit 64 slots. It lowers its count to the largest that fits: Snake for 6 members at ×9 plays ×5, 60 slots, and the editor says "×5 each, the most that fits 64 slots". The count's + stops there. When friends join past the fit, the count drops at the next rebuild.
+A preset never leaves a member out to fit 64 slots. It lowers its count to the largest that fits: Snake for 6 members at ×9 plays ×5, 60 slots, and the editor says "×5 each, the most that fits 64 slots". The count's + stops there. When friends join past the fit, the count drops at the next rebuild. The host's count is kept, so it comes back when the room shrinks again.
 
 A preset **follows the room** until the host edits a tile. While it follows, the row is rebuilt from the members in the room at the start of each round, so a friend who joins gets their place in both halves of a Snake. The preset's count, "each ×2", keeps it following. Any edit to a tile makes the sequence **Custom**, which stays as the host made it. The editor names which one it is: "Snake · follows the room" or "Custom".
 
@@ -106,7 +106,7 @@ With time slots, each slot gets ✓ as its time passes, or ⏭ when a skip happe
 
 ## Members who join, leave, drop or sit out
 
-- **Joining.** While a preset follows the room, the new member gets a block at the end of this round with the preset's count, and their places from the next round's rebuild. In a Custom sequence, a block ×1 goes at the end of the sequence, so they play before this round ends and in every round after. The host can move it, change it or remove it. When the sequence is full at 64 slots, the new member waits outside it, and the host's editor says so.
+- **Joining.** While a preset follows the room, the new member gets a block at the end of this round with the preset's count, cut to the slots left of 64, and their places from the next round's rebuild. When this round is already full, they play from the next round. In a Custom sequence, a block ×1 goes at the end of the sequence, so they play before this round ends and in every round after. The host can move it, change it or remove it. When the sequence is full at 64 slots, the new member waits outside it, and the host's editor says so.
 - **Sitting out.** A member the host takes out of the sequence gets no turns until the host adds them back. Their rows in Ready to play say "Not in the sequence". The editor's tray lists them first.
 - **Leaving.** The member's blocks leave the sequence at once, because the room gives a member's index to the next friend who joins. In this round and the last, their tiles turn grey with no name. The slots they played keep their marks, and the slots they had still to play get ⏏. When it was their turn, the next block starts at once.
 - **A dropped connection.** The member is away, as today. Their blocks are marked ⦸ while away, and they keep them. If they come back before their block, they play.
@@ -115,7 +115,7 @@ With time slots, each slot gets ✓ as its time passes, or ⏭ when a skip happe
 
 ## The sequencer
 
-The host opens it with **Sequence** in the mode chip's menu. It edits this room's sequence. A saved change plays from the next round, so the round on stage keeps its order and marks, and Pass ends a turn now when the host wants it sooner.
+The host opens it with **Sequence** in the mode chip's menu. It edits this room's sequence. A saved change plays from the next round, so the round on stage keeps its order and marks, and Pass ends a turn now when the host wants it sooner. The chip and its letters show the saved sequence at once, with "Saved. It plays from the next round."
 
 From the top:
 
@@ -170,7 +170,7 @@ pub struct Turns {
 }
 pub enum Mode { Open, Elected, RoundRobin { turn_ms: u64, next_at_ms: u64, turns: Turns }, Queue }
 
-pub fn fill(preset: Preset, members: &[MemberIdx], each: u8) -> Vec<Block>;
+pub fn fill(preset: Preset, members: &[MemberIdx], each: u8) -> Vec<Block>;   // lowers `each` for this build only, to the most that fits
 pub fn round_blocks(sequence: &Sequence, members: &[MemberIdx], round: u32, seed: u64, last: Option<MemberIdx>) -> Vec<Block>;
 pub fn song_over(state: &mut RoomState, key: StreamKey, now_ms: u64) -> bool;   // the host saw a song end on stage
 pub fn stalled(state: &mut RoomState, key: StreamKey, now_ms: u64) -> bool;     // the stage's player stayed paused
