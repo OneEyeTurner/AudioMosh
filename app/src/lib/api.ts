@@ -23,7 +23,10 @@ export interface MemberView { idx: number; name: string; peerShort: string; sour
   /** How this member's alien behaves, from the room's looks table, or null from a member that shares none, such as a 0.4.0 peer. */
   temperament: Temperament | null;
   /** The tint around this member's bubbles: none, in your alien's color, for a member with none. */
-  tint: Tint }
+  tint: Tint;
+  /** The bytes of this member's laser type and impact, 0 and 0 for a member with none. `lasers.ts` names them. */
+  laser: Laser }
+export interface Laser { kind: number; impact: number }
 export type ModeView =
   | { kind: "open" }
   | { kind: "elected" }

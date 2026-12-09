@@ -19,10 +19,12 @@ test("the byte order of types and impacts never changes, and a byte past the lis
   }
 });
 
-test("you draw in your own look, friends in the default until the room shares theirs", () => {
+test("you draw in your own look, and each friend in the look the room shares", () => {
   const mine = { laserType: 4, laserImpact: 3 };
-  assert.deepEqual(laserLookOf({ idx: 2 }, 2, mine), { type: "comet", impact: "sparkle" });
-  assert.deepEqual(laserLookOf({ idx: 5 }, 2, mine), DEFAULT_LOOK);
+  assert.deepEqual(laserLookOf({ idx: 2, laser: { kind: 0, impact: 0 } }, 2, mine), { type: "comet", impact: "sparkle" }, "yours before the echo");
+  assert.deepEqual(laserLookOf({ idx: 5, laser: { kind: 2, impact: 5 } }, 2, mine), { type: "zap", impact: "goo" });
+  assert.deepEqual(laserLookOf({ idx: 5, laser: { kind: 200, impact: 1 } }, 2, mine), { type: "bolt", impact: "burn" }, "a newer build's type");
+  assert.deepEqual(laserLookOf({ idx: 5 }, 2, mine), DEFAULT_LOOK, "a member the room no longer lists");
   assert.deepEqual(DEFAULT_LOOK, { type: "bolt", impact: "soot" });
   assert.deepEqual(laserLookOf({ idx: 2 }, 2, { laserType: 9, laserImpact: 9 }), DEFAULT_LOOK, "a newer build's byte");
 });

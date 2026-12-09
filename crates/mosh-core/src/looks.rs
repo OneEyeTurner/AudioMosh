@@ -12,6 +12,7 @@
 //! | 25-37 | saucer extras |
 //! | 38-42 | temperament: chatty, excitable, easy, party, sass |
 //! | 43-44 | bubble tint: finish, color |
+//! | 45-46 | laser: type, impact |
 //!
 //! Byte [`UNSET`] means "no choice" for every part, and a reader takes a missing byte, `UNSET` or
 //! a byte past a part's options as that part's default. So an older writer, a newer one and a
@@ -30,8 +31,19 @@ pub const UNSET: u8 = 255;
 pub const TEMPERAMENT_AT: usize = 38;
 /// Where the bubble tint's two bytes start.
 pub const TINT_AT: usize = 43;
+/// Where the laser's two bytes start.
+pub const LASER_AT: usize = 45;
 /// How long the looks this build writes are.
-const WRITTEN: usize = TINT_AT + 2;
+const WRITTEN: usize = LASER_AT + 2;
+
+/// How a member's laser looks: the byte of its type and of the mark its impact leaves. Each
+/// member's app names the options and draws a byte past its own as the first, so a newer build's
+/// laser shows as the default and never fails. See ARCHITECTURE.md, Action lasers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Laser {
+    pub kind: u8,
+    pub impact: u8,
+}
 
 /// A member's looks as bytes. At most [`MAX_LOOKS`] long: decoding does not check it, so a frame
 /// carrying more fails in `validate` as a limit, and no code holds one that long.
@@ -47,8 +59,8 @@ impl std::fmt::Debug for Looks {
 
 impl Looks {
     /// The looks this build writes: every part this build does not set `UNSET`, then the
-    /// temperament and the tint.
-    pub fn new(temperament: Temperament, tint: Tint) -> Looks {
+    /// temperament, the tint and the laser.
+    pub fn new(temperament: Temperament, tint: Tint, laser: Laser) -> Looks {
         let mut bytes = vec![UNSET; WRITTEN];
         let Temperament {
             chatty,
@@ -61,6 +73,8 @@ impl Looks {
             .copy_from_slice(&[chatty, excitable, easy, party, sass].map(Step::get));
         bytes[TINT_AT] = tint.finish.to_byte();
         bytes[TINT_AT + 1] = tint.color.to_byte();
+        bytes[LASER_AT] = laser.kind;
+        bytes[LASER_AT + 1] = laser.impact;
         Looks(bytes)
     }
 
@@ -108,11 +122,26 @@ impl Looks {
             color: TintColor::from_byte(self.byte(TINT_AT + 1)),
         }
     }
+
+    /// The laser, each part 0 when its byte is missing or `UNSET`. A byte past this build's
+    /// options stays as it is: the app that draws it knows the options.
+    pub fn laser(&self) -> Laser {
+        let part = |at| match self.byte(at) {
+            UNSET => 0,
+            b => b,
+        };
+        Laser {
+            kind: part(LASER_AT),
+            impact: part(LASER_AT + 1),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LASER: Laser = Laser { kind: 4, impact: 3 };
 
     fn some() -> (Temperament, Tint) {
         let t = Temperament {
@@ -132,13 +161,14 @@ mod tests {
     #[test]
     fn the_layout_is_pinned() {
         let (t, tint) = some();
-        let looks = Looks::new(t, tint);
+        let looks = Looks::new(t, tint, LASER);
         let bytes = looks.as_bytes();
-        assert_eq!(bytes.len(), 45);
+        assert_eq!(bytes.len(), 47);
         assert!(bytes[..TEMPERAMENT_AT].iter().all(|&b| b == UNSET));
-        assert_eq!(&bytes[TEMPERAMENT_AT..], &[4, 0, 3, 1, 4, 3, 3]);
+        assert_eq!(&bytes[TEMPERAMENT_AT..], &[4, 0, 3, 1, 4, 3, 3, 4, 3]);
         assert_eq!(TEMPERAMENT_AT, 38);
         assert_eq!(TINT_AT, 43);
+        assert_eq!(LASER_AT, 45);
         assert_eq!(UNSET, 255);
         assert_eq!(MAX_LOOKS, 64);
     }
@@ -146,11 +176,15 @@ mod tests {
     #[test]
     fn looks_read_back_what_was_written() {
         let (t, tint) = some();
-        let looks = Looks::new(t, tint);
-        assert_eq!((looks.temperament(), looks.tint()), (t, tint));
-        let plain = Looks::new(Temperament::default(), Tint::default());
+        let looks = Looks::new(t, tint, LASER);
+        assert_eq!(
+            (looks.temperament(), looks.tint(), looks.laser()),
+            (t, tint, LASER)
+        );
+        let plain = Looks::new(Temperament::default(), Tint::default(), Laser::default());
         assert_eq!(plain.temperament(), Temperament::default());
         assert_eq!(plain.tint(), Tint::default());
+        assert_eq!(plain.laser(), Laser::default());
     }
 
     #[test]
@@ -158,13 +192,15 @@ mod tests {
         let none = Looks::default();
         assert_eq!(none.temperament(), Temperament::default());
         assert_eq!(none.tint(), Tint::default());
+        assert_eq!(none.laser(), Laser::default());
         // A writer from before the tint: only the temperament is there.
         let (t, _) = some();
-        let mut short = Looks::new(t, Tint::default()).0;
+        let mut short = Looks::new(t, Tint::default(), LASER).0;
         short.truncate(TINT_AT);
         let short = Looks(short);
         assert_eq!(short.temperament(), t);
         assert_eq!(short.tint(), Tint::default());
+        assert_eq!(short.laser(), Laser::default());
         // A writer that set a part's byte past this build's options, and one that left it unset.
         for b in [7, 9, 200, UNSET] {
             let mut bytes = vec![UNSET; TINT_AT + 2];
@@ -179,6 +215,18 @@ mod tests {
         let mut bytes = vec![UNSET; TINT_AT + 2];
         bytes[TINT_AT + 1] = 6;
         assert_eq!(Looks(bytes).tint().color, TintColor::Rainbow);
+        // A laser from a newer build keeps its bytes, for the app to draw as its default; one
+        // left unset is the first.
+        let mut bytes = vec![UNSET; LASER_AT + 2];
+        bytes[LASER_AT] = 200;
+        let looks = Looks(bytes);
+        assert_eq!(
+            looks.laser(),
+            Laser {
+                kind: 200,
+                impact: 0
+            }
+        );
     }
 
     #[test]

@@ -3,7 +3,7 @@
 // changed, and every window draws that member's laser at its own copy of it. No Svelte, no DOM and
 // no Tauri, so `npm test` runs `lasers.test.ts`. Times are milliseconds the caller passes in.
 
-import type { RoomView } from "./api";
+import type { Laser, RoomView } from "./api";
 import { LABELS, type MediaKey } from "./presses.ts";
 import { MODE_LABEL, findMember, fmtElapsed } from "./util.ts";
 
@@ -42,12 +42,13 @@ export const IMPACT_INFO: Record<LaserImpact, { label: string; blurb: string }> 
   goo: { label: "Goo", blurb: "A splat of violet goo that drips a little." },
 };
 
-/** The one place that decides how a member's laser looks. Your own comes from your settings.
- * Friends draw in the default until the room shares each member's look (#160's `Looks`, bytes 45
- * and 46); this is where those bytes will be read. */
-export function laserLookOf(member: { idx: number }, me: number, mine: { laserType: number; laserImpact: number }): LaserLook {
-  if (member.idx !== me) return DEFAULT_LOOK;
-  return { type: typeOf(mine.laserType), impact: impactOf(mine.laserImpact) };
+/** The one place that decides how a member's laser looks. Your own comes from your settings, so a
+ * change shows before the room echoes it. A friend's comes from the room's looks, and one the room
+ * no longer lists draws in the default. */
+export function laserLookOf(member: { idx: number; laser?: Laser }, me: number, mine: { laserType: number; laserImpact: number }): LaserLook {
+  if (member.idx === me) return { type: typeOf(mine.laserType), impact: impactOf(mine.laserImpact) };
+  if (!member.laser) return DEFAULT_LOOK;
+  return { type: typeOf(member.laser.kind), impact: impactOf(member.laser.impact) };
 }
 
 // ---- Timing ---------------------------------------------------------------------------------

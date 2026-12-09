@@ -5,7 +5,7 @@
 use mosh_core::avatar::Avatar;
 use mosh_core::controls::{Role, StageKind, stage_controls};
 use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
-use mosh_core::looks::Looks;
+use mosh_core::looks::{Laser, Looks};
 use mosh_core::remote::{MediaAction, MediaResult};
 use mosh_core::room::{
     Effects, Mode, ModeKind, Reject, Repeat, RoomState, SourceKind, move_target,
@@ -74,6 +74,9 @@ pub struct MemberView {
     pub temperament: Option<Temperament>,
     /// How the member's bubbles are tinted, the default for one that set none.
     pub tint: Tint,
+    /// How the member's laser looks, the default for one that set none. A byte past the app's
+    /// options draws as the first.
+    pub laser: Laser,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -395,6 +398,7 @@ pub fn room_view(s: &RoomState, me: MemberIdx, looks: &LooksTable) -> RoomView {
                 loves_current: m.loves_current,
                 temperament: looks.get(idx).map(Looks::temperament),
                 tint: looks.get(idx).map(Looks::tint).unwrap_or_default(),
+                laser: looks.get(idx).map(Looks::laser).unwrap_or_default(),
             })
             .collect(),
         queue: s

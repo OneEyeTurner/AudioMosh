@@ -2,33 +2,9 @@
 
 When a member's click changes the room, their alien shoots a laser at the thing that changed, on every screen, and the spot is left with a scorch mark that fades in 1.6 s. A click that changes nothing shared fires nothing. While a member works in a menu that covers the room, such as Settings or the Library, their alien hovers at the menu's edge and scans it.
 
-Status: signed off. On 2026-12-09 the owner answered the four questions (see Decisions), then signed off on the rest: "I sign off on all the alien shoot lazer changes it makes, just finish the work and get it in with what it thinks is cool." The prototype below shows the first round; the Decisions section says where the build differs from it.
+Status: built. On 2026-12-09 the owner answered the four questions (see Decisions), then signed off on the rest: "I sign off on all the alien shoot lazer changes it makes, just finish the work and get it in with what it thinks is cool." The first round was a prototype in `docs/design/proposals/action-lasers/`, removed with the build; the Decisions section says where the build differs from it. ARCHITECTURE.md (Action lasers, Menu presence) holds the rules as built.
 
-- `index.html` is the prototype. Open it in a browser. It is one hand-written file and makes no requests.
-- `shots.cjs` retakes every image in `media/` on Playwright's fake clock and writes `media/numbers.json`. Run `node shots.cjs` from this folder.
-
-The saucers and aliens in the prototype are copied from #153's review page. #153's sky is not on main yet, so the build draws each laser from the shooter's alien wherever the room shows it: its avatar in the members list, or its flying alien while it is at a menu. Once #153 lands, its saucers carry the same `data-alien` mark and become the origin.
-
-## Try it
-
-The top bar holds the review switches:
-
-- Style: A Bolt, B Beam, C Zap.
-- Reach: Swoop (the saucer closes in before it fires) or Still. The owner picked Still.
-- 6, 10 or 16 members.
-- Light theme, Reduced motion, Narrow window, My own laser.
-- The table: every action and whether it shoots.
-- The picks: the rules below, in short.
-
-The bar under it fires actions as any member:
-
-- One action as anyone, or a random valid one.
-- Bursts: ten quick seeks, six songs from the Library, all 16 pressing Skip, everyone mashing for 4 s.
-- A rejected action and a local one, which fire nothing.
-- Hidden targets: a row scrolled out of the list, a row Open mode does not show, a card below the window.
-- Menus opening and closing, a member whose app crashes in a menu, and a menu change.
-
-You are ada, the host. Clicks in the room work too: Skip, Loop, the song line, the mode switch.
+#153's sky is not on main yet, so the build draws each laser from the shooter's alien wherever the room shows it: its avatar in the members list, or its flying alien while it is at a menu. Once #153 lands, its saucers carry the same `data-alien` mark and become the origin.
 
 ## Which actions shoot
 
@@ -136,7 +112,7 @@ impl Volley {
 
 Over a limit the shot is dropped, never queued: a late laser would point at something that changed again. The member buckets are keyed by `PeerId`, like the chatter `Floor`, so leaving and rejoining does not refill them. Drags merge by kind: ten quick seeks are one shot. Effects and repeat steps merge per entry.
 
-Measured in the prototype (`media/numbers.json`):
+Measured in the first-round prototype:
 
 - Ten quick seeks by the track's owner: 10 applied, 1 shot.
 - All 16 members press Skip on the same song: 1 applied, 15 no-ops, 1 shot.
@@ -174,6 +150,8 @@ Three new messages, all `/24`-only, at the end of their enums:
 | `GuestMsg::Busy(Option<u8>)` | my menu, or none | 2 bytes; the host keeps the latest |
 | `HostMsg::Busy(Vec<(MemberIdx, u8)>)` | every member at work | at most 16 entries |
 
+The shooter's laser type and impact are not in `Shot`: they ride in `Looks` (Types and impacts), which the host already paces and restates.
+
 `Message::since` registers them under a new `V24`, `audiomosh/24`, claimed on #91, so `ctl::write_msg` never sends them to a `/21` or `/20` connection. A 0.4.0 peer, or a dev build on `/21`, sees nothing new, and a room whose host runs either has no shots, since only the host makes them. Their guests' actions still shoot for everyone on `/24`. The host's own app gets its shots and the board without the wire.
 
 The first round planned to ride `/21`. No release has shipped `/21`, but main publishes dev builds that speak it, and a dev peer that gets a `/21` message it does not know closes the connection. ARCHITECTURE.md's rule, that the next additive change takes a new version, exists for that, so the build takes the next free number, after #159's `/22` and #160's `/23`.
@@ -205,7 +183,7 @@ The laser is each member's own choice: a type and an impact, and any type pairs 
 
 The bytes never change order, and new options go at the end. A byte past the list reads as 0.
 
-Friends see the shooter's own pair once the shared `Looks` bytes land. #163 proposed bytes 45 (type) and 46 (impact) of #160's `mosh_core::looks`, on #157, #158 and #160. Until then each app keeps the choice in its settings, draws your own shots in your pair, and draws everyone else's in the default. One app function, `laserLookOf(member)`, is the only place that will change.
+Each member's pair travels in bytes 45 (type) and 46 (impact) of the shared `mosh_core::looks`, so friends see it. A member that set none, or a peer that sends no looks, draws in the default. Your own shots draw from your settings, so a change shows at once. One app function, `laserLookOf(member)`, decides the look.
 
 ## Decisions
 
@@ -218,7 +196,7 @@ The owner's answers on 2026-12-09, in their words, and what each changed:
 
 ## Cost
 
-Measured in the prototype at 1280 x 860, 16 members, over 4 s, two runs each, in headless Chromium:
+Measured in the first-round prototype at 1280 x 860, 16 members, over 4 s, two runs each, in headless Chromium:
 
 | Room | % of one core | Frames/s |
 |---|---|---|
@@ -228,20 +206,19 @@ Measured in the prototype at 1280 x 860, 16 members, over 4 s, two runs each, in
 
 This is an upper bound. The prototype rebuilds its SVG markup every frame and headless Chromium paints in software. Script time is 8 to 10%, so painting is the limit. The build updates the attributes of kept elements instead.
 
-## The build, after sign-off
+## The build
 
 | File | Change |
 |---|---|
-| `crates/mosh-core/src/shot.rs` (new) | `Target`, `Aim`, `Feel`, `of_intent`, `Volley`, with tests |
+| `crates/mosh-core/src/shot.rs` (new) | `Target`, `Aim`, `Feel`, `of_intent`, `is_seek`, `Volley`, with tests |
 | `crates/mosh-core/src/busy.rs` (new) | `Menu`, `Board`, with tests |
-| `crates/mosh-core/src/wire.rs` | the three messages, `since`, limits, pinned bytes |
+| `crates/mosh-core/src/looks.rs` | the laser's two bytes, 45 and 46 |
+| `crates/mosh-core/src/wire.rs` | the three messages under `V24`, limits, pinned bytes |
 | `crates/mosh-engine/src/host.rs` | derive shots after `apply`, `Desk` answers and seeks; run `Volley` and `Board` |
-| `crates/mosh-engine/src/guest.rs` | parse `Shot` and `Busy` at the boundary; send `Busy` |
-| `app/src-tauri/src/view.rs`, `settings.rs` | the `shot` and `busy` events; the "Show the room when I'm in a menu" field, with a fixture |
-| `app/src/lib/Lasers.svelte` (new) | the overlay, scorches, outlines and live region |
+| `crates/mosh-engine/src/guest.rs`, `room.rs` | parse `Shot` and `Busy` at the boundary; `Room::shots`, `at_work`, `set_busy` |
+| `crates/mosh-cli` | `--menu` and `--laser`; prints shots and who is at work |
+| `app/src-tauri/src/lasers.rs` (new), `view.rs`, `settings.rs` | the `room://shot` and `room://busy` events, `set_menu`, each member's laser in the view, and three settings with a fixture |
+| `app/src/lib/Lasers.svelte` (new) and its parts | the overlay, impact marks, outlines and live region |
 | `app/src/lib/` presence | friends' aliens flying to menu controls, your alien on your open menu, the scan |
-| `Room.svelte`, `StageBar.svelte`, `QueuePanel.svelte`, `Members.svelte`, `SourceRow.svelte`, `KnockCards.svelte` | `data-aim` attributes |
-| `ARCHITECTURE.md` | the shot rules, the board and the wire |
-| `.claude/skills/verify/` | a journey that fires a shot from a `mosh` peer and checks the window |
-
-The prototype leaves with the build.
+| `Room.svelte`, `StageBar.svelte`, `QueuePanel.svelte`, `Members.svelte`, `SourceRow.svelte` and the menu buttons | `data-aim`, `data-alien` and `data-menu` attributes |
+| `ARCHITECTURE.md` | the shot rules, the board, the wire and the settings |

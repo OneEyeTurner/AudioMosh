@@ -7,7 +7,7 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use mosh_core::looks::Looks;
+use mosh_core::looks::{Laser, Looks};
 use mosh_core::temper::{Finish, Step, Temperament, Tint, TintColor};
 use mosh_core::wire::{ALPN_20, ALPN_22, HostMsg};
 use mosh_engine::{LooksTable, Room};
@@ -23,6 +23,7 @@ fn looks(chatty: u8, finish: Finish) -> Looks {
             finish,
             color: TintColor::Pink,
         },
+        Laser::default(),
     )
 }
 

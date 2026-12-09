@@ -842,7 +842,7 @@ pub fn parse_datagram(datagram: &[u8]) -> Result<(AudioHeader, &[u8]), WireError
 mod tests {
     use super::*;
     use crate::ids::PeerId;
-    use crate::looks::{MAX_LOOKS, UNSET};
+    use crate::looks::{Laser, MAX_LOOKS, UNSET};
     use crate::room::{Member, Mode, QueueEntry, SourceKind, join};
     use crate::temper::{Temperament, Tint};
 
@@ -1089,14 +1089,18 @@ mod tests {
         vec![
             GuestMsg::SayFelt(Words::new("so good").unwrap(), Feeling::Excited),
             GuestMsg::SayFelt(Words::new("hm").unwrap(), Feeling::Plain),
-            GuestMsg::Looks(Looks::new(Temperament::default(), Tint::default())),
+            GuestMsg::Looks(Looks::new(
+                Temperament::default(),
+                Tint::default(),
+                Laser::default(),
+            )),
             GuestMsg::Looks(Looks::default()),
             GuestMsg::Looks(Looks::from_bytes(vec![UNSET; MAX_LOOKS]).unwrap()),
         ]
     }
 
     fn felt_host_msgs() -> Vec<HostMsg> {
-        let looks = Looks::new(Temperament::default(), Tint::default());
+        let looks = Looks::new(Temperament::default(), Tint::default(), Laser::default());
         vec![
             HostMsg::SaidFelt {
                 id: 7,
@@ -1670,8 +1674,8 @@ mod tests {
     #[test]
     fn the_lasers_messages_keep_their_bytes_and_skip_older_connections() {
         let guest = [
-            (GuestMsg::Busy(Some(1)), "0c0101"),
-            (GuestMsg::Busy(None), "0c00"),
+            (GuestMsg::Busy(Some(1)), "0e0101"),
+            (GuestMsg::Busy(None), "0e00"),
         ];
         let host = [
             (
@@ -1679,7 +1683,7 @@ mod tests {
                     from: MemberIdx(2),
                     aim: Aim { kind: 6, arg: 42 },
                 },
-                "0d02062a",
+                "0f02062a",
             ),
             (
                 HostMsg::Shot {
@@ -1689,30 +1693,30 @@ mod tests {
                         arg: 0x03ff,
                     },
                 },
-                "0d0107ff07",
+                "0f0107ff07",
             ),
             (
                 HostMsg::Busy(vec![(MemberIdx(1), 1), (MemberIdx(3), 2)]),
-                "0e0201010302",
+                "100201010302",
             ),
         ];
         fn check<T: Message + std::fmt::Debug>(m: &T, want: &str) {
             assert_eq!(hex(&postcard::to_stdvec(m).unwrap()), want, "{m:?}");
             assert_eq!(m.since(), Version::V24, "{m:?}");
-            for old in [Version::V20, Version::V21] {
+            for old in [Version::V20, Version::V21, Version::V22, Version::V23] {
                 assert_eq!(encode_frame_for(m, old), None, "{m:?} on {old:?}");
             }
             assert_eq!(encode_frame_for(m, Version::V24), Some(encode_frame(m)));
         }
         for (m, want) in &guest {
             check(m, want);
-            let mut d = FrameDecoder::<GuestMsg>::speaking(Version::V21);
+            let mut d = FrameDecoder::<GuestMsg>::speaking(Version::V23);
             d.push(&encode_frame(m));
             assert_eq!(d.next_msg(), Err(WireError::TooNew), "{m:?}");
         }
         for (m, want) in &host {
             check(m, want);
-            let mut d = FrameDecoder::<HostMsg>::speaking(Version::V21);
+            let mut d = FrameDecoder::<HostMsg>::speaking(Version::V23);
             d.push(&encode_frame(m));
             assert_eq!(d.next_msg(), Err(WireError::TooNew), "{m:?}");
         }

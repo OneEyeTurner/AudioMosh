@@ -409,7 +409,7 @@ On 2026-12-08 the owner asked for avatars: "a small wacky alien maker", with bas
 
 **Local.** The avatar is `avatar` in `settings.json` (see Settings). A file without a valid avatar, a first run included, gets a random alien (`Settings::fresh`, from `rand::random()` bytes), saved at once, so the room sees the same alien next time. A damaged avatar falls back whole, since half an alien the user chose is no one's alien. Reset draws a new one. Host and join send the saved avatar, and a save that changes it calls `Room::set_avatar` on the open room. Entering a room compares again, because a guest's join holds no room while it knocks, so a change made then reaches the room once it is admitted. A `SetAvatar` the full command queue or the intent limit drops is not sent again until the next save or host change; the replay has already recorded it. The `mosh` CLI has no maker and sends `Avatar::default()`. It prints each member's alien by its option names, as the settings file writes them, on a line of its own whenever that line changes: an alien or a name changes, or a member joins or leaves, which is how `verify.sh` checks that another member sees the app's alien.
 
-**Looks.** Parts of a member that every app draws but no older build reads travel in one shared message, not in `Avatar`, whose 8 bytes 0.4.0 checks. `mosh_core::looks::Looks` is at most 64 bytes (`MAX_LOOKS`), each part at a fixed place, agreed by the PRs that add them (#157, #158, #153, #160):
+**Looks.** Parts of a member that every app draws but no older build reads travel in one shared message, not in `Avatar`, whose 8 bytes 0.4.0 checks. `mosh_core::looks::Looks` is at most 64 bytes (`MAX_LOOKS`), each part at a fixed place, agreed by the PRs that add them (#157, #158, #153, #160, #163):
 
 | Bytes | Part |
 |---|---|
@@ -419,6 +419,7 @@ On 2026-12-08 the owner asked for avatars: "a small wacky alien maker", with bas
 | 25 to 37 | saucer extras: 7 shapes, then 6 color bytes |
 | 38 to 42 | temperament: chatty, excitable, easy to win, party, sass, each 0 to 4 |
 | 43 to 44 | bubble tint: finish, color |
+| 45 to 46 | laser: type, impact (Action lasers) |
 
 A reader takes a missing byte, 255 (`UNSET`), or a byte past a part's options as that part's default, and ignores bytes past the parts it knows; a sender writes 255 for each part it does not know. A `Looks` over 64 bytes fails the frame, the only refusal, so the cap grows only with a new ALPN. A member sends `GuestMsg::Looks` after every `Welcome`, which is also how a new host hears it after a migration, and on each change. The host keeps one per member, paced like the avatar (`Pace`), drops it when the member leaves, and sends the whole table, `HostMsg::Looks`, at most 16 entries, to every member on each change and to a member after its `Welcome`. Both came with `audiomosh/23`, so a peer on `/22` or older never hears them, and this build draws the defaults for a member that sent none. `Room::looks` is a watch of the table, and `MemberView` carries each member's temperament and tint from it.
 
@@ -484,7 +485,7 @@ On 2026-12-09 the owner signed off a menu to see and tweak your alien's temperam
 
 ## Action lasers
 
-On 2026-12-09 the owner signed off on action lasers (`docs/design/proposals/action-lasers/README.md`): when a member's click changes the room, every app draws that member's alien shooting a laser at what changed, and the spot keeps a mark that fades. A click that changes nothing shared fires nothing. `mosh_core::shot` holds every rule, pure, with the time as an argument.
+On 2026-12-09 the owner signed off on action lasers (`docs/design/action-lasers.md`): when a member's click changes the room, every app draws that member's alien shooting a laser at what changed, and the spot keeps a mark that fades. A click that changes nothing shared fires nothing. `mosh_core::shot` holds every rule, pure, with the time as an argument.
 
 **Where shots come from.** Only the host fires, from what it already decided, so a guest cannot shoot at will and a laser never shows a change the room did not make. The shooter is the index the host stamped from the connection, or the host's own.
 - An intent that `apply` accepts and that changes the state, so its epoch moves. `shot::of_intent` names the target. A refused intent and a no-op, such as a stale `Skip` or a vote withdrawn twice, fire nothing.
@@ -522,7 +523,7 @@ Drags merge per member by kind: every seek is one kind, every new queue row one,
 
 `Target::parse` refuses an unknown kind or an argument out of range, and a guest drops that shot, so a newer host can add kinds at the end. Every member hears every shot, the shooter included. If a newer snapshot waits, the writer sends it before the shot, so the queue row a shot hits exists when it lands. A slow guest skips shots (a broadcast of 16) rather than queue them. A connection below `/24` gets none: `write_msg` skips them. The host's own app reads its shots from the router, without the wire.
 
-**Engine and app.** `Room::shots` is a broadcast of `Shot { from, target }`. `app/src-tauri/src/lasers.rs` sends each one to the page as `room://shot`, `{ from, aim }`, where `aim` is the `data-aim` of the element it hits (`Target`'s `Display`): `mode`, `stage`, `skip`, `seek:<permille>`, `repeat:<id>`, `effects:<id>`, `queue-row:<id>`, `source:<member>/<source>`, `member:<idx>`, `key:previous`, `key:play-pause` or `key:next`. The page draws the laser from the shooter's alien to that element. The laser's type and impact are this device's choice (see Settings); until the room shares each member's look, friends' lasers draw in the default. The `mosh` CLI prints each shot as `shot from "bo": queue-row:3`.
+**Engine and app.** `Room::shots` is a broadcast of `Shot { from, target }`. `app/src-tauri/src/lasers.rs` sends each one to the page as `room://shot`, `{ from, aim }`, where `aim` is the `data-aim` of the element it hits (`Target`'s `Display`): `mode`, `stage`, `skip`, `seek:<permille>`, `repeat:<id>`, `effects:<id>`, `queue-row:<id>`, `source:<member>/<source>`, `member:<idx>`, `key:previous`, `key:play-pause` or `key:next`. The page draws the laser from the shooter's alien to that element. Each member's laser type and impact are its own choice (see Settings) and travel in its `Looks`, bytes 45 and 46. `MemberView::laser` carries them to the page, 0 and 0 for a member with none, and `lasers.ts` names them; your own shots draw from your settings, so a change shows before the room echoes it. `mosh join --laser 4,3` sets a headless peer's. The `mosh` CLI prints each shot as `shot from "bo": queue-row:3`.
 
 ## Menu presence
 
@@ -693,7 +694,7 @@ Settings opens from the gear in the lobby and in the room header, from the lobby
 
 **Chatter and temperament.** `temperament` is an object of five steps, `chatty`, `excitable`, `easy`, `party` and `sass`, each 0 to 4, read key by key: a missing or bad step is 2 and an unknown key is ignored, so a later trait needs no new field. `bubbleTint` is `{ finish, color }`, read the same way (`none` and `alien` by default). `chatter` stays, `off`, `rare` (the default) or `lively`, and this build writes it from Chatty (0 off, 1 or 2 rare, 3 or 4 lively), so 0.4.0 keeps an alien about as chatty. A `chatter` that disagrees with `temperament` on load was changed by an older build, and sets Chatty (off 0, rare 2, lively 4). `bubbles` is `true` unless turned off; a bad value takes its default (see Speech bubbles and Temperament and feelings).
 
-**Lasers.** `laserType` is a byte in the app's list of laser types (0 Bolt, 1 Beam, 2 Zap, 3 Ribbon, 4 Comet, 5 Beads, 6 Arc) and `laserImpact` one in its list of marks (0 Soot, 1 Burn, 2 Crack, 3 Sparkle, 4 Ripple, 5 Goo), Bolt and Soot by default, mixed freely. The order never changes, and a new option goes at the end. Loading and `set_settings` keep any byte, and the app draws one past its lists as Bolt or Soot, so a choice made in a newer build survives a trip through an older one. `menuPresence` is `true` unless turned off (see Menu presence).
+**Lasers.** `laserType` is a byte in the app's list of laser types (0 Bolt, 1 Beam, 2 Zap, 3 Ribbon, 4 Comet, 5 Beads, 6 Arc) and `laserImpact` one in its list of marks (0 Soot, 1 Burn, 2 Crack, 3 Sparkle, 4 Ripple, 5 Goo), Bolt and Soot by default, mixed freely. The order never changes, and a new option goes at the end. Loading and `set_settings` keep any byte, and the app draws one past its lists as Bolt or Soot, so a choice made in a newer build survives a trip through an older one. Saving them sends the room new `Looks` (Action lasers). `menuPresence` is `true` unless turned off (see Menu presence).
 
 ## Persisted files
 

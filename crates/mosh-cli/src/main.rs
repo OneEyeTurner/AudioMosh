@@ -397,6 +397,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
         room.set_looks(Looks::new(
             Temperament::from_chatter(c.chatter),
             Tint::default(),
+            c.laser,
         ));
         let roll = c.chatter_roll.map_or_else(
             || Box::new(rand::random) as Box<dyn FnMut() -> u32 + Send>,
