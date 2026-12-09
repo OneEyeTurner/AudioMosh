@@ -17,6 +17,7 @@
   "theme": "light",
   "accent": "teal",
   "albumAccent": false,
+  "backgroundReacts": false,
   "motion": "reduce",
   "textSize": "large",
   "stageBars": "wave",
