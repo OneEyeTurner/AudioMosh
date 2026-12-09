@@ -2196,6 +2196,8 @@ PY
   check "R Everyone here badges ada, bo and dee, on stage, and not cy, whose seat left" $? "$(grep '^E2E BADGES' "$log")"
   grep -q '^E2E FOUR chip=Multi · 4 of 4 seats=4 .* bars=[0-9:]*:3:[0-9.]*,[0-9:]*:1:[0-9.]*,[0-9:]*:5:[0-9.]*,[0-9:]*:4:[0-9.]*$' "$log"
   check "R eve's 1400 Hz takes the last seat, and its bars stand at band 4" $? "$(grep '^E2E FOUR' "$log")"
+  grep -q '^E2E WAVE look=wave,wave,wave,wave own=true dupIds=$' "$log"
+  check "R in the wave look each seat draws with a gradient of its own, and no id shows twice on the page" $? "$(grep '^E2E WAVE' "$log")"
   local r line
   r=$(python3 -I "$HERE/multi.py" "$log" "$OUT/r-app.wav" "$OUT/r-bo.wav" "$OUT/r-cy.wav" "$OUT/r-chart.png" 2>&1)
   while IFS= read -r line; do say "R $line"; done < <(grep '^level ' <<<"$r")

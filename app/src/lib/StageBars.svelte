@@ -10,6 +10,8 @@
   import LookButton from "./LookButton.svelte";
 
   let { seat }: { seat?: KeyView } = $props();
+  // Its own gradient id: in Multi each seat draws a wave.
+  const ink = $props.id();
 
   // The bars are DOM, not canvas, so every journey reads their heights the same way.
   const look = $derived(seat ? seatLook(lookOf(store.settings)) : lookOf(store.settings));
@@ -78,15 +80,15 @@
   {#if style}
     <div class="eq" class:on={sounding} data-style={style} aria-hidden="true" data-testid={id ? `seat-eq-${id}` : "stage-eq"}>
       {#if style === "wave"}
-        <svg viewBox="0 0 {W} {H}" preserveAspectRatio="none">
+        <svg viewBox="0 0 {W} {H}" preserveAspectRatio="none" style:--ink="url(#{ink})">
           <defs>
-            <linearGradient id="wave-ink" x1="0" x2="1" y1="0" y2="0">
+            <linearGradient id={ink} x1="0" x2="1" y1="0" y2="0">
               <stop offset="0" style="stop-color: var(--mood-1)" />
               <stop offset="1" style="stop-color: var(--mood-2)" />
             </linearGradient>
           </defs>
-          <path class="fill" d="{curve} V{H} H0 Z" fill="url(#wave-ink)" />
-          <path class="line" d={curve} fill="none" stroke="url(#wave-ink)" data-testid={id ? `seat-wave-${id}` : "stage-wave"} />
+          <path class="fill" d="{curve} V{H} H0 Z" fill="url(#{ink})" />
+          <path class="line" d={curve} fill="none" stroke="url(#{ink})" data-testid={id ? `seat-wave-${id}` : "stage-wave"} />
         </svg>
       {:else}
         {#each { length: BARS }, i}<i style:transform={heights ? `scaleY(${heights[i].toFixed(3)})` : null}></i>{/each}
@@ -116,8 +118,8 @@
   .eq svg { width: 100%; height: 100%; overflow: visible; }
   .eq .line { stroke: var(--border); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
   .eq .fill { fill: var(--border); fill-opacity: 0.35; stroke: none; }
-  .eq.on .line { stroke: url(#wave-ink); }
-  .eq.on .fill { fill: url(#wave-ink); fill-opacity: 0.3; }
+  .eq.on .line { stroke: var(--ink); }
+  .eq.on .fill { fill: var(--ink); fill-opacity: 0.3; }
   /* A visual has no bars: its button floats at the row's bottom right (`StageCard` positions the row). */
   .stage-bars.float { position: absolute; right: 0; bottom: 0; margin: 0; }
 </style>
