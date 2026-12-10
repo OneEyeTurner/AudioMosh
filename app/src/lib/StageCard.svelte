@@ -17,6 +17,7 @@
   import YourLevel from "./YourLevel.svelte";
   import { queueNote } from "./notice";
   import { startingOwner } from "./ready";
+  import { win } from "./win.svelte";
   import { EMPTY_MULTI, freeSeatsText, levelOnOwnRow, seatLayout, stageChip } from "./seats";
   import { joinOffer } from "./join";
   import { AIM } from "./lasers";
@@ -89,6 +90,7 @@
 
 <section
   class="pane stage"
+  class:landed={win.stage}
   data-testid="stage-card"
   data-mode={v.mode.kind}
   data-aim={AIM.stage}
@@ -175,6 +177,9 @@
   /* A stacking context of its own, so a visual's canvases can sit under the card's text and over it. */
   .stage { position: relative; isolation: isolate; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
   .stage[data-visual] { overflow: hidden; }
+  .stage.landed { animation: landed 0.7s ease-out; }
+  @keyframes landed { from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 60%, transparent); } to { box-shadow: 0 0 0 18px transparent; } }
+  :global(:root[data-motion="reduce"]) .stage.landed { outline: 2px solid var(--accent); outline-offset: 2px; }
   .top { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; min-height: 20px; }
   .head { display: flex; align-items: center; gap: 10px; }
   .chip-multi { color: var(--accent-text); border-color: var(--accent); background: var(--live-soft); font-weight: 600; }

@@ -10,7 +10,7 @@
 
   // A source folded to a puck: its cover, its alien, a name, the mode's mark and its one button. The puck itself
   // unfolds the list and marks its row.
-  let { row, show }: { row: Row; show: () => void } = $props();
+  let { row, show, won = false }: { row: Row; show: () => void; won?: boolean } = $props();
 
   const view = $derived(store.view!);
   const member = $derived(view.members.find((m) => m.idx === row.member)!);
@@ -27,7 +27,7 @@
   );
 </script>
 
-<li class="puck" class:stage={row.state === "stage"} class:next={row.state === "next"} class:mine data-aim={AIM.source(row.member, row.source)}>
+<li class="puck" class:won class:stage={row.state === "stage"} class:next={row.state === "next"} class:mine data-aim={AIM.source(row.member, row.source)}>
   <button class="face" data-testid={`puck-${row.member}-${row.source}`} aria-label={name} aria-describedby={mark ? markId : undefined} title={tip} onclick={show}>
     <span class="pa">
       {#if song?.art}
@@ -57,6 +57,9 @@
   .puck.mine { background: color-mix(in srgb, var(--surface-2) 88%, var(--accent)); }
   .puck.stage { background: linear-gradient(var(--surface-2), var(--surface-2)) padding-box, var(--live) border-box; }
   .puck.next { border-color: color-mix(in srgb, var(--accent) 55%, transparent); border-style: dashed; }
+  .puck.won { animation: won 1.1s ease-out; }
+  @keyframes won { from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 70%, transparent); } to { box-shadow: 0 0 0 12px transparent; } }
+  :global(:root[data-motion="reduce"]) .puck.won { outline: 2px solid var(--accent); outline-offset: 2px; }
   .face { display: inline-flex; align-items: center; gap: 7px; min-width: 0; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
   .pa { position: relative; width: 30px; height: 30px; flex: none; }
   .cover { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; object-fit: cover; background: var(--surface); }

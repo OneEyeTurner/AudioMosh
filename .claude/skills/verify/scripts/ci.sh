@@ -195,6 +195,7 @@ SHOTS=(
   "H h-turn the app put the guest's queue on stage and the guest's app started it: its track on the guest's card, and the app's queue panel lists only its own tracks"
   "H h-pucks Ready to play folded to a strip of pucks: a cover, an alien, a name, the mark and the one button each"
   "H h-spotlight the guest's queue ran out: the stage stays free although the app's share is live, and the spotlight toast offers to take it"
+  "H h-crew Everyone here once the guest's queue ran out: each member's line, the guest Not sharing, and a note that it has nothing to play, so no row"
   "H h-claimed Take the stage put the app's share on stage, and the toast is gone"
   "H h-stages who held the stage and what the guest heard over time, with the measured gap between the guest's tracks and how long the stage stayed free"
   "H h-heard spectrogram, 0 to 2 kHz, of what the guest heard: its own 440 and 660 Hz tracks, the free stage, then the app's 523 Hz"
@@ -232,7 +233,7 @@ SHOTS=(
   "O o-everyone the sheet's Everyone tab: each member's title and five traits"
   "O o-mine the app's words, excited as the say box guessed, inside its pink glow"
   "O o-still with reduced motion, a confused bubble holds its still look"
-  "P p-tie Elected: Ready to play's rows line up, the app's share and the guest's share and queue; one vote each for the guest's queue and the app's share, which keeps the stage"
+  "P p-tie Elected: Ready to play's rows line up, the app's share and the guest's share and queue; one vote each for the guest's queue and the app's share, which keeps the stage, so the queue is Next and one more vote takes it; each row shows its voters' aliens and its share of the votes"
   "P p-won the app voted for the guest's queue: two votes, so it took the stage and the guest's app plays it"
   "P p-fell the queue ran out: the stage fell to the app's share, the next most voted, and the empty queue's row is gone"
   "P p-stages who held the stage and what the guest heard over time: ada's share, the guest's queue, then ada's share at once"
@@ -272,6 +273,7 @@ SHOTS=(
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
 CLIPS=(
+  "P p-win 10,8,6,4 bo's vote pops +1 on the app's share and drops its alien in; then the app's vote ties it no more: +1 on the guest's queue, its row flashes, its cover flies to the stage card and the card pulses"
   "C c-laser 10,8,6 the Loop press: the laser traces from the app's alien to the loop button, then the soot cools and fades"
   "C c-seat 10,8,6 Multi: bo takes its seat again, and its laser traces to that seat"
   "C c-host 10,8,6 Make host now: the app's laser traces to bo in Everyone here, then bo hosts"

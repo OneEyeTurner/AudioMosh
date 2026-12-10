@@ -9,6 +9,7 @@
   import { tick } from "svelte";
   import { hostMenuItems, nextHostTitle, transferConfirmLines } from "./transfer";
   import { holdsStage } from "./seats";
+  import { crewLine, quietNote } from "./crew";
 
   const v = $derived(store.view!);
   let confirming = $state<number | null>(null);
@@ -17,6 +18,7 @@
   /** The confirm's go button waits for the host's answer. The confirm closes when this member stops hosting. */
   let handingOver = $state(false);
   const hosting = $derived(v.me === v.host);
+  const quiet = $derived(quietNote(v.members, v.queue, v.me));
   const busy = $derived(new Map(store.busy.filter((b) => b.member !== v.me).map((b) => [b.member, b.menu])));
   const latency = $derived(new Map(store.latency.map((l) => [l.member, l])));
 
@@ -129,6 +131,7 @@
             <button class="icon-btn" data-testid={`kick-${m.idx}`} aria-label={`Kick ${m.name}`} title="Kick" onclick={() => { transferFor = null; confirming = m.idx; }}><Icon name="kick" /></button>
           {/if}
         </div>
+        <p class="what trunc" data-testid={`member-line-${m.idx}`}>{crewLine(m, v.queue)}</p>
         {#if confirming === m.idx}
           <div class="confirm" role="group" aria-label={`Confirm kicking ${m.name}`}>
             <span>Remove <bdi>{m.name}</bdi>?</span>
@@ -153,6 +156,7 @@
       </li>
     {/each}
   </ul>
+  {#if quiet}<p class="quiet" data-testid="crew-quiet">{quiet}</p>{/if}
 </section>
 
 <style>
@@ -164,6 +168,8 @@
   .name { font-weight: 600; flex: 1; }
   /* The name and its bars share what the chips leave, and the counter goes first when it is short. */
   .who { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; container: who / inline-size; }
+  .what { padding-left: 40px; margin-top: 2px; font-size: 12px; color: var(--muted); }
+  .quiet { padding: 4px 6px 2px; font-size: 12px; color: var(--muted); }
   .confirm { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0 2px; font-size: 13px; }
   .confirm span { flex: 1; min-width: 100px; }
   .crown { display: contents; }

@@ -43,15 +43,32 @@
     await report("TIE stage=" + (await stageOf()) + " queue=" + tallyOf(r, 1, 255) + " share=" + tallyOf(r, 0, 0) +
       " label=" + vote.getAttribute("aria-label") + " pressed=" + vote.getAttribute("aria-pressed") +
       " tally=" + q("tally-1-255")?.textContent.trim() + " rows=" + [...document.querySelectorAll('[data-testid^="source-"]')].filter((e) => /^source-\d+-\d+$/.test(e.dataset.testid)).length);
+    await report("RUNNER_UP next=" + !!q("source-1-255")?.classList.contains("next") + " hint=" + (q("one-more-1-255")?.textContent.trim() ?? "none") +
+      " voters=" + q("voters-1-255")?.getAttribute("aria-label") + " share=" + (q("source-0-0")?.querySelector(".share i")?.style.width || "none"));
     q("stage-card")?.closest(".body")?.scrollTo(0, 0);
     await holdForShot();
+    const seen = { sharePlus: "", queuePlus: "", drop: false, flash: false, ghost: false, landed: false };
+    const watch = new MutationObserver(() => {
+      seen.sharePlus ||= document.querySelector('[data-testid="source-0-0"] .plus1')?.textContent.trim() ?? "";
+      seen.queuePlus ||= document.querySelector('[data-testid="source-1-255"] .plus1')?.textContent.trim() ?? "";
+      seen.drop ||= !!document.querySelector('[data-testid="source-1-255"] .voter.fresh');
+      seen.flash ||= !!q("source-1-255")?.classList.contains("won");
+      seen.ghost ||= !!q("win-ghost");
+      seen.landed ||= !!q("stage-card")?.classList.contains("landed");
+    });
+    watch.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["class"] });
+    await report("ARMED");
     for (let i = 0; i < 600 && !(tallyOf(r, 0, 0) === 2 && r.members.length === 3); i++) { await sleep(100); r = await room(); }
+    await sleep(1500);
     vote.click();
     for (let i = 0; i < 300 && (await stageOf()) !== "1:255"; i++) await sleep(100);
     for (let i = 0; i < 50 && q("stage-card")?.dataset.state !== "playing"; i++) await sleep(100);
     r = await room();
     await report("WON stage=" + (await stageOf()) + " state=" + q("stage-card")?.dataset.state + " queue=" + tallyOf(r, 1, 255) +
       " pressed=" + q("vote-1-255")?.getAttribute("aria-pressed") + " tally=" + q("tally-1-255")?.textContent.trim());
+    watch.disconnect();
+    await report("WIN share_plus=" + (seen.sharePlus || "none") + " queue_plus=" + (seen.queuePlus || "none") + " drop=" + seen.drop + " flash=" + seen.flash + " ghost=" + seen.ghost +
+      " landed=" + seen.landed + " voters=" + q("voters-1-255")?.getAttribute("aria-label") + " said=" + q("win-said")?.textContent.trim());
     await holdForShot();
     for (let i = 0; i < 300 && (await stageOf()) !== "0:0"; i++) await sleep(100);
     for (let i = 0; i < 30 && q("source-1-255"); i++) await sleep(100);

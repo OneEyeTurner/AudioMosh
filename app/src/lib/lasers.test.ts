@@ -195,6 +195,7 @@ test("a screen reader hears a move as a move, from the song's owner or the host"
   assert.equal(shotLine(2, { kind: "queue-row", id: 8 }, v, witness()), "cy moved Crater Funk", "the owner moved a row already in the queue");
   assert.equal(shotLine(0, { kind: "queue-row", id: 8 }, v, witness()), "ada moved Crater Funk", "the host moved a friend's row");
   assert.equal(shotLine(2, { kind: "queue-row", id: 8 }, v, witness({ newRows: new Set([8]) })), "cy queued Crater Funk", "a row that came in a moment ago");
+  assert.equal(shotLine(0, { kind: "queue-row", id: 8 }, v, witness({ newRows: new Set([8]) })), "ada moved Crater Funk", "only its owner adds a row, so the host moved it");
 });
 
 test("a screen reader hears round robin by its sequence, and a pass", () => {

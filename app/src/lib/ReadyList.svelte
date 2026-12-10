@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { onDestroy, tick } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import { store } from "./store.svelte";
-  import { fmtTurn, findMember } from "./util";
+  import { fmtTurn, findMember, keyOf, sameKey } from "./util";
   import { MODE_LABEL } from "./modes";
-  import { readyRows, splitWaiting, type Row } from "./ready";
+  import { readyRows, splitWaiting, wonWords, type Row } from "./ready";
   import { AIM } from "./lasers";
   import { roundSummary, slotsOf, MARK_PATH } from "./turns";
   import { turnLeft } from "./turnclock.svelte";
@@ -11,6 +11,7 @@
   import SourcePuck from "./SourcePuck.svelte";
   import { startsFolded } from "./puck";
   import { listFold } from "./listfold.svelte";
+  import { land, win } from "./win.svelte";
   import WaitingCard from "./WaitingCard.svelte";
   import TurnSlots from "./TurnSlots.svelte";
   import TurnStatus from "./TurnStatus.svelte";
@@ -56,9 +57,24 @@
     markTimer = setTimeout(() => (marked = null), 1400);
   }
   onDestroy(() => clearTimeout(markTimer));
+
+  const soloStageId = $derived(mode.kind !== "multi" && v.stage ? keyOf(v.stage.member, v.stage.source) : null);
+  let lastStage: string | null | undefined;
+  let said = $state("");
+  $effect(() => {
+    const id = soloStageId;
+    const before = lastStage;
+    lastStage = id;
+    if (before === undefined || !id || id === before) return;
+    untrack(() => {
+      void land(v.stage!);
+      if (mode.kind === "elected") said = wonWords(v, v.stage!);
+    });
+  });
 </script>
 
 <section class="pane ready" data-testid="ready-list" aria-labelledby="ready-title">
+  <p class="sr-only" aria-live="polite" data-testid="win-said">{said}</p>
   <div class="head" class:rr={!!turns}>
     <h2 class="card-title" id="ready-title" tabindex="-1" bind:this={heading}>Ready to play</h2>
     <span class="chip num" aria-label={`${rows.length} ${rows.length === 1 ? "source" : "sources"}`}>{rows.length}</span>
@@ -99,7 +115,7 @@
   {#if folded}
     <ul class="strip" id="ready-body" aria-label="Sources">
       {#each split.active as row (`${row.member}:${row.source}`)}
-        <SourcePuck {row} show={() => void show(row)} />
+        <SourcePuck {row} show={() => void show(row)} won={sameKey(win.row, row.member, row.source)} />
       {/each}
       {#if split.waiting.length}
         <li class="puck waiting">
@@ -113,7 +129,7 @@
   {:else if rows.length}
     <ul class="rows" id="ready-body" aria-label="Sources">
       {#each split.active as row, i (`${row.member}:${row.source}`)}
-        <SourceRow {row} first={split.active[i - 1]?.member !== row.member} {heading} marked={marked === `${row.member}:${row.source}`} />
+        <SourceRow {row} first={split.active[i - 1]?.member !== row.member} {heading} marked={marked === `${row.member}:${row.source}`} won={sameKey(win.row, row.member, row.source)} />
       {/each}
       {#if split.waiting.length}<WaitingCard rows={split.waiting} title={split.title} />{/if}
     </ul>

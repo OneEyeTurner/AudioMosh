@@ -1223,13 +1223,14 @@ run_personal_queue() {
   wait_for 60 has_line "$log" LIFTED && shot h-move
   wait_for 60 has_line "$log" MOVED
   launch_mosh "wav:$OUT/h-join.wav" "$SECRET/h.ticket" /dev/null "$OUT/h-join.err" \
-    join - --name guest --identity "$SECRET/h-guest.key" --listen stage --relays disabled --duration 23 \
+    join - --name guest --identity "$SECRET/h-guest.key" --listen stage --relays disabled --duration 27 \
     --queue "$OUT/h-one.wav" --queue "$OUT/h-two.wav"
   local peer=$LAUNCHED
   wait_for 60 has_line "$log" PICK && shot h-pick
   wait_for 60 has_line "$log" TURN && shot h-turn
   wait_for 30 has_line "$log" PUCKS && shot h-pucks
   wait_for 30 has_line "$log" SPOTLIGHT && shot h-spotlight
+  wait_for 30 has_line "$log" CREW_QUIET && shot h-crew
   wait_for 30 has_line "$log" CLAIMED && shot h-claimed
   wait "$app"; local rc=$?
   rec_stop
@@ -1265,6 +1266,10 @@ run_personal_queue() {
   check "H the queue ran out: one spotlight toast, a status that takes no focus, its button named" $? "$(grep '^E2E SPOTLIGHT' "$log")"
   grep -q '^E2E STILL_FREE stage=none count=1$' "$log"
   check "H the app's live share does not take the free stage, and the toast shows once" $? "$(grep '^E2E STILL_FREE' "$log")"
+  grep -q '^E2E CREW guest=2 queued ada=Sharing .* quiet=none$' "$log"
+  check "H Everyone here gives each member a line: the guest's two queued songs, the app's share" $? "$(grep '^E2E CREW ' "$log")"
+  grep -q "^E2E CREW_QUIET guest=Not sharing quiet=guest has nothing to play, so they have no row in Ready to play\.$" "$log"
+  check "H once the guest's queue ran out, its line says Not sharing and a note says why it has no row" $? "$(grep '^E2E CREW_QUIET' "$log")"
   grep -q '^E2E CLAIMED stage=0:0 toast=0 focus=stage-title$' "$log"; check "H Take the stage puts the app's share on stage, and the focus on the stage heading" $? "$(grep '^E2E CLAIMED' "$log")"
   sed -n 's/^E2E TIMELINE //p' "$log" >"$OUT/h-timeline.json"
   local r
@@ -1294,11 +1299,13 @@ run_elected_queue() {
   local peer=$LAUNCHED
   wait_for 30 grep -q '^joined as member 1' "$OUT/p-join.err"
   wait_for 60 has_line "$log" TIE && shot p-tie
+  wait_for 30 has_line "$log" ARMED && rec_window p-win
   launch_mosh none "$SECRET/p.ticket" /dev/null "$OUT/p-bo.err" \
     join - --name bo --identity "$SECRET/p-bo.key" --listen stage --relays disabled --duration 30 \
     --publish tone:330 --vote 0:0
   local bo=$LAUNCHED
   wait_for 60 has_line "$log" WON && shot p-won
+  rec_window_stop
   wait_for 60 has_line "$log" FELL && shot p-fell
   wait "$app"; local rc=$?
   rec_stop
@@ -1313,8 +1320,12 @@ run_elected_queue() {
   check "P the mode chip sets Elected, and ada's share keeps the stage" $? "$(grep '^E2E ELECTED' "$log")"
   grep -q "^E2E TIE stage=0:0 queue=1 share=1 label=Vote for guest's queue pressed=false tally=1 vote rows=3$" "$log"
   check "P one vote each for the guest's queue and ada's share, the app's own: the share on stage keeps it, and three rows show the guest's queue with its vote button" $? "$(grep '^E2E TIE' "$log")"
+  grep -q "^E2E RUNNER_UP next=true hint=One more vote takes it voters=Voted by guest share=50%$" "$log"
+  check "P the guest's queue, tied with the share on stage, is Next: one more vote takes it, its voter's alien named, the share's bar at half the votes" $? "$(grep '^E2E RUNNER_UP' "$log")"
   grep -q '^E2E WON stage=1:255 state=playing queue=2 pressed=true tally=2 votes$' "$log"
   check "P the app's vote makes the guest's queue the most voted: it takes the stage and plays" $? "$(grep '^E2E WON' "$log")"
+  grep -q "^E2E WIN share_plus=+1 queue_plus=+1 drop=true flash=true ghost=true landed=true voters=Voted by ada, guest said=guest's queue has the most votes and is on stage\.$" "$log"
+  check "P each vote pops +1 on its count and drops its voter's alien in; the win flashes the queue's row, flies its cover to the stage, pulses the stage card and says so" $? "$(grep '^E2E WIN' "$log")"
   grep -q '^E2E FELL stage=0:0 myvote=1:255 queued=0 row=false share=1 vote$' "$log"
   check "P the queue ran out: the stage fell to ada's share, the next most voted, and the app's vote for the empty queue stayed" $? "$(grep '^E2E FELL' "$log")"
   sed -n 's/^E2E TIMELINE //p' "$log" >"$OUT/p-timeline.json"
