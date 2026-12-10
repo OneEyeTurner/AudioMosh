@@ -50,8 +50,6 @@
     if (f) void tick().then(() => f.sync());
   });
 
-  // "Park the aliens" holds every saucer at its parking spot. Reduced motion holds it there too,
-  // whatever Park says, and stills the dance.
   const motion = $derived(skyMotion(beat.reduce, store.settings.parkAliens));
 
   // Behind Settings, whose backdrop blurs the room, the saucers hold where they are and no loop

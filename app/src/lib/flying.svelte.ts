@@ -196,7 +196,7 @@ export class Flight {
     return this.refs.layer.parentElement;
   }
 
-  /** Plays `move` on `member`'s saucer from this beat, when motion is full (parked, in its still pose): the end-to-end script's way in. */
+  /** Plays `move` on `member`'s saucer from this beat, unless motion is reduced. A parked saucer shows the move's still pose. The end-to-end script's way in. */
   playNow(member: number, move: string): void {
     const mv = moveById(move), rig = this.#rigs.get(member);
     if (!mv || !rig || this.#motion === "still" || rig.c.away) return;

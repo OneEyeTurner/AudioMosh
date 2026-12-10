@@ -26,8 +26,8 @@ const TEXTS = [
 ];
 
 const CARD = { x: 0, y: 0, w: W, h: H };
-/** The card and a 16 px gutter around it, as the room page gives the back canvas. */
 const G = 16;
+/** The card and the gutter around it, as the room page gives the back canvas at 720 px and wider. */
 const VIEW = { x: -G, y: -G, w: W + 2 * G, h: H + 2 * G };
 
 function maskOf(texts, view = CARD, open = CLOSED) {

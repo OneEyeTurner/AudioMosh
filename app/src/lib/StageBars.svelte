@@ -117,6 +117,6 @@
   .eq .fill { fill: var(--border); fill-opacity: 0.35; stroke: none; }
   .eq.on .line { stroke: var(--ink); }
   .eq.on .fill { fill: var(--ink); fill-opacity: 0.3; }
-  /* A visual has no bars. */
+  /* A visual has no bars, and `display: flex` above would show the empty strip though it is `hidden`. */
   .stage-bars[hidden] { display: none; }
 </style>

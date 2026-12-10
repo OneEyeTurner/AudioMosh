@@ -15,7 +15,7 @@
   const card = () => q("stage-card");
   const inCard = (id) => { const r = card().querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect(); return r?.width ? r : null; };
 
-  // Part 3. Every control of a bar: one height and one center line.
+  // Every control of a bar: one height and one center line.
   // A narrow window wraps a bar onto more lines, so there the heights alone are compared.
   const bar = (els, oneLine) => {
     const rs = els.filter(Boolean).map((e) => e.getBoundingClientRect()).filter((r) => r.width);
@@ -28,7 +28,7 @@
     await report(`BARS chat ${when} ` + bar([q("say-input"), q("say-send"), q("react-open"), q("feel-chip"), q("chat-history"), q("temper-open")], oneLine));
   };
 
-  // Part 2. The state, the look picker, the favorites and the heart: one right edge, and for the
+  // The state, the look picker, the favorites and the heart: one right edge, and for the
   // buttons one center line, one size and one gap. `place` is the picker's own place, from the
   // card's top right corner.
   const places = new Set();
@@ -58,9 +58,10 @@
     }
   };
 
-  // Part 4. A visual's back canvas reaches past the card into the gutter, fades out before any edge
-  // where the ground goes on, covers no text and draws nothing under the stage bar's line. `past`
-  // counts the back canvas's device pixels with ink outside the card's own box.
+  // A visual's back canvas reaches past the card into the gutter, fades out before any edge where
+  // the ground goes on and covers no text. Only the Aurora draws under the stage bar's line. `past`
+  // counts the back canvas's device pixels with ink outside the card's own box: the Moons' orbit
+  // must have some.
   const past = () => {
     const back = q("stage-visual-back"), front = q("stage-visual-front");
     if (!back?.width) return -1;
@@ -125,7 +126,7 @@
     await zoom(1);
     await pickLook("haloRibbons");
 
-    // Part 1. The saucers fly under the page: with a saucer made to take the pointer, the page is
+    // The saucers fly under the page: with a saucer made to take the pointer, the page is
     // still what a click at its middle would reach. No flight takes a click as it is.
     const sky = q("sky"), saucers = () => [...document.querySelectorAll('[data-testid="saucer"]')];
     const mid = (el) => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
@@ -151,7 +152,7 @@
       await holdForShot("saucers", 1500);
     });
 
-    // Part 5. The chat window lists dj's words and reaction and the aliens' own lines. The switch
+    // The chat window lists dj's words and reaction and the aliens' own lines. The switch
     // hides the lines no member typed.
     await part("chat", async () => {
       const lines = () => [...document.querySelectorAll('[data-testid="chat-line"]')];
@@ -174,7 +175,7 @@
       await click("chat-close");
     });
 
-    // Part 1. Park the aliens, in Settings: each saucer holds its place while the beat plays on.
+    // Park the aliens, in Settings: each saucer holds its place while the beat plays on.
     const drift = async (ms) => {
       const at0 = new Map(saucers().map((el) => [el, mid(el)]));
       let far = 0;

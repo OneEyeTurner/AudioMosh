@@ -121,7 +121,7 @@ export interface Geometry {
   w: number;
   h: number;
   /** What the back canvas covers: the card and the gutter around it, so `x` and `y` are 0 or
-   * less. A painter draws anywhere in it, and nothing shows outside it. */
+   * less. Nothing shows outside it, and `clipAbove` keeps every painter but the aurora above `limit`. */
   view: Box;
   pad: number;
   /** A real cover, not the placeholder disc or nothing: its corners are squarer than a circle. */

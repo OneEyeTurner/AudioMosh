@@ -54,8 +54,9 @@
   --bar: transparent;
   --radius: 14px;
   --radius-sm: 10px;
-  /* One height for every control in a bar, so a bar's controls share a center line: the top bar's
-     are `--control-h` tall, and the chat bar's `--control-h-sm`. */
+  /* The two control heights. `.btn` and every control of the top bar are `--control-h` tall;
+     `.btn-sm`, every control of the chat bar and the stage card's column are `--control-h-sm`. A
+     bar's controls then share one center line. */
   --control-h: 34px;
   --control-h-sm: 28px;
   --mood-1: var(--accent);
