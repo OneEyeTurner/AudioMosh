@@ -20,17 +20,12 @@ use super::ytdlp::{Program, command, message, next_line, read_stderr, runtime_ar
 use super::{FetchOptions, is_video_id};
 use crate::playing::art;
 
-/// A person types fewer. Longer input is refused, not cut, so the search is what was typed.
+/// Longer input is refused, not cut, so the search is what was typed.
 pub const MAX_QUERY_CHARS: usize = 200;
 pub const MAX_HITS: usize = 3;
-/// Channel names are labels.
 pub const MAX_CHANNEL_CHARS: usize = MAX_LABEL_CHARS;
-/// A real search took 1.3 s, the median of five on 2026-12-10 (`tests/search_live.rs`). The
-/// standalone yt-dlp unpacks itself first, and a slow network takes longer.
 pub const SEARCH_TIMEOUT: Duration = Duration::from_secs(20);
-/// Stdout lines read before the search gives up on finding more hits.
 const MAX_LINES: usize = 64;
-/// Prefixes each hit on stdout, so a warning or a stray line never passes for one.
 const HIT: &str = "audiomosh-hit ";
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -195,32 +190,25 @@ async fn run(query: &SearchQuery, opts: &FetchOptions) -> Result<Vec<Hit>, Searc
     let mut child = spawn(&mut cmd)
         .await
         .map_err(|e| SearchError::YtDlp(format!("cannot start it: {e}")))?;
-    // Declared after `child`, so on every return it ends the tree before `child` is dropped.
     let tree = Tree::new(child.id());
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         return Err(SearchError::YtDlp("no output pipes".into()));
     };
-    // Nothing reads metadata here: the receiver is gone, so `read_stderr` only keeps its errors.
     let (meta_tx, _) = mpsc::channel(1);
     let stderr_task = tokio::spawn(read_stderr(stderr, meta_tx));
     let mut out = BufReader::new(stdout);
     let mut hits = Vec::new();
     let mut lines = 0;
-    while let Some((line, ended)) = next_line(&mut out).await {
+    while let Some(line) = next_line(&mut out).await {
         lines += 1;
-        // The page keys a row by its id, so an id seen before is no new hit.
         if let Some(hit) = parse_hit(&line)
             && hits.iter().all(|h: &Hit| h.id != hit.id)
         {
             hits.push(hit);
         }
         if hits.len() >= MAX_HITS || lines >= MAX_LINES {
-            // The tree ends with this function, and the pipes with it.
             stderr_task.abort();
             return Ok(hits);
-        }
-        if ended {
-            break;
         }
     }
     let status = child

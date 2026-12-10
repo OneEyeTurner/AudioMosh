@@ -1,5 +1,3 @@
-//! YouTube search against a stub `yt-dlp`, a shell script. Nothing here reaches the internet.
-
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -9,7 +7,6 @@ use std::time::{Duration, Instant};
 use mosh_engine::fetch::search::{Length, MAX_HITS, SearchError, SearchQuery, search};
 use mosh_engine::fetch::{FetchOptions, YtDlp};
 
-/// A `yt-dlp` stand-in in a scratch folder. It records the arguments it got in `args`.
 struct Stub {
     dir: tempfile::TempDir,
 }
@@ -60,7 +57,6 @@ impl Stub {
     }
 }
 
-/// A shell line that prints the hit numbered `n`.
 fn hit(n: u32) -> String {
     format!(
         r#"echo 'audiomosh-hit {{"id": "vid{n:08}", "title": "Song {n}", "channel": "Band", "duration": {}}}'"#,
@@ -169,7 +165,6 @@ async fn endless_output_without_a_line_break_ends_at_the_limit() {
 
 #[tokio::test]
 async fn a_silent_ytdlp_ends_at_the_limit_and_its_helper_is_stopped() {
-    // A helper of its own, as yt-dlp starts Deno and ffmpeg, which must end with it.
     let stub = Stub::new(
         r#"sleep 30 &
 echo $! > "$D/helper"
@@ -197,7 +192,7 @@ sleep 30"#,
     }
 }
 
-/// Whether a process runs. A zombie waiting for its reaper has ended.
+/// A zombie waiting for its reaper has ended.
 fn running(pid: &str) -> bool {
     let out = std::process::Command::new("ps")
         .args(["-o", "stat=", "-p", pid])

@@ -211,7 +211,6 @@ fn youtube_id(url: &Url) -> Option<String> {
     is_video_id(&id).then_some(id)
 }
 
-/// Ids are 11 characters of letters, digits, `-` and `_`.
 fn is_video_id(id: &str) -> bool {
     id.len() == 11
         && id

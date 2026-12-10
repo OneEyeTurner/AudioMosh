@@ -31,7 +31,7 @@ const FORMAT: &str = concat!(
     "ba[ext=flac][protocol^=http]/ba[ext=wav][protocol^=http]/b[ext=mp4][protocol^=http]/",
     "ba[ext=m4a]/ba[ext=mp3]/ba[ext=ogg][acodec=vorbis]/ba[ext=flac]/ba[ext=wav]/b[ext=mp4]/b[ext=mp3]/ba/b",
 );
-/// A stderr line longer than this is cut; yt-dlp's own lines are far shorter.
+/// A line longer than this is cut; yt-dlp's own lines are far shorter.
 pub(super) const MAX_LINE: u64 = 16 * 1024;
 const MAX_MESSAGE_CHARS: usize = 300;
 
@@ -291,7 +291,7 @@ pub(super) async fn read_stderr(
 ) -> (Option<String>, Option<String>) {
     let mut reader = BufReader::new(stderr);
     let (mut error, mut warning) = (None, None);
-    while let Some((line, ended)) = next_line(&mut reader).await {
+    while let Some(line) = next_line(&mut reader).await {
         if let Some(m) = parse_meta(&line) {
             let _ = meta.try_send(m);
         } else if line.starts_with("ERROR:") {
@@ -299,35 +299,32 @@ pub(super) async fn read_stderr(
         } else if line.starts_with("WARNING:") {
             warning = Some(line);
         }
-        if ended {
-            break;
-        }
     }
     (error, warning)
 }
 
 /// The next line, cut at [`MAX_LINE`] bytes. A line longer than that is cut: its rest is dropped,
-/// not read as a line of its own. The flag is set when the input ended inside the line. `None`
-/// at the end of the input.
-pub(super) async fn next_line(reader: &mut (impl AsyncBufRead + Unpin)) -> Option<(String, bool)> {
+/// not read as a line of its own.
+pub(super) async fn next_line(reader: &mut (impl AsyncBufRead + Unpin)) -> Option<String> {
     let mut buf = Vec::new();
     match reader.take(MAX_LINE).read_until(b'\n', &mut buf).await {
         Ok(0) | Err(_) => return None,
         Ok(_) => {}
     }
-    let cut = !buf.ends_with(b"\n") && buf.len() as u64 == MAX_LINE;
-    let ended = cut && skip_line(reader).await;
-    Some((String::from_utf8_lossy(&buf).trim_end().to_owned(), ended))
+    if !buf.ends_with(b"\n") && buf.len() as u64 == MAX_LINE {
+        skip_line(reader).await;
+    }
+    Some(String::from_utf8_lossy(&buf).trim_end().to_owned())
 }
 
-/// Drops input up to and including the next newline. True at the end of the input.
-async fn skip_line(reader: &mut (impl AsyncBufRead + Unpin)) -> bool {
+/// Drops input up to and including the next newline.
+async fn skip_line(reader: &mut (impl AsyncBufRead + Unpin)) {
     loop {
         let Ok(chunk) = reader.fill_buf().await else {
-            return true;
+            return;
         };
         if chunk.is_empty() {
-            return true;
+            return;
         }
         let (n, found) = match chunk.iter().position(|&b| b == b'\n') {
             Some(i) => (i + 1, true),
@@ -335,7 +332,7 @@ async fn skip_line(reader: &mut (impl AsyncBufRead + Unpin)) -> bool {
         };
         reader.consume(n);
         if found {
-            return false;
+            return;
         }
     }
 }
@@ -357,8 +354,6 @@ pub(super) async fn spawn(
     }
 }
 
-/// yt-dlp with `args`, no shell. Dropping the child, by cancel, error or timeout, ends yt-dlp
-/// too, and [`Tree`] ends what it started.
 pub(super) fn command(program: &Program, args: Vec<OsString>) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(&program.path);
     cmd.args(args)

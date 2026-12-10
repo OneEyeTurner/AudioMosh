@@ -1,10 +1,3 @@
-//! Searches YouTube with the real yt-dlp. Needs the internet and a yt-dlp on `PATH`, so it is
-//! ignored by default:
-//!
-//! `cargo test -p mosh-engine --test search_live -- --ignored --nocapture`
-//!
-//! It plays no sound and writes no file. It prints how long each search took.
-
 use std::time::{Duration, Instant};
 
 use mosh_engine::fetch::search::{SEARCH_TIMEOUT, SearchQuery, search};
