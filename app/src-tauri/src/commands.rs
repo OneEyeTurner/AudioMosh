@@ -1077,7 +1077,8 @@ impl From<Handover> for HowView {
 }
 
 /// Names the link of my queued download on stage, for the heart, and the key of each of my
-/// entries that has a link, for its Keep button.
+/// entries whose link the library can keep, for its Keep button. The heart takes any link: one
+/// that does not parse again is keyed by its text (`link_key`).
 // shortcut: a download listed since the last state shows no link and no key until the next
 // state; `enqueue_url` emits the room again once it queues one. Read them on the queue's
 // mapping instead if a row ever shows wrong for it.
@@ -1085,15 +1086,21 @@ fn with_links(mut view: RoomView, session: &Session) -> RoomView {
     let me = session.room().me();
     for q in view.queue.iter_mut().filter(|q| q.owner == me.0) {
         // Not `queued_download`: it reads the room state, which `enter` and `resumed` borrow here.
-        q.keep_key = session
-            .entry_origin(q.id)
-            .filter(|link| MediaUrl::parse(link).is_ok())
-            .map(|link| crate::favorites::link_key(&link));
+        q.keep_key = session.entry_origin(q.id).and_then(|link| keep_key(&link));
     }
     view.stage_link = my_queued_entry(&view)
         .and_then(|id| session.entry_origin(id))
         .map(|url| crate::favorites::link_key(&url));
     view
+}
+
+/// The key of a queued download's link, for its Keep button, when the library can keep it. A
+/// link that percent-encodes past `MAX_URL_CHARS` plays, but its origin does not parse again, so
+/// it stays temporary (see `Library::keep`).
+fn keep_key(origin: &str) -> Option<crate::favorites::LinkKey> {
+    MediaUrl::parse(origin)
+        .is_ok()
+        .then(|| crate::favorites::link_key(origin))
 }
 
 fn my_queued_entry(view: &RoomView) -> Option<u32> {
@@ -2076,6 +2083,17 @@ pub async fn stats(state: State<'_, AppState>) -> Res<StatsView> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_too_long_to_keep_gets_no_keep_key() {
+        let origin = |s: &str| MediaUrl::parse(s).unwrap().origin();
+        // 1019 characters typed, 6019 once é is percent-encoded.
+        let long = origin(&format!("https://a.test/{}.mp3", "é".repeat(1000)));
+        assert_eq!(long.len(), 6019);
+        assert_eq!(keep_key(&long), None);
+        let short = origin("https://a.test/song.mp3?k=1#t=2");
+        assert_eq!(keep_key(&short), Some(crate::favorites::link_key(&short)));
+    }
 
     async fn ask_host() -> (Room, mosh_engine::RoomTicket) {
         let host = Room::host(ep().await.unwrap(), "host".into())
