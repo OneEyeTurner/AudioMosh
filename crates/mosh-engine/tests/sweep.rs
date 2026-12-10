@@ -89,12 +89,16 @@ async fn a_day_long_loop_survives_another_launchs_sweep() {
         id,
         repeat: Repeat::Loop,
     });
-    wait_state(s.room(), |st| {
-        st.queue
-            .first()
-            .is_some_and(|e| e.id == id && e.played >= 2)
-    })
-    .await;
+    // One wait for each play's end, as in queue.rs's
+    // `a_track_set_to_repeat_plays_that_many_more_times`.
+    for play in 1..=2 {
+        wait_state(s.room(), |st| {
+            st.queue
+                .first()
+                .is_some_and(|e| e.id == id && e.played >= play)
+        })
+        .await;
+    }
     // A day of looping: the download's modified time is a day and a minute old.
     let day_ago = SystemTime::now() - Duration::from_secs(24 * 3600 + 60);
     std::fs::File::options()
@@ -106,19 +110,24 @@ async fn a_day_long_loop_survives_another_launchs_sweep() {
     // What another launch runs first thing in `main`.
     sweep_stale_downloads();
     let before = s.room().state().borrow().queue[0].played;
-    let looped = tokio::time::timeout(WAIT, async {
-        loop {
-            let st = s.room().state().borrow().clone();
-            match st.queue.first() {
-                Some(e) if e.id == id && e.played >= before + 2 => return true,
-                Some(e) if e.id == id => {}
-                _ => return false,
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap_or(false);
+    // Two more plays, each in its own wait.
+    let mut looped = true;
+    for more in 1..=2 {
+        looped = looped
+            && tokio::time::timeout(WAIT, async {
+                loop {
+                    let st = s.room().state().borrow().clone();
+                    match st.queue.first() {
+                        Some(e) if e.id == id && e.played >= before + more => return true,
+                        Some(e) if e.id == id => {}
+                        _ => return false,
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or(false);
+    }
     assert!(
         file.exists() && looped,
         "the looping song lost its file to another launch's sweep (file exists: {}, still looping: {looped})",
