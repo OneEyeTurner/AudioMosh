@@ -85,7 +85,9 @@ fn measure(path: &Path) -> Vec<Heard> {
     while source.read(&mut samples) > 0 {}
     let mut analyzer = Analyzer::new(48_000);
     samples
-        .chunks_exact(2 * 480)
+        .as_chunks::<{ 2 * 480 }>()
+        .0
+        .iter()
         .map(|block| {
             analyzer.push(block);
             let reading = analyzer.reading();
