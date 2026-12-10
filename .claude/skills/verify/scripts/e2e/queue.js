@@ -351,13 +351,16 @@
       const paused = performance.now() - typedAt >= 500;
       for (let i = 0; i < 50 && drawn() < 2; i++) await sleep(100);
       q("queue-search-results").scrollIntoView({ block: "center" });
-      await shown("SEARCH count=" + options().length + " role=" + box.getAttribute("role") + " expanded=" + box.getAttribute("aria-expanded") +
+      const found = "SEARCH count=" + options().length + " role=" + box.getAttribute("role") + " expanded=" + box.getAttribute("aria-expanded") +
         " controls=" + (box.getAttribute("aria-controls") === q("queue-search-results").id) + " list=" + q("queue-search-results").getAttribute("role") +
         " paused=" + paused + " thumbs=" + drawn() + " remote=" + pics().filter((src) => !src.startsWith("data:")).length + " button=" + q("queue-link-add").textContent.trim() +
-        " said=" + said() + " rows=" + options().map(rowText).join(" | "));
-      // The arrow keys walk the three results. The third is live: Enter on it queues nothing and says why.
+        " marked=" + options().filter((o) => o.getAttribute("aria-selected") === "true").length + " said=" + said() + " rows=" + options().map(rowText).join(" | ");
+      // The arrow keys walk the three results. The shot shows the first one marked. The third is
+      // live: Enter on it queues nothing and says why.
       const walk = [];
-      for (let i = 0; i < 3; i++) { await key("ArrowDown"); walk.push(at()); }
+      await key("ArrowDown"); walk.push(at());
+      await shown(found);
+      for (let i = 0; i < 2; i++) { await key("ArrowDown"); walk.push(at()); }
       const marked = options().filter((o) => o.getAttribute("aria-selected") === "true").map((o) => o.id.replace("queue-search-option-", "")).join(",");
       const liveOff = options()[2]?.getAttribute("aria-disabled");
       await key("Enter");

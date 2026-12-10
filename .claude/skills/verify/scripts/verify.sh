@@ -867,8 +867,8 @@ PY
   check "C the queue bar offers Enable YouTube links, the notice and closed install commands, while its link box is in use" $? "$(grep '^E2E YT_OFFER ' "$log")"
   grep -q '^E2E YT_ON offer=false ytdlp=true versions=2026.12.06,2.9.8 focus=queue-link-input$' "$log"
   check "C one click installs yt-dlp and Deno, and focus goes to the paste box" $? "$(grep '^E2E YT_ON' "$log")"
-  grep -q '^E2E SEARCH count=3 role=combobox expanded=true controls=true list=listbox paused=true thumbs=2 remote=0 button=Search said=3 results. Use the up and down arrow keys to choose one. rows=Night Drive (Official Audio) / The Null Sinks / 3:34 | Night Drive (Live at the Sine Wave Festival, full set) / Sine Wave Festival / 1:02:03 | Night Drive Radio 24/7 / Lo-fi Null / Live$' "$log"
-  check "C words in the link box list three YouTube results after a pause, each with its title, channel and length, two with a thumbnail from a data: URL, in a listbox whose count the screen reader hears" $? "$(grep '^E2E SEARCH ' "$log")"
+  grep -q '^E2E SEARCH count=3 role=combobox expanded=true controls=true list=listbox paused=true thumbs=2 remote=0 button=Search marked=0 said=3 results. Use the up and down arrow keys to choose one. rows=Night Drive (Official Audio) / The Null Sinks / 3:34 | Night Drive (Live at the Sine Wave Festival, full set) / Sine Wave Festival / 1:02:03 | Night Drive Radio 24/7 / Lo-fi Null / Live$' "$log"
+  check "C words in the link box list three YouTube results after a pause, each with its title, channel and length, two with a thumbnail from a data: URL, none marked yet, in a listbox whose count the screen reader hears" $? "$(grep '^E2E SEARCH ' "$log")"
   [ "$(args_end "$OUT/c-search-1.args")" = "--|ytsearch3:night drive" ] && grep -qx -- '--flat-playlist' "$OUT/c-search-1.args" &&
     grep -qx -- '--simulate' "$OUT/c-search-1.args" && grep -q '^deno:/' "$OUT/c-search-1.args" && ! grep -qx -- '-o' "$OUT/c-search-1.args"
   check "C the search runs AudioMosh's yt-dlp with its Deno, no download, and the words as the last argument after --" $? "$(args_end "$OUT/c-search-1.args")"
