@@ -8,6 +8,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
 
+use mosh_core::playing::Art;
 use mosh_core::wire::{MAX_LABEL_CHARS, MAX_TITLE_CHARS, clean_text};
 use serde_json::Value;
 use thiserror::Error;
@@ -17,6 +18,7 @@ use tokio::sync::mpsc;
 use super::tree::Tree;
 use super::ytdlp::{Program, command, message, next_line, read_stderr, runtime_args, spawn};
 use super::{FetchOptions, is_video_id};
+use crate::playing::art;
 
 /// A person types fewer. Longer input is refused, not cut, so the search is what was typed.
 pub const MAX_QUERY_CHARS: usize = 200;
@@ -229,6 +231,18 @@ async fn run(query: &SearchQuery, opts: &FetchOptions) -> Result<Vec<Hit>, Searc
     Ok(hits)
 }
 
+fn thumbnail_url(id: &VideoId) -> String {
+    format!("https://i.ytimg.com/vi/{}/mqdefault.jpg", id.0)
+}
+
+/// The video's thumbnail as room-format art, encoded again by AudioMosh. `None` on any failure.
+pub async fn thumbnail(id: &VideoId) -> Option<Art> {
+    let bytes = art::fetch(&thumbnail_url(id)).await.ok()?;
+    tokio::task::spawn_blocking(move || art::encode(&bytes))
+        .await
+        .ok()?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,6 +434,15 @@ mod tests {
         assert_eq!(a[r + 2], "deno:/tools/deno");
         assert_eq!(a.len(), strings(args(&query("x"), None)).len() + 3);
         assert_eq!(a[a.len() - 2..], ["--", "ytsearch3:x"]);
+    }
+
+    #[test]
+    fn the_thumbnail_comes_from_youtubes_image_host_by_id() {
+        let id = VideoId::parse("dQw4w9WgXcQ").unwrap();
+        assert_eq!(
+            thumbnail_url(&id),
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg"
+        );
     }
 
     #[test]
