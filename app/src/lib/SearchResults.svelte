@@ -31,7 +31,7 @@
       <span class="text">
         <span class="title trunc"><bdi>{hit.title}</bdi></span>
         <span class="meta muted trunc">
-          {#if hit.channel}<bdi>{hit.channel}</bdi>{/if}{#if hit.channel && length}<span aria-hidden="true"> · </span>{/if}{#if length}<span class="num">{length}</span>{/if}
+          {#if hit.channel}<bdi>{hit.channel}</bdi>{/if}{#if hit.channel && length}<span aria-hidden="true">{" · "}</span>{/if}{#if length}<span class="num">{length}</span>{/if}
         </span>
       </span>
     </li>
