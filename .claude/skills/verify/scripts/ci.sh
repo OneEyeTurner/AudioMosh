@@ -179,6 +179,7 @@ SHOTS=(
   "D d-favorites The favorites manager, opened from the stage card, with the favorited song and its 64 px cover"
   "D d-search The manager's search for drive: Drive is marked in both songs, after the emoji in Moon 🌙 Drive too"
   "D d-appearance Settings, Appearance: Album art is the accent a new install picks, and the window takes the cover's color"
+  "D d-library The Library panel after its heart saved Second Wind: the heart is full"
   "D d-hint Your audio the first time the hand-off pauses mpv, for the app's own queued track: the note that explains it"
   "E e-levels level a friend hears (purple) and the app's own output (grey), in dBFS, at each app volume"
   "E e-heard spectrogram, 0 to 2 kHz, of what the friend heard: one step per tone, the gap is the mute, a thin line marks each change"

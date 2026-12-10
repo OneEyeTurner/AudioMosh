@@ -1010,6 +1010,7 @@ run_app_shows_playing() {
     wait_for 40 has_line "$log" FAVMGR && shot d-favorites
     wait_for 20 has_line "$log" FAVMARKS && shot d-search
     wait_for 20 has_line "$log" APPEARANCE && shot d-appearance
+    wait_for 20 has_line "$log" LIBSAVED && shot d-library
     wait_for 40 has_line "$log" "HINT " && shot d-hint && crop_card d-hint "$log"
   fi
   # Before the app exits: the secret folder holds its identity, and its favorites beside it.
@@ -1113,6 +1114,10 @@ run_app_shows_playing() {
     && awk '{ exit !($2 <= 4096) }' <<<"$covers"
   check "D the cover is one 64 px JPEG of at most 4 KiB, named by the favorite's key" $? "$covers"
   grep -q '^E2E APPEARANCE accent=album mood=album$' "$log"; check "D Settings shows Album art picked, as a new install has it" $? "$(grep '^E2E APPEARANCE' "$log")"
+  grep -q '^E2E LIBSAVED pressed=true label=Favorite Second Wind saved=Second Wind,Night Drive,Moon 🌙 Drive$' "$log"
+  check "D a Library entry's heart saves its song" $? "$(grep '^E2E LIBSAVED' "$log")"
+  grep -q '^E2E LIBREMOVED pressed=false label=Favorite Second Wind saved=Night Drive,Moon 🌙 Drive$' "$log"
+  check "D pressed again, the Library heart removes the song" $? "$(grep '^E2E LIBREMOVED' "$log")"
   python3 -I -c '
 import json, sys
 f = json.loads(sys.argv[1])["favorites"]

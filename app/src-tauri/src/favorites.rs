@@ -887,6 +887,22 @@ pub async fn add_favorite(
     Ok(list)
 }
 
+/// Favorites the Library entry `id`. Rust reads its title, artist and link, so the page never
+/// sends a link. It keeps no cover: the library has none.
+#[tauri::command]
+pub async fn add_library_favorite(
+    library: State<'_, crate::library::Library>,
+    store: State<'_, Favorites>,
+    id: u64,
+) -> Res<Vec<FavoriteView>> {
+    let library = library.inner().clone();
+    let song = crate::library::blocking(move || library.song(id))
+        .await?
+        .ok_or("That song is no longer in your library.")?;
+    let f = checked(&song.title, &song.artist, song.url, now_ms())?;
+    store.add(f, None).map(views)
+}
+
 /// Tells the owner of the song on stage, through the host, that this member favorited it, when
 /// it is the song the UI favorited and another member's. Favoriting my own track only saves it
 /// here. The host forwards one love per member and play, so favoriting again says nothing.

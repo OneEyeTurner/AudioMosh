@@ -101,6 +101,7 @@ macro_rules! handler {
             settings::reset_settings,
             favorites::favorites,
             favorites::add_favorite,
+            favorites::add_library_favorite,
             favorites::remove_favorites,
             favorites::set_loves_current,
             favorites::favorite_covers,

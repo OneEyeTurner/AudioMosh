@@ -11,6 +11,7 @@ import {
   isFavorite,
   isRowAct,
   libraryEntryFor,
+  librarySong,
   loveKey,
   lovedSong,
   mainAction,
@@ -99,6 +100,16 @@ test("the heart removes every favorite that is the song, and only those", () => 
   const s = stageSong(queued(), undefined, null);
   const list = [fav("audio", "", "L1", "k1"), fav("audio", "", null, "k2"), fav("other", "", null, "k3")];
   assert.deepEqual(matchingKeys(list, s), ["k1", "k2"]);
+});
+
+test("a Library entry's heart is full for a favorite of the same song and link", () => {
+  const entry = (title, artist, linkKey) => ({ title, artist, linkKey });
+  const list = [fav("Night Drive", "Mosh Test", null, "k1"), fav("audio", "", "L1", "k2")];
+  const h = heart(list, librarySong(entry("night drive", "MOSH TEST", null)));
+  assert.deepEqual(h, { show: true, on: true, label: "Favorite night drive", tip: "In your favorites. Click to remove it." });
+  assert.ok(isFavorite(list, librarySong(entry("audio", null, "L1"))), "no artist reads as empty");
+  assert.ok(!isFavorite(list, librarySong(entry("audio", null, "L2"))), "another link");
+  assert.deepEqual(matchingKeys(list, librarySong(entry("Night Drive", "Mosh Test", "L9"))), ["k1"]);
 });
 
 test("a favorite's date is a day, or nothing when unknown", () => {

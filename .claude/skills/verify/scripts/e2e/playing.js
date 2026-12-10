@@ -279,6 +279,20 @@
     await report(`APPEARANCE accent=${document.querySelector("input[name='settings-accent']:checked")?.value} mood=${root.dataset.mood}`);
     await sleep(3000);
     await click("settings-close");
+    // A Library entry's heart saves its song, and pressed again removes it, as a seat's does.
+    const listed = (await invoke("library_add_files", { paths: ["__TRACK__"] })).library.entries.find((e) => e.kind === "local");
+    await click("library-button");
+    const libraryHeart = async (on) => {
+      const b = await wait("library-favorite-" + listed.id, 5000);
+      b.click();
+      for (let i = 0; i < 50 && b.getAttribute("aria-pressed") !== String(on); i++) await sleep(100);
+      const titles = (await invoke("favorites")).favorites.map((f) => f.title).join(",");
+      return `pressed=${b.getAttribute("aria-pressed")} label=${b.getAttribute("aria-label")} saved=${titles}`;
+    };
+    await report("LIBSAVED " + (await libraryHeart(true)));
+    await sleep(2500);
+    await report("LIBREMOVED " + (await libraryHeart(false)));
+    await click("library-close");
     (await openIn("audio-toggle", "show-playing-0")).click();
     await waitText("stage-label", "mpv", 10000);
     await report("CLEARED art=" + !!q("stage-art") + " mine=" + !!q("my-song-0") + " switch=" + q("show-playing-0").checked);

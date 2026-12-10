@@ -404,6 +404,8 @@ export const favorites = () => call<FavoritesView>("favorites");
  * link of a download this machine queued. Resolves to the whole list, the newest first. */
 export const addFavorite = (song: { title: string; artist: string; entry: number | null }) =>
   call<FavoriteView[]>("add_favorite", { song });
+/** Favorites a Library entry by id: Rust reads its title, artist and link. */
+export const addLibraryFavorite = (id: number) => call<FavoriteView[]>("add_library_favorite", { id });
 export const removeFavorites = (keys: string[]) => call<FavoriteView[]>("remove_favorites", { keys });
 /** A cover as a `data:image/jpeg;base64,` URL, by favorite key, for each favorite that has one. */
 export const favoriteCovers = () => call<Record<string, string>>("favorite_covers");

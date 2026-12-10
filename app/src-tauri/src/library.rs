@@ -979,6 +979,29 @@ impl Library {
             .map(|e| (e.id, e.title.clone()))
             .collect()
     }
+
+    /// The entry `id` as a favorite takes it: its link only when it is a download. Blocks while a
+    /// save holds the library.
+    pub fn song(&self, id: u64) -> Option<Song> {
+        let inner = self.0.lock();
+        let e = inner.entries.iter().find(|e| e.id == id)?;
+        let url = match &e.source {
+            Source::Download { url, .. } => Some(url.clone()),
+            Source::Local { .. } => None,
+        };
+        Some(Song {
+            title: e.title.clone(),
+            artist: e.artist.clone().unwrap_or_default(),
+            url,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Song {
+    pub title: String,
+    pub artist: String,
+    pub url: Option<String>,
 }
 
 /// The file's own `TrackTitle` tag, not its name.
@@ -1215,7 +1238,7 @@ pub fn setup(app: &AppHandle) {
     }));
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Res<T> {
+pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Res<T> {
     tauri::async_runtime::spawn_blocking(f)
         .await
         .map_err(|e| e.to_string())
@@ -1778,6 +1801,12 @@ pub(crate) mod tests {
             (silence().len() as u64, 42, false)
         );
         assert_eq!(e.duration_ms, Some(100));
+        let song = lib.song(e.id).unwrap();
+        assert_eq!(
+            (song.title.as_str(), song.url),
+            ("My Song", None),
+            "a file has no link"
+        );
         assert_eq!((view.total_bytes, view.download_bytes), (e.bytes, 0));
         assert!(!d.0.join("library").exists(), "nothing was copied");
         // Added again in a later call.
@@ -1915,6 +1944,15 @@ pub(crate) mod tests {
         let view = lib.list();
         assert_eq!(view.entries.len(), 1);
         let e = &view.entries[0];
+        assert_eq!(
+            lib.song(e.id),
+            Some(Song {
+                title: "Queued Song".into(),
+                artist: "Ann".into(),
+                url: Some(link.into())
+            })
+        );
+        assert_eq!(lib.song(e.id + 1), None);
         assert_eq!(
             (e.title.as_str(), e.artist.as_deref(), e.duration_ms),
             ("Queued Song", Some("Ann"), Some(100))

@@ -17,6 +17,7 @@
     type Trim,
   } from "./library";
   import { trapTab } from "./dialog";
+  import { heart, librarySong } from "./favorites";
   import { fmtDuration } from "./util";
   import Icon from "./Icon.svelte";
   import Toasts from "./Toasts.svelte";
@@ -190,6 +191,7 @@
         <tbody>
           {#each shown as e (e.id)}
             {@const busy = !!library.busy[e.id]}
+            {@const h = heart(store.favorites, librarySong(e))}
             <tr data-testid={`library-entry-${e.id}`} data-kind={e.kind} class:missing={e.missing}>
               <td class="c-title">
                 <div class="cell">
@@ -204,6 +206,17 @@
               <td class="c-day">{fmtDay(e.addedMs, now)}</td>
               <td class="c-day">{fmtDay(e.playedMs, now)}</td>
               <td class="c-act">
+                {#if h.show}
+                  <button
+                    type="button"
+                    class="icon-btn heart"
+                    data-testid={`library-favorite-${e.id}`}
+                    aria-pressed={h.on}
+                    aria-label={h.label}
+                    title={h.tip}
+                    aria-busy={store.favoriteBusy}
+                    onclick={() => void store.toggleLibraryFavorite(e)}><Icon name="heart" /></button>
+                {/if}
                 <button
                   type="button"
                   class="btn btn-sm"
@@ -291,13 +304,15 @@
   th.c-num .sort { justify-content: flex-end; }
   .c-src { width: 104px; }
   .c-day { width: 104px; white-space: nowrap; }
-  .c-act { width: 128px; text-align: right; white-space: nowrap; }
+  .c-act { width: 164px; text-align: right; white-space: nowrap; }
   .cell { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
   .name { font-weight: 500; }
   .sub { font-size: 12px; }
   tr.missing .name { color: var(--muted); }
   .chip.warn { align-self: flex-start; color: var(--amber-text); border-color: var(--amber); background: var(--amber-bg); }
   .c-act .icon-btn { vertical-align: middle; }
+  .heart[aria-pressed="true"] { color: var(--red-text); }
+  .heart[aria-pressed="true"] :global(svg) { fill: currentColor; }
   tr.ask td { background: var(--surface-2); }
   .confirm { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
   .confirm span { margin-right: auto; }

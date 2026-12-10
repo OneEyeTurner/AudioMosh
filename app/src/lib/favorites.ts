@@ -23,6 +23,9 @@ export interface StageSong {
   entry: number | null;
 }
 
+/** What a heart compares: a stage song's, or a Library entry's by `librarySong`. */
+export type HeartSong = Pick<StageSong, "title" | "artist" | "link">;
+
 /** Unicode's Default_Ignorable_Code_Point, as `mosh_core::wire` lists it. */
 const IGNORABLE =
   /[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFF8\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/gu;
@@ -42,19 +45,19 @@ export const songKey = (title: string, artist: string) => `${textKey(title)}\u00
 
 /** Whether favorite `f` is song `s`: the same title and artist, and not two different links. A
  * friend's queued download has no link here, so it matches a favorite made from the link. */
-export function matches(f: FavoriteView, s: StageSong): boolean {
+export function matches(f: FavoriteView, s: HeartSong): boolean {
   return songKey(f.title, f.artist) === songKey(s.title, s.artist) && (f.link === null || s.link === null || f.link.id === s.link);
 }
 
-export const isFavorite = (list: FavoriteView[], s: StageSong | null) => s !== null && list.some((f) => matches(f, s));
+export const isFavorite = (list: FavoriteView[], s: HeartSong | null) => s !== null && list.some((f) => matches(f, s));
 
 /** The keys of every favorite that is `s`, which the heart removes together. */
-export const matchingKeys = (list: FavoriteView[], s: StageSong) => list.filter((f) => matches(f, s)).map((f) => f.key);
+export const matchingKeys = (list: FavoriteView[], s: HeartSong) => list.filter((f) => matches(f, s)).map((f) => f.key);
+
+export const librarySong = (e: LibraryEntry): HeartSong => ({ title: e.title, artist: e.artist ?? "", link: e.linkKey });
 
 /** The song the stage card shows: a live share's song when its owner shows one, else a queued
- * track's own title. A share that shows no song has nothing to favorite. This is also the hook
- * for the personal library: an entry is a favorite when `isFavorite` holds for its title, artist
- * and link id. */
+ * track's own title. A share that shows no song has nothing to favorite. */
 export function stageSong(np: NowPlayingView | null | undefined, song: SongView | undefined, stageLink: string | null): StageSong | null {
   if (!np) return null;
   const s: StageSong | null =
@@ -67,8 +70,9 @@ export function stageSong(np: NowPlayingView | null | undefined, song: SongView 
 
 export type Heart = { show: false } | { show: true; on: boolean; label: string; tip: string };
 
-/** The stage card's heart. Its label stays the same pressed or not: `aria-pressed` says which. */
-export function heart(list: FavoriteView[], s: StageSong | null): Heart {
+/** A seat's heart, or a Library entry's. Its label stays the same pressed or not: `aria-pressed`
+ * says which. */
+export function heart(list: FavoriteView[], s: HeartSong | null): Heart {
   if (!s) return { show: false };
   const on = isFavorite(list, s);
   return { show: true, on, label: `Favorite ${s.title}`, tip: on ? "In your favorites. Click to remove it." : "Add to your favorites" };

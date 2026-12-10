@@ -21,7 +21,8 @@ import {
   typedWait, wordsOk, type Board, type ChatLine, type Limits, type ReactionName,
 } from "./bubbles";
 import type { RecentRoom } from "./recent";
-import { loveKey, lovedSong, matchingKeys, stageSong, type FavoriteView, type StageSong } from "./favorites";
+import type { LibraryEntry } from "./library";
+import { librarySong, loveKey, lovedSong, matchingKeys, stageSong, type FavoriteView, type StageSong } from "./favorites";
 import { Cheers } from "./fans";
 import { wonOver, type FeelingName, type Temperament, type Tint } from "./feelings";
 import { DONE_MS, PRESS_WAIT_MS, answered, hostLeft, settled, started, type MediaKey, type Press } from "./presses";
@@ -509,13 +510,19 @@ class RoomStore {
 
   /** A seat's heart: favorites its song, or removes every favorite that is it. */
   async toggleFavorite(s: StageSong) {
+    await this.#toggleFavorite(matchingKeys(this.favorites, s), () => api.addFavorite({ title: s.title, artist: s.artist, entry: s.entry }));
+  }
+
+  /** A Library entry's heart, as a seat's. */
+  async toggleLibraryFavorite(e: LibraryEntry) {
+    await this.#toggleFavorite(matchingKeys(this.favorites, librarySong(e)), () => api.addLibraryFavorite(e.id));
+  }
+
+  async #toggleFavorite(keys: string[], add: () => Promise<FavoriteView[]>) {
     if (this.favoriteBusy) return;
     this.favoriteBusy = true;
     try {
-      const keys = matchingKeys(this.favorites, s);
-      this.favorites = keys.length
-        ? await api.removeFavorites(keys)
-        : await api.addFavorite({ title: s.title, artist: s.artist, entry: s.entry });
+      this.favorites = keys.length ? await api.removeFavorites(keys) : await add();
     } catch (e) {
       this.#fail(e);
     } finally {
