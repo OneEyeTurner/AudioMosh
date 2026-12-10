@@ -39,18 +39,20 @@ EOF
 chmod +x "$T/bin/import" "$T/bin/identify" "$T/bin/convert"
 
 # The loader, in the real verify.sh, in a child shell: bash cannot unset a `readonly -f` function, and
-# the child's EXIT trap clears $SECRET, so the ticket is copied before it exits.
+# the child's EXIT trap clears $SECRET, so the ticket is copied before it exits. A made-up ticket sits in
+# $SECRET from the start, as a real one would.
 CHILD='
 . "$SCRIPTS/verify.sh"
 OUT=$T/$RUN/out; SECRET=$OUT/.secret; REPORT=$OUT/report.txt; JOURNEYS_DIR=$JD
 mkdir -p -m 700 "$OUT" "$SECRET"; : >"$REPORT"; : >"$OUT/journeys.tsv"
+printf "fixture-ticket\n" >"$SECRET/fixture.ticket"
 shot a-lobby; rec_start a; rec_stop
 mv "$REPORT" "$T/$RUN/lettered.txt"; : >"$REPORT"
 run_journeys
 cp "$SECRET/fine.ticket" "$T/$RUN/ticket.copy" 2>/dev/null
 [ -z "$JOURNEY$JDIR" ] || echo "JOURNEY and JDIR stay set: $JOURNEY $JDIR" >"$T/$RUN/leak"
 '
-load() { # load <run> <journeys dir>
+load() { # load <run> <journeys dir>: returns the child's exit status
   mkdir -p "$T/$1"
   (cd "$ROOT" && env -u VERIFY_CI PATH="$T/bin:$PATH" SCRIPTS="$HERE" T="$T" RUN="$1" JD="$2" \
     bash -c "$CHILD" "$HERE/test_journeys.sh" >"$T/$1/child.out" 2>&1)
@@ -86,12 +88,44 @@ has "borrows failed eight checks" "$V" "borrows${TAB}8"
 has "clobbers writes its row under its own name" "$V" "clobbers${TAB}1"
 lacks "clobbers' name for itself has no row" "$V" "zz${TAB}"
 
-has "exittrap fails for the trap it set" "$R" "FAIL exittrap leaves the EXIT trap to verify.sh"
+has "exittrap fails for the trap it set, as it sets it" "$R" \
+  "FAIL exittrap leaves the EXIT trap to verify.sh: it called trap on EXIT; the trap stays cleanup"
 has "exittrap failed one check" "$V" "exittrap${TAB}1"
 has "a journey after exittrap still runs" "$R" "PASS screenshot fine-menu"
 lacks "exittrap's trap never runs" "$R" "exittrap trap ran"
-if [ -e "$T/main/out/.secret" ]; then fail "the cleanup of verify.sh runs at exit after exittrap" "no $T/main/out/.secret"
-else pass "the cleanup of verify.sh runs at exit after exittrap"; fi
+if [ -e "$T/main/out/.secret" ]; then fail "the cleanup of verify.sh runs at exit after the journeys that set a trap" "no $T/main/out/.secret"
+else pass "the cleanup of verify.sh runs at exit after the journeys that set a trap"; fi
+
+is "backtocleanup fails once for the trap it set, though it set cleanup again" 1 \
+  "$(grep -c '^FAIL backtocleanup leaves the EXIT trap to verify.sh' "$R")"
+has "backtocleanup failed one check" "$V" "backtocleanup${TAB}1"
+lacks "backtocleanup's trap never runs" "$R" "backtocleanup trap ran"
+has "a journey after backtocleanup still runs" "$R" "PASS fine loads from journeys/fine"
+
+lacks "subtrap may set a trap in a subshell" "$R" "FAIL subtrap"
+has "subtrap failed no check" "$V" "subtrap${TAB}0"
+has "subtrap's subshell ran its own trap" "$R" "subtrap trap ran"
+
+is "builtintrap fails once, after its run, for the trap builtin set" 1 "$(grep -c \
+  "^FAIL builtintrap leaves the EXIT trap to verify.sh: it set an EXIT trap through builtin or command; verify.sh set cleanup again$" "$R")"
+has "builtintrap failed one check" "$V" "builtintrap${TAB}1"
+lacks "builtintrap's trap never runs" "$R" "builtintrap trap ran"
+
+# A journey that exits during its run ends the whole run, so each runs alone.
+exits() { # exits <journey in testdata/exits>
+  mkdir -p "$T/$1/journeys"
+  cp -r "$HERE/testdata/exits/$1" "$T/$1/journeys/"
+  load "$1" "$T/$1/journeys"
+  local rc=$? r=$T/$1/out/report.txt
+  if [ "$rc" = 0 ]; then fail "$1 ends the run with a failure" "a non-zero exit, got 0"; else pass "$1 ends the run with a failure"; fi
+  if [ -e "$T/$1/out/.secret" ]; then fail "the cleanup of verify.sh runs as $1 exits" "no $T/$1/out/.secret"
+  else pass "the cleanup of verify.sh runs as $1 exits"; fi
+  lacks "$1's trap never runs" "$r" "$1 trap ran"
+  has "$1 fails for the trap it set" "$r" "FAIL $1 leaves the EXIT trap to verify.sh"
+}
+exits helperexit
+exits unbound
+exits lowerexit
 
 hasline "claims fails to load for its gallery line 3" "$R" '^FAIL claims loads from journeys/claims: gallery line 3'
 lacks "claims does not run" "$R" "claims ran"
@@ -160,7 +194,7 @@ lettered=$(q '.journeys | length')
 cp -r "$FIX/." "$S/journeys/"
 gallery; is "ci.sh gallery exits 0" 0 "$?"
 is "the lettered journeys come first, each as it is with no folder journey" "$alone" "$(q ".journeys[:$lettered] | tojson")"
-is "the folder journeys follow, by name" "borrows claims clobbers exittrap fine redefines" "$(q ".journeys[$lettered:] | map(.id) | join(\" \")")"
+is "the folder journeys follow, by name" "backtocleanup borrows builtintrap claims clobbers exittrap fine redefines subtrap" "$(q ".journeys[$lettered:] | map(.id) | join(\" \")")"
 is "A passes on its grep" true "$(q '.journeys[] | select(.id == "A") | .pass')"
 is "B fails on its grep" false "$(q '.journeys[] | select(.id == "B") | .pass')"
 is "fine's what is its gallery's" "a folder journey that does everything right" "$(q '.journeys[] | select(.id == "fine") | .what')"
@@ -290,6 +324,8 @@ is "the lint refuses each line of starts/direct.sh, which starts a player, the a
   "$(every_line direct.sh)" "$(refused direct.sh "starts a player")"
 is "the lint refuses each line of starts/louder.sh, which turns mpv up itself" \
   "$(every_line louder.sh)" "$(refused louder.sh "turns mpv up itself")"
+is "the lint refuses each line of starts/traps.sh, which calls builtin or command trap" \
+  "$(every_line traps.sh)" "$(refused traps.sh "calls builtin or command trap")"
 lacks "the lint allows each line of starts/run.sh" "$T/lint.out" "journeys/starts/run.sh:"
 lacks "the lint names no temp folder" "$T/lint.out" "$T"
 
