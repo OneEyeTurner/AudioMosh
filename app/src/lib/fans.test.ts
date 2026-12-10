@@ -28,6 +28,35 @@ test("a member cheers once per song", () => {
   assert.equal(c.first("ann", "night drive"), true, "a new room");
 });
 
+test("in Multi an alien cheers when its flag turns on, not each time another seat's song changes", () => {
+  const c = new Cheers();
+  assert.equal(c.cheer("ann", true, null), true, "the flag turns on");
+  assert.equal(c.cheer("ann", true, null), false, "it stays on while another seat's song changes");
+  assert.equal(c.cheer("ann", false, null), false, "it goes off");
+  assert.equal(c.cheer("ann", true, null), true, "it turns on again");
+  assert.equal(c.cheer("bo", true, "night drive"), true, "one stage song: once per song");
+  assert.equal(c.cheer("bo", true, null), false, "the room turns to Multi with bo's flag still on");
+  c.clear();
+  assert.equal(c.cheer("ann", true, null), true, "a new room");
+});
+
+test("a flag that stays on as the room leaves Multi marks the song without a second cheer", () => {
+  const c = new Cheers();
+  assert.equal(c.cheer("ann", true, null), true, "Multi, the first seat on night drive: the flag turns on");
+  assert.equal(c.cheer("ann", true, "night drive"), false, "one song on stage, night drive, the flag still on");
+  assert.equal(c.cheer("ann", false, "night drive"), false, "it goes off");
+  assert.equal(c.cheer("ann", true, "night drive"), false, "on again for the same song");
+  assert.equal(c.cheer("ann", true, "second wind"), true, "the next song");
+});
+
+test("flags that are on forget the oldest past the limit", () => {
+  const c = new Cheers();
+  for (let i = 0; i < MAX_CHEERS_KEPT; i++) assert.equal(c.cheer(`peer ${i}`, true, null), true);
+  assert.equal(c.cheer("one more", true, null), true);
+  assert.equal(c.cheer("peer 1", true, null), false, "a newer flag is kept");
+  assert.equal(c.cheer("peer 0", true, null), true, "the oldest was forgotten");
+});
+
 test("cheers forget the oldest past the limit", () => {
   const c = new Cheers();
   for (let i = 0; i < MAX_CHEERS_KEPT; i++) assert.equal(c.first("ann", `song ${i}`), true);
