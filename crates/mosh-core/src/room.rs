@@ -937,9 +937,12 @@ pub fn apply(
                 if !effects.is_valid() {
                     return Err(Reject::BadEffects);
                 }
+                // Every member may retune what plays now, as every member may skip it. An entry
+                // that still waits answers to its owner and the host.
+                let playing = s.playing_tracks().any(|e| e.id == id);
                 let entry = s.queue.iter_mut().find(|e| e.id == id);
                 let entry = entry.ok_or(Reject::UnknownQueueEntry(id))?;
-                if entry.owner != from && from != s.host {
+                if entry.owner != from && from != s.host && !playing {
                     return Err(Reject::NotYours);
                 }
                 entry.effects = effects;
@@ -2801,7 +2804,7 @@ mod tests {
     };
 
     #[test]
-    fn only_the_owner_or_the_host_sets_effects_within_the_limits() {
+    fn the_owner_or_the_host_sets_effects_on_a_waiting_entry_within_the_limits() {
         let mut s = room(3);
         let a = enqueue(&mut s, 1, "a");
         assert_eq!(
@@ -2810,7 +2813,11 @@ mod tests {
             "a new entry plays as it is"
         );
         let before = s.clone();
-        assert_eq!(set_effects(&mut s, 2, a, NIGHTCORE), Err(Reject::NotYours));
+        assert_eq!(
+            set_effects(&mut s, 2, a, NIGHTCORE),
+            Err(Reject::NotYours),
+            "a guest may not retune an entry that only waits"
+        );
         let off = |f: fn(&mut Effects)| {
             let mut e = Effects::NONE;
             f(&mut e);
@@ -2826,6 +2833,11 @@ mod tests {
             off(|e| e.reverb = MAX_REVERB + 1),
         ] {
             assert_eq!(set_effects(&mut s, 1, a, bad), Err(Reject::BadEffects));
+            assert_eq!(
+                set_effects(&mut s, 2, a, bad),
+                Err(Reject::BadEffects),
+                "the limits hold for a guest on a playing entry too"
+            );
         }
         assert_eq!(
             set_effects(&mut s, 1, 9, NIGHTCORE),
@@ -2846,6 +2858,75 @@ mod tests {
         set_effects(&mut s, 1, a, most).unwrap();
         assert_eq!(s.epoch, epoch, "the same effects change nothing");
         assert_eq!(s.mode, Mode::Open, "in every mode, like SetRepeat");
+    }
+
+    #[test]
+    fn every_member_sets_the_effects_of_an_entry_that_plays_now_in_queue_mode() {
+        let mut s = room(3);
+        mode(&mut s, ModeKind::Queue);
+        let a = enqueue(&mut s, 1, "a");
+        let b = enqueue(&mut s, 1, "b");
+        publish(&mut s, 1, 255);
+        set_effects(&mut s, 2, a, NIGHTCORE).unwrap();
+        assert_eq!(s.queue[0].effects, NIGHTCORE, "a guest retunes the head");
+        let before = s.clone();
+        assert_eq!(set_effects(&mut s, 2, b, NIGHTCORE), Err(Reject::NotYours));
+        assert_eq!(s, before, "the entry behind the head still waits");
+        go(&mut s, 2, Intent::Skip(a)).unwrap();
+        set_effects(&mut s, 2, b, NIGHTCORE).unwrap();
+        assert_eq!(s.queue[0].effects, NIGHTCORE, "b plays now, so it opens up");
+    }
+
+    #[test]
+    fn every_member_sets_the_effects_of_a_members_first_track_in_open_mode() {
+        let mut s = room(3);
+        let a = enqueue(&mut s, 1, "a");
+        let b = enqueue(&mut s, 2, "b");
+        go(
+            &mut s,
+            1,
+            Intent::TakeStage(StreamKey {
+                member: MemberIdx(1),
+                source: SourceId::QUEUE,
+            }),
+        )
+        .unwrap();
+        assert!(s.playing_tracks().any(|e| e.id == a));
+        publish(&mut s, 1, 255);
+        set_effects(&mut s, 2, a, NIGHTCORE).unwrap();
+        assert_eq!(s.queue[0].effects, NIGHTCORE);
+        let before = s.clone();
+        assert_eq!(
+            set_effects(&mut s, 1, b, NIGHTCORE),
+            Err(Reject::NotYours),
+            "member 2's queue does not hold the stage"
+        );
+        assert_eq!(s, before);
+    }
+
+    #[test]
+    fn in_multi_every_member_sets_the_first_track_of_each_seated_queue_only() {
+        let mut s = multi_room(4);
+        let a1 = enqueue(&mut s, 1, "a1");
+        let a2 = enqueue(&mut s, 1, "a2");
+        let b1 = enqueue(&mut s, 2, "b1");
+        for who in [1, 2] {
+            go(&mut s, who, Intent::TakeStage(key(who, SourceId::QUEUE.0))).unwrap();
+        }
+        for (id, owner) in [(a1, 1), (b1, 2)] {
+            assert!(s.playing_tracks().any(|e| e.id == id), "owner {owner}");
+        }
+        set_effects(&mut s, 3, a1, NIGHTCORE).unwrap();
+        set_effects(&mut s, 3, b1, NIGHTCORE).unwrap();
+        let before = s.clone();
+        assert_eq!(
+            set_effects(&mut s, 3, a2, NIGHTCORE),
+            Err(Reject::NotYours),
+            "the second track of a seated queue still waits"
+        );
+        assert_eq!(s, before);
+        set_effects(&mut s, 1, a2, NIGHTCORE).unwrap();
+        set_effects(&mut s, 0, a2, Effects::NONE).unwrap();
     }
 
     #[test]
