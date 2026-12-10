@@ -7,6 +7,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 use common::stalls::Stalls;
+use common::wavcheck::write_tone;
 use common::*;
 use mosh_audio::levels::Reading;
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
@@ -752,6 +753,108 @@ async fn the_default_gain_sets_streams_without_their_own() {
     assert!(
         own > 0.2,
         "the default replaced the stream's own gain: {own}"
+    );
+}
+
+/// What takes the stage from the host's live share.
+enum Next {
+    Share,
+    QueuedTrack,
+}
+
+#[tokio::test]
+async fn my_stage_level_holds_when_a_share_takes_the_stage() {
+    stage_level_across_a_new_owner(Next::Share).await;
+}
+
+#[tokio::test]
+async fn my_stage_level_holds_when_a_queued_track_takes_the_stage() {
+    stage_level_across_a_new_owner(Next::QueuedTrack).await;
+}
+
+/// A listener at stage level 0.3 hears the host's share at 0.3 of its source, then another
+/// member's stream takes the stage in Open mode. The new stream plays at 0.3 from its first frame.
+async fn stage_level_across_a_new_owner(next: Next) {
+    // Both sources peak at 0.5: the engine's tone and `write_tone`.
+    const SOURCE_PEAK: f32 = 0.5;
+    const LEVEL: f32 = 0.3;
+    // Opus rings a little above a pure tone's peak: 5% covers it.
+    const CODEC: f32 = 1.05;
+    let path = wav_path(match next {
+        Next::Share => "stage-level-share",
+        Next::QueuedTrack => "stage-level-queue",
+    });
+    let track = wav_path("stage-level-track");
+    let (host_room, ticket) = host().await;
+    let host = Session::start(host_room, Output::None).await.unwrap();
+    host.publish(SourceId(1), label("tone"), TONE)
+        .await
+        .unwrap();
+    let b = Session::start(guest(&ticket, "b").await, Output::None)
+        .await
+        .unwrap();
+    let theirs = match next {
+        Next::Share => {
+            b.publish(SourceId(1), label("tone"), TONE).await.unwrap();
+            key(b.room().me(), 1)
+        }
+        Next::QueuedTrack => {
+            write_tone(&track, 440.0, 30.0);
+            b.enqueue(track.to_path_buf()).await.unwrap();
+            key(b.room().me(), SourceId::QUEUE.0)
+        }
+    };
+    let room = guest(&ticket, "listener").await;
+    let opened = Instant::now();
+    let listener = Session::start(room, Output::Wav(path.to_path_buf()))
+        .await
+        .unwrap();
+    listener.set_stage_gain(LEVEL);
+    tokio::time::sleep(SETTLE * 4).await;
+    let switched = Instant::now();
+    b.room().intent(Intent::TakeStage(theirs));
+    wait_state(listener.room(), |s| s.first_seat() == Some(theirs)).await;
+    tokio::time::sleep(SETTLE * 5).await;
+    for s in [listener, b, host] {
+        s.close().await;
+    }
+    let w = wavcheck::read(&path);
+    let frame = |t: Instant| ((t - opened).as_secs_f64() * wavcheck::RATE) as usize;
+    let at = frame(switched);
+    let before = wavcheck::Wav {
+        samples: w.samples[at * 2 - secs_to_samples(SETTLE * 2)..at * 2].to_vec(),
+    };
+    let first_level = before.amplitude_at(440.0) as f32 / SOURCE_PEAK;
+    // Unsubscribing the first stream leaves silence until the new one fills its 200 ms buffer.
+    let gap = w
+        .zero_runs(100.0)
+        .into_iter()
+        .find(|r| r.end > at)
+        .expect("no gap between the two streams");
+    let new = &w.samples[gap.end * 2..];
+    let peak = |s: &[f32]| s.iter().fold(0.0f32, |a, s| a.max(s.abs())) / SOURCE_PEAK;
+    let first_frames = peak(&new[..secs_to_samples(Duration::from_millis(20))]);
+    let whole = peak(new);
+    let settled = wavcheck::Wav {
+        samples: new[secs_to_samples(SETTLE)..].to_vec(),
+    }
+    .amplitude_at(440.0) as f32
+        / SOURCE_PEAK;
+    eprintln!(
+        "first owner {first_level:.3}, new owner: first 20 ms peak {first_frames:.3}, \
+         peak {whole:.3}, settled {settled:.3} (of the source)"
+    );
+    assert!(
+        whole <= LEVEL * CODEC,
+        "the new owner peaks at {whole} of its source (first 20 ms: {first_frames}), above {LEVEL}"
+    );
+    assert!(
+        (settled - LEVEL).abs() < 0.02,
+        "the new owner settles at {settled}, not {LEVEL}"
+    );
+    assert!(
+        (first_level - LEVEL).abs() < 0.02,
+        "the first owner plays at {first_level}, not {LEVEL}"
     );
 }
 

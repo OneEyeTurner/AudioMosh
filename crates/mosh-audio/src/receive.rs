@@ -1053,4 +1053,20 @@ mod tests {
             "muted from the first sample"
         );
     }
+
+    #[test]
+    fn a_gain_that_comes_after_the_first_packets_applies_from_the_first_sample() {
+        let pkts = loud_tone(440.0, 0.5, 100);
+        let (early, rest): (Packets, Packets) = pkts.into_iter().partition(|p| p.0 <= 50.0);
+        let mut quiet = Mixer::new(RATE).unwrap();
+        quiet.subscribe(&[KEY]);
+        for (_, seq, p) in &early {
+            quiet.push_packet(KEY, *seq, p.clone());
+        }
+        // The stream has its player but has not filled its buffer, so nothing has sounded yet.
+        quiet.set_gain(KEY, 0.0);
+        let out = play(&mut quiet, &[(KEY, rest)], 300);
+        let peak = out.iter().fold(0.0f32, |a, s| a.max(s.abs()));
+        assert!(peak < 1e-6, "a stream at gain 0 sounded at {peak}");
+    }
 }
