@@ -19,6 +19,7 @@ mod playing;
 mod presence;
 mod progress;
 mod recent;
+mod search;
 mod settings;
 mod tools;
 mod update;
@@ -96,6 +97,9 @@ macro_rules! handler {
             tools::cancel_tools,
             tools::update_tools,
             tools::remove_tools,
+            search::search_youtube,
+            search::cancel_search,
+            search::search_thumbnail,
             settings::get_settings,
             settings::set_settings,
             settings::reset_settings,
@@ -147,6 +151,7 @@ fn main() {
         .manage(invites::ForgetKnown::default())
         .manage(levels::Wanted::default())
         .manage(lasers::OpenMenu::default())
+        .manage(search::Searches::default())
         // Rust writes invite links to the clipboard. The webview has no clipboard permission.
         .plugin(tauri_plugin_clipboard_manager::init())
         // Off until setup reads the user's setting, and without a task in a build that has no

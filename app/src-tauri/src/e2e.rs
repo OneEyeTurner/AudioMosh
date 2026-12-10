@@ -8,6 +8,8 @@
 //! - `MOSH_E2E_TOOLS=<dir>`: "Enable YouTube links" installs from this folder, laid out as
 //!   `mosh_engine::tools::Source::Dir` describes, instead of GitHub, and fetches ignore any
 //!   yt-dlp the user installed. The proof journey installs fakes this way without the network.
+//!   `search_thumbnail` then reads `<dir>/thumbs/<video id>.jpg` instead of fetching the
+//!   thumbnail from YouTube.
 //! - `MOSH_E2E_ROLL=<n>`: every choice this member's alien makes draws `n` instead of a random
 //!   value. 0 always quips and always answers, so the proof journey's bubbles come every run.
 //! - `MOSH_E2E_OS=<linux|macos|windows>`: `app_info` tells the UI it runs on that OS, so a Linux
