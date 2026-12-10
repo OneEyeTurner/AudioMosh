@@ -279,10 +279,9 @@
   .source.stage { box-shadow: 0 0 20px -8px var(--accent); }
   .source.stage::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--live); }
   .source.out { opacity: 0.6; }
-  /* A puck sent the member here: a still outline, which no motion setting needs to change. */
+  /* A puck sent the member here: a still outline, which no motion setting needs to change. The row keeps the
+     focus when it ends, and then the page's :focus-visible ring marks it for a keyboard. */
   .source.picked { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .source:focus { outline: none; }
-  .source.picked:focus { outline: 2px solid var(--accent); }
   .source.next { border-color: color-mix(in srgb, var(--accent) 55%, transparent); border-style: dashed; }
   .source.won { animation: won 1.1s ease-out; }
   @keyframes won {
