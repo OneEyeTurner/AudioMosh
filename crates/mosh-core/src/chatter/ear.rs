@@ -43,6 +43,30 @@ pub struct Heard {
     pub beats: u8,
 }
 
+/// The mean of the readings, each weighted by the time it covers and fading over a time constant:
+/// until that time has passed, close to the plain mean of every reading.
+#[derive(Clone, Copy, Debug, Default)]
+struct Mean {
+    /// The readings, each times its weight.
+    sum: f32,
+    /// The weights: below 1 until the time constant has passed.
+    weight: f32,
+}
+
+impl Mean {
+    /// Adds `level`, heard for `dt_ms`, and gives the mean: `level` itself while no time counted.
+    fn add(&mut self, level: f32, dt_ms: u64, tau_ms: f32) -> f32 {
+        let kept = (-(dt_ms as f32) / tau_ms).exp();
+        self.sum = self.sum * kept + level * (1.0 - kept);
+        self.weight = self.weight * kept + (1.0 - kept);
+        if self.weight > 0.0 {
+            self.sum / self.weight
+        } else {
+            level
+        }
+    }
+}
+
 /// What an alien heard of the song on air. Reset for each song.
 #[derive(Debug, Default)]
 pub struct Ear {
@@ -52,8 +76,11 @@ pub struct Ear {
     sound_ms: u64,
     /// The onsets heard, not wrapped.
     onsets: u32,
-    /// The running and the passage level, from the first sounding reading.
-    means: Option<(f32, f32)>,
+    /// The passage's level, over `PASSAGE_MS`.
+    passage: Mean,
+    /// The song's level: the passage's once the ear has heard `PASSAGE_MS` of sound, so no single
+    /// reading stands for the song, then following over `RUNNING_MS`.
+    running: Option<f32>,
     /// Sound time the passage has held above the running level by `STEP`.
     louder_ms: u64,
     /// Sound time the passage has held below it.
@@ -82,15 +109,11 @@ impl Ear {
         self.sound_ms += dt;
         self.onsets = self.onsets.wrapping_add(onsets);
 
-        let (running, passage) = match self.means {
-            None => (heard.level, heard.level),
-            Some((r, p)) => {
-                let follow =
-                    |m: f32, tau: f32| m + (heard.level - m) * (1.0 - (-(dt as f32) / tau).exp());
-                (follow(r, RUNNING_MS), follow(p, PASSAGE_MS))
-            }
+        let passage = self.passage.add(heard.level, dt, PASSAGE_MS);
+        self.running = match self.running {
+            Some(r) => Some(r + (heard.level - r) * (1.0 - (-(dt as f32) / RUNNING_MS).exp())),
+            None => (self.sound_ms as f32 >= PASSAGE_MS).then_some(passage),
         };
-        self.means = Some((running, passage));
         self.paces.push_back((self.sound_ms, self.onsets));
         while self
             .paces
@@ -104,8 +127,9 @@ impl Ear {
             *ms = if held { *ms + dt } else { 0 };
             *ms >= HOLD_MS
         };
-        let loud = hold(&mut self.louder_ms, passage >= running + STEP);
-        let quiet = hold(&mut self.softer_ms, passage <= running - STEP);
+        let gap = self.running.map_or(0.0, |r| passage - r);
+        let loud = hold(&mut self.louder_ms, gap >= STEP);
+        let quiet = hold(&mut self.softer_ms, gap <= -STEP);
         if self.sound_ms < SETTLE_MS {
             return None;
         }
@@ -178,6 +202,19 @@ mod tests {
             self
         }
 
+        /// Hears one reading of `level`, a quarter second.
+        fn once(&mut self, level: f32) -> &mut Self {
+            self.now += STEP_MS;
+            let heard = Heard {
+                level,
+                beats: self.beats,
+            };
+            if let Some(cue) = self.ear.hear(heard, self.now) {
+                self.cues.push((self.now, cue));
+            }
+            self
+        }
+
         fn said(&self) -> Vec<Cue> {
             self.cues.iter().map(|&(_, c)| c).collect()
         }
@@ -197,8 +234,27 @@ mod tests {
         assert_eq!(rig.said(), []);
         rig.play(10, 0.7, 100);
         assert_eq!(rig.said(), [Cue::Loud]);
+        let late = rig.cues[0].0 - 30_000;
+        assert!(
+            late <= PASSAGE_MS as u64 + HOLD_MS,
+            "{late} ms after it turned loud"
+        );
         rig.play(120, 0.7, 100);
         assert_eq!(rig.said(), [Cue::Loud], "once");
+    }
+
+    #[test]
+    fn a_join_as_a_bar_falls_into_its_rest_hears_a_steady_song_then_its_hush() {
+        let mut rig = Rig::default();
+        rig.play(1, 0.0, 0).once(0.15).play(2, 0.0, 0);
+        for _ in 0..4 {
+            rig.play(8, 0.52, 100).play(2, 0.0, 0);
+        }
+        assert_eq!(rig.said(), [], "the song is steady");
+        for _ in 0..3 {
+            rig.play(8, 0.19, 100).play(2, 0.0, 0);
+        }
+        assert_eq!(rig.said(), [Cue::Quiet]);
     }
 
     #[test]
