@@ -2,9 +2,12 @@
   import { store } from "./store.svelte";
   import { youtube } from "./youtube.svelte";
   import { offer } from "./youtube";
+  import * as api from "./api";
+  import { announce, inputKind, Searcher, type SearchState, type ShownHit } from "./search";
   import { fmtMegabytes } from "./util";
   import Icon from "./Icon.svelte";
   import InstallYourself from "./InstallYourself.svelte";
+  import SearchResults from "./SearchResults.svelte";
   import YouTubeOptIn from "./YouTubeOptIn.svelte";
 
   let url = $state("");
@@ -19,13 +22,65 @@
     void youtube.refresh(true);
   });
 
-  async function add() {
-    if (busy || !url.trim()) return;
+  const searchEnabled = $derived(youtube.ytdlp === true);
+  const kind = $derived(inputKind(url));
+  let found = $state<SearchState>({ phase: "idle" });
+  const searcher = new Searcher({
+    search: (words) => api.searchYoutube(words),
+    cancel: () => void api.cancelSearch().catch(() => {}),
+    thumbnail: (id) => api.searchThumbnail(id),
+    set: (s) => (found = s),
+  });
+  const listed = $derived(found.phase === "results" && found.open && found.hits.length > 0 && !busy ? found : null);
+  const activeId = $derived(listed && listed.active !== null ? `queue-search-option-${listed.active}` : undefined);
+
+  $effect(() => {
+    if (!searchEnabled) searcher.typed("", false);
+  });
+  $effect(() => () => searcher.reset());
+
+  async function add(link = url) {
+    if (busy || !link.trim()) return;
     youtube.justEnabled = false;
-    if (await store.enqueueUrl(url)) url = "";
+    if (await store.enqueueUrl(link)) {
+      url = "";
+      searcher.reset();
+    }
     // The error may be yt-dlp missing, or the user may just have installed it.
     else if (store.linkError) void youtube.refresh(true);
     input?.focus();
+  }
+
+  async function pick(hit: ShownHit) {
+    if (busy) return;
+    if (hit.live) {
+      store.linkError = "Live streams cannot be queued.";
+      input?.focus();
+      return;
+    }
+    searcher.blur();
+    await add(hit.url);
+  }
+
+  function keydown(e: KeyboardEvent) {
+    if (!searchEnabled || e.isComposing) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (searcher.move(e.key)) e.preventDefault();
+    } else if (e.key === "Escape") {
+      if (searcher.escape()) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    } else if (e.key === "Enter" && !busy) {
+      const hit = searcher.activeHit;
+      if (hit) {
+        e.preventDefault();
+        void pick(hit);
+      } else if (kind === "words") {
+        e.preventDefault();
+        searcher.submit(url);
+      }
+    }
   }
 
   function cancel() {
@@ -40,25 +95,37 @@
   });
 </script>
 
+<svelte:window onpointerdown={(e) => { if (e.target instanceof Node && !box.contains(e.target)) searcher.blur(); }} />
+
 <div
   class="link"
   data-testid="queue-link"
   bind:this={box}
   onfocusin={() => (using = true)}
-  onfocusout={(e) => { if (e.relatedTarget instanceof Node && !box.contains(e.relatedTarget)) using = false; }}
+  onfocusout={(e) => {
+    if (e.relatedTarget instanceof Node && !box.contains(e.relatedTarget)) {
+      using = false;
+      searcher.blur();
+    }
+  }}
 >
   <!-- Enter in the field submits. The button is never a submit button: one that turned into
        one mid-click, as Cancel does when the fetch ends at once, would submit the form again. -->
   <form class="row" onsubmit={(e) => (e.preventDefault(), void add())}>
-    <label class="sr-only" for="queue-link-input">Link to a song or video</label>
+    <label class="sr-only" for="queue-link-input">{searchEnabled ? "Search YouTube or paste a link" : "Link to a song or video"}</label>
     <span class="lead" aria-hidden="true"><Icon name="link" size={14} /></span>
     <input
       id="queue-link-input"
       class="input"
       data-testid="queue-link-input"
       type="text"
-      inputmode="url"
-      placeholder={youtube.ytdlp === false ? "Paste a link to an audio file" : "Paste a link to a song or video"}
+      inputmode={searchEnabled ? "search" : "url"}
+      placeholder={searchEnabled ? "Search YouTube, or paste a link" : youtube.ytdlp === false ? "Paste a link to an audio file" : "Paste a link to a song or video"}
+      role={searchEnabled ? "combobox" : undefined}
+      aria-autocomplete={searchEnabled ? "list" : undefined}
+      aria-expanded={searchEnabled ? !!listed : undefined}
+      aria-controls={searchEnabled ? "queue-link-results" : undefined}
+      aria-activedescendant={activeId}
       autocomplete="off"
       spellcheck="false"
       maxlength="4096"
@@ -66,10 +133,12 @@
       aria-invalid={store.linkError ? "true" : undefined}
       bind:value={url}
       bind:this={input}
-      oninput={() => {
+      oninput={(e) => {
         store.linkError = store.linkAdded = "";
         youtube.justEnabled = false;
+        searcher.typed(e.currentTarget.value, searchEnabled);
       }}
+      onkeydown={keydown}
       readonly={busy}
     />
     <!-- One button that turns into Cancel, so focus stays on it while the link downloads. -->
@@ -78,7 +147,11 @@
       class="btn btn-sm"
       data-testid={busy ? "queue-link-cancel" : "queue-link-add"}
       disabled={!busy && !url.trim()}
-      onclick={() => (busy ? cancel() : void add())}>{busy ? "Cancel" : "Add link"}</button
+      onclick={() => {
+        if (busy) cancel();
+        else if (searchEnabled && kind === "words") (searcher.submit(url), input?.focus());
+        else void add();
+      }}>{busy ? "Cancel" : searchEnabled && kind === "words" ? "Search" : "Add link"}</button
     >
   </form>
   <!-- Screen readers hear the phase and the title once. The byte count is for the eyes only. -->
@@ -89,6 +162,8 @@
       Added <bdi>{store.linkAdded}</bdi> to the queue.
     {:else if youtube.justEnabled}
       YouTube links are on.
+    {:else}
+      {announce(found)}
     {/if}
   </p>
   {#if store.fetching || store.linkAdded || youtube.justEnabled}
@@ -103,6 +178,17 @@
         <span class="on" data-testid="youtube-on"><Icon name="check" size={14} />YouTube links are on. Paste a link to a video.</span>
       {/if}
     </div>
+  {/if}
+  {#if found.phase === "searching" || (found.phase === "results" && found.hits.length === 0)}
+    <div class="status muted" aria-hidden="true" data-testid="queue-search-status">
+      {#if found.phase === "searching"}<span class="spinner"></span>Searching YouTube…{:else}No results.{/if}
+    </div>
+  {/if}
+  {#if listed}
+    <SearchResults hits={listed.hits} active={listed.active} onpick={(hit) => void pick(hit)} />
+  {/if}
+  {#if found.phase === "failed"}
+    <p class="inline-error" role="alert" data-testid="queue-search-error"><bdi>{found.message}</bdi></p>
   {/if}
   {#if store.linkError}
     <p class="inline-error" role="alert" data-testid="queue-link-error"><bdi>{store.linkError}</bdi></p>

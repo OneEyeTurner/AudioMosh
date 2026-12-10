@@ -333,6 +333,50 @@
     const tools = await invoke("tools_status");
     q("queue-link-input").scrollIntoView({ block: "center" });
     await shown("YT_ON offer=" + !!q("youtube-optin") + " ytdlp=" + tools.ytdlp + " versions=" + tools.managed?.ytdlp + "," + tools.managed?.deno + " focus=" + document.activeElement?.id);
+    {
+      const box = q("queue-link-input");
+      const options = () => [...document.querySelectorAll('[data-testid^="queue-search-option-"]')];
+      const rowText = (o) => [...o.querySelectorAll("bdi, .num")].map((e) => e.textContent.trim()).join(" / ");
+      const key = async (k) => { box.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })); await sleep(200); };
+      const said = () => document.getElementById("queue-link-status").textContent.replace(/\s+/g, " ").trim();
+      const at = () => (box.getAttribute("aria-activedescendant") ?? "none").replace("queue-search-option-", "");
+      const pics = () => [...q("queue-search-results").querySelectorAll("img")].map((i) => i.getAttribute("src") ?? "");
+      const drawn = () => pics().filter((src) => src.startsWith("data:image/jpeg;base64,")).length;
+      const typedAt = performance.now();
+      await type("queue-link-input", "night drive");
+      await wait("queue-search-option-0", 10000);
+      const paused = performance.now() - typedAt >= 500;
+      for (let i = 0; i < 50 && drawn() < 2; i++) await sleep(100);
+      q("queue-search-results").scrollIntoView({ block: "center" });
+      const found = "SEARCH count=" + options().length + " role=" + box.getAttribute("role") + " expanded=" + box.getAttribute("aria-expanded") +
+        " controls=" + (box.getAttribute("aria-controls") === q("queue-search-results").id) + " list=" + q("queue-search-results").getAttribute("role") +
+        " paused=" + paused + " thumbs=" + drawn() + " remote=" + pics().filter((src) => !src.startsWith("data:")).length + " button=" + q("queue-link-add").textContent.trim() +
+        " marked=" + options().filter((o) => o.getAttribute("aria-selected") === "true").length + " said=" + said() + " rows=" + options().map(rowText).join(" | ");
+      const walk = [];
+      await key("ArrowDown"); walk.push(at());
+      await shown(found);
+      for (let i = 0; i < 2; i++) { await key("ArrowDown"); walk.push(at()); }
+      const marked = options().filter((o) => o.getAttribute("aria-selected") === "true").map((o) => o.id.replace("queue-search-option-", "")).join(",");
+      const liveOff = options()[2]?.getAttribute("aria-disabled");
+      await key("Enter");
+      await sleep(500);
+      await report("SEARCH_KEYS walk=" + walk.join(",") + " marked=" + marked + " live=" + liveOff + " queued=" + (await queueNow()).length + " error=" + (q("queue-link-error")?.textContent.trim() ?? "none"));
+      await key("ArrowDown");
+      const wrapped = at();
+      await key("Enter");
+      for (let i = 0; i < 150 && (await queueNow()).length === 0; i++) await sleep(100);
+      const got = (await queueNow())[0];
+      await report("SEARCH_PICK wrapped=" + wrapped + " queued=" + got?.title + " text=" + JSON.stringify(box.value) + " list=" + !!q("queue-search-results") + " focus=" + document.activeElement?.id);
+      if (got) (await openIn("queue-toggle", "queue-remove-" + got.id)).click();
+      for (let i = 0; i < 50 && (await queueNow()).length > 0; i++) await sleep(100);
+      await closeIn("queue-toggle");
+      await type("queue-link-input", "--exec touch pwned");
+      await key("Enter");
+      await wait("queue-search-option-0", 10000);
+      await key("Escape");
+      await report("SEARCH_ESC expanded=" + box.getAttribute("aria-expanded") + " list=" + !!q("queue-search-results") + " text=" + box.value + " queue=" + (await queueNow()).length);
+      await type("queue-link-input", "");
+    }
     await click("settings-button");
     await click("settings-tab-library");
     const section = await wait("youtube-settings");

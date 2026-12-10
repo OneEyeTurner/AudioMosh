@@ -6,6 +6,7 @@ import type { Saucer } from "./saucer.ts";
 import type { BubbleView, ReactionName } from "./bubbles";
 import type { FeelingName, Preview, Temperament, Tint } from "./feelings";
 import type { ToolsView, UpdateView } from "./youtube";
+import type { SearchHit } from "./search";
 import { listen } from "@tauri-apps/api/event";
 import type { InboxView, LinkEvent } from "./invite";
 import type { CopiedUi, GateUi, LinkSettings } from "./invites";
@@ -367,6 +368,11 @@ export const enqueueFiles = (paths: string[]) => call<string[]>("enqueue_files",
 /** Downloads a pasted link on this machine and queues it. Resolves to the queued title. */
 export const enqueueUrl = (url: string) => call<string>("enqueue_url", { url });
 export const cancelUrl = () => call<void>("cancel_url");
+/** Up to three YouTube results for the words. A newer call stops the older one. */
+export const searchYoutube = (query: string) => call<SearchHit[]>("search_youtube", { query });
+export const cancelSearch = () => call<void>("cancel_search");
+/** A `data:` URL of the result's thumbnail, or null. */
+export const searchThumbnail = (id: string) => call<string | null>("search_thumbnail", { id });
 /** Whether links to web pages work. The queue panel asks, which also lets a due update check of
  * AudioMosh's yt-dlp and Deno start. */
 export const urlSupport = () => call<ToolsView>("url_support");

@@ -1,0 +1,5 @@
+#!/bin/sh
+# A yt-dlp stand-in for AudioMosh tests. A test that needs answers names a script in
+# MOSH_FAKE_YTDLP, which runs in its place with the same arguments.
+if [ -n "$MOSH_FAKE_YTDLP" ]; then exec "$MOSH_FAKE_YTDLP" "$@"; fi
+echo "fake yt-dlp for AudioMosh tests"

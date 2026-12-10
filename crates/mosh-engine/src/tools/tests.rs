@@ -7,7 +7,7 @@ use super::*;
 
 /// The file whose digest every yt-dlp line of `testdata/SHA2-256SUMS` lists. GnuPG signed that
 /// list with `testdata/test.key`.
-const FAKE_YTDLP: &[u8] = b"#!/bin/sh\necho \"fake yt-dlp for AudioMosh tests\"\n";
+const FAKE_YTDLP: &[u8] = include_bytes!("testdata/yt-dlp");
 const SUMS: &[u8] = include_bytes!("testdata/SHA2-256SUMS");
 const SUMS_SIG: &[u8] = include_bytes!("testdata/SHA2-256SUMS.sig");
 const TEST_KEY: &str = include_str!("testdata/test.key");
