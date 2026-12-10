@@ -22,11 +22,11 @@ async fn burst_delay_is_inside_the_playout_target() {
     let (host_room, ticket) = host().await;
     let host = Session::start(host_room, Output::None).await.unwrap();
     let guest_room = guest(&ticket, "g").await;
-    let path = std::env::temp_dir().join(format!("mosh-delay-{}.wav", std::process::id()));
+    let path = wavcheck::TempWav::new("delay");
     // The WAV's clock starts when `Session::start` is called, right after this instant, however
     // long the file and its writer thread take to start.
     let t0 = Instant::now();
-    let guest = Session::start(guest_room, Output::Wav(path.clone()))
+    let guest = Session::start(guest_room, Output::Wav(path.to_path_buf()))
         .await
         .unwrap();
 
@@ -92,7 +92,6 @@ async fn burst_delay_is_inside_the_playout_target() {
     println!(
         "delay per burst (ms): {delays:.1?}, sender {sender_late:.1} ms late on average, underruns {underruns} (1 is the stream's end), late {late} (backlog skips on loopback)"
     );
-    std::fs::remove_file(path).unwrap();
     assert_eq!(delays.len() as u64, BURSTS);
     // Drift correction holds the queue at the target, not the delay, so a sender that runs late on
     // average adds that lateness to the delay, up to 5 ms more per second. This thread's 20 ms

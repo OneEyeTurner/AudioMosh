@@ -8,6 +8,29 @@ pub struct Wav {
 
 pub const RATE: f64 = 48_000.0;
 
+/// A WAV in the temp folder, named for its test and this process, and removed when it drops, so a
+/// test that panics leaves no file behind.
+pub struct TempWav(std::path::PathBuf);
+
+impl TempWav {
+    pub fn new(name: &str) -> TempWav {
+        TempWav(std::env::temp_dir().join(format!("mosh-{name}-{}.wav", std::process::id())))
+    }
+}
+
+impl std::ops::Deref for TempWav {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempWav {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 pub fn read(path: &std::path::Path) -> Wav {
     let b = std::fs::read(path).unwrap();
     assert_eq!(&b[0..4], b"RIFF");
