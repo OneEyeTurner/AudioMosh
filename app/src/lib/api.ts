@@ -400,10 +400,14 @@ export interface SettingsView { settings: Settings; notice: string | null }
 export interface FavoritesView { favorites: FavoriteView[]; notice: string | null }
 /** Favorites stay on this machine, in `favorites.json`. */
 export const favorites = () => call<FavoritesView>("favorites");
+/** The whole list after a save, the newest first, and the cover kept for the song as a `data:` URL. */
+export interface FavoriteAdded { favorites: FavoriteView[]; cover: string | null }
 /** Favorites the song the stage card shows. `entry` names a queued track, so Rust can keep the
- * link of a download this machine queued. Resolves to the whole list, the newest first. */
+ * link of a download this machine queued. */
 export const addFavorite = (song: { title: string; artist: string; entry: number | null }) =>
-  call<FavoriteView[]>("add_favorite", { song });
+  call<FavoriteAdded>("add_favorite", { song });
+/** Favorites a Library entry by id: Rust reads its title, artist and link. */
+export const addLibraryFavorite = (id: number) => call<FavoriteAdded>("add_library_favorite", { id });
 export const removeFavorites = (keys: string[]) => call<FavoriteView[]>("remove_favorites", { keys });
 /** A cover as a `data:image/jpeg;base64,` URL, by favorite key, for each favorite that has one. */
 export const favoriteCovers = () => call<Record<string, string>>("favorite_covers");

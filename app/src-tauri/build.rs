@@ -68,6 +68,7 @@ const COMMANDS: &[&str] = &[
     "reset_settings",
     "favorites",
     "add_favorite",
+    "add_library_favorite",
     "remove_favorites",
     "set_loves_current",
     "favorite_covers",

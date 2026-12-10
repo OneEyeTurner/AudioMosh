@@ -77,6 +77,7 @@
     "allow-reset-settings",
     "allow-favorites",
     "allow-add-favorite",
+    "allow-add-library-favorite",
     "allow-remove-favorites",
     "allow-set-loves-current",
     "allow-favorite-covers",

@@ -21,7 +21,8 @@ import {
   typedWait, wordsOk, type Board, type ChatLine, type Limits, type ReactionName,
 } from "./bubbles";
 import type { RecentRoom } from "./recent";
-import { loveKey, lovedSong, matchingKeys, stageSong, type FavoriteView, type StageSong } from "./favorites";
+import type { LibraryEntry } from "./library";
+import { librarySong, loveKey, lovedSong, matchingKeys, stageSong, type FavoriteView, type StageSong } from "./favorites";
 import { Cheers } from "./fans";
 import { wonOver, type FeelingName, type Temperament, type Tint } from "./feelings";
 import { DONE_MS, PRESS_WAIT_MS, answered, hostLeft, settled, started, type MediaKey, type Press } from "./presses";
@@ -35,7 +36,14 @@ import { decode } from "./look";
 export interface ToastAction { label: string; aria: () => string; run: () => void }
 /** "spotlight": the stage is free in Open mode, with a button to take it. "join": a seat is free in
  * Multi, with a button to join. Both stay until used, dismissed or no longer on offer. */
-export interface Toast { id: number; text: string; kind: "error" | "info" | "love" | "spotlight" | "join"; action?: ToastAction }
+/** `thumb`: a cover's `data:` URL, shown in place of the icon. */
+export interface Toast {
+  id: number;
+  text: string;
+  kind: "error" | "info" | "love" | "spotlight" | "join";
+  action?: ToastAction;
+  thumb?: string;
+}
 const isOffer = (k: Toast["kind"]) => k === "spotlight" || k === "join";
 
 /** Where the lobby kept the name and the output before settings had a file. Read once, to move
@@ -146,6 +154,8 @@ class RoomStore {
   favorites = $state<FavoriteView[]>([]);
   /** A favorite is being saved or removed, so the heart waits. */
   favoriteBusy = $state(false);
+  /** Counts saves from a heart, so the Favorites button bumps on each. */
+  favoriteSaves = $state(0);
 
   /** What the room's aliens say and react with, as this screen shows it. */
   board = $state<Board>(EMPTY_BOARD);
@@ -509,13 +519,27 @@ class RoomStore {
 
   /** A seat's heart: favorites its song, or removes every favorite that is it. */
   async toggleFavorite(s: StageSong) {
+    await this.#toggleFavorite(s.title, matchingKeys(this.favorites, s), () => api.addFavorite({ title: s.title, artist: s.artist, entry: s.entry }));
+  }
+
+  /** A Library entry's heart, as a seat's. */
+  async toggleLibraryFavorite(e: LibraryEntry) {
+    await this.#toggleFavorite(e.title, matchingKeys(this.favorites, librarySong(e)), () => api.addLibraryFavorite(e.id));
+  }
+
+  async #toggleFavorite(title: string, keys: string[], add: () => Promise<api.FavoriteAdded>) {
     if (this.favoriteBusy) return;
     this.favoriteBusy = true;
     try {
-      const keys = matchingKeys(this.favorites, s);
-      this.favorites = keys.length
-        ? await api.removeFavorites(keys)
-        : await api.addFavorite({ title: s.title, artist: s.artist, entry: s.entry });
+      if (keys.length) {
+        this.favorites = await api.removeFavorites(keys);
+        this.toast(`Removed ${title} from your favorites.`, "info");
+      } else {
+        const { favorites, cover } = await add();
+        this.favorites = favorites;
+        this.toast(`Saved ${title} to your favorites${cover ? ", with its cover" : ""}.`, "love", undefined, cover ?? undefined);
+        this.favoriteSaves++;
+      }
     } catch (e) {
       this.#fail(e);
     } finally {
@@ -586,12 +610,12 @@ class RoomStore {
 
   /** A toast with an action stays until it is dismissed or its offer ends, so its button has no
    * time limit. Returns its id, for `dismissToast`. */
-  toast(text: string, kind: Toast["kind"] = "error", action?: ToastAction): number {
+  toast(text: string, kind: Toast["kind"] = "error", action?: ToastAction, thumb?: string): number {
     const id = ++this.#toastId;
     const others = this.toasts.filter((t) => !isOffer(t.kind));
     const room = isOffer(kind) ? MAX_PLAIN_TOASTS : MAX_PLAIN_TOASTS - 1;
     const drop = new Set(others.slice(0, Math.max(0, others.length - room)).map((t) => t.id));
-    this.toasts = [...this.toasts.filter((t) => !drop.has(t.id)), { id, text, kind, action }];
+    this.toasts = [...this.toasts.filter((t) => !drop.has(t.id)), { id, text, kind, action, thumb }];
     if (!action) setTimeout(() => this.dismissToast(id), 7000);
     return id;
   }

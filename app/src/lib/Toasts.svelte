@@ -28,7 +28,8 @@
 <div class="toasts" aria-live="polite" aria-atomic="false">
   {#each store.toasts as t (t.id)}
     <div class="toast card" class:error={t.kind === "error"} class:love={t.kind === "love"} class:spotlight={t.kind === "spotlight" || t.kind === "join"} data-testid="toast" data-kind={t.kind} data-toast-id={t.id} role={t.kind === "error" ? "alert" : "status"}>
-      <Icon name={t.kind === "error" ? "warning" : t.kind === "love" ? "heart" : t.kind === "spotlight" ? "stage" : t.kind === "join" ? "users" : "check"} />
+      {#if t.thumb}<img class="thumb" src={t.thumb} alt="" width="32" height="32" data-testid="toast-thumb" />
+      {:else}<Icon name={t.kind === "error" ? "warning" : t.kind === "love" ? "heart" : t.kind === "spotlight" ? "stage" : t.kind === "join" ? "users" : "check"} />{/if}
       <span class="text"><bdi>{t.text}</bdi></span>
       {#if t.action}
         {@const action = t.action}
@@ -58,4 +59,5 @@
   .text { flex: 1; overflow-wrap: anywhere; padding-top: 1px; }
   @keyframes in { from { transform: translateY(8px); opacity: 0; } }
   .toast > :global(svg) { margin-top: 2px; flex: none; }
+  .thumb { width: 32px; height: 32px; border-radius: 6px; flex: none; display: block; object-fit: cover; margin: -6px 0; }
 </style>

@@ -1,11 +1,24 @@
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
+import { createSubscriber } from "svelte/reactivity";
 import * as api from "./api";
 import { EMPTY_LIBRARY, capBytes, keepOf, replaces, type Keep, type LibraryEntry, type LibraryView } from "./library";
 import { store } from "./store.svelte";
 import { AUDIO_EXTENSIONS } from "./util";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+const minutes = createSubscriber((update) => {
+  const t = setInterval(update, 60_000);
+  return () => clearInterval(t);
+});
+
+/** Now, for day labels. A page that shows one reads it again each minute, so Today turns into
+ * Yesterday at midnight. */
+export function dayNow(): number {
+  minutes();
+  return Date.now();
+}
 
 /** Shows up to two lines, then how many more. */
 function report(lines: string[], what: string) {

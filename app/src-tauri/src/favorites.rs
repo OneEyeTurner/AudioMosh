@@ -482,6 +482,14 @@ impl Favorites {
         }
     }
 
+    /// The list after `f` was added, and the cover kept for it, for the save's toast.
+    fn added(&self, f: &Favorite, list: Vec<Favorite>) -> Added {
+        Added {
+            favorites: views(list),
+            cover: self.read_cover(f).map(|b| cover_url(&b)),
+        }
+    }
+
     fn take_notice(&self) -> Option<String> {
         self.notice.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
@@ -864,7 +872,7 @@ pub async fn add_favorite(
     state: State<'_, AppState>,
     store: State<'_, Favorites>,
     song: SongIn,
-) -> Res<Vec<FavoriteView>> {
+) -> Res<Added> {
     let session = crate::commands::current_session(&state).await.ok();
     let url = song.entry.and_then(|id| session.as_ref()?.entry_origin(id));
     let f = checked(&song.title, &song.artist, url, now_ms())?;
@@ -880,11 +888,36 @@ pub async fn add_favorite(
             .flatten(),
         None => None,
     };
-    let list = store.add(f, cover).map(views)?;
+    let list = store.add(f.clone(), cover)?;
     if let Some(session) = session {
         love_on_stage(session.room(), &song);
     }
-    Ok(list)
+    Ok(store.added(&f, list))
+}
+
+/// Favorites the Library entry `id`. Rust reads its title, artist and link, so the page never
+/// sends a link. It keeps no cover: the library has none.
+#[tauri::command]
+pub async fn add_library_favorite(
+    library: State<'_, crate::library::Library>,
+    store: State<'_, Favorites>,
+    id: u64,
+) -> Res<Added> {
+    let library = library.inner().clone();
+    let song = crate::library::blocking(move || library.song(id))
+        .await?
+        .ok_or("That song is no longer in your library.")?;
+    let f = checked(&song.title, &song.artist, song.url, now_ms())?;
+    let list = store.add(f.clone(), None)?;
+    Ok(store.added(&f, list))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Added {
+    favorites: Vec<FavoriteView>,
+    /// The cover kept for the song, as a `data:` URL, when it has one.
+    cover: Option<String>,
 }
 
 /// Tells the owner of the song on stage, through the host, that this member favorited it, when
@@ -965,17 +998,18 @@ pub async fn remove_favorites(
     store.remove(&keys).map(views)
 }
 
-fn cover_urls(covers: Vec<(String, Vec<u8>)>) -> HashMap<String, String> {
+fn cover_url(bytes: &[u8]) -> String {
     use base64::Engine as _;
+    format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+fn cover_urls(covers: Vec<(String, Vec<u8>)>) -> HashMap<String, String> {
     covers
         .into_iter()
-        .map(|(key, bytes)| {
-            let url = format!(
-                "data:image/jpeg;base64,{}",
-                base64::engine::general_purpose::STANDARD.encode(bytes)
-            );
-            (key, url)
-        })
+        .map(|(key, bytes)| (key, cover_url(&bytes)))
         .collect()
 }
 
@@ -1452,6 +1486,20 @@ mod tests {
         );
         let mp3 = "https://cdn.a.test/audio.mp3?token=s3cret";
         assert_eq!(link_key(mp3).0, link_id(mp3));
+    }
+
+    #[test]
+    fn an_add_reports_the_cover_it_kept_for_its_toast() {
+        let d = dir("added-cover");
+        let store = Favorites::load(Some(d.0.join(FILE)), Some(d.0.join(COVERS)), 1, true);
+        let (a, b) = (fav("a", "", None, 1), fav("b", "", None, 2));
+        let list = store.add(a.clone(), Some(cover(1))).unwrap();
+        let url = store.added(&a, list).cover.unwrap();
+        assert!(url.starts_with("data:image/jpeg;base64,/9j/"), "{url}");
+        let list = store.add(b.clone(), None).unwrap();
+        let added = store.added(&b, list);
+        assert_eq!(added.cover, None);
+        assert_eq!(added.favorites.len(), 2);
     }
 
     fn song_in(title: &str, artist: &str, entry: Option<u32>) -> SongIn {

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
   import { store } from "./store.svelte";
-  import { library } from "./library.svelte";
+  import { dayNow, library } from "./library.svelte";
   import { favorites } from "./favorites.svelte";
   import { activeAfterRemoval, isRowAct, mainAction, matchesQuery, queryWords, revealRow, sortFavorites, visibleRange, type FavoriteSort, type FavoriteView, type RowAct } from "./favorites";
   import { trapTab } from "./dialog";
@@ -46,6 +46,7 @@
   const queueable = $derived(chosen.filter((f) => mainAction(f, entries, inRoom).kind !== "copy").length);
   const summary = $derived(!total ? "" : words.length ? `${shown.length} of ${total}` : total === 1 ? "1 song" : `${total} songs`);
   const oneLink = $derived(chosen.length === 1 && chosen[0].link ? chosen[0] : null);
+  const now = $derived(dayNow());
 
   onMount(() => {
     dlg.showModal();
@@ -337,6 +338,7 @@
           selected={selected.has(f.key)}
           {entries}
           {inRoom}
+          {now}
         />
       {/each}
       <div style:height={`${span.after}px`} aria-hidden="true"></div>
