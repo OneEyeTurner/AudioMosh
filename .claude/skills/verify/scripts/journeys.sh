@@ -4,9 +4,10 @@
 JOURNEYS_DIR=$(dirname "$HERE")/journeys
 
 # journey_names: prints each folder of journeys/ that has a journey's name, one a line, in glob order.
-# Any other folder is named on stderr, and then it returns 1.
+# Any other folder is named on stderr, and then it returns 1. A journeys/ that is a link names nothing.
 journey_names() {
   local d n rc=0
+  if [ -L "${JOURNEYS_DIR%/}" ]; then echo "journeys: a link, not a folder" >&2; return 1; fi
   for d in "$JOURNEYS_DIR"/*/; do
     [ -d "$d" ] || continue
     n=$(basename "$d")
