@@ -2108,8 +2108,8 @@ run_app_shows_marks() {
   check "N app exit 0" "$rc" "exit $rc"
   grep -q '^E2E PICKER first=ring cards=15 checked=partyHat focus=mark-partyHat said=Saved: Party hat\. saved=partyHat described=[1-9][0-9]* framed=true dialogScroll=0 errors=0$' "$log"
   check "N from the checked ring, card by card as the arrow keys go, Party hat is picked, keeps the focus, is said once and saved, only the pane scrolls, and the page throws nothing" $? "$(grep '^E2E PICKER' "$log")"
-  grep -q '^E2E SEEN mark=partyHat sizes=26:partyHat:26,20:partyHat:20,16:partyHat:16 where=Ready to play|Turn line|Owner line hidden=true framed=true dialogScroll=0$' "$log"
-  check "N above the cards, Party hat shows at 26, 20 and 16 px, as Ready to play, the turn line and the owner line draw it, hidden from screen readers" $? "$(grep '^E2E SEEN' "$log")"
+  grep -q '^E2E SEEN mark=partyHat sizes=26:partyHat:26,20:partyHat:20,16:partyHat:16,sky:partyHat:96 where=Ready to play|Turn line|Owner line|In the sky hidden=true framed=true dialogScroll=0$' "$log"
+  check "N above the cards, Party hat shows at 26, 20 and 16 px, as Ready to play, the turn line and the owner line draw it, and on the rider of your saucer in the sky, hidden from screen readers" $? "$(grep '^E2E SEEN' "$log")"
   # The guests stay on after the app closes, so their last lines name the room without it: show the line that matched.
   grep -q '^marks: .*"ada"=partyHat' "$OUT/n-moon.err"
   check "N mosh join prints the app's mark, partyHat" $? "$(grep -m1 '^marks: .*"ada"=' "$OUT/n-moon.err")"

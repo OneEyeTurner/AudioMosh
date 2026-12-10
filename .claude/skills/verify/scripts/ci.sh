@@ -219,7 +219,7 @@ SHOTS=(
   "M m-confirm Make host now's confirm: what the guest gets, what stops, and that the app stays in the room"
   "M m-after the app as a guest after the hand-over: Everyone here names the guest as host and the app Next host, no Copy invite link, the mode chip only shows the mode, and the toast says so"
   "N n-picker Settings, Profile: When you're on stage, 15 marks in four groups on your own alien, Party hat picked"
-  "N n-seen Settings, Profile: above the cards, Party hat at the three sizes friends see it: Ready to play, the turn line and the owner line"
+  "N n-seen Settings, Profile: above the cards, Party hat at the three sizes friends see it, Ready to play, the turn line and the owner line, and on your saucer in the sky"
   "N n-room the guest's tone on stage, every popover closed: its alien wears its Little moon in Ready to play and on the stage card's owner line"
   "N n-crew the same with Everyone here open: the guest's card wears the moon too, the app's own alien nothing (sky and bubbles hidden for the shot)"
   "N n-turn round robin, the guest's turn on stage: the turn line's Now pill wears its Little moon too (sky and bubbles hidden for the shot)"
