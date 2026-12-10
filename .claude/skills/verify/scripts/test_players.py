@@ -192,16 +192,25 @@ kill -0 "$m" 2>/dev/null && echo "mpv plays"
         self.assertEqual(ipc, ['["set_property", "volume", 100]', '["set_property", "volume", 0]'])
         self.assertIn("mpv plays", out)
 
+    def test_quiet_player_turns_mpv_down_and_ends_the_guard(self):
+        out, ipc, _ = self.loud("""
+loud_player "$m" "$T/ipc" "$T/why"
+guard=$LOUD_GUARD
+quiet_player "$m" "$T/ipc"
+gone "$guard" && echo "guard ended"
+kill -0 "$m" 2>/dev/null && echo "mpv plays"
+""")
+        self.assertEqual(ipc[:2], ['["set_property", "volume", 100]', '["set_property", "volume", 0]'])
+        self.assertIn("guard ended", out)
+        self.assertIn("mpv plays", out)
+
     def test_quiet_player_stops_an_mpv_that_does_not_answer(self):
         out, _, _ = self.loud("""
-loud_player "$m" "$T/ipc" "$T/why"
 touch "$T/deaf"
 quiet_player "$m" "$T/ipc"
 gone "$m" && echo "mpv stopped"
-gone "$LOUD_GUARD" && echo "guard ended"
 """)
         self.assertIn("mpv stopped", out)
-        self.assertIn("guard ended", out)
 
 
 class LaunchTone(Shell):
