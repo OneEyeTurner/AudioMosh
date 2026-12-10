@@ -123,6 +123,16 @@ export interface Settings {
   laserImpact: number;
   /** My level for the whole Multi stage, 0 to 200 percent, on this device only. 100 by default. */
   stageLevel: number;
+  /** "Park the aliens": no saucer leaves its place. On this device only, never sent to the room.
+   * Off by default. */
+  parkAliens: boolean;
+  /** "Keep aliens off the controls": saucers fly behind buttons and text. On this device only,
+   * never sent to the room. On by default. */
+  aliensOffControls: boolean;
+  /** "Hide automated messages": the chat history lists only typed words and reactions a member
+   * sent, and hides quips and replies. On this device only, never sent to the room. Off by
+   * default. */
+  chatHandOnly: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -171,6 +181,9 @@ export const DEFAULT_SETTINGS: Settings = {
   laserType: 0,
   laserImpact: 0,
   stageLevel: 100,
+  parkAliens: false,
+  aliensOffControls: true,
+  chatHandOnly: false,
 };
 
 export const MAX_VOLUME = 200;

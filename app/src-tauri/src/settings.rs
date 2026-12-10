@@ -267,6 +267,16 @@ pub struct Settings {
     /// This device's level for the whole Multi stage, in percent, 0 to [`MAX_VOLUME`]. It never
     /// goes on the wire. A field of its own, so older builds, which know no Multi stage, ignore it.
     pub stage_level: u32,
+    /// "Park the aliens": no saucer leaves its place. This device's choice only, never on the
+    /// wire. A field of its own, so older builds ignore it. Off by default.
+    pub park_aliens: bool,
+    /// "Keep aliens off the controls": saucers fly behind buttons and text. This device's choice
+    /// only, never on the wire. A field of its own, so older builds ignore it. On by default.
+    pub aliens_off_controls: bool,
+    /// "Hide automated messages": while on, the chat history lists only typed words and reactions
+    /// a member sent, and hides quips and replies. This device's choice only, never on the wire.
+    /// A field of its own, so older builds ignore it. Off by default.
+    pub chat_hand_only: bool,
 }
 
 impl Default for Settings {
@@ -314,6 +324,9 @@ impl Default for Settings {
             laser_type: 0,
             laser_impact: 0,
             stage_level: 100,
+            park_aliens: false,
+            aliens_off_controls: true,
+            chat_hand_only: false,
         }
     }
 }
@@ -658,6 +671,10 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         saucer,
         saucer_look,
         others_marks: field(&obj, "othersMarks", |_: &OthersMarks| true).unwrap_or(d.others_marks),
+        park_aliens: field(&obj, "parkAliens", |_: &bool| true).unwrap_or(d.park_aliens),
+        aliens_off_controls: field(&obj, "aliensOffControls", |_: &bool| true)
+            .unwrap_or(d.aliens_off_controls),
+        chat_hand_only: field(&obj, "chatHandOnly", |_: &bool| true).unwrap_or(d.chat_hand_only),
     };
     Some(Loaded {
         settings,
@@ -987,6 +1004,9 @@ mod tests {
             laser_type: 3,
             laser_impact: 5,
             stage_level: 150,
+            park_aliens: true,
+            aliens_off_controls: false,
+            chat_hand_only: true,
         }
     }
 
@@ -1525,6 +1545,30 @@ mod tests {
         assert!(parse("{}").unwrap().menu_presence);
         assert!(parse(r#"{"menuPresence":"no"}"#).unwrap().menu_presence);
         assert!(!parse(r#"{"menuPresence":false}"#).unwrap().menu_presence);
+    }
+
+    #[test]
+    fn saucer_flight_settings_default_and_read() {
+        let d = Settings::default();
+        assert!(!d.park_aliens);
+        assert!(d.aliens_off_controls);
+        let p = parse("{}").unwrap();
+        assert!(!p.park_aliens);
+        assert!(p.aliens_off_controls);
+        let p = parse(r#"{"parkAliens":"yes","aliensOffControls":0}"#).unwrap();
+        assert!(!p.park_aliens);
+        assert!(p.aliens_off_controls);
+        let p = parse(r#"{"parkAliens":true,"aliensOffControls":false}"#).unwrap();
+        assert!(p.park_aliens);
+        assert!(!p.aliens_off_controls);
+    }
+
+    #[test]
+    fn chat_hand_only_is_off_until_turned_on() {
+        assert!(!Settings::default().chat_hand_only);
+        assert!(!parse("{}").unwrap().chat_hand_only);
+        assert!(!parse(r#"{"chatHandOnly":"yes"}"#).unwrap().chat_hand_only);
+        assert!(parse(r#"{"chatHandOnly":true}"#).unwrap().chat_hand_only);
     }
 
     #[test]
