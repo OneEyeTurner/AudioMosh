@@ -4,7 +4,7 @@
   let { id, label, align = "left", width, role = "region", children }: { id: string; label: string; align?: "left" | "right"; width: number; role?: string; children: Snippet } = $props();
 </script>
 
-<div class="pop" class:right={align === "right"} {id} {role} aria-label={label} style:--w={`${width}px`}>
+<div class="pop" class:right={align === "right"} {id} {role} aria-label={label} style:--w={`${width}px`} data-cover>
   {@render children()}
 </div>
 

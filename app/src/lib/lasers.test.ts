@@ -295,6 +295,7 @@ test("a laser starts at the alien at work, else at its saucer when it shows, els
   assert.equal(from(room), "saucer", "the saucer that shows comes before the cards ahead of it in the page");
   assert.equal(from([gone("work", "work"), ...room]), "saucer", "an alien at work with no box is not a place to start");
   assert.equal(from([gone("list", "card"), shown("row", "card"), out("saucer", "saucer"), shown("crew", "crew")]), "row", "the saucer off screen, the row in view");
+  assert.equal(from([shown("list", "card"), shown("row", "card"), out("saucer", "saucer"), shown("crew", "crew")]), "list", "the saucer under the open Everyone here panel: the avatar on the panel");
   assert.equal(from([out("row", "card"), gone("saucer", "saucer"), shown("crew", "crew")]), "row", "a row scrolled out of its list still says which way");
   assert.equal(from([gone("list", "card"), gone("row", "card"), gone("saucer", "saucer"), shown("crew", "crew")]), "crew", "none laid out: the crew button");
   assert.equal(from([gone("saucer", "saucer"), gone("crew", "crew")]), null, "nothing here at all");

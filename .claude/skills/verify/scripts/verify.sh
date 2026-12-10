@@ -844,8 +844,8 @@ PY
   check "C Favorites is a menu with presence: bo hears ada at work in it, ada's alien sits on it, friends see it at Settings" $? "$(grep '^E2E FAVORITES' "$log") | $(grep -m1 'in favorites' "$OUT/c-bo.err")"
   grep -q '^E2E HOST_SHOWN shot=true$' "$log" && grep -q '^E2E HANDED host=bo landed=true ' "$log"
   check "C Make host now fires the app's laser at bo, who hosts after it" $? "$(grep '^E2E HANDED' "$log")"
-  grep -q '^E2E HOST_FROM saucer=true ' "$log"
-  check "C the app's laser starts at its own saucer, not at its avatar in Everyone here" $? "$(grep '^E2E HOST_FROM' "$log")"
+  grep -q '^E2E HOST_FROM avatar=true covered=true clear=false ' "$log"
+  check "C with the app's saucer under the open Everyone here panel, its laser starts at its avatar on the panel" $? "$(grep '^E2E HOST_FROM' "$log")"
   grep -Eq '^shot from "ada": member:[0-9]+$' "$OUT/c-bo.err"
   check "C bo, the new host, hears the shot at itself" $? "$(grep '^shot from "ada"' "$OUT/c-bo.err")"
   [ -d "$SECRET/c-app.key.library" ] && [ -z "$(ls -A "$SECRET/c-app.key.library")" ]
