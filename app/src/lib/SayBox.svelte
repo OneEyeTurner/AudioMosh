@@ -191,7 +191,7 @@
 <style>
   .say { position: relative; display: flex; align-items: center; gap: 6px; flex: 0 1 460px; min-width: 0; }
   .feel-chip {
-    display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px 0 6px; flex: none;
+    display: inline-flex; align-items: center; gap: 5px; height: var(--control-h-sm); padding: 0 9px 0 6px; flex: none;
     background: transparent; color: var(--text); border: 1px solid var(--hairline); border-radius: 999px; font-size: 12px;
   }
   .feel-line { flex: none; display: flex; }
@@ -206,7 +206,7 @@
   .feel-menu:focus { outline: none; }
   .menu-title { padding: 4px 8px; font-size: 12px; color: var(--muted); }
   .row { display: flex; align-items: center; gap: 9px; padding: 6px 9px; font-size: 13px; }
-  .input { flex: 1; min-width: 0; height: 30px; padding: 0 8px; font-size: 13px; }
+  .input { flex: 1; min-width: 0; height: var(--control-h-sm); min-height: 0; padding: 0 8px; font-size: 13px; }
   .send { flex: none; padding: 0 9px; }
   .react { width: 30px; padding: 0; font-size: 15px; }
   .react-wrap { position: relative; flex: none; display: flex; }

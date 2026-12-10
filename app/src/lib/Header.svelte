@@ -94,8 +94,10 @@
   .menu button { text-align: left; padding: 8px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text); }
   .menu button:hover, .menu button:focus-visible { background: var(--surface-2); }
   .warn { color: var(--amber-text); border-color: var(--amber); background: var(--amber-bg); }
-  .out { position: relative; display: inline-grid; place-items: center; width: 34px; height: 34px; flex: none; color: var(--muted); border: 1px solid var(--hairline); border-radius: 10px; background: var(--surface-2); }
+  .out { position: relative; display: inline-grid; place-items: center; width: var(--control-h); height: var(--control-h); flex: none; color: var(--muted); border: 1px solid var(--hairline); border-radius: 10px; background: var(--surface-2); }
   .out:hover { border-color: var(--muted); }
+  /* The settings button, as tall as the bar's other controls. */
+  .header > :global(.icon-btn) { width: var(--control-h); height: var(--control-h); }
   .out:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
   .out select { position: absolute; inset: 0; width: 100%; min-height: 0; padding: 0; opacity: 0; cursor: pointer; }
   .confirm { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; font-size: 13px; }
