@@ -7,7 +7,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,6 +16,7 @@ use anyhow::{Context, Result};
 use mosh_audio::codec::FRAME_LEN;
 use mosh_audio::effects::Chain;
 use mosh_audio::file::FileSource;
+use mosh_audio::loudness::Meter;
 use mosh_audio::receive::TARGET_FRAMES;
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId};
@@ -45,6 +47,11 @@ const END_RETRY: Duration = Duration::from_secs(1);
 const MIN_REPEAT_PLAY: Duration = Duration::from_secs(1);
 /// The seek cell when no seek waits.
 const NO_SEEK: u64 = u64::MAX;
+/// How much of a track the loudness measure reads: ten minutes of 48 kHz stereo.
+// shortcut: a track longer than this is measured by its first ten minutes and only ever turned
+// down, so a long quiet mix plays as it is, and not raised. Measure the whole track on a
+// background thread, or read the container's loudness tag, if users queue hour-long mixes.
+const MEASURE_LIMIT: usize = 10 * 60 * SAMPLE_RATE as usize * 2;
 
 /// `Session::enqueue` waited for the host to list the entry and gave up. The host may be gone, so
 /// a caller with more files to queue stops instead of waiting again for each.
@@ -84,6 +91,8 @@ pub(super) struct TrackFile {
     artist: Option<String>,
     _temp: Option<TempDownload>,
     hold: Option<Arc<dyn TrackHold>>,
+    /// The one gain that levels the track, set the first time anything asks. See [`Self::gain`].
+    gain: OnceLock<f32>,
 }
 
 impl TrackFile {
@@ -95,6 +104,7 @@ impl TrackFile {
             artist: None,
             _temp: None,
             hold: None,
+            gain: OnceLock::new(),
         }
     }
 
@@ -111,6 +121,7 @@ impl TrackFile {
             artist,
             _temp: Some(temp),
             hold: None,
+            gain: OnceLock::new(),
         }
     }
 
@@ -122,6 +133,7 @@ impl TrackFile {
             artist: None,
             _temp: None,
             hold: Some(hold),
+            gain: OnceLock::new(),
         }
     }
 
@@ -129,6 +141,31 @@ impl TrackFile {
         if let Some(h) = &self.hold {
             h.playing();
         }
+    }
+
+    /// The gain that brings the track to the loudness target without clipping. The first call
+    /// measures the file with a decoder of its own, and one that comes while another measures
+    /// waits for it. A file that cannot be opened or decoded gets 1.
+    fn gain(&self) -> f32 {
+        *self.gain.get_or_init(|| {
+            let Ok(mut file) = self.open() else {
+                return 1.0;
+            };
+            let (mut meter, mut chunk, mut taken) = (Meter::new(), Vec::new(), 0);
+            let whole = loop {
+                chunk.clear();
+                let n = file.read(&mut chunk);
+                if n == 0 {
+                    break true;
+                }
+                meter.push(&chunk);
+                taken += n;
+                if taken >= MEASURE_LIMIT {
+                    break false;
+                }
+            };
+            meter.finish(whole).gain()
+        })
     }
 
     fn open(&self) -> Result<FileSource, mosh_audio::file::FileError> {
@@ -336,6 +373,20 @@ pub(super) struct Queue {
     one_at_a_time: tokio::sync::Mutex<()>,
     stop: Arc<Notify>,
     task: AbortOnDrop,
+    /// Hands each new file to the thread that measures its loudness ahead of its play.
+    measure: mpsc::Sender<Arc<TrackFile>>,
+}
+
+/// Measures one file at a time in the order they come, so the playback thread that paces 20 ms
+/// frames is never starved. It ends when the queue drops its sender, after the file in hand. It
+/// skips a file nothing else holds, which left the queue, and holds a file only while measuring,
+/// so a temporary download is still deleted when its last other handle drops.
+fn measurer(files: mpsc::Receiver<Arc<TrackFile>>) {
+    for file in files {
+        if Arc::strong_count(&file) > 1 {
+            file.gain();
+        }
+    }
 }
 
 impl Queue {
@@ -344,12 +395,18 @@ impl Queue {
         let stop = Arc::new(Notify::new());
         let seek = Arc::new(AtomicU64::new(NO_SEEK));
         let task = tokio::spawn(run(room, files.clone(), sent, seek.clone(), stop.clone()));
+        let (measure, measuring) = mpsc::channel();
+        // A thread that does not start drops its receiver, and then `play` measures each file.
+        let _ = thread::Builder::new()
+            .name("mosh-measure".into())
+            .spawn(move || measurer(measuring));
         Self {
             files,
             seek,
             one_at_a_time: Default::default(),
             stop,
             task: AbortOnDrop(task),
+            measure,
         }
     }
 
@@ -400,6 +457,7 @@ impl Queue {
         let duration_ms = naming.duration_ms.or(own_ms).filter(|&ms| ms > 0);
         let _one = self.one_at_a_time.lock().await;
         may_enqueue(&room.state().borrow(), room.me())?;
+        let measured = file.clone();
         let ticket = {
             let mut inner = self.files.lock();
             inner.next_ticket += 1;
@@ -422,6 +480,8 @@ impl Queue {
                 return Err(NotListed.into());
             }
         }
+        // A gone measurer only means nothing is levelled ahead: `play` measures for itself.
+        let _ = self.measure.send(measured);
         Ok(title)
     }
 }
@@ -691,13 +751,19 @@ fn play(
             return;
         }
     };
+    // One gain for the whole play, repeats and seeks included. It waits for a measure in progress
+    // on this file, or measures now when the measurer has not reached it.
+    // shortcut: a skip or `close` that comes during the measure waits for it, about half a second
+    // for a four-minute track in a release build. Check `stop` between chunks if users queue
+    // files that take longer to read.
+    let gain = track.gain();
     let started = Instant::now();
     let mut emit = |seq: u32, payload: &[u8]| {
         room.send_audio(SourceId::QUEUE, seq, payload);
         sent.fetch_add(1, Ordering::Relaxed);
     };
-    // The entry's effects as the room holds them. Its owner or the host can change them while
-    // it plays, and the next frame takes them.
+    // The entry's effects as the room holds them. Any member can change them while it plays, and
+    // the next frame takes them.
     let mut state = room.state();
     // An entry that left the queue (a skip, a removal) keeps the effects it had: the task stops
     // this thread at once, and the frames until then must not jump to normal speed.
@@ -742,7 +808,15 @@ fn play(
         );
         // shortcut: an open or read that never returns (a FIFO, a dead network share) holds a
         // skip and `close` until it returns, read on a thread they can abandon if users hit that.
-        if !chain.frame(&mut |buf| file.read(buf), &mut frame) {
+        let mut read = |buf: &mut Vec<f32>| {
+            let from = buf.len();
+            let n = file.read(buf);
+            if gain != 1.0 {
+                buf[from..].iter_mut().for_each(|s| *s *= gain);
+            }
+            n
+        };
+        if !chain.frame(&mut read, &mut frame) {
             break;
         }
         sender
@@ -1180,5 +1254,53 @@ mod tests {
         assert_eq!(into_track(70_588, 85, length), 59_999);
         assert_eq!(into_track(57_143, 105, length), 60_000);
         assert_eq!(into_track(60_000, 100, length), 60_000);
+    }
+
+    /// A 16-bit mono 48 kHz WAV of `samples` in a temporary file.
+    fn wav(samples: &[i16]) -> tempfile::TempPath {
+        let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+        let mut b = b"RIFF".to_vec();
+        b.extend((36 + data.len() as u32).to_le_bytes());
+        b.extend(b"WAVEfmt ");
+        b.extend(16u32.to_le_bytes());
+        b.extend([1, 0, 1, 0]);
+        b.extend(48_000u32.to_le_bytes());
+        b.extend(96_000u32.to_le_bytes());
+        b.extend([2, 0, 16, 0]);
+        b.extend(b"data");
+        b.extend((data.len() as u32).to_le_bytes());
+        b.extend(data);
+        let file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        std::fs::write(&file, b).unwrap();
+        file
+    }
+
+    #[test]
+    fn a_quiet_track_is_raised_until_its_peak_meets_the_ceiling_and_no_further() {
+        // Quiet tone with one spike: the target asks for almost 3 times the gain, the peak allows
+        // 2.3.
+        let mut x: Vec<i16> = (0..144_000)
+            .map(|i| ((i as f64 * 0.0287).sin() * 1_600.0) as i16)
+            .collect();
+        x[70_000] = 13_000;
+        let file = wav(&x);
+        let track = TrackFile::local(file.to_path_buf());
+        let gain = track.gain();
+        let peak = 13_000.0 / 32_768.0;
+        assert!((gain * peak - 0.9).abs() < 0.005, "gain {gain}");
+        assert_eq!(track.gain(), gain, "measured once");
+    }
+
+    #[test]
+    fn a_loud_track_is_turned_down_and_one_that_does_not_decode_plays_as_it_is() {
+        let x: Vec<i16> = (0..144_000)
+            .map(|i| ((i as f64 * 0.0287).sin() * 30_000.0) as i16)
+            .collect();
+        let file = wav(&x);
+        assert!(TrackFile::local(file.to_path_buf()).gain() < 0.5);
+        assert_eq!(TrackFile::local("/no/such/file.mp3".into()).gain(), 1.0);
+        let junk = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        std::fs::write(&junk, b"not audio").unwrap();
+        assert_eq!(TrackFile::local(junk.to_path_buf()).gain(), 1.0);
     }
 }

@@ -1290,3 +1290,101 @@ async fn the_owner_seeks_their_track_and_every_member_follows() {
     bo.close().await;
     s.close().await;
 }
+
+/// A 48 kHz stereo 16-bit WAV of `samples`, one per frame, in both channels.
+fn write_song(path: &std::path::Path, samples: &[f32]) {
+    let data: Vec<u8> = samples
+        .iter()
+        .flat_map(|&s| {
+            let b = ((s * 32767.0) as i16).to_le_bytes();
+            [b[0], b[1], b[0], b[1]]
+        })
+        .collect();
+    let mut b = Vec::new();
+    b.extend(b"RIFF");
+    b.extend((36 + data.len() as u32).to_le_bytes());
+    b.extend(b"WAVEfmt ");
+    b.extend(16u32.to_le_bytes());
+    b.extend([1, 0, 2, 0]);
+    b.extend(48_000u32.to_le_bytes());
+    b.extend((48_000u32 * 4).to_le_bytes());
+    b.extend([4, 0, 16, 0]);
+    b.extend(b"data");
+    b.extend((data.len() as u32).to_le_bytes());
+    b.extend(data);
+    std::fs::write(path, b).unwrap();
+}
+
+/// Tremolo tones with a kick every half second, so it has peaks the way music does.
+fn music(secs: usize, tones: f64, kick: f64) -> Vec<f32> {
+    let tau = std::f64::consts::TAU;
+    (0..secs * 48_000)
+        .map(|i| {
+            let t = i as f64 / 48_000.0;
+            let tone = 0.3 * (tau * 220.0 * t).sin() * (0.6 + 0.4 * (tau * 2.0 * t).sin())
+                + 0.2 * (tau * 330.0 * t).sin()
+                + 0.15 * (tau * 660.0 * t).sin() * (0.5 + 0.5 * (tau * 5.0 * t).sin());
+            let thump = (-(t % 0.5) * 40.0).exp() * (tau * 55.0 * t).sin();
+            (tones * tone + kick * thump) as f32
+        })
+        .collect()
+}
+
+fn loudness_of(stereo: &[f32]) -> f64 {
+    let mut m = mosh_audio::loudness::Meter::new();
+    m.push(stereo);
+    m.finish(true).lufs.expect("a sounding track")
+}
+
+/// A quiet upload and a loud master queued one after the other reach a listener at about the
+/// same loudness, and neither passes the mixer's ceiling.
+#[tokio::test]
+async fn a_quiet_and_a_loud_track_are_heard_at_about_the_same_level() {
+    const SECS: usize = 5;
+    let dir = Dir::new("levels");
+    let quiet: Vec<f32> = music(SECS, 0.25, 0.5).iter().map(|s| s * 0.2).collect();
+    // Hot and hard-limited, as a loud master is.
+    let loud: Vec<f32> = music(SECS, 0.6, 0.9)
+        .iter()
+        .map(|s| (s * 4.0).tanh() * 0.98)
+        .collect();
+    let stereo = |x: &[f32]| x.iter().flat_map(|&s| [s, s]).collect::<Vec<f32>>();
+    let (quiet_src, loud_src) = (loudness_of(&stereo(&quiet)), loudness_of(&stereo(&loud)));
+    assert!(loud_src - quiet_src > 15.0, "{quiet_src} and {loud_src}");
+    let (a, b) = (dir.0.join("quiet.wav"), dir.0.join("loud.wav"));
+    write_song(&a, &quiet);
+    write_song(&b, &loud);
+
+    let (room, ticket) = host().await;
+    let h = Session::start(room, Output::None).await.unwrap();
+    h.room().intent(Intent::SetMode(ModeKind::Queue));
+    let wav = dir.0.join("heard.wav");
+    let g = Session::start(guest(&ticket, "guest").await, Output::Wav(wav.clone()))
+        .await
+        .unwrap();
+    g.listen(Listen::Mix);
+    g.enqueue(&a).await.unwrap();
+    g.enqueue(&b).await.unwrap();
+    wait_within(h.room(), Duration::from_secs(40), |st| {
+        st.queue.is_empty() && st.next_queue_id == 2
+    })
+    .await;
+    g.close().await;
+    h.close().await;
+
+    // The tracks play back to back, so the second starts `SECS` seconds after the first. Each
+    // window leaves out the first and last half second.
+    let w = wavcheck::read(&wav);
+    let first = w.first_sound(0.001).expect("the first track was heard");
+    let window = |track: usize| {
+        let from = (first + track * SECS * 48_000 + 24_000) * 2;
+        &w.samples[from..from + (SECS - 1) * 48_000 * 2]
+    };
+    let (heard_quiet, heard_loud) = (loudness_of(window(0)), loudness_of(window(1)));
+    assert!(
+        (heard_loud - heard_quiet).abs() < 2.0,
+        "heard {heard_quiet:.1} LUFS and {heard_loud:.1} LUFS, from {quiet_src:.1} and {loud_src:.1}"
+    );
+    let peak = w.samples.iter().fold(0.0f32, |p, s| p.max(s.abs()));
+    assert!(peak <= 1.0, "peak {peak}");
+}
