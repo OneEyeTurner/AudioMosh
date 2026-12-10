@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   ANNOUNCE_GAP_MS, BUBBLE_MS, EMPTY_BOARD, LOG_MAX, FRESH_LIMITS, MAX_GRAPHEME_CHARS, MAX_POPS, MAX_WORDS,
-  PICKER_ORDER, REACTION_MS, REACTIONS, hostCantShow, reactionInfo, REACT_BURST, REACT_EVERY_MS, TYPED_EVERY_MS, TYPED_MARGIN_MS, addLine, announces, lineOf,
+  PICKER_ORDER, REACTION_MS, REACTIONS, hostCantShow, reactionInfo, REACT_BURST, REACT_EVERY_MS, TYPED_EVERY_MS, TYPED_MARGIN_MS, addLine, announces, byHand, countsUnread, emptyText, lineOf, shownLines,
   clean, expire, graphemes, nextExpiry, reactWait, reacted, receive, relive, spoken, typed,
   typedWait, wordsOk,
 } from "./bubbles.ts";
@@ -169,7 +169,7 @@ test("a screen reader hears typed words always and the rest a little at a time",
 
 test("the chat history keeps the last 50 lines, a reaction as its emoji and name", () => {
   const w = lineOf(words(1, 2, "hello"), "ann", ALIEN, 1000);
-  assert.deepEqual(w, { from: 2, name: "ann", look: ALIEN, text: "hello", at: 1000, auto: false });
+  assert.deepEqual(w, { from: 2, name: "ann", look: ALIEN, text: "hello", at: 1000, auto: false, kind: "words" });
   assert.equal(lineOf(react(1, 2, "headbang"), "ann", ALIEN, 5).text, "\u{1F918} Headbang");
   assert.equal(lineOf(quip(1, 2, "New song!"), "ann", ALIEN, 5).auto, true);
   let log = [];
@@ -183,4 +183,25 @@ test("a new host's bubbles count ids from 0 again, and the history still lists e
   let log = [];
   for (const id of [0, 1, 2, 0, 1]) log = addLine(log, lineOf(words(id, 2, `id ${id}`), "ann", ALIEN, 0));
   assert.deepEqual(log.map((l) => l.seq), [1, 2, 3, 4, 5]);
+});
+
+const reply = (id, from, text) => ({ id, from, auto: true, kind: "reply", text, to: 1 });
+
+test("hand only lists typed words and reactions, and counts only those as unread", () => {
+  const sent = [words(1, 2, "hi"), quip(2, 3, "New song!"), reply(3, 3, "agreed"), react(4, 2, "hype")];
+  let log = [];
+  for (const b of sent) log = addLine(log, lineOf(b, "ann", ALIEN, b.id));
+  assert.deepEqual(shownLines(log, false).map((l) => l.kind), ["words", "quip", "reply", "react"]);
+  assert.deepEqual(shownLines(log, true).map((l) => l.kind), ["words", "react"]);
+  assert.deepEqual(log.filter((l) => countsUnread(l, true)).map((l) => l.kind), ["words", "react"]);
+  assert.equal(log.filter((l) => countsUnread(l, false)).length, 4);
+  assert.equal(log.length, 4, "the list keeps every line");
+  assert.equal(byHand({ kind: "somethingNew" }), false);
+});
+
+test("with every line hidden the empty text says how many", () => {
+  const log = [quip(1, 3, "a"), reply(2, 3, "b")].map((b, i) => ({ ...lineOf(b, "ann", ALIEN, i), seq: i + 1 }));
+  assert.equal(shownLines(log, true).length, 0);
+  assert.match(emptyText(log, true), /No typed words or reactions yet\. 2 automated lines are hidden\./);
+  assert.match(emptyText([], true), /Nothing said yet/);
 });

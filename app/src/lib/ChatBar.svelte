@@ -4,6 +4,7 @@
   import SayBox from "./SayBox.svelte";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
+  import { emptyText, shownLines } from "./bubbles";
 
   const LOG_ID = "chat-history";
   let wrap: HTMLDivElement;
@@ -11,6 +12,8 @@
   let log = $state<HTMLOListElement>();
 
   const unread = $derived(store.unread);
+  const handOnly = $derived(store.settings.chatHandOnly);
+  const lines = $derived(shownLines(store.chat, handOnly));
   const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
   async function toggle() {
@@ -27,7 +30,7 @@
   }
 
   $effect(() => {
-    void store.chat.length;
+    void lines.length;
     if (store.chatOpen && log) log.scrollTop = log.scrollHeight;
   });
 
@@ -72,12 +75,15 @@
       <div class="panel card" data-keepout data-testid="chat-panel">
         <div class="head">
           <span class="title">Chat</span>
+          <button type="button" role="switch" class="hand" aria-checked={handOnly} data-testid="chat-hand-only" onclick={() => void store.saveSettings({ chatHandOnly: !handOnly })}>
+            <span class="track" aria-hidden="true"><span class="knob"></span></span>Hide automated messages
+          </button>
           <button type="button" class="icon-btn" aria-label="Close chat history" data-testid="chat-close" onclick={() => close(true)}><Icon name="close" size={14} /></button>
         </div>
         <!-- A log that scrolls has to take focus, or the keyboard cannot reach its older lines. -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <ol bind:this={log} id={LOG_ID} class="log" role="log" aria-live="off" aria-label="Chat history" tabindex="0" data-testid="chat-log">
-          {#each store.chat as l (l.seq)}
+          {#each lines as l (l.seq)}
             <li class="line" class:auto={l.auto} data-testid="chat-line" data-from={l.from}>
               <Avatar look={l.look} size={20} />
               <span class="body"><b class="who">{l.name}</b> <span class="words">{l.text}</span></span>
@@ -85,7 +91,7 @@
             </li>
           {/each}
         </ol>
-        {#if store.chat.length === 0}<p class="empty" data-testid="chat-empty">Nothing said yet. Words and reactions from your room show up here.</p>{/if}
+        {#if lines.length === 0}<p class="empty" data-testid="chat-empty">{emptyText(store.chat, handOnly)}</p>{/if}
       </div>
     {/if}
   </div>
@@ -108,6 +114,13 @@
   }
   .head { display: flex; align-items: center; justify-content: space-between; padding: 0 2px 0 6px; }
   .title { font-weight: 600; }
+  .hand { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; margin: 0 4px; padding: 2px 4px; background: none; border: 0; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; border-radius: var(--radius-sm); }
+  .hand:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+  .track { flex: none; width: 24px; height: 14px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--muted); position: relative; }
+  .knob { position: absolute; top: 1px; left: 1px; width: 10px; height: 10px; border-radius: 50%; background: var(--muted); transition: transform 0.12s; }
+  .hand[aria-checked="true"] { color: var(--text); }
+  .hand[aria-checked="true"] .track { background: var(--accent-strong); border-color: var(--accent-strong); }
+  .hand[aria-checked="true"] .knob { transform: translateX(10px); background: #fff; }
   .log {
     list-style: none; margin: 0; padding: 0; max-height: min(360px, 50vh); overflow-y: auto;
     display: flex; flex-direction: column; gap: 2px;

@@ -17,7 +17,7 @@ import { holdsStage } from "./seats";
 import { heard, type Heard } from "./progress";
 import { settleShare, syncShares, type MyShare, type ShareHandoff } from "./shares";
 import {
-  EMPTY_BOARD, FRESH_LIMITS, MAX_WORDS, addLine, announces, expire, hostCantShow, lineOf, nextExpiry, reactWait, reacted, receive, relive, spoken, typed,
+  EMPTY_BOARD, FRESH_LIMITS, MAX_WORDS, addLine, announces, countsUnread, expire, hostCantShow, lineOf, nextExpiry, reactWait, reacted, receive, relive, spoken, typed,
   typedWait, wordsOk, type Board, type ChatLine, type Limits, type ReactionName,
 } from "./bubbles";
 import type { RecentRoom } from "./recent";
@@ -345,8 +345,9 @@ class RoomStore {
         this.#armBoard();
         const from = findMember(v, b.from);
         if (from) {
-          this.chat = addLine(this.chat, lineOf(b, from.name, decode(from.look, from.avatar), Date.now()));
-          if (!this.chatOpen && b.from !== v.me) this.unread++;
+          const line = lineOf(b, from.name, decode(from.look, from.avatar), Date.now());
+          this.chat = addLine(this.chat, line);
+          if (!this.chatOpen && b.from !== v.me && countsUnread(line, this.settings.chatHandOnly)) this.unread++;
         }
         if (from && announces(b, this.#heardAt, now)) {
           this.bubbleSaid = relive(this.bubbleSaid, spoken(b, from.name, b.from === v.me));
