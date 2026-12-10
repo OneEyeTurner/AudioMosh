@@ -206,9 +206,10 @@ impl RoomState {
     /// round robin too: members this state lacks have left (as when the host hands off, and its
     /// own member goes), so each gets `Left` in the kept turns, as [`remove`] does on the host.
     /// The host sends new turns when they change. When this state names a new host, the guest
-    /// closes on it before those turns come, and only the new host is ready: it is the one member
-    /// connected to itself, and [`promote`] marks the rest away, so no turn passes to a member
-    /// whose build may not play its queue. `now_ms` is the guest's clock.
+    /// closes on it, and takes the turns behind it only when they come in time. Without them only
+    /// the new host is ready: it is the one member connected to itself, and [`promote`] marks the
+    /// rest away, so no turn passes to a member whose build may not play its queue. `now_ms` is
+    /// the guest's clock.
     pub fn keep_turns_of(&mut self, old: &RoomState, now_ms: u64) {
         if !matches!(self.mode, Mode::RoundRobin { .. }) || self.turns.is_some() {
             return;

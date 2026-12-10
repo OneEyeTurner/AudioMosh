@@ -41,7 +41,7 @@ const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const KNOCK_WAIT: Duration = Duration::from_millis(KNOCK_TIMEOUT_MS + 10_000);
 /// How long a guest whose control stream ended waits to learn the host's close code.
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
-/// How long a member handed the room waits for the turns its old host writes right behind the
+/// How long a member whose host hands off waits for the turns the old host writes right behind the
 /// moved state.
 const TURNS_AFTER_MOVE: Duration = Duration::from_millis(500);
 const BYE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -394,11 +394,12 @@ impl Task<'_> {
                             let lost = old.members.keys().any(|i| !s.members.contains_key(i));
                             (
                                 (s.host != old.host).then(|| (host_name(&old), host_key(&old))),
-                                s.host == me && lost && s.turns.is_some() && version >= Version::V27,
+                                s.host != old.host && lost && s.turns.is_some() && version >= Version::V27,
                             )
                         };
                         // The old host writes this state's turns right behind it, and they are
-                        // its own, which know each member's build.
+                        // its own, which know each member's build: the new host starts the turn
+                        // they name, and the others show it until they rejoin.
                         if turns_follow
                             && let Some(turns) = turns_after_move(read_msg(&mut recv, &mut dec)).await
                         {
@@ -592,8 +593,9 @@ pub(crate) fn host_key(s: &RoomState) -> Option<PeerId> {
     s.members.get(&s.host).map(|m| m.peer)
 }
 
-/// The turns an old host writes right behind the state that hands this member the room, when they
-/// come next and within [`TURNS_AFTER_MOVE`]. Otherwise the turns `keep_turns_of` stepped stand.
+/// The turns an old host writes right behind the state that hands off the room, when they come
+/// next and within [`TURNS_AFTER_MOVE`]. Otherwise the turns `keep_turns_of` stepped stand. The
+/// guest reads nothing else meanwhile, so a Leave pressed then waits up to that long.
 async fn turns_after_move(
     next: impl Future<Output = Result<Option<HostMsg>>>,
 ) -> Option<Option<TurnsAt>> {

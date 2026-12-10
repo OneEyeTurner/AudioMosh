@@ -2060,6 +2060,38 @@ mod tests {
     }
 
     #[test]
+    fn a_late_start_leaves_the_stage_free_when_the_queue_before_it_ran_out() {
+        let mut s = room(3);
+        go(
+            &mut s,
+            0,
+            Intent::SetMode(ModeKind::RoundRobin { turn_ms: T }),
+        )
+        .unwrap();
+        let a = enqueue(&mut s, 0, "a");
+        enqueue(&mut s, 1, "b");
+        let before = s.first_seat();
+        assert_eq!(before, Some(queue_of(0)));
+        go(&mut s, 0, ended(a, 0)).unwrap();
+        let wait = StartWait::after_move(&s, None, before, 0).unwrap();
+        assert_eq!(
+            wait.key,
+            queue_of(1),
+            "the turn passed to a queue that has not started"
+        );
+        publish(&mut s, 0, 0);
+        go(&mut s, 0, Intent::SetMode(ModeKind::Open)).unwrap();
+        publish(&mut s, 0, SourceId::QUEUE.0);
+        assert_eq!(check_start(&mut s, wait, wait.due_ms), Start::Late);
+        assert_eq!(
+            s.first_seat(),
+            None,
+            "the queue before it is published but has no song, and a live share does not take it on its own"
+        );
+        assert!(s.claimable);
+    }
+
+    #[test]
     fn a_queue_that_starts_or_loses_the_stage_ends_its_wait() {
         let mut s = room(3);
         publish(&mut s, 0, 0);
@@ -4642,10 +4674,10 @@ mod tests {
                     (Some(Start::Late), Some(w)) => {
                         prop_assert!(now >= w.due_ms);
                         prop_assert!(s.turns.is_some() || s.first_seat() != Some(w.key), "the stage left the queue");
-                        let back = w.before.filter(|b| s.is_published(*b));
+                        let back = w.before.filter(|b| s.is_published(*b) && s.can_seat(*b));
                         if s.mode == Mode::Open {
                             if let Some(b) = back {
-                                prop_assert_eq!(s.first_seat(), Some(b), "and went back to the share it had");
+                                prop_assert_eq!(s.first_seat(), Some(b), "and went back to what held it, which still plays");
                             } else {
                                 prop_assert!(s.first_seat().is_none() && s.claimable, "else the stage is free");
                             }
