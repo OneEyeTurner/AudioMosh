@@ -254,13 +254,34 @@ export interface ChatLine {
   at: number;
   /** An alien's own quip or answer, not typed by anyone. */
   auto: boolean;
+  /** What the line was: only `words` and `react` are by hand. */
+  kind: BubbleView["kind"];
 }
 
 export function lineOf(v: BubbleView, name: string, look: Look, at: number): Omit<ChatLine, "seq"> {
   const text = v.kind === "react" ? `${reactionInfo(v.reaction).emoji} ${reactionInfo(v.reaction).label}` : v.text;
-  return { from: v.from, name, look, text, at, auto: v.auto };
+  return { from: v.from, name, look, text, at, auto: v.auto, kind: v.kind };
 }
 
 /** `log` with `line` last, keeping the newest `LOG_MAX`. */
 export const addLine = (log: readonly ChatLine[], line: Omit<ChatLine, "seq">): ChatLine[] =>
   [...log, { ...line, seq: (log.at(-1)?.seq ?? 0) + 1 }].slice(-LOG_MAX);
+
+/** Whether a member did it by hand: typed words or a reaction they sent. Anything else, a quip or
+ * a reply or a kind added later, is the app's own. (`auto` is the host's `is_automatic`: a quip
+ * or reply only, so it is no stand-in for this rule.) */
+export const byHand = (l: Pick<ChatLine, "kind">): boolean => l.kind === "words" || l.kind === "react";
+
+/** What the chat window lists of `log`: every line, or with `handOnly` only those by hand. */
+export const shownLines = (log: readonly ChatLine[], handOnly: boolean): readonly ChatLine[] =>
+  handOnly ? log.filter(byHand) : log;
+
+/** Whether a new line adds to the unread count: only a line the window would show. */
+export const countsUnread = (l: Pick<ChatLine, "kind">, handOnly: boolean): boolean => !handOnly || byHand(l);
+
+/** What the chat window says when it lists nothing. */
+export function emptyText(log: readonly ChatLine[], handOnly: boolean): string {
+  const hidden = log.length - shownLines(log, handOnly).length;
+  if (hidden === 0) return "Nothing said yet. Words and reactions from your room show up here.";
+  return `No typed words or reactions yet. ${hidden} automated ${hidden === 1 ? "line is" : "lines are"} hidden.`;
+}

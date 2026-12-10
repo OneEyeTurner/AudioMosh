@@ -31,7 +31,7 @@
 <style>
   .crew { position: relative; flex: none; }
   .crewbtn {
-    position: relative; display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 0 10px 0 7px; border-radius: 999px;
+    position: relative; display: inline-flex; align-items: center; gap: 5px; min-height: var(--control-h); padding: 0 10px 0 7px; border-radius: 999px;
     border: 1px solid var(--hairline); background: var(--control); color: var(--text); font-size: 13px; font-weight: 700;
   }
   .crewbtn svg { color: var(--accent-text); }

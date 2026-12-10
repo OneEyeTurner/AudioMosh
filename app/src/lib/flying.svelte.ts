@@ -9,8 +9,8 @@ import {
   scheduleKey, sectionAt, seedFor, slotAt, songMood, timed, type Dancer, type Plan, type PlayRef, type Timed,
 } from "./dance";
 import {
-  PATTERNS, covers, crashes, newCraft, newWorld, openSky, parking, patternById, scaleFor, sizeWorld, step, inRect,
-  type Craft, type Mood, type Rect, type World,
+  PATTERNS, advance, covers, newCraft, newWorld, openSky, park, patternById, scaleFor, sizeWorld, inRect,
+  type Craft, type Mood, type Rect, type SkyMotion, type World,
 } from "./flight";
 import { beamAt, kindOf, react, trailAt } from "./reactions";
 import { beatsFor, moveById } from "./moves";
@@ -113,7 +113,7 @@ export class Flight {
   #raf = 0;
   #slow = 0;
   #last = 0;
-  #reduce = false;
+  #motion: SkyMotion = "fly";
   #running = false;
   #off: (() => void)[] = [];
   #sized = "";
@@ -196,10 +196,10 @@ export class Flight {
     return this.refs.layer.parentElement;
   }
 
-  /** Plays `move` on `member`'s saucer from this beat, when motion is full: the end-to-end script's way in. */
+  /** Plays `move` on `member`'s saucer from this beat, unless motion is reduced. A parked saucer shows the move's still pose. The end-to-end script's way in. */
   playNow(member: number, move: string): void {
     const mv = moveById(move), rig = this.#rigs.get(member);
-    if (!mv || !rig || this.#reduce || rig.c.away) return;
+    if (!mv || !rig || this.#motion === "still" || rig.c.away) return;
     const bt = this.#clock.at(performance.now(), beat.groove.beats(performance.now()), beat.groove.period);
     const start = Math.floor(bt), others = this.#crafts.filter((o) => o !== rig.c && !o.away && !o.role).sort((p, q) => Math.hypot(p.x - rig.c.x, p.y - rig.c.y) - Math.hypot(q.x - rig.c.x, q.y - rig.c.y));
     const crew = mv.crew ? (others[0]?.idx ?? null) : null;
@@ -255,7 +255,7 @@ export class Flight {
     const sized = `${r.width}x${r.height}x${this.#crafts.length}`;
     if (sized !== this.#sized) w.swarm.until = 0;
     this.#sized = sized;
-    if (this.#reduce) this.#park();
+    if (this.#motion !== "fly") park(this.#crafts, w);
   }
   #origin = { x: 0, y: 0 };
 
@@ -263,26 +263,14 @@ export class Flight {
     return this.#rigs.get(c.idx);
   }
 
-  #park(): void {
-    const spots = parking(this.#crafts.map((c) => c.foot), this.#world);
-    this.#crafts.forEach((c, i) => {
-      c.x = spots[i].x;
-      c.y = spots[i].y;
-      c.vx = c.vy = 0;
-      c.dockTo = null;
-      c.dash = null;
-      c.rush = null;
-    });
-  }
-
-  /** Runs the loop for the motion and visibility the page has now. Reduced motion ticks slowly and draws still poses; a hidden window runs nothing. */
-  run(reduce: boolean, visible: boolean): void {
+  /** Runs the loop for the motion and visibility the page has now. Reduced motion ticks slowly and draws still poses; parked saucers dance where they park; a hidden window runs nothing. */
+  run(motion: SkyMotion, visible: boolean): void {
     this.stop();
-    this.#reduce = reduce;
+    this.#motion = motion;
     if (!visible) return;
     this.#running = true;
-    if (reduce) {
-      this.#park();
+    if (motion !== "fly") park(this.#crafts, this.#world);
+    if (motion === "still") {
       this.#still();
       this.#slow = window.setInterval(() => this.#still(), STILL_MS);
       return;
@@ -307,8 +295,7 @@ export class Flight {
     const dt = (now - this.#last) / 1000;
     this.#last = now;
     const bt = this.#tick(now);
-    step(this.#crafts, dt, now, this.#world);
-    for (const [a, c] of crashes(this.#crafts, now)) {
+    for (const [a, c] of advance(this.#crafts, dt, now, this.#world, this.#motion)) {
       const [bonk, oof] = crashCries(a.idx, c.idx, beatKey(this.#clockMs(now)), this.#roll);
       const ra = this.#rigOf(a), rc = this.#rigOf(c);
       if (ra) ra.cry = { text: bonk, until: now + CRASH_CRY_MS };
@@ -369,7 +356,7 @@ export class Flight {
     }
     if (dropped) {
       this.#lastDrop = beat.dropAt;
-      if (music && !this.#reduce) [...this.#rigs.values()].forEach((r, i) => { if (r.plan.dancing) r.flipAt = now + i * 70; });
+      if (music && this.#motion !== "still") [...this.#rigs.values()].forEach((r, i) => { if (r.plan.dancing) r.flipAt = now + i * 70; });
     }
     const n = Math.floor(bt);
     if (n !== this.#lastBeat) {
@@ -425,7 +412,7 @@ export class Flight {
         if (word) r.cry = { text: word, until: now + CROWD_MS };
       }
     }
-    if (music && !this.#reduce) this.#world.form.pattern.beat?.({ n, key, now, crafts: this.#crafts, mood: this.#mood, roll: this.#roll });
+    if (music && this.#motion === "fly") this.#world.form.pattern.beat?.({ n, key, now, crafts: this.#crafts, mood: this.#mood, roll: this.#roll });
   }
 
   /** Who performs or crews now, and who just left a dock. */
@@ -448,7 +435,7 @@ export class Flight {
       if (q) {
         q.c.role = "crew";
         q.show = sh;
-        if (!this.#reduce) {
+        if (this.#motion === "fly") {
           const on = ease(bt - sh.start) * (1 - ease(bt - (sh.end - 1)));
           q.c.dockTo = p.c;
           q.c.docked = bt >= sh.start;
@@ -500,7 +487,7 @@ export class Flight {
       if (kind === "beam") rig.beamUntil = p.until;
       else if (kind === "flyby") {
         rig.trailUntil = p.until - 400;
-        if (!this.#reduce) rig.c.dash = { dir: rig.c.x < this.#world.bounds.w / 2 ? 1 : -1, until: now + FLYBY_MS };
+        if (this.#motion === "fly") rig.c.dash = { dir: rig.c.x < this.#world.bounds.w / 2 ? 1 : -1, until: now + FLYBY_MS };
       } else rig.act = { name: p.reaction, until: p.until };
     }
   }
@@ -540,7 +527,7 @@ export class Flight {
       if (moving) P.dy = Math.sin(now / 900 + c.idx * 1.3) * 4;
       if (sh && playing) {
         const ctx = { dir: r.dir, role: c.role === "perform" ? "perform" : "crew" } as const;
-        if (moving) sh.move.pose(P, bt - sh.start, sh.end - sh.start, ctx);
+        if (moving && this.#motion === "fly") sh.move.pose(P, bt - sh.start, sh.end - sh.start, ctx);
         else sh.move.still(P, ctx);
       } else if (sh) P.glow = 0.75;
       else if (moving && r.plan.dancing) {
@@ -602,7 +589,7 @@ export class Flight {
     const sh = r.show, c = r.c;
     let text = "", kind = "";
     if (sh && c.role === "perform" && bt < sh.start) [text, kind] = [sh.cue, "cue"];
-    else if (sh && this.#reduce && bt >= sh.start) [text, kind] = [`${sh.move.emote} ${sh.move.name}`, "emote"];
+    else if (sh && this.#motion !== "fly" && bt >= sh.start) [text, kind] = [`${sh.move.emote} ${sh.move.name}`, "emote"];
     else if (r.cry && r.cry.until > now && !this.refs.anchor[c.idx]) text = r.cry.text;
     if (r.shown !== text + kind) {
       r.shown = text + kind;

@@ -3,8 +3,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  CALM_OF, PAD, PATTERNS, RUSH, assign, covers, crashes, footprint, newCraft, newWorld, openSky, orderFor, parking, part,
-  patternById, rushes, scaleFor, sizeWorld, step, touching,
+  CALM_OF, PAD, PATTERNS, RUSH, advance, assign, covers, crashes, footprint, newCraft, newWorld, openSky, orderFor, park, parking, part,
+  patternById, rushes, scaleFor, sizeWorld, skyMotion, step, touching,
 } from "./flight.ts";
 import { makeRoll } from "./roll.ts";
 
@@ -318,4 +318,60 @@ test("a saucer fades when its name tag alone lies on a control, and not once the
   assert.ok(covers(c, { x: 640 + 50, y: tag + 3, w: 30, h: 10 }));
   assert.ok(!covers(c, { x: 600, y: 400 + c.foot.bottom + 1, w: 80, h: 10 }));
   assert.ok(!covers(c, { x: 640 + 61, y: tag + 3, w: 30, h: 10 }));
+});
+
+test("reduced motion stills the sky whatever Park says; Park alone parks it and keeps the dance", () => {
+  assert.equal(skyMotion(true, false), "still");
+  assert.equal(skyMotion(true, true), "still");
+  assert.equal(skyMotion(false, true), "park");
+  assert.equal(skyMotion(false, false), "fly");
+});
+
+/** Ten seconds of a loud mosh pit, every beat rolling rushes, a saucer dashing off each second and
+ * one docking with another, each frame run through `advance` for `motion`. Returns how far the
+ * saucers strayed from where they began, and the crashes. */
+function tenSeconds(motion) {
+  const r = room({ n: 8, pattern: "mosh" }), { world, crafts } = r;
+  park(crafts, world);
+  const start = crafts.map((c) => ({ x: c.x, y: c.y }));
+  let strayed = 0, crashed = 0, lastBeat = -1;
+  for (let f = 0; f < 600; f++) {
+    const now = f * 1000 / 60, bt = now / 500;
+    Object.assign(world.form, { bt, bar: Math.floor(bt / 4), section: 0, energy: 0.3, kick: Math.max(0, 1 - (bt % 1) * 4), beatMs: 500 });
+    if (Math.floor(bt) !== lastBeat) {
+      lastBeat = Math.floor(bt);
+      world.form.pattern.beat({ n: lastBeat, key: lastBeat, now, crafts, mood: "drop", roll });
+    }
+    if (f % 60 === 0) crafts[f / 60 % 8].dash = { dir: 1, until: now + 1100 };
+    crafts[1].dockTo = crafts[0];
+    crafts[1].dockDy = 30;
+    crashed += advance(crafts, 1 / 60, now, world, motion).length;
+    for (const [i, c] of crafts.entries()) strayed = Math.max(strayed, Math.hypot(c.x - start[i].x, c.y - start[i].y));
+  }
+  return { strayed, crashed, crafts };
+}
+
+test("a parked sky moves no saucer over ten seconds of rushes, dashes and docks", () => {
+  const parked = tenSeconds("park");
+  assert.equal(parked.strayed, 0, `a parked saucer strayed ${parked.strayed.toFixed(1)} px`);
+  assert.equal(parked.crashed, 0);
+  for (const c of parked.crafts) assert.ok(!c.rush && !c.dash && !c.dockTo && c.vx === 0 && c.vy === 0);
+  // The same ten seconds flying carry the saucers away and crash them, so the check above can fail.
+  const flying = tenSeconds("fly");
+  assert.ok(flying.strayed > 100, `flying saucers strayed only ${flying.strayed.toFixed(1)} px`);
+  assert.ok(flying.crashed > 0);
+});
+
+test("parking a sky puts each saucer at its parking spot, at rest, with no dock, dash or rush", () => {
+  const { world, crafts } = room({ n: 5, pattern: "mosh" });
+  crafts[0].rush = { to: crafts[1], until: 1e9 };
+  crafts[2].dash = { dir: -1, until: 1e9 };
+  crafts[3].dockTo = crafts[4];
+  crafts[4].vx = 120;
+  const spots = parking(crafts.map((c) => c.foot), world);
+  park(crafts, world);
+  for (const [i, c] of crafts.entries()) {
+    assert.deepEqual({ x: c.x, y: c.y }, spots[i]);
+    assert.ok(!c.rush && !c.dash && !c.dockTo && c.vx === 0 && c.vy === 0);
+  }
 });

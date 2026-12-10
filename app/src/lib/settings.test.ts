@@ -121,5 +121,8 @@ test("the defaults match the Rust defaults", () => {
     laserType: 0,
     laserImpact: 0,
     stageLevel: 100,
+    parkAliens: false,
+    aliensOffControls: true,
+    chatHandOnly: false,
   });
 });

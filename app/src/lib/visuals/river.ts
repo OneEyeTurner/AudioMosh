@@ -63,10 +63,12 @@ export function river(): Painter {
     draw(b, _front, g, L) {
       clipAbove(b, g);
       const c = g.colors;
-      const W = g.w;
+      // The river flows to the canvas's right edge, past the card's: it leaves the window there, or
+      // ends in the canvas's own fade.
+      const R = g.view.x + g.view.w;
       const x0 = g.hasCover ? g.cx : g.pad;
       const cy = g.rowY + g.rowH - 27;
-      const n = Math.max(2, Math.ceil(((W - x0) / SPEED) * HZ) + 2);
+      const n = Math.max(2, Math.ceil(((R - x0) / SPEED) * HZ) + 2);
       grow(n);
       if (L.still) {
         // A gentle fixed hill, rebuilt only when the card changes width.
@@ -95,7 +97,7 @@ export function river(): Painter {
           lines.push(bt);
         }
         let kept = 0;
-        for (let i = 0; i < lines.length; i++) if ((L.t - lines[i].at) * SPEED < W) lines[kept++] = lines[i];
+        for (let i = 0; i < lines.length; i++) if ((L.t - lines[i].at) * SPEED < R) lines[kept++] = lines[i];
         lines.length = kept;
       }
       const sub = L.still ? 0 : acc * HZ;
@@ -105,7 +107,7 @@ export function river(): Painter {
           else if (band === 1) mixInto(col, c.c1, c.c2, 0.5);
           else copyRgb(col, c.c1);
         } else copyRgb(col, c.gray);
-        const fade = b.createLinearGradient(x0, 0, W, 0);
+        const fade = b.createLinearGradient(x0, 0, R, 0);
         fade.addColorStop(0, rgba(col, 0));
         fade.addColorStop(0.04, rgba(col, alpha));
         fade.addColorStop(1, rgba(col, alpha * 0.08));
@@ -125,7 +127,7 @@ export function river(): Painter {
         const x = x0 + (L.t - bt.at) * SPEED;
         const i = clamp(Math.round(((x - x0) * HZ) / SPEED), 0, len - 1);
         const half = width(i, 0) / 2;
-        const fade = bt.s * (1 - (x - x0) / (W - x0));
+        const fade = bt.s * (1 - (x - x0) / (R - x0));
         b.fillStyle = c.dark ? rgba(WHITE, 0.4 * fade) : rgba(c.c1, 0.45 * fade);
         b.fillRect(x - 0.75, cy - half, 1.5, half * 2);
       }

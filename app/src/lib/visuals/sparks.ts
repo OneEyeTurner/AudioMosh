@@ -57,6 +57,7 @@ export function sparks(): Painter {
     draw(b, _front, g, L) {
       clipAbove(b, g);
       const c = g.colors;
+      const v = g.view;
       const R = g.coverS / 2;
       const c1 = L.sounding ? c.c1 : c.gray;
       const c2 = L.sounding ? c.c2 : c.gray;
@@ -99,7 +100,7 @@ export function sparks(): Painter {
           q.x += q.vx * L.dt;
           q.y += q.vy * L.dt;
           q.age += L.dt;
-          if (q.age < q.life && q.x < g.w + 10 && q.y > -10 && q.y < g.h + 10) {
+          if (q.age < q.life && q.x > v.x - 10 && q.x < v.x + v.w + 10 && q.y > v.y - 10 && q.y < v.y + v.h + 10) {
             pool[i] = pool[kept];
             pool[kept++] = q;
           }

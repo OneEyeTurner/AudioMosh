@@ -1,15 +1,15 @@
 // Test helper, not a test: replays a fake canvas's recording at one point, as a canvas composites
 // it, for the calls a test of the stage visuals' colors needs: `fillRect` with a color or a linear
 // or concentric radial gradient, under `source-over`, `lighter` or `destination-out`, with
-// `save` and `restore`. Any other drawing call throws, so a test cannot pass on a call it did not
-// see. Node strips the types.
+// `save`, `restore`, `translate` and `scale`. Any other drawing call throws, so a test cannot pass
+// on a call it did not see. Node strips the types.
 import type { Recording } from "./fake-canvas.test-util.ts";
 
 /** A pixel as a canvas keeps it: red, green and blue from 0 to 255 already times the alpha, and the
  * alpha from 0 to 1. */
 export type Px = [number, number, number, number];
 
-const IGNORED = new Set(["addColorStop", "createLinearGradient", "createRadialGradient", "set fillStyle", "set globalCompositeOperation", "save", "restore", "fillRect"]);
+const IGNORED = new Set(["addColorStop", "createLinearGradient", "createRadialGradient", "set fillStyle", "set globalCompositeOperation", "save", "restore", "translate", "scale", "fillRect"]);
 
 function color(text: string): Px {
   const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(text);
@@ -53,7 +53,8 @@ function paint(fill: unknown, x: number, y: number): Px {
 /** What the recording leaves at (x, y), from a clear canvas. */
 export function pixelAt(rec: Recording, x: number, y: number): Px {
   let px: Px = [0, 0, 0, 0];
-  let state = { op: "source-over", fill: "#000" as unknown };
+  // `sx`, `sy`, `tx` and `ty` map what a call draws in onto the canvas, as the context's transform does.
+  let state = { op: "source-over", fill: "#000" as unknown, sx: 1, sy: 1, tx: 0, ty: 0 };
   const saved: (typeof state)[] = [];
   for (const c of rec.calls) {
     if (!IGNORED.has(c.op)) throw new Error(`raster cannot draw ${c.op}`);
@@ -61,10 +62,18 @@ export function pixelAt(rec: Recording, x: number, y: number): Px {
     else if (c.op === "restore") state = saved.pop() ?? state;
     else if (c.op === "set fillStyle") state.fill = c.args[0];
     else if (c.op === "set globalCompositeOperation") state.op = c.args[0] as string;
-    else if (c.op === "fillRect") {
+    else if (c.op === "translate") {
+      state.tx += state.sx * (c.args[0] as number);
+      state.ty += state.sy * (c.args[1] as number);
+    } else if (c.op === "scale") {
+      state.sx *= c.args[0] as number;
+      state.sy *= c.args[1] as number;
+    } else if (c.op === "fillRect") {
       const [rx, ry, rw, rh] = c.args as number[];
-      if (x < Math.min(rx, rx + rw) || x >= Math.max(rx, rx + rw) || y < Math.min(ry, ry + rh) || y >= Math.max(ry, ry + rh)) continue;
-      const s = paint(state.fill, x, y);
+      const ux = (x - state.tx) / state.sx;
+      const uy = (y - state.ty) / state.sy;
+      if (ux < Math.min(rx, rx + rw) || ux >= Math.max(rx, rx + rw) || uy < Math.min(ry, ry + rh) || uy >= Math.max(ry, ry + rh)) continue;
+      const s = paint(state.fill, ux, uy);
       if (state.op === "source-over") px = px.map((v, i) => s[i] + v * (1 - s[3])) as Px;
       else if (state.op === "lighter") px = px.map((v, i) => Math.min(i === 3 ? 1 : 255, v + s[i])) as Px;
       else if (state.op === "destination-out") px = px.map((v) => v * (1 - s[3])) as Px;

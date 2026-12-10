@@ -70,21 +70,21 @@
 <style>
   .myaudio { position: relative; display: flex; flex: 1 1 200px; max-width: 380px; min-width: 0; margin-left: auto; }
   .aubar {
-    display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0; min-height: 40px; padding: 2px;
+    display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0; min-height: var(--control-h); padding: 0 2px;
     border-radius: 12px; border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--hairline)); background: var(--live-soft);
   }
   .aubar.onstage { border-color: color-mix(in srgb, var(--accent) 70%, transparent); box-shadow: 0 0 16px -8px var(--accent); }
   .aubar.idle { padding-left: 12px; justify-content: space-between; gap: 8px; background: var(--row); border-color: var(--hairline); }
   .idle .t { font-size: 12.5px; color: var(--muted); }
   .aumain {
-    flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 2px 6px 2px 3px;
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 0; padding: 0 6px 0 3px;
     border: 0; border-radius: 9px; background: transparent; text-align: left;
   }
   .aumain:hover { background: color-mix(in srgb, var(--bg) 35%, transparent); }
-  .k { position: relative; width: 30px; height: 30px; flex: none; border-radius: 7px; display: inline-grid; place-items: center; background: var(--row); color: var(--muted); }
-  .k .cover { width: 30px; height: 30px; border-radius: 7px; display: block; object-fit: cover; }
+  .k { position: relative; width: 26px; height: 26px; flex: none; border-radius: 7px; display: inline-grid; place-items: center; background: var(--row); color: var(--muted); }
+  .k .cover { width: 26px; height: 26px; border-radius: 7px; display: block; object-fit: cover; }
   .k .dot { position: absolute; right: -2px; bottom: -2px; box-shadow: 0 0 0 2px var(--surface-2); }
-  .lines { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+  .lines { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.2; }
   .l1 { font-size: 13px; font-weight: 600; }
   .l1 .song { font-weight: 400; color: var(--muted); }
   .l2 { font-size: 11.5px; color: var(--green-text); }

@@ -50,8 +50,9 @@
     // uses, and holds them while verify.sh screenshots t-seat-<phase>: a magenta dot at the centre
     // of the alien's own SVG, and a green square around its seat, drawn last in the rider, over its
     // arms. WebKit lays out HTML in a foreignObject where it belongs and may paint it elsewhere, so
-    // only the pixels tell. While it holds, dj's saucer flies over the others at full opacity, and
-    // the bubbles' layer and the dome's front glass hide, so nothing covers or fades the two. Waits up to 10 s for the pose `ready` asks for.
+    // only the pixels tell. While it holds, dj's saucer flies over the others at full opacity, the
+    // sky lies over the page as it does with "Keep aliens off the controls" off, so no card covers
+    // the saucer, and the bubbles' layer and the dome's front glass hide, so nothing covers or fades the two. Waits up to 10 s for the pose `ready` asks for.
     // With `out`, the rider is put out as at work in a menu (Saucer's `out`, which T's MENU step sees
     // on mo), and verify.sh looks for the dot in the whole window: the empty dome shows no alien. A
     // blue square drawn over the seat outside the rider shows that the dome itself is in the shot.
@@ -76,6 +77,7 @@
       const talk = document.querySelector(".talk"), front = rider.parentElement.nextElementSibling;
       if (out) rider.classList.add("out");
       Object.assign(el.style, { opacity: "1", zIndex: "1" });
+      sky().style.zIndex = "30";
       for (const x of [talk, front]) if (x) x.style.visibility = "hidden";
       await sleep(300);
       if (out) await until(() => getComputedStyle(rider).opacity === "0", 2000); // its fade ends
@@ -88,6 +90,7 @@
       ref?.remove();
       if (out) rider.classList.remove("out");
       Object.assign(el.style, { opacity: "", zIndex: "" });
+      sky().style.zIndex = "";
       for (const x of [talk, front]) if (x) x.style.visibility = "";
     };
     const trailBox = (el) => el.querySelector('svg.ship g[transform="translate(-82 10)"]');

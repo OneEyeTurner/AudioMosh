@@ -120,6 +120,9 @@ export const PAD = 18;
 export interface Geometry {
   w: number;
   h: number;
+  /** What the back canvas covers: the card and the gutter around it, so `x` and `y` are 0 or
+   * less. Nothing shows outside it, and `clipAbove` keeps every painter but the aurora above `limit`. */
+  view: Box;
   pad: number;
   /** A real cover, not the placeholder disc or nothing: its corners are squarer than a circle. */
   hasCover: boolean;
@@ -146,8 +149,8 @@ export interface Box {
 
 /** The geometry from what the DOM measured. `cover` is the cover's box as the screen shows it,
  * which includes a thump of `scale`, or null with no cover element: the card then reads as the
- * stage does with nothing to ring. */
-export function geometryOf(card: { w: number; h: number }, row: Box, cover: Box | null, o: { scale: number; hasCover: boolean; marginBelow: number; gap: number }): Geometry {
+ * stage does with nothing to ring. `view` is the back canvas's box, the card's own when left out. */
+export function geometryOf(card: { w: number; h: number }, row: Box, cover: Box | null, o: { scale: number; hasCover: boolean; marginBelow: number; gap: number; view?: Box }): Geometry {
   const s = o.scale > 0 ? o.scale : 1;
   const side = cover ? cover.w / s : 0;
   const cx = cover ? cover.x + cover.w / 2 : PAD;
@@ -155,6 +158,7 @@ export function geometryOf(card: { w: number; h: number }, row: Box, cover: Box 
   return {
     w: card.w,
     h: card.h,
+    view: o.view ?? { x: 0, y: 0, w: card.w, h: card.h },
     pad: PAD,
     hasCover: !!cover && o.hasCover,
     coverX: cx - side / 2,
@@ -268,26 +272,39 @@ export function beatEnv(L: Live, tau: number): number {
   return e < FAINT ? 0 : e;
 }
 
-/** How far in from the card's edges the back canvas fades out, in CSS px. */
+/** How far in from its own edges the back canvas fades out, in CSS px. */
 export const EDGE_FADE = 32;
 /** How far around each line of text the back canvas is clear, and how far past that it fades back
  * in, in CSS px. */
 export const TEXT_CLEAR = 3;
 export const TEXT_FADE = 16;
 
+/** The sides of the back canvas that lie on the window's own edge. A picture runs off the window
+ * there as it would off a page, so that side has no fade. */
+export interface Open {
+  left: boolean;
+  right: boolean;
+}
+export const CLOSED: Open = { left: false, right: false };
+
 /** Paints, on a clear canvas the size of the back canvas, what to erase from it after each frame
- * (`destination-out`): an alpha of 1 erases all. The card is open on the room's ground, with no
- * border for a glow to end at, so the outer `EDGE_FADE` fades out. Each box of `texts`, and
+ * (`destination-out`): an alpha of 1 erases all. `view` is the canvas's box in the card's
+ * coordinates, which `ctx` draws in. The card is open on the room's ground, with no border for a
+ * glow to end at, so the outer `EDGE_FADE` of the canvas fades out, except on a side that is
+ * `open`. Each box of `texts`, and
  * `TEXT_CLEAR` around it, is erased whole, fading over `TEXT_FADE` more: `theme.ts` gives the
  * text its contrast against the ground itself, with too little to spare for a visual under it
  * (muted text keeps 4.5:1 under no more than about a sixth of a mood color). Fades that overlap
  * add up, as two masks laid over each other would. */
-export function paintMask(ctx: CanvasRenderingContext2D, w: number, h: number, texts: readonly Box[]) {
+export function paintMask(ctx: CanvasRenderingContext2D, view: Box, open: Open, texts: readonly Box[]) {
+  const { x: x0, y: y0, w, h } = view;
+  const x1 = x0 + w;
+  const y1 = y0 + h;
   const f = Math.min(EDGE_FADE, w / 2, h / 2);
-  ramp(ctx, 0, 0, f, 0, 0, 0, f, h);
-  ramp(ctx, w, 0, w - f, 0, w - f, 0, f, h);
-  ramp(ctx, 0, 0, 0, f, 0, 0, w, f);
-  ramp(ctx, 0, h, 0, h - f, 0, h - f, w, f);
+  if (!open.left) ramp(ctx, x0, 0, x0 + f, 0, x0, y0, f, h);
+  if (!open.right) ramp(ctx, x1, 0, x1 - f, 0, x1 - f, y0, f, h);
+  ramp(ctx, 0, y0, 0, y0 + f, x0, y0, w, f);
+  ramp(ctx, 0, y1, 0, y1 - f, x0, y1 - f, w, f);
   for (const t of texts) {
     const x = t.x - TEXT_CLEAR;
     const y = t.y - TEXT_CLEAR;
@@ -332,8 +349,9 @@ function corner(ctx: CanvasRenderingContext2D, x: number, y: number, dx: number,
 /** Keeps what a painter draws from crossing `scene.limit`, where the stage bar begins. Every
  * painter calls it first, except the aurora, which lights the whole card. */
 export function clipAbove(ctx: CanvasRenderingContext2D, scene: Scene) {
+  const v = scene.view;
   ctx.beginPath();
-  ctx.rect(0, 0, scene.w, scene.limit);
+  ctx.rect(v.x, v.y, v.w, scene.limit - v.y);
   ctx.clip();
 }
 

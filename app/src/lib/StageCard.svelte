@@ -153,8 +153,9 @@
         {/if}
         <StageBars />
       </div>
-      <!-- The heart sits under the state, so the title keeps its width. -->
-      <div class="side">
+      <!-- One column under the state, so the title keeps its width. The heart comes and goes with
+           the song, so it is last and moves nothing when it does. -->
+      <div class="side" data-testid="stage-side">
         {#if paused}
           <span class="chip chip-paused" data-testid="stage-state">{turns ? PAUSED_TURN : "Paused"}</span>
         {:else}
@@ -162,8 +163,9 @@
             {#if starting !== null}Starting…<span class="sr-only">, waiting for {startingName} app to start the queue</span>{:else if playing}<i class="dot live"></i>Playing{:else}Idle{/if}
           </span>
         {/if}
-        <FavoriteButton song={store.stageSong} />
+        <LookButton />
         <FavoritesButton />
+        <FavoriteButton song={store.stageSong} />
       </div>
     </div>
     {#if np && owner}<StageBar {np} {song} ownerName={owner.name} />{/if}
@@ -176,7 +178,6 @@
 <style>
   /* A stacking context of its own, so a visual's canvases can sit under the card's text and over it. */
   .stage { position: relative; isolation: isolate; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
-  .stage[data-visual] { overflow: hidden; }
   .stage.landed { animation: landed 0.7s ease-out; }
   @keyframes landed { from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 60%, transparent); } to { box-shadow: 0 0 0 18px transparent; } }
   :global(:root[data-motion="reduce"]) .stage.landed { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -192,8 +193,7 @@
   .art-glow { position: relative; flex: none; width: 112px; height: 112px; }
   /* What a visual needs around the row (`SHAPE` in `visuals.ts`). One that runs under the title
      moves the title up and keeps the row's lower half for itself, as the bars have it. One that
-     rings the cover gives it 10 px more room above and below. A visual's button floats at the
-     row's bottom right, out of the ribbons' way. */
+     rings the cover gives it 10 px more room above and below. */
   .stage[data-visual] .row { position: relative; min-height: 112px; }
   .stage[data-under] .who { align-self: flex-start; padding-top: 10px; }
   .stage[data-ring] .row { margin: 10px 0; }
@@ -205,7 +205,13 @@
   .art-none { position: relative; display: grid; place-items: center; width: 112px; height: 112px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--mood-2) 55%, var(--surface)), color-mix(in srgb, var(--mood-1) 60%, var(--surface-2)) 70%); color: #fff; font-size: 34px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12), var(--art-shadow); }
   .owner { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
   .owner :global(svg) { flex: none; }
-  .side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+  /* The state, then the look picker, the favorites and the heart: one right edge, one size and one
+     gap, from the row's top, so each keeps its place whatever the look and whatever is on stage. A
+     ring's row starts 10 px lower, which the column takes back. */
+  .side { flex: none; align-self: flex-start; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; --fav-size: var(--control-h-sm); }
+  .side > :first-child { min-height: 20px; }
+  .side :global(.icon-btn) { width: var(--control-h-sm); height: var(--control-h-sm); }
+  .stage[data-ring] .side { margin-top: -10px; }
   .owner-alien { display: inline-block; vertical-align: -3px; margin-right: 4px; }
   /* The owner's on-stage mark reaches about 10 px past its 16 px alien. The line truncates its text,
      which clips, so it gets that much room on the sides the mark can reach, and keeps its place. */

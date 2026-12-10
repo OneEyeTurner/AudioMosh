@@ -7,7 +7,6 @@
   import { isVisual, lookOf, seatLook } from "./visuals.ts";
   import type { KeyView } from "./api";
   import { keyOf } from "./util";
-  import LookButton from "./LookButton.svelte";
 
   let { seat }: { seat?: KeyView } = $props();
   // Its own gradient id: in Multi each seat draws a wave.
@@ -76,7 +75,7 @@
   const curve = $derived(wavePath(heights ?? Array<number>(BARS).fill(IDLE), W, H));
 </script>
 
-<div class="stage-bars" class:float={!style} data-testid={id ? `seat-look-${id}` : "stage-look"} data-look={look} data-on={sounding}>
+<div class="stage-bars" hidden={!style} data-testid={id ? `seat-look-${id}` : "stage-look"} data-look={look} data-on={sounding}>
   {#if style}
     <div class="eq" class:on={sounding} data-style={style} aria-hidden="true" data-testid={id ? `seat-eq-${id}` : "stage-eq"}>
       {#if style === "wave"}
@@ -96,7 +95,6 @@
       {/if}
     </div>
   {/if}
-  {#if !seat}<LookButton />{/if}
 </div>
 
 <style>
@@ -104,8 +102,7 @@
   .stage-bars { display: flex; align-items: flex-end; gap: 8px; margin-top: var(--bars-gap, 10px); }
   /* Idle: short gray bars. Playing: full-height bars scaled to the stage's levels about 30 times a
      second; the short transition smooths the steps between frames, and reduced motion drops it. In a
-     narrow card the bars give up width, down to 64 px, and the style button keeps its own: at the
-     narrowest three-column window, 1000 px, the strip has 103 px. */
+     narrow card the bars give up width, down to 64 px. */
   .eq { --eq-h: var(--bars-h, 40px); position: relative; display: flex; align-items: flex-end; gap: 4px; height: var(--eq-h); flex: 0 1 132px; min-width: 64px; }
   .eq i { flex: 1; height: 12%; border-radius: 3px; background: var(--border); transform-origin: bottom; }
   .eq.on i { background: linear-gradient(0deg, var(--mood-1), var(--mood-2)); height: 100%; transition: transform 70ms linear; }
@@ -120,6 +117,6 @@
   .eq .fill { fill: var(--border); fill-opacity: 0.35; stroke: none; }
   .eq.on .line { stroke: var(--ink); }
   .eq.on .fill { fill: var(--ink); fill-opacity: 0.3; }
-  /* A visual has no bars: its button floats at the row's bottom right (`StageCard` positions the row). */
-  .stage-bars.float { position: absolute; right: 0; bottom: 0; margin: 0; }
+  /* A visual has no bars, and `display: flex` above would show the empty strip though it is `hidden`. */
+  .stage-bars[hidden] { display: none; }
 </style>

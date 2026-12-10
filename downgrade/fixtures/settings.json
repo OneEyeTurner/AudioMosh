@@ -167,5 +167,8 @@
   "menuPresence": false,
   "laserType": 3,
   "laserImpact": 5,
-  "stageLevel": 150
+  "stageLevel": 150,
+  "parkAliens": true,
+  "aliensOffControls": false,
+  "chatHandOnly": true
 }

@@ -1,0 +1,13 @@
+what  the room page lines up: one height in each bar, one column on the stage card, visuals that reach past the card, saucers under the page, and a chat window that hides the aliens' own lines
+shot  layout-column-bars the stage card on a live share with the Bars look: the state, the look picker and the favorites in one column
+shot  layout-column-moons the same card with the Moons look: the column has not moved
+shot  layout-wide-moons Moons on dj's beat: the orbits run past the card's left edge
+shot  layout-wide-sparks Sparks on dj's beat
+shot  layout-wide-aurora Aurora on dj's beat: the light ends in its own curve
+shot  layout-narrow-moons Moons in a 640 px window
+shot  layout-narrow-aurora Aurora in a 640 px window
+shot  layout-saucers saucers flying under the page: no card, button or text is covered
+shot  layout-chat-all the chat window with the switch off: every line
+shot  layout-chat the chat window with Hide automated messages on: typed words and reactions only
+shot  layout-settings Settings, Appearance: Park the aliens and Keep aliens off the controls
+shot  layout-parked the room with the aliens parked while the beat plays

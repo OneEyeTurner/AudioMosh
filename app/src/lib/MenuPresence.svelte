@@ -2,7 +2,8 @@
   // Friends at work in a menu that covers their room. The host's board says which member has which
   // menu open, and nothing in it. Each such member's alien flies from their card to the control that
   // opens that menu on this screen, hovers beside it and scans it, then flies home when the menu
-  // closes. With reduced motion it shows there at once, as a still badge with a still scan. Your own
+  // closes. With reduced motion it shows there at once, as a still badge with a still scan, and with
+  // "Park the aliens" it shows there at once and scans as usual. Your own
   // alien works over your own open menu instead (`MyMenuAlien`).
   import { onMount, untrack } from "svelte";
   import { store } from "./store.svelte";
@@ -20,6 +21,9 @@
   let now = $state(performance.now());
   /** Moves on scroll, resize and each new state, so the spots are measured again. */
   let layout = $state(0);
+
+  /** No flight across the window: the alien shows at its place at once. */
+  const jump = $derived(motion.reduce || store.settings.parkAliens);
 
   const others = $derived(
     new Map(store.busy.filter((b) => b.member !== store.view?.me && findMember(store.view, b.member)).map((b) => [b.member, b.menu])),
@@ -51,7 +55,7 @@
     const t = now;
     const taken: Pt[] = [];
     return visitors.map((v) => {
-      const k = motion.reduce ? 1 : Math.min(1, (t - v.t0) / FLY_MS);
+      const k = jump ? 1 : Math.min(1, (t - v.t0) / FLY_MS);
       let to: Pt;
       let edge: Edge | null = null;
       let key: Element | null = null;
@@ -116,7 +120,7 @@
   function step(t: number) {
     frame = 0;
     now = t;
-    const landed = visitors.filter((v) => v.leaving && (motion.reduce || t - v.t0 >= FLY_MS));
+    const landed = visitors.filter((v) => v.leaving && (jump || t - v.t0 >= FLY_MS));
     if (landed.length) {
       for (const v of landed) delete store.away[v.idx];
       visitors = visitors.filter((v) => !landed.includes(v));
@@ -150,6 +154,6 @@
   {@const m = findMember(store.view, p.v.idx)}
   {#if m}
     {@const names = tags.get(m.idx)}
-    <WorkingAlien look={decode(m.look, m.avatar)} seed={m.idx} at={p.at} edge={p.edge} tag={names === undefined ? null : { name: names, menu: MENU_LABEL[p.v.menu] }} member={m.idx} />
+    <WorkingAlien look={decode(m.look, m.avatar)} seed={m.idx} at={p.at} edge={p.edge} tag={names === undefined ? null : { name: names, menu: MENU_LABEL[p.v.menu] }} member={m.idx} under={store.settings.aliensOffControls} />
   {/if}
 {/each}

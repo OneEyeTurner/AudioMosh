@@ -43,9 +43,11 @@ export function ribbons(): Painter {
     draw(b, _front, g, L) {
       clipAbove(b, g);
       const c = g.colors;
-      const W = g.w;
+      // The ribbons run to the canvas's right edge, past the card's: they leave the window there, or
+      // end in the canvas's own fade.
+      const R = g.view.x + g.view.w;
       const cy = g.rowY + g.rowH - 27;
-      const n = Math.floor((W + 8) / STEP) + 1;
+      const n = Math.floor((R + 8) / STEP) + 1;
       if (top.length < n * 2) {
         top = new Float32Array(n * 2);
         bot = new Float32Array(n * 2);
@@ -69,7 +71,7 @@ export function ribbons(): Painter {
         const ph = phase[i];
         for (let k = 0; k < n; k++) {
           const x = -4 + k * STEP;
-          const e = smoothstep(g.coverX + 20, g.coverX + g.coverS + 30, x) * smoothstep(W + 2, W - 70, x) * 0.85 + 0.15 * smoothstep(-4, 40, x);
+          const e = smoothstep(g.coverX + 20, g.coverX + g.coverS + 30, x) * smoothstep(R + 2, R - 70, x) * 0.85 + 0.15 * smoothstep(-4, 40, x);
           let y = Math.sin((TAU * x) / r.wl - ph) * 0.72 + Math.sin((TAU * x) / (r.wl * 0.53) + ph * 1.3 + i) * 0.28;
           y = cy + (i - 1.5) * 3 + amp * e * y;
           for (let s = 0; s < swells; s++) {
@@ -84,7 +86,7 @@ export function ribbons(): Painter {
         if (L.sounding) mixInto(base, c.c1, c.c2, r.t);
         else copyRgb(base, c.gray);
         mixInto(tail, base, L.sounding ? c.c2 : c.gray, 0.4);
-        const fill = b.createLinearGradient(0, 0, W, 0);
+        const fill = b.createLinearGradient(0, 0, R, 0);
         fill.addColorStop(0, rgba(base, 0));
         fill.addColorStop(0.18, rgba(base, c.dark ? 0.8 : 0.7));
         fill.addColorStop(0.75, rgba(tail, c.dark ? 0.75 : 0.65));
