@@ -1862,7 +1862,8 @@ pub enum IntentSpec {
         id: u32,
         repeat: RepeatView,
     },
-    /// The entry's owner or the host: how it sounds.
+    /// How it sounds. Every member for an entry that plays now, its owner or the host for one
+    /// that waits.
     SetEffects {
         id: u32,
         effects: EffectsView,

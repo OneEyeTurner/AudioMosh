@@ -422,7 +422,8 @@ pub enum Intent {
         id: u32,
         repeat: Repeat,
     },
-    /// The owner or the host: how entry `id` sounds, from its next frame on.
+    /// How entry `id` sounds, from its next frame on. Every member for an entry that plays now,
+    /// the owner or the host for one that waits.
     SetEffects {
         id: u32,
         effects: Effects,
