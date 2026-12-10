@@ -3,7 +3,7 @@
   import type { LibraryEntry } from "./library";
   import Icon from "./Icon.svelte";
 
-  let { f, pos, size, words, cover, active, selected, entries, inRoom }: {
+  let { f, pos, size, words, cover, active, selected, entries, inRoom, now }: {
     f: FavoriteView;
     /** Its place in the shown list, from 0. */
     pos: number;
@@ -14,11 +14,13 @@
     selected: boolean;
     entries: readonly LibraryEntry[];
     inRoom: boolean;
+    /** Now, for the date: Today, Yesterday or the day. */
+    now: number;
   } = $props();
 
   const main = $derived(mainAction(f, entries, inRoom).kind === "copy" ? "copy" : "queue");
   const inLibrary = $derived(!f.link && libraryEntryFor(f, entries) !== null);
-  const date = $derived(favoriteDate(f.atMs));
+  const date = $derived(favoriteDate(f.atMs, now));
   const label = $derived(
     `${f.title}${f.artist ? `, ${f.artist}` : ""}${f.link ? `, from ${f.link.host}` : inLibrary ? ", in your library" : ""}${date ? `, ${date}` : ""}`,
   );

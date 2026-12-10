@@ -140,6 +140,13 @@
       }
       return false;
     })();
+    const bumped = (async () => {
+      for (let i = 0; i < 40; i++) {
+        if (q("favorites-button")?.classList.contains("bump")) return true;
+        await sleep(50);
+      }
+      return false;
+    })();
     heart.click();
     await crewOpen();
     for (let i = 0; i < 50 && q("stage-favorite")?.dataset.state !== "on"; i++) await sleep(100);
@@ -150,7 +157,7 @@
     const savedToast = toastWith("love", "Saved");
     const thumb = savedToast.querySelector("[data-testid='toast-thumb']");
     for (let i = 0; i < 30 && thumb && !thumb.naturalWidth; i++) await sleep(100);
-    await report(`SAVED ${said} thumb=${thumb ? `${thumb.naturalWidth}x${thumb.naturalHeight}` : "none"}`);
+    await report(`SAVED ${said} thumb=${thumb ? `${thumb.naturalWidth}x${thumb.naturalHeight}` : "none"} bump=${await bumped}`);
     await clearAfterShot(savedToast);
     await report("CHEER me=" + ((await cheered) ? "cheer" : mood(0)));
     // mosh join loves the song, and the host tells this app, its owner. verify.sh shoots the toast.
@@ -256,7 +263,7 @@
     await click("favorites-button");
     await wait("favorites", 5000);
     for (let i = 0; i < 50 && !q("favorite-cover")?.naturalWidth; i++) await sleep(100);
-    await report(`FAVMGR ${rowLine()} focus=${document.activeElement?.dataset.testid ?? "none"} summary=${text("favorites-summary")}`);
+    await report(`FAVMGR ${rowLine()} focus=${document.activeElement?.dataset.testid ?? "none"} summary=${text("favorites-summary")} dates=${[...document.querySelectorAll("[data-testid='favorites-row'] .date")].map((d) => d.textContent).join(",")}`);
     await sleep(3000);
     await type("favorites-search", "zzz");
     await report(`FAVNONE ${!!q("favorites-no-match")}`);

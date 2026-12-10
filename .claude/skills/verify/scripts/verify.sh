@@ -950,8 +950,9 @@ run_app_shows_playing() {
   local js; js=$(cat "$E2E/lib.js" "$E2E/playing.js")
   printf '%s' "${js//__TRACK__/$OUT/d-media/2/track.flac}" >"$OUT/d-script.js"
   rec_start d
-  printf '%s' '{"favorites":[{"title":"Moon 🌙 Drive","artist":"Mosh Test","atMs":1765250000000}]}' \
-    >"$SECRET/d-app.key.favorites.json"
+  # Saved a day ago, so the manager dates it Yesterday.
+  printf '{"favorites":[{"title":"Moon 🌙 Drive","artist":"Mosh Test","atMs":%s}]}' \
+    "$(($(date +%s) * 1000 - 86400000))" >"$SECRET/d-app.key.favorites.json"
   APP_TIMEOUT=180 launch_app none "$OUT/d-script.js" "$SECRET/d-app.key" "$OUT/d-app.fifo" "$OUT/d-app.err"
   local app=$LAUNCHED
   wait_for 60 has_line "$log" LOBBY && shot d-lobby
@@ -1086,8 +1087,8 @@ run_app_shows_playing() {
   grep -q '^E2E HINT_OK gone=true$' "$log"; check "D Got it closes the hint" $? "$(grep '^E2E HINT_OK' "$log")"
   grep -q '^E2E HEART before=off had=1 after=on pressed=true saved=Night Drive · Mosh Test,Moon 🌙 Drive · Mosh Test$' "$log"
   check "D the heart favorites the song on stage" $? "$(grep '^E2E HEART ' "$log")"
-  grep -q '^E2E SAVED Saved Night Drive to your favorites, with its cover. thumb=64x64$' "$log"
-  check "D a toast says the song went to your favorites, with the cover it kept" $? "$(grep '^E2E SAVED' "$log")"
+  grep -q '^E2E SAVED Saved Night Drive to your favorites, with its cover. thumb=64x64 bump=true$' "$log"
+  check "D a toast says the song went to your favorites, with the cover it kept, and the Favorites button bumps" $? "$(grep '^E2E SAVED' "$log")"
   grep -q '^E2E HEART2 state=off$' "$log"; check "D the next song's heart is empty" $? "$(grep '^E2E HEART2' "$log")"
   grep -q '^E2E LOVED guest loved Night Drive$' "$log"
   check "D the app, the song's owner, shows that guest loved it" $? "$(grep '^E2E LOVED' "$log")"
@@ -1103,8 +1104,8 @@ run_app_shows_playing() {
   grep -qE '^E2E FANS2 me=bob guest=(cheer|dance)$' "$log"
   check "D the next song clears the app's flag, the guest's comes back for it, and the app's alien bobs along" $? "$(grep '^E2E FANS2' "$log")"
   grep -q '^fans: "ada" "guest"$' "$OUT/d-join.err"; check "D mosh join sees both members love the song" $? "$(grep '^fans:' "$OUT/d-join.err" | head -3)"
-  grep -q '^E2E FAVMGR rows=2 title=Night Drive cover=64x64 data=true focus=favorites-search summary=2 songs$' "$log"
-  check "D the stage card's Favorites button opens the manager, with the song and its 64 px cover, and the search focused" $? "$(grep '^E2E FAVMGR' "$log")"
+  grep -q '^E2E FAVMGR rows=2 title=Night Drive cover=64x64 data=true focus=favorites-search summary=2 songs dates=Today,Yesterday$' "$log"
+  check "D the stage card's Favorites button opens the manager, with the song, its 64 px cover, the dates Today and Yesterday, and the search focused" $? "$(grep '^E2E FAVMGR' "$log")"
   grep -q '^E2E FAVMARKS rows=2 marks=Drive,Drive$' "$log"
   check "D the search marks Drive in both songs, after the emoji in Moon 🌙 Drive too" $? "$(grep '^E2E FAVMARKS' "$log")"
   grep -q '^E2E FAVNONE true$' "$log"; check "D a search with no match says so" $? "$(grep '^E2E FAVNONE' "$log")"

@@ -154,6 +154,8 @@ class RoomStore {
   favorites = $state<FavoriteView[]>([]);
   /** A favorite is being saved or removed, so the heart waits. */
   favoriteBusy = $state(false);
+  /** Counts saves from a heart, so the Favorites button bumps on each. */
+  favoriteSaves = $state(0);
 
   /** What the room's aliens say and react with, as this screen shows it. */
   board = $state<Board>(EMPTY_BOARD);
@@ -536,6 +538,7 @@ class RoomStore {
         const { favorites, cover } = await add();
         this.favorites = favorites;
         this.toast(`Saved ${title} to your favorites${cover ? ", with its cover" : ""}.`, "love", undefined, cover ?? undefined);
+        this.favoriteSaves++;
       }
     } catch (e) {
       this.#fail(e);

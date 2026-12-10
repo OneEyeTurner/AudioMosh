@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { store } from "./store.svelte";
-  import { library } from "./library.svelte";
+  import { dayNow, library } from "./library.svelte";
   import {
     FIRST_DIR,
     fmtBytes,
@@ -33,7 +33,7 @@
   let confirming = $state<number | null>(null);
   /** The order of the removals the limit warning suggests, while it shows them. */
   let trim = $state<Trim | null>(null);
-  let now = $state(Date.now());
+  const now = $derived(dayNow());
 
   const v = $derived(library.view);
   const inRoom = $derived(store.phase === "room" && store.view !== null);
@@ -43,11 +43,8 @@
   onMount(() => {
     dlg.showModal();
     store.dropInto = (paths) => void library.addPaths(paths);
-    // "Today" turns into "Yesterday" at midnight.
-    const t = setInterval(() => (now = Date.now()), 60_000);
     return () => {
       store.dropInto = null;
-      clearInterval(t);
     };
   });
 

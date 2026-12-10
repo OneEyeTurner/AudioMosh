@@ -1,5 +1,5 @@
 import type { NowPlayingView, SongView } from "./api";
-import type { LibraryEntry } from "./library";
+import { fmtDay, type LibraryEntry } from "./library.ts";
 
 /** A favorite as Rust keeps it in `favorites.json`. The link a download came from stays in Rust:
  * the page sees its host, and an id that is the same only for the same link. */
@@ -88,9 +88,9 @@ export function lovedSong(list: FavoriteView[], songs: readonly (StageSong | nul
 export const loveKey = (s: StageSong | null, on: boolean) =>
   on && s ? `${songKey(s.title, s.artist)}\u001f${s.entry ?? ""}` : "";
 
-/** The day a favorite was made, in the user's locale. Empty when the file did not say. */
-export const favoriteDate = (atMs: number, locale?: string) =>
-  atMs > 0 ? new Date(atMs).toLocaleDateString(locale, { year: "numeric", month: "short", day: "numeric" }) : "";
+/** The day a favorite was made, as the Library dates its songs: Today, Yesterday or the day.
+ * Empty when the file did not say. */
+export const favoriteDate = (atMs: number, nowMs: number) => (atMs > 0 ? fmtDay(atMs, nowMs) : "");
 
 /** Text as the search compares it, and for each folded character where it came from in the
  * original. `from[i]` and `to[i]` bound the UTF-16 range that folded character `i` came from. */

@@ -112,9 +112,13 @@ test("a Library entry's heart is full for a favorite of the same song and link",
   assert.deepEqual(matchingKeys(list, librarySong(entry("Night Drive", "Mosh Test", "L9"))), ["k1"]);
 });
 
-test("a favorite's date is a day, or nothing when unknown", () => {
-  assert.equal(favoriteDate(0), "");
-  assert.equal(favoriteDate(Date.UTC(2026, 11, 8, 12), "en-US"), "Dec 8, 2026");
+test("a favorite's date is a day as the Library shows it, or nothing when unknown", () => {
+  const now = new Date(2026, 11, 9, 15).getTime();
+  assert.equal(favoriteDate(0, now), "");
+  assert.equal(favoriteDate(new Date(2026, 11, 9, 1).getTime(), now), "Today");
+  assert.equal(favoriteDate(new Date(2026, 11, 8, 23).getTime(), now), "Yesterday");
+  assert.equal(favoriteDate(new Date(2026, 11, 2, 12).getTime(), now), "Dec 2");
+  assert.equal(favoriteDate(new Date(2025, 11, 8, 12).getTime(), now), "Dec 8, 2025");
 });
 
 test("the room hears once per song whether it is a favorite", () => {
