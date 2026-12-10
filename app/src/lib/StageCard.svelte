@@ -16,6 +16,7 @@
   import SeatTile from "./SeatTile.svelte";
   import YourLevel from "./YourLevel.svelte";
   import { queueNote } from "./notice";
+  import { startingOwner } from "./ready";
   import { EMPTY_MULTI, freeSeatsText, levelOnOwnRow, seatLayout, stageChip } from "./seats";
   import { joinOffer } from "./join";
   import { AIM } from "./lasers";
@@ -41,6 +42,9 @@
   const song = $derived(np?.kind === "live" ? store.songFor(np.key) : undefined);
   // The sharer's player holds the song paused: the card says so instead of Playing.
   const paused = $derived(store.stagePaused);
+  // The owner of a queue on stage has not published it yet: the host waits 5 s for it.
+  const starting = $derived(startingOwner(v));
+  const startingName = $derived(starting === null ? "" : starting === v.me ? "your" : `${findMember(v, starting)?.name}'s`);
   const stage = $derived(paused ? "paused" : playing ? "playing" : "idle");
   // Round robin: how the turn counts what plays. The length is the one the stage bar shows.
   const lengthMs = $derived(np ? (store.progressFor(np.key)?.lengthMs ?? (np.durationMs === null ? null : playMs(np.durationMs, np.effects))) : null);
@@ -153,7 +157,7 @@
           <span class="chip chip-paused" data-testid="stage-state">{turns ? PAUSED_TURN : "Paused"}</span>
         {:else}
           <span class="state num" class:live={playing} data-testid="stage-state">
-            {#if playing}<i class="dot live"></i>Playing{:else}Idle{/if}
+            {#if starting !== null}Starting…<span class="sr-only">, waiting for {startingName} app to start the queue</span>{:else if playing}<i class="dot live"></i>Playing{:else}Idle{/if}
           </span>
         {/if}
         <FavoriteButton song={store.stageSong} />

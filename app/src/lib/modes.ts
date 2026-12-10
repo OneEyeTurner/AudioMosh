@@ -25,3 +25,9 @@ export function modeToast(kind: ModeKind): string {
   const rule = MODE_RULE[kind];
   return `${MODE_LABEL[kind]}: ${rule[0].toLowerCase()}${rule.slice(1)}.`;
 }
+
+/** The open mode chip's groups: the modes that hand the stage on one at a time, and Multi, which seats several at once. */
+export const MODE_GROUPS: readonly { id: "one" | "all"; label: string; modes: readonly ModeKind[] }[] = [
+  { id: "one", label: "One at a time", modes: ["open", "elected", "roundRobin", "queue"] },
+  { id: "all", label: "Everyone at once", modes: ["multi"] },
+];

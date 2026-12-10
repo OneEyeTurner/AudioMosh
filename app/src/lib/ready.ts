@@ -1,5 +1,6 @@
 import type { KeyView, TurnsView } from "./api";
 import { countdown, savedRule, slotOf, songs } from "./turns.ts";
+import { MAX_STAGE } from "./seats.ts";
 import { QUEUE_SOURCE, sameKey } from "./util.ts";
 
 export interface ReadyView {
@@ -44,6 +45,27 @@ export interface Row {
   tracks: Track[];
   note: string | null;
   tag: Tag;
+  /** On stage, and its owner's app has not started it yet. */
+  starting: boolean;
+}
+
+/** The member whose queue holds the stage while their app has not published it: the queue is picked, and its owner's
+ * app starts it as it follows the stage. The host gives it `START_WAIT_MS` and else gives the stage back, so the
+ * row and the stage card say "Starting…" until the source shows. Multi seats start on their owners' own Join. */
+export function startingOwner(v: Pick<ReadyView, "mode" | "stage" | "members">): number | null {
+  const at = v.stage;
+  if (v.mode.kind === "multi" || !at || at.source !== QUEUE_SOURCE) return null;
+  const owner = v.members.find((m) => m.idx === at.member);
+  return owner && !owner.away && !owner.sources.some((s) => s.id === QUEUE_SOURCE) ? owner.idx : null;
+}
+
+/** The Multi row's mark: "Seat 2 of 4". */
+export const seatWords = (n: number) => `Seat ${n} of ${MAX_STAGE}`;
+
+/** What a share's row says when its player shows no song: the title and the line under it. A share of everything
+ * has no app name to show, so the title says whose computer it is. */
+export function noSong(kind: string, label: string, mine: boolean): { title: string; sub: string } {
+  return { title: kind === "system" ? `Everything on ${mine ? "your" : "their"} computer` : label, sub: "No song shown" };
 }
 
 function rotation(v: ReadyView): KeyView[] {
@@ -110,6 +132,7 @@ export function readyRows(v: ReadyView, left = 0): Row[] {
   const oldRoundRobin = mode === "roundRobin" && !turns;
   const legacy = oldRoundRobin ? rotation(v) : [];
   const next = nextKey(v);
+  const starting = startingOwner(v);
   const rows: Row[] = [];
   for (const m of v.members) {
     const mine = m.idx === v.me;
@@ -165,8 +188,20 @@ export function readyRows(v: ReadyView, left = 0): Row[] {
       const tracks = queue
         ? owned.map((e, i) => ({ id: e.id, place: mode === "queue" ? v.queue.indexOf(e) + 1 : i + 1 }))
         : [];
-      rows.push({ member: m.idx, source: s.id, queue, mark, state, play, tracks, note, tag });
+      rows.push({ member: m.idx, source: s.id, queue, mark, state, play, tracks, note, tag, starting: queue && onStage && starting === m.idx });
     }
   }
   return rows;
+}
+
+/** What waits instead of playing: in Queue mode every share that neither holds the stage nor plays next, because the
+ * queue plays. They leave the list for one dashed card at its end. Round robin keeps its "Not in the sequence" rows. */
+export function splitWaiting(rows: Row[], mode: string, queued: number): { active: Row[]; waiting: Row[]; title: string } {
+  if (mode !== "queue") return { active: rows, waiting: [], title: "" };
+  const waits = (r: Row) => !r.queue && r.state !== "stage" && r.state !== "next";
+  return {
+    active: rows.filter((r) => !waits(r)),
+    waiting: rows.filter(waits),
+    title: queued > 0 ? "Shares wait while the queue plays" : "Shares wait in Queue mode",
+  };
 }

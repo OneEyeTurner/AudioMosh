@@ -286,6 +286,30 @@
     q("stage-card").closest(".body")?.scrollTo(0, 0);
     await report("QUEUE_BACK failed=" + again.length + " stage=" + (await stageOf()) + " note=" + noteOf() + " share=" + shareState());
     await sleep(2500);
+    // A second song means the share no longer plays next, so its row leaves the list for the dashed card at the end.
+    const extra = await invoke("enqueue_files", { paths: ["__TRACK__"] });
+    for (let i = 0; i < 50 && !(extra.length === 0 && q("waiting-card")); i++) await sleep(100);
+    await closeIn("audio-toggle");
+    q("waiting-card")?.scrollIntoView({ block: "center" });
+    await sleep(300);
+    const card = q("waiting-card");
+    await report("WAITING title=" + card?.querySelector("h3")?.textContent.trim() + " items=" + (card?.querySelectorAll('[data-testid^="waiting-"]').length ?? 0) +
+      " who=" + card?.querySelector(".name")?.textContent.trim() + " row=" + !!q("source-0-0"));
+    await sleep(2500); // verify.sh screenshots c-waiting
+    for (let el = q("stage-card"); el; el = el.parentElement) el.scrollTop = 0;
+    // The open mode chip groups the modes.
+    q("mode-chip").click();
+    await wait("mode-group-one");
+    const names = (id) => [...q("mode-group-" + id).querySelectorAll("button")].map((b) => b.getAttribute("aria-label")).join(",");
+    await report("MENU groups=" + [...document.querySelectorAll('[data-testid^="mode-group-"]')].map((g) => document.getElementById(g.getAttribute("aria-labelledby")).textContent.trim()).join("|") +
+      " one=" + names("one") + " all=" + names("all") + " options=" + document.querySelectorAll("#mode-pop button").length +
+      " pressed=" + document.querySelector('#mode-pop button[aria-pressed="true"]')?.getAttribute("aria-label"));
+    await sleep(2500); // verify.sh screenshots c-menu
+    q("mode-chip").click();
+    await sleep(300);
+    const second = (await queueNow())[1];
+    if (second) (await openIn("queue-toggle", "queue-remove-" + second.id)).click();
+    for (let i = 0; i < 30 && (await queueNow()).length > 1; i++) await sleep(100);
     const playing = (await queueNow())[0];
     if (playing) (await openIn("queue-toggle", "queue-remove-" + playing.id)).click();
     await settle("0:0", (n) => n !== "none");

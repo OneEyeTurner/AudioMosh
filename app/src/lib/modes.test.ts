@@ -2,7 +2,7 @@
 // syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MODES, MODE_LABEL, MODE_RULE, modeToast } from "./modes.ts";
+import { MODES, MODE_GROUPS, MODE_LABEL, MODE_RULE, modeToast } from "./modes.ts";
 
 test("every mode has a name and a rule, and Multi follows Queue", () => {
   assert.deepEqual(MODES, ["open", "elected", "roundRobin", "queue", "multi"]);
@@ -28,4 +28,10 @@ test("the toast is the mode's name and its rule", () => {
   assert.equal(modeToast("elected"), "Elected: the most votes hold the stage.");
   assert.equal(modeToast("roundRobin"), "Round robin: each member plays in turn.");
   assert.equal(modeToast("queue"), "Queue: queued songs play in turn, one each.");
+});
+
+test("the chip groups every mode once, Multi alone under Everyone at once", () => {
+  assert.deepEqual(MODE_GROUPS.map((g) => g.label), ["One at a time", "Everyone at once"]);
+  assert.deepEqual(MODE_GROUPS.flatMap((g) => g.modes), MODES, "the groups keep the header's order");
+  assert.deepEqual(MODE_GROUPS[1].modes, ["multi"]);
 });

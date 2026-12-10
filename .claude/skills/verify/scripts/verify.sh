@@ -728,6 +728,8 @@ PY
   wait_for 30 has_line "$log" QUEUE_FX && shot c-effects-queue
   wait_for 90 has_line "$log" FALLBACK && shot c-fallback
   wait_for 30 has_line "$log" QUEUE_BACK && shot c-queue-back
+  wait_for 30 has_line "$log" WAITING && shot c-waiting
+  wait_for 30 has_line "$log" "MENU " && shot c-menu
   wait_for 60 has_line "$log" YT_OFFER && shot c-youtube
   wait_for 30 has_line "$log" YT_ON && shot c-youtube-on
   wait_for 30 has_line "$log" YT_SETTINGS && shot c-youtube-settings
@@ -807,6 +809,10 @@ PY
   grep -q '^E2E FALLBACK mode=queue stage=0:0 state=playing note=Queue mode: playing your audio until someone queues a song.$' "$log"
   check "C with the queue empty, a live share holds the stage in Queue mode and the card says so" $? "$(grep '^E2E FALLBACK' "$log")"
   grep -q '^E2E QUEUE_BACK failed=0 stage=0:255 note=none share=Next$' "$log"; check "C a queued song takes the stage back from the share, and the share is Next, since that song is the last" $? "$(grep '^E2E QUEUE_BACK' "$log")"
+  grep -q "^E2E WAITING title=Shares wait while the queue plays items=1 who=ada (you) row=false$" "$log"
+  check "C a second queued song means the share no longer plays next, so it waits in the dashed card and has no row of its own" $? "$(grep '^E2E WAITING' "$log")"
+  grep -q '^E2E MENU groups=One at a time|Everyone at once one=Open,Elected,Round robin,Queue all=Multi options=5 pressed=Queue$' "$log"
+  check "C the open mode chip groups Open, Elected, Round robin and Queue under One at a time and Multi under Everyone at once, and marks Queue" $? "$(grep '^E2E MENU' "$log")"
   grep -q '^E2E SHARE_BACK stage=0:0 note=Queue mode: playing your audio until someone queues a song.$' "$log"
   check "C the share gets the stage back when the queue empties" $? "$(grep '^E2E SHARE_BACK' "$log")"
   grep -q '^E2E SHARE_STOPPED live=false stage=none note=Queue mode: queue a song or share some audio to start the stage.$' "$log"
@@ -1222,6 +1228,7 @@ run_personal_queue() {
   local peer=$LAUNCHED
   wait_for 60 has_line "$log" PICK && shot h-pick
   wait_for 60 has_line "$log" TURN && shot h-turn
+  wait_for 30 has_line "$log" PUCKS && shot h-pucks
   wait_for 30 has_line "$log" SPOTLIGHT && shot h-spotlight
   wait_for 30 has_line "$log" CLAIMED && shot h-claimed
   wait "$app"; local rc=$?
@@ -1241,8 +1248,17 @@ run_personal_queue() {
   check "H a pointer drag of b onto a's row previews c, b, a, and on release the room's queue runs c, b, a" $? "$(grep '^E2E DRAG' "$log")"
   grep -q '^E2E MOVED left=0 focus1=fold-remove-b focus2=stage-0-255$' "$log"
   check "H the removals leave the queue empty, the focus goes to the next song's Remove, and once the fold closes it stays on the row's play button, not the page" $? "$(grep '^E2E MOVED' "$log")"
+  grep -q '^E2E OWN_PLAY label=Put your queue on stage title=Put on stage$' "$log"
+  check "H in Open mode the app's own queue row keeps its name, Put your queue on stage" $? "$(grep '^E2E OWN_PLAY' "$log")"
+  grep -q '^E2E FOLD_REPEAT chip=×3 sr=, plays 3 times$' "$log"
+  check "H a song that plays 3 times shows the ×3 chip in the row's fold, and says so after its title" $? "$(grep '^E2E FOLD_REPEAT' "$log")"
+  grep -q '^E2E NO_SONG sub=No song shown$' "$log"; check "H the app's tone share shows no song, and its row says so" $? "$(grep '^E2E NO_SONG' "$log")"
   grep -q "^E2E PICK label=Put guest's queue on stage disabled=false$" "$log"
   check "H the guest's queue row has a stage button named for the guest" $? "$(grep '^E2E PICK' "$log")"
+  grep -q "^E2E PUCKS expanded=false rows=0 pucks=2 name=Show guest's queue play=Put guest's queue on stage mark=On stage$" "$log"
+  check "H the list's chevron folds it to two pucks, the guest's named Show guest's queue, each play button keeping its name" $? "$(grep '^E2E PUCKS' "$log")"
+  grep -q '^E2E PUCK_CLICK expanded=true pucks=0 marked=true focus=true$' "$log"
+  check "H a click on a puck unfolds the list, marks the app's share row and gives it the focus" $? "$(grep '^E2E PUCK_CLICK' "$log")"
   grep -q "^E2E TURN stage=1:255 state=playing card=h-one on=true panel=0 note=Queue songs, then take the stage to play them\.$" "$log"
   check "H the app put the guest's queue on stage, and the guest's engine started it: it plays in the app, its track on the guest's row, not in the app's queue" $? "$(grep '^E2E TURN' "$log")"
   grep -q "^E2E SPOTLIGHT stage=none role=status text=The spotlight's free 🎤 button=Take the stage with .* focus=false count=1$" "$log"

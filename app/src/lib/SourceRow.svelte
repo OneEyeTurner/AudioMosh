@@ -1,14 +1,15 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import { TAG_WORD, type Row } from "./ready";
+  import { TAG_WORD, noSong, seatWords, type Row } from "./ready";
   import { store } from "./store.svelte";
-  import { KIND_LABEL, fmtDuration } from "./util";
+  import { fmtDuration } from "./util";
   import { effectsLabel, playMs } from "./effects";
+  import { repeatLabel, repeatWords } from "./repeat";
   import Avatar from "./Avatar.svelte";
   import { decode } from "./look";
   import EffectsPanel from "./EffectsPanel.svelte";
   import Icon from "./Icon.svelte";
-  import JoinButton from "./JoinButton.svelte";
+  import RowPlay from "./RowPlay.svelte";
   import TagDot from "./TagDot.svelte";
   import TalkingAlien from "./TalkingAlien.svelte";
   import VolumeSlider from "./VolumeSlider.svelte";
@@ -17,7 +18,7 @@
   import { Reorder } from "./reorder.svelte";
   import { MOVE_SINCE, pinned, targets as moveTargets } from "./reorder";
 
-  let { row, first, heading }: { row: Row; first: boolean; heading: HTMLElement | undefined } = $props();
+  let { row, first, heading, marked = false }: { row: Row; first: boolean; heading: HTMLElement | undefined; marked?: boolean } = $props();
 
   const view = $derived(store.view!);
   const member = $derived(view.members.find((m) => m.idx === row.member)!);
@@ -31,6 +32,8 @@
   const showVolume = $derived(!!share && store.heard(row.member, row.source));
   // What the share's player plays or holds paused, if its owner shows it.
   const song = $derived(row.queue ? undefined : store.songFor({ member: row.member, source: row.source }));
+
+  const plain = $derived(noSong(kind, label, mine));
 
   const songs = $derived(
     row.tracks.flatMap((t) => {
@@ -89,6 +92,8 @@
   class:next={row.state === "next"}
   class:out={row.tag === "out"}
   class:mine
+  class:picked={marked}
+  tabindex="-1"
   data-testid={`source-${row.member}-${row.source}`}
   data-aim={AIM.source(row.member, row.source)}
   bind:this={rowEl}
@@ -123,8 +128,8 @@
         {#if song}
           <span class="title trunc" class:muted={song.paused}><bdi>{song.title}</bdi></span>{#if song.artist}<span class="sr-only">{" · "}</span><span class="sub trunc"><bdi>{song.artist}</bdi></span>{/if}
         {:else}
-          <span class="title trunc"><bdi>{label}</bdi></span>
-          <span class="sub trunc">{KIND_LABEL[kind]}</span>
+          <span class="title trunc"><bdi>{plain.title}</bdi></span>
+          <span class="sub trunc">{plain.sub}</span>
         {/if}
       </span>
     {/if}
@@ -146,14 +151,16 @@
     {:else if row.mark?.kind === "turn"}
       <span class="turnno num" aria-hidden="true">{row.mark.turns[0]}</span><span class="fl" data-testid={`turns-${row.member}-${row.source}`}>{row.mark.turns.length > 1 ? `Turns ${row.mark.turns.join(", ")}` : `Turn ${row.mark.turns[0]}`}</span>
     {:else if row.mark?.kind === "seat"}
-      <span class="turnno num" aria-hidden="true">{row.mark.n}</span><span class="fl">Seat {row.mark.n}</span>
+      <span class="turnno num" aria-hidden="true">{row.mark.n}</span><span class="fl">{seatWords(row.mark.n)}</span>
     {:else if row.mark?.kind === "place"}
       <span class="place num">#{row.mark.n}</span><span class="fl">{onStage ? "playing" : "in the queue"}</span>
     {/if}
   </div>
 
   <div class="state">
-    {#if row.state === "stage"}
+    {#if row.starting}
+      <span class="chip chip-next" data-testid={`starting-${row.member}-${row.source}`} title={`Waiting for ${member.name}'s app to start it`}>Starting…<span class="sr-only">, waiting for {mine ? "your" : `${member.name}'s`} app to start the queue</span></span>
+    {:else if row.state === "stage"}
       <span class="chip chip-stage"><span class="chip-eq" aria-hidden="true"><i></i><i></i><i></i></span>On stage</span>
       {#if row.note}<span class="note num" data-testid={`note-${row.member}-${row.source}`}>{row.note}</span>{/if}
     {:else if row.state === "next"}
@@ -168,13 +175,7 @@
 
   <div class="acts">
     <span class="play">
-      {#if row.play?.kind === "take"}
-        <button class="icon-btn take" data-testid={`stage-${row.member}-${row.source}`} aria-label={row.play.name} title={row.play.title} disabled={row.play.disabled} onclick={() => void store.takeStage(row.member, row.source)}><Icon name="stage" /></button>
-      {:else if row.play?.kind === "vote"}
-        <button class="icon-btn" data-testid={`vote-${row.member}-${row.source}`} aria-label={row.play.name} title={row.play.title} aria-pressed={row.play.pressed} disabled={row.play.disabled} onclick={() => void store.vote(row.member, row.source)}><Icon name="check" /></button>
-      {:else if row.play?.kind === "seat"}
-        <JoinButton member={row.member} source={row.source} label={row.play.name} />
-      {/if}
+      <RowPlay {row} />
     </span>
     <span class="fold">
       {#if foldable}
@@ -213,8 +214,9 @@
               <span class="grip gap" aria-hidden="true"></span>
             {/if}
             <span class="pos num">{place(songs[i].place)}</span>
-            <span class="t trunc"><bdi>{s.entry.title}</bdi></span>
+            <span class="t trunc"><bdi>{s.entry.title}</bdi>{#if s.entry.repeat.kind !== "off"}<span class="sr-only">, {repeatWords(s.entry.repeat)}</span>{/if}</span>
             {#if i === 0}<span class="tag">{playing ? "playing" : "up first"}</span>{/if}
+            {#if s.entry.repeat.kind !== "off"}<span class="chip rep" data-testid={`fold-repeat-${s.id}`} aria-hidden="true"><Icon name="repeat" size={11} />{repeatLabel(s.entry.repeat)}</span>{/if}
             {#if fx}<span class="chip fxchip" aria-hidden="true"><Icon name="sliders" size={11} /><span class="trunc">{fx}</span></span>{/if}
             <span class="dur num">{fmtDuration(s.ms)}</span>
             {#if mine}
@@ -246,6 +248,10 @@
   .source.stage { box-shadow: 0 0 20px -8px var(--accent); }
   .source.stage::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--live); }
   .source.out { opacity: 0.6; }
+  /* A puck sent the member here: a still outline, which no motion setting needs to change. */
+  .source.picked { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .source:focus { outline: none; }
+  .source.picked:focus { outline: 2px solid var(--accent); }
   .source.next { border-color: color-mix(in srgb, var(--accent) 55%, transparent); border-style: dashed; }
 
   .who { grid-area: who; display: flex; align-items: center; gap: 9px; }
@@ -292,7 +298,6 @@
   .fold { display: inline-grid; width: 34px; }
   .chev :global(svg) { transition: transform 0.2s; }
   .chev[aria-expanded="true"] :global(svg) { transform: rotate(180deg); }
-  .take:not(:disabled) { color: var(--text); }
 
   .foot { grid-column: 1 / -1; }
   .songs { border-top: 1px solid var(--hairline); padding: 6px 0 2px 164px; }
@@ -303,6 +308,7 @@
   .t { flex: 1; min-width: 0; }
   .tag { font-size: 11px; color: var(--accent-text); flex: none; }
   .current .tag { color: var(--green-text); }
+  .rep { flex: none; color: var(--accent-text); border-color: var(--accent); background: none; }
   .fxchip { flex: none; max-width: 22ch; min-width: 0; color: var(--accent-text); border-color: var(--accent); background: var(--live-soft); }
   .dur { font-size: 12px; color: var(--muted); flex: none; }
   .tools { display: inline-flex; flex: none; }
