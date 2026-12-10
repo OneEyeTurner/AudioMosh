@@ -197,6 +197,7 @@ SHOTS=(
   "H h-pick Open mode: the guest's queue row has a stage button, Put guest's queue on stage, which the app presses next"
   "H h-turn the app put the guest's queue on stage and the guest's app started it: its track on the guest's card, and the app's queue panel lists only its own tracks"
   "H h-pucks Ready to play folded to a strip of pucks: a cover, an alien, a name, the mark and the one button each"
+  "H h-focus the row a puck sent the focus to, once its 1.4 s mark has ended: the focus ring still shows a keyboard user where they are"
   "H h-spotlight the guest's queue ran out: the stage stays free although the app's share is live, and the spotlight toast offers to take it"
   "H h-crew Everyone here once the guest's queue ran out: each member's line, the guest Not sharing, and a note that it has nothing to play, so no row"
   "H h-claimed Take the stage put the app's share on stage, and the toast is gone"

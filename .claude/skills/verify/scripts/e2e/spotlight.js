@@ -132,10 +132,19 @@
       " name=" + puck.getAttribute("aria-label") + " play=" + q("stage-1-255")?.getAttribute("aria-label") + " mark=" + puck.querySelector(".sr-only")?.textContent.trim());
     await sleep(2500); // verify.sh screenshots h-pucks
     // The guest's two songs may end during the shot, so the click goes to the app's own share, which stays.
-    (await wait("puck-0-0")).click();
+    // As a keyboard user presses it: the puck has the focus, so the row it sends the focus to shows it.
+    const ownPuck = await wait("puck-0-0");
+    ownPuck.focus();
+    ownPuck.click();
     await sleep(300);
     const marked = q("source-0-0");
     await report("PUCK_CLICK expanded=" + foldBtn.getAttribute("aria-expanded") + " pucks=" + puckCount() + " marked=" + !!marked?.classList.contains("picked") + " focus=" + (document.activeElement === marked));
+    // The mark lasts 1.4 s. The row keeps the focus after it, and must still show where the keyboard is.
+    for (let i = 0; i < 40 && marked?.classList.contains("picked"); i++) await sleep(100);
+    const ring = marked ? getComputedStyle(marked) : null;
+    await report("PUCK_FOCUS marked=" + !!marked?.classList.contains("picked") + " focus=" + (document.activeElement === marked) +
+      " keyboard=" + !!marked?.matches(":focus-visible") + " ring=" + ring?.outlineStyle + " " + ring?.outlineWidth);
+    await holdForShot("h-focus");
     const SPOT = '[data-testid="toast"][data-kind="spotlight"]';
     let toast = null;
     for (let i = 0; i < 300 && !(toast = document.querySelector(SPOT)); i++) await sleep(100);
