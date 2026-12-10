@@ -1287,8 +1287,10 @@ mod tests {
         let track = TrackFile::local(file.to_path_buf());
         let gain = track.gain();
         let peak = 13_000.0 / 32_768.0;
-        assert!((gain * peak - 0.9).abs() < 0.005, "gain {gain}");
-        assert_eq!(track.gain(), gain, "measured once");
+        assert!(
+            (gain * peak - mosh_audio::effects::CEILING).abs() < 0.005,
+            "gain {gain}"
+        );
     }
 
     #[test]

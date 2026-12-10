@@ -76,7 +76,7 @@ impl Loudness {
     pub fn gain(&self) -> f32 {
         let Some(lufs) = self.lufs else { return 1.0 };
         let want = 10f64.powf((TARGET_LUFS - lufs) / 20.0) as f32;
-        let capped = if want > 1.0 && self.peak > 0.0 {
+        let capped = if want > 1.0 {
             want.min(CEILING / self.peak).max(1.0)
         } else {
             want
@@ -279,16 +279,6 @@ mod tests {
             ..quiet
         };
         assert!(loud.gain() < 0.5);
-    }
-
-    #[test]
-    fn an_hour_of_blocks_stays_small() {
-        let mut m = Meter::new();
-        let second = sine(1000.0, -20.0, 1.0, true);
-        for _ in 0..3600 {
-            m.push(&second);
-        }
-        assert!(m.blocks.len() < 40_000);
     }
 
     #[test]

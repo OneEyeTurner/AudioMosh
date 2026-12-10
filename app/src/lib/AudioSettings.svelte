@@ -6,8 +6,7 @@
 
   onMount(() => void store.refreshOutputs());
 
-  // My stage level, the one the stage bar's speaker sets. The slider moves freely and saves when
-  // it is let go.
+  // My stage level, the one the stage bar's speaker sets. It plays as the slider moves.
   let level = $state(store.settings.stageLevel);
   let sliding = false;
   $effect(() => {
@@ -16,7 +15,7 @@
   });
   function saveLevel() {
     sliding = false;
-    if (level !== store.settings.stageLevel) store.releaseStageLevel(level);
+    store.releaseStageLevel(level);
   }
 </script>
 
@@ -49,7 +48,10 @@
       aria-valuetext={`${level}%`}
       bind:value={level}
       use:vars={{ "--fill": `${(level / MAX_VOLUME) * 100}%` }}
-      oninput={() => (sliding = true)}
+      oninput={(e) => {
+        sliding = true;
+        store.dragStageLevel(e.currentTarget.valueAsNumber);
+      }}
       onchange={saveLevel}
     />
     <span class="num muted pct" aria-hidden="true">{level}%</span>

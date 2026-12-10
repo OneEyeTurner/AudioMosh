@@ -2833,11 +2833,6 @@ mod tests {
             off(|e| e.reverb = MAX_REVERB + 1),
         ] {
             assert_eq!(set_effects(&mut s, 1, a, bad), Err(Reject::BadEffects));
-            assert_eq!(
-                set_effects(&mut s, 2, a, bad),
-                Err(Reject::BadEffects),
-                "the limits hold for a guest on a playing entry too"
-            );
         }
         assert_eq!(
             set_effects(&mut s, 1, 9, NIGHTCORE),
@@ -2867,6 +2862,15 @@ mod tests {
         let a = enqueue(&mut s, 1, "a");
         let b = enqueue(&mut s, 1, "b");
         publish(&mut s, 1, 255);
+        let too_fast = Effects {
+            speed: *SPEEDS.end() + 1,
+            ..Effects::NONE
+        };
+        assert_eq!(
+            set_effects(&mut s, 2, a, too_fast),
+            Err(Reject::BadEffects),
+            "the limits hold for a guest on the head"
+        );
         set_effects(&mut s, 2, a, NIGHTCORE).unwrap();
         assert_eq!(s.queue[0].effects, NIGHTCORE, "a guest retunes the head");
         let before = s.clone();

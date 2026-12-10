@@ -360,9 +360,21 @@ async fn whoever_queued_a_track_hears_it_but_not_their_live_share() {
     g.close().await;
     h.close().await;
     let w = wavcheck::read(&wav);
-    let (song, share) = (w.amplitude_at(440.0), w.amplitude_at(660.0));
+    // Each tone where it is loudest, over 100 ms windows. The song fills one second of a
+    // recording whose length varies, and it plays levelled, at about 0.13.
+    let loudest = |hz: f64| {
+        let windows = w.samples.as_chunks::<9_600>().0.iter();
+        let level = |c: &[f32; 9_600]| {
+            wavcheck::Wav {
+                samples: c.to_vec(),
+            }
+            .amplitude_at(hz)
+        };
+        windows.map(level).fold(0.0, f64::max)
+    };
+    let (song, share) = (loudest(440.0), loudest(660.0));
     // The 20-cycle blocks leak about 4% of the song into the 660 Hz reading. A share the owner
-    // heard would read about as loud as the song.
+    // heard would read louder than the song.
     assert!(
         song > 0.05 && share < song / 10.0,
         "song {song:.4}, live share {share:.4}"
