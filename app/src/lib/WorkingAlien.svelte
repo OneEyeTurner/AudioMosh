@@ -20,8 +20,10 @@
     tag?: { name: string; menu: string } | null;
     /** A friend's alien out at work: their lasers start here while it is. */
     member?: number;
+    /** Under the room page, as the saucers are with "Keep aliens off the controls". */
+    under?: boolean;
   }
-  let { look, seed, at, edge, tag = null, member }: Props = $props();
+  let { look, seed, at, edge, tag = null, member, under = false }: Props = $props();
   const uid = $props.id();
 
   const SIZE = 34;
@@ -52,7 +54,7 @@
 
 <svelte:window bind:innerWidth={windowWidth} />
 
-<div class="worker" aria-hidden="true">
+<div class="worker" class:under aria-hidden="true">
   {#if edge}
     <svg class="scan" width="100%" height="100%">
       <defs>
@@ -96,6 +98,8 @@
 
 <style>
   .worker { position: fixed; inset: 0; z-index: 5; pointer-events: none; overflow: hidden; }
+  /* As `.sky[data-under]`: over the backdrop, under every card, control and line of text. */
+  .worker.under { z-index: -1; }
   .scan { position: absolute; inset: 0; overflow: visible; animation: scan-in 300ms ease-out; }
   @keyframes scan-in { from { opacity: 0; } }
   .stop-tech { stop-color: var(--tech); }

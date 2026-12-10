@@ -96,6 +96,7 @@
     await type("name-input", "ada");
     await click("host-button");
     await wait("stage-card");
+    await part("bars", () => bars("idle", true));
     await click("share-button");
     await click("share-tab-tone");
     await sleep(300);
@@ -147,6 +148,17 @@
       const under = covered();
       await report(`SKY saucers=${saucers().length} inView=${inView} under=${under} z=${getComputedStyle(sky).zIndex} pointer=${getComputedStyle(sky).pointerEvents} talk=${getComputedStyle(document.querySelector(".talk")).zIndex}` +
         ` setting=${(await invoke("get_settings")).settings.aliensOffControls} ok=${inView > 0 && under === inView && getComputedStyle(sky).pointerEvents === "none"}`);
+      // cy is at work in Library, so its alien hovers by the Library button: under the page too.
+      const worker = await until(() => document.querySelector("[data-presence]"), 15000);
+      let page = false;
+      if (worker) {
+        const [x, y] = mid(worker);
+        worker.style.pointerEvents = "auto";
+        page = !worker.contains(document.elementFromPoint(x, y));
+        worker.style.pointerEvents = "";
+      }
+      const layer = worker?.closest(".worker");
+      await report(`WORKER presence=${!!worker} z=${layer && getComputedStyle(layer).zIndex} pointer=${layer && getComputedStyle(layer).pointerEvents} under=${page} ok=${!!worker && page && getComputedStyle(layer).pointerEvents === "none"}`);
       await until(overCard, 20000);
       await report(`SHOT_saucers over=${overCard()}`);
       await holdForShot("saucers", 1500);

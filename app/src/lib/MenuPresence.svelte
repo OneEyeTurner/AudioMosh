@@ -154,6 +154,6 @@
   {@const m = findMember(store.view, p.v.idx)}
   {#if m}
     {@const names = tags.get(m.idx)}
-    <WorkingAlien look={decode(m.look, m.avatar)} seed={m.idx} at={p.at} edge={p.edge} tag={names === undefined ? null : { name: names, menu: MENU_LABEL[p.v.menu] }} member={m.idx} />
+    <WorkingAlien look={decode(m.look, m.avatar)} seed={m.idx} at={p.at} edge={p.edge} tag={names === undefined ? null : { name: names, menu: MENU_LABEL[p.v.menu] }} member={m.idx} under={store.settings.aliensOffControls} />
   {/if}
 {/each}

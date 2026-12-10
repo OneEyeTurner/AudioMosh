@@ -36,7 +36,7 @@ run() {
   launch_mosh none "$SECRET/layout.ticket" /dev/null "$OUT/layout-bo.err" \
     join - --name bo --identity "$SECRET/layout-bo.key" --relays disabled --duration 300 --listen solo:0:0 --chatter lively --chatter-roll 400 --react ufo
   launch_mosh none "$SECRET/layout.ticket" /dev/null "$OUT/layout-cy.err" \
-    join - --name cy --identity "$SECRET/layout-cy.key" --relays disabled --duration 300 --listen solo:0:0 --love
+    join - --name cy --identity "$SECRET/layout-cy.key" --relays disabled --duration 300 --listen solo:0:0 --love --menu library
   local s
   for s in wide-moons wide-sparks wide-aurora narrow-moons narrow-aurora saucers chat-all chat settings parked; do layout_shot 90 "$s"; done
   wait "$app"; local rc=$?
@@ -44,7 +44,7 @@ run() {
   check "layout app exit 0" "$rc" "exit $rc"
   app_errors_to_job_log "$rc" "$OUT/layout-app.err"
   ! grep -q '^E2E \(PARTFAIL\|FAIL\) ' "$log"; check "layout no part of the page's script failed" $? "$(grep '^E2E \(PARTFAIL\|FAIL\) ' "$log" | head -n3 | paste -sd ';' -)"
-  layout_ok "the top bar's and the chat bar's controls share one height and one center line, and one height in a narrow window" 4 "BARS "
+  layout_ok "the top bar's and the chat bar's controls share one height and one center line, sharing or not, and one height in a narrow window" 6 "BARS "
   layout_ok "the stage card's column lines up under each of the 11 looks on a live share" 11 "COLUMN kind=live "
   grep -q '^E2E STAGE queued=true ' "$log"; check "layout dj's queued track took the stage" $? "$(grep '^E2E STAGE ' "$log")"
   layout_ok "the stage card's column lines up under each of the 11 looks on a queued track" 11 "COLUMN kind=queue "
@@ -52,6 +52,7 @@ run() {
   layout_ok "Moons, Sparks and Aurora reach into the gutter, fade before the ground goes on and cover no text" 3 "VISUAL where=wide "
   layout_ok "Moons and Aurora do the same in a 640 px window" 2 "VISUAL where=narrow "
   layout_ok "every saucer in the window lies under the page and takes no click" 1 "SKY "
+  layout_ok "cy's alien, at work in Library, hovers under the page too and takes no click" 1 "WORKER "
   layout_ok "the chat window lists typed words, a reaction and an alien's own line, with the switch off" 1 "CHAT_ALL "
   layout_ok "the switch hides the lines no member typed, takes the focus and is saved" 1 "CHAT_HAND "
   grep -q '^E2E SETTINGS park=false off=true labels=Park the aliens|Keep aliens off the controls$' "$log"; check "layout Settings shows both alien settings at their defaults" $? "$(grep '^E2E SETTINGS ' "$log")"
