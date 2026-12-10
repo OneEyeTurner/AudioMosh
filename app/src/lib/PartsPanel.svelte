@@ -71,6 +71,11 @@
   const trackOf = (cells: string[]) => `linear-gradient(90deg, ${cells.join(",")})`;
   const tabId = (key: string) => `${uid}-tab-${key}`;
   const legend = (slot: S) => part.groupLabels?.[slot] ?? (part.shapes.length > 1 ? slot : "Shape");
+  /** What a screen reader calls a group of shapes. Most parts' legends all read "Shape", so it names the part. */
+  function groupName(slot: S, count: number): string {
+    const sub = part.groupLabels?.[slot];
+    return `${sub ? `${part.label}, ${sub.toLowerCase()}` : `${part.label} shape`}, ${count} choices`;
+  }
 </script>
 
 <div class="parts" role="tablist" aria-label="Parts">
@@ -93,19 +98,17 @@
 <div class="panel" role="tabpanel" id="{uid}-panel" aria-labelledby={tabId(part.key)}>
   <div class="panel-head">
     <h4>{part.label}</h4>
-    <button
-      type="button" class="lock" data-testid="{prefix}-lock" aria-pressed={kept}
-      aria-label="Keep {part.noun} when randomizing" onclick={() => onlock(part)}
-    >
+    <button type="button" class="lock" data-testid="{prefix}-lock" aria-pressed={kept} onclick={() => onlock(part)}>
       <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true" focusable="false"><path d={kept ? "M6 11h12v9H6z M8 11V8a4 4 0 0 1 8 0v3" : "M6 11h12v9H6z M8 11V8a4 4 0 0 1 7.5-2"} /></svg>
-      {kept ? "Kept on Randomize" : "Keep on Randomize"}
+      <!-- Its name starts with the words it shows, so a voice-control user who says them reaches it. -->
+      {kept ? "Kept on Randomize" : "Keep on Randomize"}<span class="sr-only">, {part.label}</span>
     </button>
   </div>
 
   {#each part.shapes as slot (slot)}
     {@const list = side.shapes[slot]}
-    <fieldset class="tiles" class:wide role="radiogroup" aria-labelledby="{uid}-{slot}-legend">
-      <legend class="group-label" id="{uid}-{slot}-legend">{legend(slot)} <span class="light">· {list.length}</span></legend>
+    <fieldset class="tiles" class:wide role="radiogroup" aria-label={groupName(slot, list.length)}>
+      <legend class="group-label">{legend(slot)} <span class="light">· {list.length}</span></legend>
       {#each list as op, i (op.id)}
         <label class="tile" title={op.label}>
           <input
