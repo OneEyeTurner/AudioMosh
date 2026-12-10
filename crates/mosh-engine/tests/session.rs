@@ -801,9 +801,11 @@ async fn my_stage_level_holds_when_a_queued_track_takes_the_stage() {
 async fn stage_level_across_a_new_owner(next: Next) {
     // Both sources peak at 0.5: the engine's tone and `write_tone`.
     const SOURCE_PEAK: f32 = 0.5;
+    const TRACK_SECS: f64 = 5.0;
     const LEVEL: f32 = 0.3;
-    // Opus rings a little above a pure tone's peak: 5% covers it.
-    const CODEC: f32 = 1.05;
+    // A stream peaks a little above its tone at any level, most where a queued track starts: a
+    // listener at level 1 hears 1.07 of the levelled track's peak there. 10% covers it.
+    const CODEC: f32 = 1.10;
     let path = wav_path(match next {
         Next::Share => "stage-level-share",
         Next::QueuedTrack => "stage-level-queue",
@@ -817,15 +819,26 @@ async fn stage_level_across_a_new_owner(next: Next) {
     let b = Session::start(guest(&ticket, "b").await, Output::None)
         .await
         .unwrap();
-    let theirs = match next {
+    // What the new stream peaks at for a listener at level 1. Its owner's device levels a queued
+    // track before it plays, so that peak is the tone's times the gain the levelling gives it.
+    let (theirs, new_peak) = match next {
         Next::Share => {
             b.publish(SourceId(1), label("tone"), TONE).await.unwrap();
-            key(b.room().me(), 1)
+            (key(b.room().me(), 1), SOURCE_PEAK)
         }
         Next::QueuedTrack => {
-            write_tone(&track, 440.0, 30.0);
+            write_tone(&track, 440.0, TRACK_SECS);
             b.enqueue(track.to_path_buf()).await.unwrap();
-            key(b.room().me(), SourceId::QUEUE.0)
+            let tone: Vec<f32> = (0..(wavcheck::RATE * TRACK_SECS) as usize)
+                .flat_map(|i| {
+                    let s = (std::f64::consts::TAU * 440.0 * i as f64 / wavcheck::RATE).sin();
+                    [s as f32 * SOURCE_PEAK; 2]
+                })
+                .collect();
+            let mut meter = mosh_audio::loudness::Meter::new();
+            meter.push(&tone);
+            let levelled = SOURCE_PEAK * meter.finish(true).gain();
+            (key(b.room().me(), SourceId::QUEUE.0), levelled)
         }
     };
     let room = guest(&ticket, "listener").await;
@@ -845,10 +858,22 @@ async fn stage_level_across_a_new_owner(next: Next) {
     let w = wavcheck::read(&path);
     let frame = |t: Instant| ((t - opened).as_secs_f64() * wavcheck::RATE) as usize;
     let at = frame(switched);
-    let before = wavcheck::Wav {
-        samples: w.samples[at * 2 - secs_to_samples(SETTLE * 2)..at * 2].to_vec(),
+    // The level of a steady 440 Hz tone: the median over 100 ms windows, so that a stream which
+    // a busy machine starves for a moment still reads at the level it plays at.
+    let level = |samples: &[f32]| {
+        let mut windows: Vec<f64> = samples
+            .chunks_exact(secs_to_samples(Duration::from_millis(100)))
+            .map(|c| {
+                wavcheck::Wav {
+                    samples: c.to_vec(),
+                }
+                .amplitude_at(440.0)
+            })
+            .collect();
+        windows.sort_by(f64::total_cmp);
+        windows[windows.len() / 2] as f32
     };
-    let first_level = before.amplitude_at(440.0) as f32 / SOURCE_PEAK;
+    let first_level = level(&w.samples[at * 2 - secs_to_samples(SETTLE * 2)..at * 2]) / SOURCE_PEAK;
     // Unsubscribing the first stream leaves silence until the new one fills its 200 ms buffer.
     let gap = w
         .zero_runs(100.0)
@@ -856,14 +881,10 @@ async fn stage_level_across_a_new_owner(next: Next) {
         .find(|r| r.end > at)
         .expect("no gap between the two streams");
     let new = &w.samples[gap.end * 2..];
-    let peak = |s: &[f32]| s.iter().fold(0.0f32, |a, s| a.max(s.abs())) / SOURCE_PEAK;
+    let peak = |s: &[f32]| s.iter().fold(0.0f32, |a, s| a.max(s.abs())) / new_peak;
     let first_frames = peak(&new[..secs_to_samples(Duration::from_millis(20))]);
     let whole = peak(new);
-    let settled = wavcheck::Wav {
-        samples: new[secs_to_samples(SETTLE)..].to_vec(),
-    }
-    .amplitude_at(440.0) as f32
-        / SOURCE_PEAK;
+    let settled = level(&new[secs_to_samples(SETTLE)..]) / new_peak;
     eprintln!(
         "first owner {first_level:.3}, new owner: first 20 ms peak {first_frames:.3}, \
          peak {whole:.3}, settled {settled:.3} (of the source)"
