@@ -253,6 +253,7 @@ SHOTS=(
   "T t-mosh the swarm forced to the mosh pit: saucers rush each other with speed lines and bounce off"
   "T t-move dj, on stage in its party hat, plays Cow Lift: its saucer beams up a cow, and the hat, a head mark, stays on"
   "T t-still Motion set to Reduced: all 16 saucers parked apart, still, each alien in its dome and each trail with its saucer"
+  "T t-still-focus Motion set to Reduced: a test button focused under a parked saucer's name tag, clear of its middle, and the saucer dims to 0.12"
   "T t-seat-flight dj's alien pinned in flight, its hull tilted: a magenta dot at the alien's centre, a green square around its seat"
   "T t-seat-out dj's rider put out as at work in a menu: the dome is empty, and neither its alien nor the party hat shows"
   "T t-seat-move dj's alien pinned during Cow Lift: a magenta dot at the alien's centre, a green square around its seat"

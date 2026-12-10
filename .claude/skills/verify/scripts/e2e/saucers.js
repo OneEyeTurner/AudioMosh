@@ -43,6 +43,9 @@
       return Math.abs((((deg % 360) + 540) % 360) - 180);
     };
     const marked = (el) => !!el?.querySelector('[data-testid="stage-mark"]');
+    // A saucer with no showpiece cued or playing and no reaction: one with either may lean, lift or
+    // turn its hull, even under reduced motion. A showpiece's cue sets `show` two beats before `data-move`.
+    const calm = (el) => !el.classList.contains("show") && !el.dataset.move && !el.dataset.react;
     // Marks where `who`'s alien is drawn and where it belongs, in colors nothing else on screen
     // uses, and holds them while verify.sh screenshots t-seat-<phase>: a magenta dot at the centre
     // of the alien's own SVG, and a green square around its seat, drawn last in the rider, over its
@@ -50,12 +53,14 @@
     // only the pixels tell. While it holds, dj's saucer flies over the others at full opacity, and
     // the bubbles' layer and the dome's front glass hide, so nothing covers or fades the two. Waits up to 10 s for the pose `ready` asks for.
     // With `out`, the rider is put out as at work in a menu (Saucer's `out`, which T's MENU step sees
-    // on mo), and verify.sh looks for the dot in the whole window: the empty dome shows no alien.
+    // on mo), and verify.sh looks for the dot in the whole window: the empty dome shows no alien. A
+    // blue square drawn over the seat outside the rider shows that the dome itself is in the shot.
     const pin = async (who, phase, ready, out = false) => {
       await until(() => !!saucerOf(who) && ready(saucerOf(who)), 10000);
       const el = saucerOf(who), a = el?.querySelector("svg.alien"), g = el?.querySelector(".rider")?.firstElementChild;
       if (!a || !g) return report(`SEATSHOT phase=${phase} found=false`);
-      const tilt = tiltOf(el); // as the pose was when pinned: it eases on while the shot is taken
+      // As the pose was when pinned: it eases on while the shot is taken.
+      const tilt = tiltOf(el), move = el.dataset.move || "-", react = el.dataset.react || "-";
       const rect = (parent, attrs) => {
         const r = parent.appendChild(document.createElementNS("http://www.w3.org/2000/svg", "rect"));
         for (const [k, v] of Object.entries(attrs)) r.setAttribute(k, String(v));
@@ -64,7 +69,10 @@
       const h = a.width.baseVal.value / 2;
       const dot = rect(a, { x: 40, y: 40, width: 20, height: 20, fill: "#f0f" });
       const rider = g.parentElement, seat = g.getAttribute("transform");
-      const square = rect(rider, { x: h - 13, y: h - 13, width: 26, height: 26, fill: "none", stroke: "#0f0", "stroke-width": 4, transform: seat });
+      const ring = (parent, color, transform) =>
+        rect(parent, { x: h - 13, y: h - 13, width: 26, height: 26, fill: "none", stroke: color, "stroke-width": 4, transform });
+      const square = ring(rider, "#0f0", seat);
+      const ref = out ? ring(rider.parentElement, "#00f", `${rider.getAttribute("transform") ?? ""} ${seat}`) : null;
       const talk = document.querySelector(".talk"), front = rider.parentElement.nextElementSibling;
       if (out) rider.classList.add("out");
       Object.assign(el.style, { opacity: "1", zIndex: "1" });
@@ -72,11 +80,12 @@
       await sleep(300);
       if (out) await until(() => getComputedStyle(rider).opacity === "0", 2000); // its fade ends
       const b = out ? { left: 0, top: 0, width: innerWidth, height: innerHeight } : art(el), pad = out ? 0 : 80;
-      await report(`SEATSHOT phase=${phase} marked=${marked(el)} move=${el.dataset.move || "-"} tilt=${tilt.toFixed(0)} rider=${getComputedStyle(rider).opacity}` +
+      await report(`SEATSHOT phase=${phase} marked=${marked(el)} move=${move} react=${react} tilt=${tilt.toFixed(0)} rider=${getComputedStyle(rider).opacity}` +
         ` view=${innerWidth}x${innerHeight}@${devicePixelRatio} near=${[b.left - pad, b.top - pad, b.width + 2 * pad, b.height + 2 * pad].map(Math.round).join(",")}`);
       await sleep(2500);
       dot.remove();
       square.remove();
+      ref?.remove();
       if (out) rider.classList.remove("out");
       Object.assign(el.style, { opacity: "", zIndex: "" });
       for (const x of [talk, front]) if (x) x.style.visibility = "";
@@ -167,6 +176,11 @@
         (best.size ? " crowding=" + [...best].map(([k, ms]) => k + "/" + tenths(ms)).join(",") : "");
       return { line, capped: clock.sky() - sky0 < skyMs };
     };
+    // Where each calm saucer is, by member.
+    const places = () => new Map(saucers().filter(calm).map((el) => {
+      const b = art(el);
+      return [el.dataset.member, `${Math.round(b.x)},${Math.round(b.y)},${Math.round(b.width)}x${Math.round(b.height)}`];
+    }));
 
     // 1. Settings, Profile, the maker's Saucer tab. Each pick is a radio focused and checked, as an
     // arrow key does in a radio group (a script cannot send a trusted key). The app saves it at
@@ -345,8 +359,8 @@
     await sleep(2500); // verify.sh screenshots t-mosh
     window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: null }));
     const dj = await idxOf("dj");
-    await pin(dj, "flight", (el) => tiltOf(el) >= 6 && !el.dataset.move);
-    await pin(dj, "out", (el) => !el.dataset.move, true);
+    await pin(dj, "flight", (el) => tiltOf(el) >= 6 && calm(el));
+    await pin(dj, "out", calm, true);
 
     // 5. dj, on stage, plays a showpiece. Its party hat, a head mark, stays on while it plays.
     window.dispatchEvent(new CustomEvent("mosh-e2e:move", { detail: { member: dj, move: "cow" } }));
@@ -362,24 +376,40 @@
     await click("settings-close");
     await until(() => root.dataset.motion === "reduce" && sky()?.dataset.still === "true", 10000);
     await sleep(1500);
-    // Each saucer's art box, with the move and reaction it shows, so a failed hold names who moved.
-    const boxes = () => saucers().map((el) => {
-      const b = art(el);
-      return `m${el.dataset.member}@${Math.round(b.x)},${Math.round(b.y)},${Math.round(b.width)}x${Math.round(b.height)}/${el.dataset.move || "-"}/${el.dataset.react || "-"}`;
-    });
-    // A showpiece that starts under reduced motion shows its still pose, so a saucer that strikes one
-    // between the two samples changes its box without moving: only the others must hold.
-    const b1 = boxes();
+    // The hold compares only saucers calm in both samples: a showpiece that starts between them
+    // sets its still pose, and a reaction lifts or turns a saucer.
+    const p1 = places();
     await sleep(1000);
-    const b2 = boxes();
-    const posing = (b) => b.split("/")[1] !== "-";
-    const held = b1.length === b2.length && b1.every((b, i) => b === b2[i] || posing(b) || posing(b2[i]));
-    const shifted = held ? "" : " moved=" + b1.map((b, i) => (b === b2[i] ? null : b + ">" + b2[i])).filter(Boolean).slice(0, 4).join(";");
+    const p2 = places(), steady = [...p1.keys()].filter((m) => p2.has(m));
+    const strayed = steady.filter((m) => p1.get(m) !== p2.get(m)), held = strayed.length === 0;
+    const shifted = held ? "" : " moved=" + strayed.slice(0, 4).map((m) => `m${m}@${p1.get(m)}>${p2.get(m)}`).join(";");
     const running = document.getAnimations().filter((a) => a.playState === "running" && sky()?.contains(a.effect?.target)).length;
     await report("STILL motion=" + root.dataset.motion + " still=" + sky()?.dataset.still + " saucers=" + saucers().length +
-      " held=" + held + " running=" + running + " trails=" + trailWorn().length + " trailRunning=" + trailRunning() + " crowded=" + (await crowding(500)) + "% errors=" + thrown() + shifted);
+      " steady=" + steady.length + " held=" + held + " running=" + running + " trails=" + trailWorn().length + " trailRunning=" + trailRunning() + " crowded=" + (await crowding(500)) + "% errors=" + thrown() + shifted);
     await sleep(1500); // verify.sh screenshots t-still
-    await pin(dj, "rest", () => true);
+    // A parked saucer dims while a focused control lies under its name tag alone. No control of the
+    // room lies under a parked tag, so a small button goes there, clear of the saucer's middle, and
+    // takes the focus. The tag hangs 50k + 2 px below the middle, at 70 + 30k + 2 px in the craft.
+    const parked = saucers().filter((el) => +el.dataset.member !== dj && !["over", "clear", "away"].some((c) => el.classList.contains(c)));
+    const lit = parked.at(-1), tag = lit.querySelector(".tag"), t = tag.getBoundingClientRect();
+    const k = (parseFloat(tag.style.top) - 72) / 30, r = 50 * k, cx = t.left + t.width / 2, cy = t.top - 50 * k - 2;
+    const button = document.createElement("button");
+    button.setAttribute("aria-label", "test control");
+    Object.assign(button.style, { position: "fixed", left: `${cx - 20}px`, top: `${t.top + t.height / 2 - 7}px`, width: "40px", height: "14px",
+      zIndex: "29", padding: "0", background: "#fff", border: "2px solid #2370cd", borderRadius: "4px" });
+    sky().parentElement.append(button);
+    button.focus();
+    await sleep(400); // the still loop reads the keep-outs every 120 ms
+    // The fade before #212 tested only the middle, within 0.8 r and 0.6 r of the control plus 8 px.
+    const b = button.getBoundingClientRect();
+    const middle = cx > b.left - 8 - 0.8 * r && cx < b.right + 8 + 0.8 * r && cy > b.top - 8 - 0.6 * r && cy < b.bottom + 8 + 0.6 * r;
+    await report("FOCUS member=" + lit.dataset.member + " focused=" + (document.activeElement === button) + " clear=" + lit.classList.contains("clear") +
+      " opacity=" + getComputedStyle(lit).opacity + " middle=" + middle + " errors=" + thrown());
+    await sleep(1500); // verify.sh screenshots t-still-focus
+    button.remove();
+    await sleep(400);
+    await report("UNFOCUS member=" + lit.dataset.member + " clear=" + lit.classList.contains("clear"));
+    await pin(dj, "rest", calm);
     await click("settings-button");
     await click("settings-tab-appearance");
     await click("settings-motion-full");

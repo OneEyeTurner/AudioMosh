@@ -14,7 +14,6 @@ import {
 } from "./flight";
 import { beamAt, kindOf, react, trailAt } from "./reactions";
 import { beatsFor, moveById } from "./moves";
-import { MARK, type MarkId } from "./marks";
 import { REACTION_MS, type Pop } from "./bubbles";
 
 /** A saucer's art, in viewport px. */
@@ -31,8 +30,6 @@ class SkyState {
   /** The end-to-end script's view of a build before the saucer look: every saucer draws from bytes 1 to 5 alone (`mosh-e2e:old-saucers`). */
   old = $state(false);
   plays = (member: number): boolean => this.showing.has(member);
-  /** Whether `mark` shows on a saucer that plays a showpiece: head marks do, body marks hide. */
-  markShows = (mark: MarkId, member: number): boolean => !this.showing.has(member) || MARK[mark].anchor === "head";
 }
 export const sky = new SkyState();
 

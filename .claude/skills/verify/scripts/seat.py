@@ -3,11 +3,13 @@
   seat.py <png> <view> <near>
 
 e2e/saucers.js pins an alien before verify.sh takes the screenshot: a magenta dot at the centre of
-the alien's own SVG, and a green square around its seat, drawn in the saucer's rider. <view> is
-the page's `<w>x<h>@<device pixel ratio>` and <near> the `x,y,w,h` box, in CSS pixels, to look
-in. Prints the centre of each color in device pixels and the distance between them:
-`alien=<x>,<y> seat=<x>,<y> off=<px>`, with `none` for a color that has fewer than 8 pixels in
-the box. Exits 1 when the screenshot is not the page's size, so the box would point elsewhere.
+the alien's own SVG, and a green square around its seat, drawn in the saucer's rider. With the
+rider put out, a blue square over the seat, drawn outside the rider, shows the dome is in the shot.
+<view> is the page's `<w>x<h>@<device pixel ratio>` and <near> the `x,y,w,h` box, in CSS pixels,
+to look in. Prints the centre of each color in device pixels and the distance from the dot to the
+green square: `alien=<x>,<y> seat=<x>,<y> ref=<x>,<y> off=<px>`, with `none` for a color that has
+fewer than 8 pixels in the box. Exits 1 when the screenshot is not the page's size, so the box
+would point elsewhere.
 """
 
 import subprocess
@@ -37,9 +39,10 @@ def main() -> int:
 
     alien = centre((r >= 200) & (b >= 200) & (g <= 70))
     seat = centre((g >= 200) & (r <= 70) & (b <= 70))
+    ref = centre((b >= 200) & (r <= 70) & (g <= 70))
     say = lambda p: "none" if p is None else f"{p[0]:.1f},{p[1]:.1f}"
     off = "none" if alien is None or seat is None else f"{np.hypot(alien[0] - seat[0], alien[1] - seat[1]):.1f}"
-    print(f"alien={say(alien)} seat={say(seat)} off={off}")
+    print(f"alien={say(alien)} seat={say(seat)} ref={say(ref)} off={off}")
     return 0
 
 

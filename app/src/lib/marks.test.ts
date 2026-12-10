@@ -4,8 +4,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  COVERS, DEFAULT_MARK, GROUPS, KIND_LABEL, MARK, MARKS, MARK_IDS, POSE_KEYS, SILENT, STILL, markOf, moves, pose, shownMark, spinRate,
-  wearing,
+  COVERS, DEFAULT_MARK, GROUPS, KIND_LABEL, MARK, MARKS, MARK_IDS, POSE_KEYS, SILENT, STILL, markOf, markShows, moves, pose, shownMark,
+  spinRate, wearing,
 } from "./marks.ts";
 import { SHAPES, fromOld } from "./look.ts";
 import { DEFAULT_AVATAR } from "./avatar.ts";
@@ -55,6 +55,11 @@ test("the room shows each member's pick, or the ring for others when asked; your
   assert.equal(shownMark("moon", "ring", false), "ring");
   assert.equal(shownMark("moon", "ring", true), "moon");
   assert.equal(shownMark("moon", "theirs", true), "moon");
+});
+
+test("a saucer playing a showpiece keeps the marks on the head and hides the rest", () => {
+  for (const id of MARK_IDS) assert.equal(markShows(id, false), true, id);
+  assert.deepEqual(MARK_IDS.filter((id) => markShows(id, true)), ["signal", "partyHat", "shades", "stache"]);
 });
 
 test("the still pose holds every mark in place, and a silent stage rests the Mini EQ", () => {

@@ -73,6 +73,12 @@ export function shownMark(mark: MarkId, others: OthersMarks, mine: boolean): Mar
   return mine || others === "theirs" ? mark : DEFAULT_MARK;
 }
 
+/** Whether `mark` shows on a saucer, `playing` while that saucer plays a showpiece: head marks
+ * stay on through a showpiece, body marks hide. */
+export function markShows(mark: MarkId, playing: boolean): boolean {
+  return !playing || MARK[mark].anchor === "head";
+}
+
 /** Whether the mark moves at all, so the page needs the stage's levels while it shows. */
 export const moves = (id: MarkId): boolean => MARK[id].kind !== "still";
 
