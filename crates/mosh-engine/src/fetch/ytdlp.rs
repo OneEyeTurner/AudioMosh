@@ -32,7 +32,7 @@ const FORMAT: &str = concat!(
     "ba[ext=m4a]/ba[ext=mp3]/ba[ext=ogg][acodec=vorbis]/ba[ext=flac]/ba[ext=wav]/b[ext=mp4]/b[ext=mp3]/ba/b",
 );
 /// A stderr line longer than this is cut; yt-dlp's own lines are far shorter.
-const MAX_LINE: u64 = 16 * 1024;
+pub(super) const MAX_LINE: u64 = 16 * 1024;
 const MAX_MESSAGE_CHARS: usize = 300;
 
 #[cfg(windows)]
@@ -89,6 +89,18 @@ impl Program {
     }
 }
 
+/// Makes yt-dlp run YouTube's scripts on `deno` and no other runtime. Nothing for a yt-dlp the
+/// user installed, because one older than 2025.11 would refuse it.
+pub(super) fn runtime_args(deno: Option<&Path>) -> Vec<OsString> {
+    let Some(d) = deno else {
+        return Vec::new();
+    };
+    // yt-dlp splits `deno:<path>` at the first colon, so a Windows drive letter stays whole.
+    let mut spec = OsString::from("deno:");
+    spec.push(d);
+    vec!["--no-js-runtimes".into(), "--js-runtimes".into(), spec]
+}
+
 /// The fixed arguments, then `--` and the URL. With `deno`, yt-dlp runs YouTube's scripts on
 /// that Deno and no other runtime, so it needs no Deno on `PATH`. A yt-dlp the user installed
 /// gets no runtime option, because one older than 2025.11 would refuse it.
@@ -96,13 +108,7 @@ pub(super) fn args(url: &str, deno: Option<&Path>) -> Vec<OsString> {
     let meta = format!(
         "video:{META}%(.{{title,artist,duration,is_live,playlist_index,filesize,filesize_approx,ext}})j"
     );
-    let mut runtime: Vec<OsString> = Vec::new();
-    if let Some(d) = deno {
-        // yt-dlp splits `deno:<path>` at the first colon, so a Windows drive letter stays whole.
-        let mut spec = OsString::from("deno:");
-        spec.push(d);
-        runtime.extend(["--no-js-runtimes".into(), "--js-runtimes".into(), spec]);
-    }
+    let runtime = runtime_args(deno);
     let fixed = [
         // The user's config could add post-processing or another output and break stdout.
         "--ignore-config",
@@ -251,7 +257,7 @@ fn check(meta: &Meta, max_bytes: u64) -> Result<(), FetchError> {
 
 /// yt-dlp's last error, or warning, in words for the user, with every URL's query removed.
 /// `with_deno` is set for AudioMosh's own copy, which always has Deno.
-fn message(
+pub(super) fn message(
     error: Option<String>,
     warning: Option<String>,
     code: Option<i32>,
@@ -279,40 +285,39 @@ fn message(
 }
 
 /// Reads stderr to its end: sends the metadata line on, keeps the last error and warning.
-async fn read_stderr(
+pub(super) async fn read_stderr(
     stderr: impl AsyncRead + Unpin,
     meta: mpsc::Sender<Meta>,
 ) -> (Option<String>, Option<String>) {
     let mut reader = BufReader::new(stderr);
     let (mut error, mut warning) = (None, None);
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        match (&mut reader)
-            .take(MAX_LINE)
-            .read_until(b'\n', &mut buf)
-            .await
-        {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        // A line longer than MAX_LINE is cut: its rest is dropped, not read as a line of its own.
-        let cut = !buf.ends_with(b"\n") && buf.len() as u64 == MAX_LINE;
-        let ended = cut && skip_line(&mut reader).await;
-        let line = String::from_utf8_lossy(&buf);
-        let line = line.trim_end();
-        if let Some(m) = parse_meta(line) {
+    while let Some((line, ended)) = next_line(&mut reader).await {
+        if let Some(m) = parse_meta(&line) {
             let _ = meta.try_send(m);
         } else if line.starts_with("ERROR:") {
-            error = Some(line.to_owned());
+            error = Some(line);
         } else if line.starts_with("WARNING:") {
-            warning = Some(line.to_owned());
+            warning = Some(line);
         }
         if ended {
             break;
         }
     }
     (error, warning)
+}
+
+/// The next line, cut at [`MAX_LINE`] bytes. A line longer than that is cut: its rest is dropped,
+/// not read as a line of its own. The flag is set when the input ended inside the line. `None`
+/// at the end of the input.
+pub(super) async fn next_line(reader: &mut (impl AsyncBufRead + Unpin)) -> Option<(String, bool)> {
+    let mut buf = Vec::new();
+    match reader.take(MAX_LINE).read_until(b'\n', &mut buf).await {
+        Ok(0) | Err(_) => return None,
+        Ok(_) => {}
+    }
+    let cut = !buf.ends_with(b"\n") && buf.len() as u64 == MAX_LINE;
+    let ended = cut && skip_line(reader).await;
+    Some((String::from_utf8_lossy(&buf).trim_end().to_owned(), ended))
 }
 
 /// Drops input up to and including the next newline. True at the end of the input.
@@ -337,7 +342,9 @@ async fn skip_line(reader: &mut (impl AsyncBufRead + Unpin)) -> bool {
 
 /// Starts yt-dlp. A program that was just written, by `yt-dlp -U` or a test, can be busy for a
 /// moment, so that is tried again.
-async fn spawn(cmd: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
+pub(super) async fn spawn(
+    cmd: &mut tokio::process::Command,
+) -> std::io::Result<tokio::process::Child> {
     let mut tries = 0;
     loop {
         match cmd.spawn() {
@@ -350,18 +357,14 @@ async fn spawn(cmd: &mut tokio::process::Command) -> std::io::Result<tokio::proc
     }
 }
 
-pub(super) async fn download(
-    program: &Program,
-    url: &MediaUrl,
-    opts: &FetchOptions,
-    progress: &mut (impl FnMut(&Progress) + Send),
-) -> Result<Fetched, FetchError> {
+/// yt-dlp with `args`, no shell. Dropping the child, by cancel, error or timeout, ends yt-dlp
+/// too, and [`Tree`] ends what it started.
+pub(super) fn command(program: &Program, args: Vec<OsString>) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(&program.path);
-    cmd.args(args(url.as_str(), program.deno()))
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        // Dropping the fetch, by cancel, error or timeout, ends yt-dlp too.
         .kill_on_drop(true);
     if let Some(path) = child_path() {
         cmd.env("PATH", path);
@@ -370,6 +373,16 @@ pub(super) async fn download(
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     Tree::prepare(&mut cmd);
+    cmd
+}
+
+pub(super) async fn download(
+    program: &Program,
+    url: &MediaUrl,
+    opts: &FetchOptions,
+    progress: &mut (impl FnMut(&Progress) + Send),
+) -> Result<Fetched, FetchError> {
+    let mut cmd = command(program, args(url.as_str(), program.deno()));
     let mut child = spawn(&mut cmd)
         .await
         .map_err(|e| FetchError::YtDlp(format!("cannot start it: {e}")))?;

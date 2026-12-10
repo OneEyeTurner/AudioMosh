@@ -192,12 +192,6 @@ impl MediaUrl {
 /// letters, digits, `-` and `_`.
 fn youtube_id(url: &Url) -> Option<String> {
     let host = url.host_str()?.to_ascii_lowercase();
-    let valid = |id: &str| {
-        id.len() == 11
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    };
     let mut segments = url.path_segments()?.filter(|s| !s.is_empty());
     let id = match host.as_str() {
         "youtu.be" | "www.youtu.be" => segments.next()?.to_owned(),
@@ -213,7 +207,15 @@ fn youtube_id(url: &Url) -> Option<String> {
         }
         _ => return None,
     };
-    valid(&id).then_some(id)
+    is_video_id(&id).then_some(id)
+}
+
+/// Ids are 11 characters of letters, digits, `-` and `_`.
+fn is_video_id(id: &str) -> bool {
+    id.len() == 11
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 fn extension(url: &Url) -> Option<String> {
