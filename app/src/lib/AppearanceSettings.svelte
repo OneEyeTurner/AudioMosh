@@ -5,6 +5,7 @@
   import type { OthersMarks } from "./marks";
   import { LOOKS, LOOK_LABEL, lookOf, lookPatch } from "./visuals.ts";
   import type { Look } from "./visuals.ts";
+  import SaucerSettings from "./SaucerSettings.svelte";
 
   type Choice<T> = { value: T; label: string };
   const THEMES: Choice<Theme>[] = [
@@ -94,6 +95,7 @@
     </div>
     {#if g.help}<p class="help" id={`settings-${g.key}-help`}>{g.help}</p>{/if}
   </fieldset>
+  {#if g.key === "motion"}<SaucerSettings />{/if}
 {/each}
 
 <style>

@@ -1,6 +1,7 @@
 import { tick } from "svelte";
 import type { KeyView } from "./api";
 import { motion } from "./motion.svelte";
+import { store } from "./store.svelte";
 
 const FLIGHT_MS = 720;
 const ROW_MS = 1200;
@@ -40,7 +41,7 @@ export async function land(k: KeyView) {
   const from = document.querySelector<HTMLElement>(`[data-testid="source-${id}"] .art, [data-testid="puck-${id}"] .cover`);
   const a = from?.getBoundingClientRect();
   const to = a?.width ? landing(a) : null;
-  if (motion.reduce || !from || !a || !to) return pulse();
+  if (motion.reduce || store.settings.parkAliens || !from || !a || !to) return pulse();
   const art = to.fade ? null : document.querySelector<HTMLElement>('[data-testid="stage-card"] .art-glow');
   const [dx, dy, sx, sy] = [to.x - a.left, to.y - a.top, to.w / a.width, to.h / a.height];
   const copy = from.cloneNode(true) as HTMLElement;

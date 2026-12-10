@@ -439,6 +439,41 @@ export function crashes(crafts: readonly Craft[], now: number): [Craft, Craft][]
   return out;
 }
 
+/** How the sky moves. `fly`: saucers fly and dance. `park` ("Park the aliens"): each sits at its
+ * parking spot and dances there, and a showpiece shows its still pose. `still` (reduced motion):
+ * each sits there in a still pose. */
+export type SkyMotion = "fly" | "park" | "still";
+export const skyMotion = (reduce: boolean, park: boolean): SkyMotion => (reduce ? "still" : park ? "park" : "fly");
+
+/** Drops whatever would carry a saucer away: its speed, dock, dash and rush. */
+function settle(c: Craft): void {
+  c.vx = c.vy = 0;
+  c.dockTo = null;
+  c.dash = null;
+  c.rush = null;
+}
+
+/** Puts every saucer at its `parking` spot, at rest. */
+export function park(crafts: Craft[], w: ParkWorld): void {
+  const spots = parking(crafts.map((c) => c.foot), w);
+  crafts.forEach((c, i) => {
+    c.x = spots[i].x;
+    c.y = spots[i].y;
+    settle(c);
+  });
+}
+
+/** One frame of the sky. Flying, every saucer steps and the pairs that crashed come back. Parked or
+ * still, no saucer moves from where `park` put it: any dock, dash or rush is dropped, and nothing crashes. */
+export function advance(crafts: Craft[], dt: number, now: number, w: World, motion: SkyMotion): [Craft, Craft][] {
+  if (motion === "fly") {
+    step(crafts, dt, now, w);
+    return crashes(crafts, now);
+  }
+  crafts.forEach(settle);
+  return [];
+}
+
 /** What `parking` reads of the room. */
 export type ParkWorld = Pick<World, "body" | "bounds" | "foot" | "gx" | "gy" | "sky" | "panels">;
 

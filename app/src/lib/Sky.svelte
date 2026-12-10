@@ -3,6 +3,7 @@
   import { store } from "./store.svelte";
   import { beat } from "./beat.svelte";
   import { Flight, sky, type Handle, type Refs } from "./flying.svelte";
+  import { skyMotion } from "./flight";
   import { kindOf } from "./reactions";
   import { decode as decodeSaucer, fromOld, safeSaucer } from "./saucer";
   import { safe } from "./avatar";
@@ -49,11 +50,15 @@
     if (f) void tick().then(() => f.sync());
   });
 
+  // "Park the aliens" holds every saucer at its parking spot. Reduced motion holds it there too,
+  // whatever Park says, and stills the dance.
+  const motion = $derived(skyMotion(beat.reduce, store.settings.parkAliens));
+
   // Behind Settings, whose backdrop blurs the room, the saucers hold where they are and no loop
   // runs, as in a hidden window.
   $effect(() => {
-    const f = flight, reduce = beat.reduce, visible = beat.visible && !store.settingsOpen;
-    untrack(() => f?.run(reduce, visible));
+    const f = flight, m = motion, visible = beat.visible && !store.settingsOpen;
+    untrack(() => f?.run(m, visible));
   });
 
   /** The saucer `m` flies: its look over its #153 saucer. While `mosh-e2e:old-saucers` is on, its #153 saucer alone, as a build before the saucer look draws it. */
@@ -75,6 +80,8 @@
   data-testid="sky"
   data-pattern={sky.pattern}
   data-still={beat.reduce ? "true" : undefined}
+  data-parked={motion === "park" ? "true" : undefined}
+  data-under={store.settings.aliensOffControls ? "true" : undefined}
   data-paused={beat.visible ? undefined : "true"}
 >
   {#each members as m (m.idx)}
@@ -129,6 +136,9 @@
 <style>
   .sky, .talk { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
   .sky { z-index: 30; }
+  /* "Keep aliens off the controls": under every card, control and text of the page, over the
+     backdrop. `.shell` is the stacking context, and nothing between it and `.sky` makes another. */
+  .sky[data-under] { z-index: -1; }
   .talk { z-index: 31; }
   .craft { position: absolute; left: 0; top: 0; width: 120px; height: 100px; will-change: transform; transition: opacity 0.25s; }
   /* Svelte drops CSS rules for classes it cannot see in the markup, and the loop sets these. */
