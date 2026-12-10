@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  PRESETS, chipSub, countNote, countdown, letter, letterAt, letters, pips, preset, presetOf, roundSummary, ruleSentence, scheme, slotLabel, slotOf, slotWords, slotsOf,
+  PRESETS, chipSub, countNote, countdown, letter, letterAt, letters, pausedWord, pips, preset, presetOf, roundSummary, ruleSentence, scheme, slotLabel, slotOf, slotWords, slotsOf,
   resetToast, songs, stageLine, statusSentence, timeLeft, timePct, turnToast, turnWords, unitNoun,
 } from "./turns.ts";
 
@@ -91,7 +91,7 @@ test("stageLine: whose turn it is, and how far", () => {
 test("statusSentence: one sentence, with the saved sequence while one waits", () => {
   assert.equal(statusSentence(turns(), "Ada", "Bo", 0), "Round 4. Ada's turn, song 2 of 3. Next: Bo.");
   assert.equal(statusSentence(turns({ next: rule() }), "Ada", null, 0), "Round 4. Ada's turn, song 2 of 3. The saved sequence plays from the next round.");
-  assert.equal(statusSentence(turns({ phase: "idle", onStage: null }), null, null, 0), "Round 4. The stage is empty. The first member in the sequence to share or queue starts a turn.");
+  assert.equal(statusSentence(turns({ phase: "idle", onStage: null }), null, null, 0), "Round 4. The stage is empty.");
 });
 
 test("slotWords: songs or time for the turn, from the preset's count", () => {
@@ -129,6 +129,11 @@ test("turnToast: only when the turn becomes mine, and it says what plays", () =>
   assert.equal(turnToast(before, turns({ onStage: 2 }), 0, { member: 2, source: 0 }, label), null, "not my turn");
   assert.equal(turnToast(null, mine, 0, { member: 0, source: 255 }, label), null, "a first view is no edge");
   assert.equal(turnToast(before, mine, 0, null, label), null);
+});
+
+test("pausedWord: in round robin a paused song says when the turn passes; in every other mode it says Paused", () => {
+  assert.equal(pausedWord(turns()), "Paused · passes at 0:30");
+  assert.equal(pausedWord(null), "Paused");
 });
 
 test("countNote: a share with no song counts one every 4 min, and a long song is cut at the limit", () => {
