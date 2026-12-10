@@ -145,6 +145,8 @@ discord_live() { [ -e "$T/share" ]; }
 mpv_ipc() { [ -e "$T/deaf" ] && return 1; echo "$2" >>"$T/ipc.log"; }
 sleep 30 & m=$!
 gone() { for _ in $(seq 60); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.1; done; return 1; }
+# The guard sets its EXIT trap first, so once it sleeps in its loop, the trap is set.
+in_loop() { for _ in $(seq 50); do pgrep -P "$1" -x sleep >/dev/null && return 0; sleep 0.1; done; return 1; }
 """
 
     def loud(self, body):
@@ -183,7 +185,7 @@ gone "$LOUD_GUARD" && echo "guard ended"
     def test_a_guard_killed_from_outside_turns_mpv_down(self):
         out, ipc, _ = self.loud("""
 loud_player "$m" "$T/ipc" "$T/why"
-sleep 0.5  # the guard has set its EXIT trap
+in_loop "$LOUD_GUARD"
 kill "$LOUD_GUARD"; gone "$LOUD_GUARD"
 kill -0 "$m" 2>/dev/null && echo "mpv plays"
 """)
