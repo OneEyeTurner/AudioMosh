@@ -1,6 +1,4 @@
-//! YouTube search for the queue's link box: up to three results for the words a member typed,
-//! each with a thumbnail the page asks for on its own. The page queues a result by passing its
-//! `url` to `enqueue_url`, as it does a pasted link. Nothing here is logged.
+//! Nothing here is logged.
 
 use std::sync::Mutex;
 
@@ -17,7 +15,6 @@ use tokio::sync::oneshot;
 use crate::commands::Res;
 use crate::tools::ManagedTools;
 
-/// One search at a time: a newer one stops the older one.
 #[derive(Default)]
 pub struct Searches(Mutex<Slot>);
 
@@ -34,7 +31,6 @@ struct Running {
 }
 
 impl Searches {
-    /// Takes the slot. The older search's sender is dropped, which ends that search.
     fn begin(&self) -> (u64, oneshot::Receiver<()>) {
         let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
         slot.next += 1;
@@ -44,7 +40,6 @@ impl Searches {
         (id, cancelled)
     }
 
-    /// Empties the slot only if search `id` still holds it.
     fn finish(&self, id: u64) {
         let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if slot.running.as_ref().is_some_and(|r| r.id == id) {
@@ -64,7 +59,6 @@ impl Searches {
 #[serde(rename_all = "camelCase")]
 pub struct HitView {
     id: String,
-    /// Built by `VideoId::watch_url`. The page passes it to `enqueue_url`.
     url: String,
     title: String,
     channel: Option<String>,
@@ -111,7 +105,6 @@ pub async fn cancel_search(searches: State<'_, Searches>) -> Res<()> {
     Ok(())
 }
 
-/// A `data:image/jpeg;base64,` URL, or None. `id` is checked with `VideoId::parse`.
 #[tauri::command]
 pub async fn search_thumbnail(id: String) -> Res<Option<String>> {
     let Some(id) = VideoId::parse(&id) else {
@@ -119,7 +112,7 @@ pub async fn search_thumbnail(id: String) -> Res<Option<String>> {
     };
     #[cfg(debug_assertions)]
     if let Some(dir) = crate::e2e::tools_override() {
-        let art = tauri::async_runtime::spawn_blocking(move || stand_in(&dir, &id))
+        let art = tauri::async_runtime::spawn_blocking(move || e2e_thumbnail(&dir, &id))
             .await
             .map_err(|e| e.to_string())?;
         return Ok(art.map(|a| data_url(&a)));
@@ -131,9 +124,8 @@ fn data_url(art: &Art) -> String {
     format!("data:image/jpeg;base64,{}", STANDARD.encode(&art.0))
 }
 
-/// The e2e folder's `thumbs/<id>.jpg`, so the proof journey shows thumbnails with no network.
 #[cfg(debug_assertions)]
-fn stand_in(dir: &std::path::Path, id: &VideoId) -> Option<Art> {
+fn e2e_thumbnail(dir: &std::path::Path, id: &VideoId) -> Option<Art> {
     use mosh_engine::playing::art::{MAX_FETCH_BYTES, encode};
     let file = dir.join("thumbs").join(format!("{}.jpg", id.as_str()));
     let meta = std::fs::metadata(&file).ok()?;
@@ -239,7 +231,7 @@ mod tests {
     }
 
     #[cfg(debug_assertions)]
-    mod stand_in {
+    mod e2e_thumbnail {
         use super::*;
         use image::codecs::jpeg::JpegEncoder;
         use image::{Rgb, RgbImage};
@@ -267,14 +259,14 @@ mod tests {
             std::fs::create_dir_all(dir.0.join("thumbs")).unwrap();
             let id = VideoId::parse("dQw4w9WgXcQ").unwrap();
             std::fs::write(dir.0.join("thumbs/dQw4w9WgXcQ.jpg"), jpeg(320, 180)).unwrap();
-            let art = stand_in(&dir.0, &id).unwrap();
+            let art = e2e_thumbnail(&dir.0, &id).unwrap();
             assert_eq!(mosh_core::playing::jpeg_size(&art.0), Some((128, 72)));
             assert!(data_url(&art).starts_with("data:image/jpeg;base64,"));
             let other = VideoId::parse("rFZHOHl-L8A").unwrap();
-            assert_eq!(stand_in(&dir.0, &other), None, "no file");
+            assert_eq!(e2e_thumbnail(&dir.0, &other), None, "no file");
             std::fs::create_dir(dir.0.join("thumbs/aaaaaaaaaaa.jpg")).unwrap();
             let folder = VideoId::parse("aaaaaaaaaaa").unwrap();
-            assert_eq!(stand_in(&dir.0, &folder), None, "not a regular file");
+            assert_eq!(e2e_thumbnail(&dir.0, &folder), None, "not a regular file");
         }
 
         #[test]
@@ -286,7 +278,11 @@ mod tests {
             let big = vec![0u8; mosh_engine::playing::art::MAX_FETCH_BYTES + 1];
             std::fs::write(dir.0.join("thumbs/ccccccccccc.jpg"), big).unwrap();
             for id in ["bbbbbbbbbbb", "ccccccccccc"] {
-                assert_eq!(stand_in(&dir.0, &VideoId::parse(id).unwrap()), None, "{id}");
+                assert_eq!(
+                    e2e_thumbnail(&dir.0, &VideoId::parse(id).unwrap()),
+                    None,
+                    "{id}"
+                );
             }
         }
     }

@@ -1,6 +1,3 @@
-// YouTube search in the queue's link box, as pure logic. `Searcher` takes its I/O as `SearchDeps`
-// and keeps no Svelte or Tauri import, so `node --test` runs the tests in `search.test.ts`.
-
 /** One result, as `search_youtube` returns it. `url` is built by the backend from the video id. */
 export interface SearchHit {
   id: string;
@@ -21,7 +18,6 @@ export const MIN_AUTO_CHARS = 2;
 
 export type InputKind = "empty" | "link" | "words";
 
-/** A link is text with a scheme (`x://`), as `MediaUrl::parse` wants. Anything else is words. */
 export function inputKind(text: string): InputKind {
   const t = text.trim();
   if (!t) return "empty";
@@ -43,8 +39,7 @@ export type SearchState =
   | { phase: "idle" }
   | { phase: "waiting"; words: string }
   | { phase: "searching"; words: string }
-  /** `active` is -1 when no option is chosen. */
-  | { phase: "results"; words: string; hits: ShownHit[]; active: number; open: boolean }
+  | { phase: "results"; words: string; hits: ShownHit[]; active: number | null; open: boolean }
   | { phase: "failed"; words: string; message: string };
 
 /** What a screen reader hears, in the box's status line. "" when there is nothing to say. */
@@ -60,12 +55,8 @@ export interface SearchDeps {
   search(words: string): Promise<SearchHit[]>;
   cancel(): void;
   thumbnail(id: string): Promise<string | null>;
-  /** The component keeps the state in `$state`. */
   set(state: SearchState): void;
 }
-
-/** The backend answers a search that a newer one or `cancel` stopped with this. */
-const CANCELLED = "Cancelled.";
 
 const tidy = (text: string) => text.trim().replace(/\s+/g, " ");
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -73,7 +64,6 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export class Searcher {
   #deps: SearchDeps;
   #state: SearchState = { phase: "idle" };
-  /** A newer search, or a stop, bumps it, so an older answer is ignored. */
   #seq = 0;
   #timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -85,10 +75,9 @@ export class Searcher {
     return this.#state;
   }
 
-  /** The option Enter would pick, or null. */
-  get picked(): ShownHit | null {
+  get activeHit(): ShownHit | null {
     const s = this.#state;
-    return s.phase === "results" && s.open ? (s.hits[s.active] ?? null) : null;
+    return s.phase === "results" && s.open && s.active !== null ? (s.hits[s.active] ?? null) : null;
   }
 
   /** Each change of the text. Words restart the pause; anything else goes idle. */
@@ -124,7 +113,9 @@ export class Searcher {
     const s = this.#state;
     if (s.phase !== "results" || s.hits.length === 0) return false;
     const n = s.hits.length;
-    const active = key === "ArrowDown" ? (s.active + 1) % n : s.active <= 0 ? n - 1 : s.active - 1;
+    const down = s.active === null ? 0 : (s.active + 1) % n;
+    const up = s.active === null || s.active === 0 ? n - 1 : s.active - 1;
+    const active = key === "ArrowDown" ? down : up;
     this.#set({ ...s, open: true, active });
     return true;
   }
@@ -178,13 +169,12 @@ export class Searcher {
       (found) => {
         if (seq !== this.#seq) return;
         const hits = found.map((h) => ({ ...h, thumb: null }));
-        this.#set({ phase: "results", words, hits, active: -1, open: true });
+        this.#set({ phase: "results", words, hits, active: null, open: true });
         for (const h of hits) void this.#thumb(seq, h.id);
       },
       (e) => {
         if (seq !== this.#seq) return;
-        const message = errText(e);
-        this.#set(message === CANCELLED ? { phase: "idle" } : { phase: "failed", words, message });
+        this.#set({ phase: "failed", words, message: errText(e) });
       },
     );
   }

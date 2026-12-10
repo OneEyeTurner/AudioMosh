@@ -1,12 +1,9 @@
 <script lang="ts">
-  // The listbox under the link box's input. The input keeps focus and names the active option
-  // with `aria-activedescendant`, so nothing here takes focus. A thumbnail is only ever the
-  // `data:` URL the backend returned.
   import { lengthText, type ShownHit } from "./search";
 
   interface Props {
     hits: ShownHit[];
-    active: number;
+    active: number | null;
     onpick: (hit: ShownHit) => void;
   }
   let { hits, active, onpick }: Props = $props();

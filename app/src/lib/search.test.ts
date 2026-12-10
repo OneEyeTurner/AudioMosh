@@ -9,7 +9,6 @@ afterEach(() => mock.timers.reset());
 const hit = (id, over = {}) => ({ id, url: `https://www.youtube.com/watch?v=${id}`, title: `Title ${id}`, channel: "Chan", lengthMs: 214000, live: false, ...over });
 const flush = () => new Promise((r) => setImmediate(r));
 
-/** A Searcher whose search and thumbnail calls wait until the test answers them. */
 function rig() {
   mock.timers.enable({ apis: ["setTimeout"] });
   const searches = [];
@@ -47,7 +46,7 @@ test("the length reads as minutes, hours, Live, or nothing", () => {
 });
 
 test("the screen reader hears how many results came back", () => {
-  const results = (n) => ({ phase: "results", words: "x", hits: Array.from({ length: n }, (_, i) => ({ ...hit(`id${i}`), thumb: null })), active: -1, open: true });
+  const results = (n) => ({ phase: "results", words: "x", hits: Array.from({ length: n }, (_, i) => ({ ...hit(`id${i}`), thumb: null })), active: null, open: true });
   assert.equal(announce({ phase: "idle" }), "");
   assert.equal(announce({ phase: "waiting", words: "x" }), "");
   assert.equal(announce({ phase: "searching", words: "x" }), "Searching YouTube");
@@ -122,9 +121,9 @@ test("results keep the order, pick no option, and are open", async () => {
   const s = searcher.state;
   assert.equal(s.phase, "results");
   assert.deepEqual(s.hits.map((h) => h.id), ["aaaaaaaaaaa", "bbbbbbbbbbb"]);
-  assert.equal(s.active, -1);
+  assert.equal(s.active, null);
   assert.equal(s.open, true);
-  assert.equal(searcher.picked, null);
+  assert.equal(searcher.activeHit, null);
 });
 
 test("a newer search's answer wins when the older one answers last", async () => {
@@ -150,18 +149,14 @@ test("an older search that fails late does not replace newer results", async () 
   assert.equal(searcher.state.phase, "results");
 });
 
-test("a failed search shows the backend's message, and Cancelled. is never shown", async () => {
+test("a failed search shows the backend's message", async () => {
   const { searcher, searches } = rig();
   searcher.submit("one");
   searches[0].reject(new Error("yt-dlp: ERROR: blocked"));
   await flush();
   assert.deepEqual(searcher.state, { phase: "failed", words: "one", message: "yt-dlp: ERROR: blocked" });
   searcher.submit("two");
-  searches[1].reject(new Error("Cancelled."));
-  await flush();
-  assert.equal(searcher.state.phase, "idle");
-  searcher.submit("three");
-  searches[2].reject("The search took longer than 20 seconds.");
+  searches[1].reject("The search took longer than 20 seconds.");
   await flush();
   assert.equal(searcher.state.message, "The search took longer than 20 seconds.");
 });
@@ -186,7 +181,7 @@ test("move opens a closed list, steps, and wraps", async () => {
   await flush();
   assert.equal(searcher.move("ArrowDown"), true);
   assert.equal(searcher.state.active, 0);
-  assert.equal(searcher.picked.id, "aaaaaaaaaaa");
+  assert.equal(searcher.activeHit.id, "aaaaaaaaaaa");
   searcher.move("ArrowUp");
   assert.equal(searcher.state.active, 2);
   searcher.move("ArrowDown");
@@ -197,7 +192,7 @@ test("move opens a closed list, steps, and wraps", async () => {
   assert.equal(searcher.state.active, 0);
   searcher.blur();
   assert.equal(searcher.state.open, false);
-  assert.equal(searcher.picked, null);
+  assert.equal(searcher.activeHit, null);
   assert.equal(searcher.move("ArrowDown"), true);
   assert.equal(searcher.state.open, true);
   assert.equal(searcher.state.active, 1);

@@ -22,8 +22,7 @@
     void youtube.refresh(true);
   });
 
-  // Search works only where links to YouTube do. Otherwise the box is the paste box it always was.
-  const enabled = $derived(youtube.ytdlp === true);
+  const searchEnabled = $derived(youtube.ytdlp === true);
   const kind = $derived(inputKind(url));
   let found = $state<SearchState>({ phase: "idle" });
   const searcher = new Searcher({
@@ -33,10 +32,10 @@
     set: (s) => (found = s),
   });
   const listed = $derived(found.phase === "results" && found.open && found.hits.length > 0 && !busy ? found : null);
-  const activeId = $derived(listed && listed.active >= 0 ? `queue-search-option-${listed.active}` : undefined);
+  const activeId = $derived(listed && listed.active !== null ? `queue-search-option-${listed.active}` : undefined);
 
   $effect(() => {
-    if (!enabled) searcher.typed("", false);
+    if (!searchEnabled) searcher.typed("", false);
   });
   $effect(() => () => searcher.reset());
 
@@ -52,7 +51,6 @@
     input?.focus();
   }
 
-  /** Queues a result as a pasted link is queued. A failed pick leaves the results, closed. */
   async function pick(hit: ShownHit) {
     if (busy) return;
     if (hit.live) {
@@ -65,7 +63,7 @@
   }
 
   function keydown(e: KeyboardEvent) {
-    if (!enabled || e.isComposing) return;
+    if (!searchEnabled || e.isComposing) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       if (searcher.move(e.key)) e.preventDefault();
     } else if (e.key === "Escape") {
@@ -74,7 +72,7 @@
         e.stopPropagation();
       }
     } else if (e.key === "Enter" && !busy) {
-      const hit = searcher.picked;
+      const hit = searcher.activeHit;
       if (hit) {
         e.preventDefault();
         void pick(hit);
@@ -114,19 +112,19 @@
   <!-- Enter in the field submits. The button is never a submit button: one that turned into
        one mid-click, as Cancel does when the fetch ends at once, would submit the form again. -->
   <form class="row" onsubmit={(e) => (e.preventDefault(), void add())}>
-    <label class="sr-only" for="queue-link-input">{enabled ? "Search YouTube or paste a link" : "Link to a song or video"}</label>
+    <label class="sr-only" for="queue-link-input">{searchEnabled ? "Search YouTube or paste a link" : "Link to a song or video"}</label>
     <span class="lead" aria-hidden="true"><Icon name="link" size={14} /></span>
     <input
       id="queue-link-input"
       class="input"
       data-testid="queue-link-input"
       type="text"
-      inputmode={enabled ? "search" : "url"}
-      placeholder={enabled ? "Search YouTube, or paste a link" : youtube.ytdlp === false ? "Paste a link to an audio file" : "Paste a link to a song or video"}
-      role={enabled ? "combobox" : undefined}
-      aria-autocomplete={enabled ? "list" : undefined}
-      aria-expanded={enabled ? !!listed : undefined}
-      aria-controls={enabled ? "queue-link-results" : undefined}
+      inputmode={searchEnabled ? "search" : "url"}
+      placeholder={searchEnabled ? "Search YouTube, or paste a link" : youtube.ytdlp === false ? "Paste a link to an audio file" : "Paste a link to a song or video"}
+      role={searchEnabled ? "combobox" : undefined}
+      aria-autocomplete={searchEnabled ? "list" : undefined}
+      aria-expanded={searchEnabled ? !!listed : undefined}
+      aria-controls={searchEnabled ? "queue-link-results" : undefined}
       aria-activedescendant={activeId}
       autocomplete="off"
       spellcheck="false"
@@ -138,7 +136,7 @@
       oninput={(e) => {
         store.linkError = store.linkAdded = "";
         youtube.justEnabled = false;
-        searcher.typed(e.currentTarget.value, enabled);
+        searcher.typed(e.currentTarget.value, searchEnabled);
       }}
       onkeydown={keydown}
       readonly={busy}
@@ -151,9 +149,9 @@
       disabled={!busy && !url.trim()}
       onclick={() => {
         if (busy) cancel();
-        else if (enabled && kind === "words") (searcher.submit(url), input?.focus());
+        else if (searchEnabled && kind === "words") (searcher.submit(url), input?.focus());
         else void add();
-      }}>{busy ? "Cancel" : enabled && kind === "words" ? "Search" : "Add link"}</button
+      }}>{busy ? "Cancel" : searchEnabled && kind === "words" ? "Search" : "Add link"}</button
     >
   </form>
   <!-- Screen readers hear the phase and the title once. The byte count is for the eyes only. -->
