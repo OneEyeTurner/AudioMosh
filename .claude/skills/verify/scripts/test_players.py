@@ -252,6 +252,16 @@ wait "$LAUNCHED"; echo "rc=$?"
         self.assertIn(f"rc={128 + signal.SIGTERM}", r.stdout)
         self.assertLess(time.monotonic() - start, 15)
 
+    def test_kills_a_tone_that_ignores_sigterm_at_the_limit(self):
+        start = time.monotonic()
+        r = self.launch('trap "" TERM\necho $$ >"$T/tone.pid"\nexec sleep 30\n', """
+sleep() { command sleep 0.01; }
+launch_tone mosh-verify-null "$T/tone.wav" "$T/tone.log"
+wait "$LAUNCHED"; echo "rc=$?"
+""")
+        self.assertIn(f"rc={128 + signal.SIGKILL}", r.stdout)
+        self.assertLess(time.monotonic() - start, 15)
+
     def test_the_40_s_limit_ends_once_the_tone_has_exited(self):
         r = self.launch("exit 0\n", """
 launch_tone mosh-verify-null "$T/tone.wav" "$T/tone.log"
