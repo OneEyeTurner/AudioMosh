@@ -165,6 +165,7 @@ fn main() {
                 favorites::path(app.handle()),
                 favorites::covers_path(app.handle()),
                 now,
+                files::owns_app_folders(),
             ));
             // Friends' rooms the user chose in Discord fill the join form, as links do.
             if let Some(mut joins) = app.state::<presence::Presence>().joins() {

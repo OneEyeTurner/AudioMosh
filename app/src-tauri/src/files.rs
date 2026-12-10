@@ -10,6 +10,13 @@ pub fn identity_override() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Whether this instance may delete files of the app's folders that its own index does not name.
+/// A debug build without `MOSH_IDENTITY` shares the release app's folders but not its
+/// single-instance lock, so a file the other instance is writing may not be in this index yet.
+pub fn owns_app_folders() -> bool {
+    !cfg!(debug_assertions) || identity_override().is_some()
+}
+
 /// `<MOSH_IDENTITY>.<name>` beside an overridden identity key, so two instances on one machine
 /// keep their own files, else `<name>` in `folder`, one of the app's folders.
 pub fn beside_identity<E>(folder: Result<PathBuf, E>, name: &str) -> Option<PathBuf> {
