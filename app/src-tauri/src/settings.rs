@@ -267,7 +267,7 @@ pub struct Settings {
     /// The mark this member's laser leaves, by its byte in the app's list of impacts.
     pub laser_impact: u8,
     /// This device's level for the stage, in every mode, in percent, 0 to [`MAX_VOLUME`]. It never
-    /// goes on the wire. A field of its own, so older builds, which know no Multi stage, ignore it.
+    /// goes on the wire. A field of its own, which 0.4.0 does not know and ignores.
     pub stage_level: u32,
 }
 
@@ -382,7 +382,7 @@ impl Settings {
         }
     }
 
-    /// The default gain for streams the user has not set, as the mixer takes it.
+    /// The default gain for streams that hold no seat, as the mixer takes it.
     pub fn gain(&self) -> f32 {
         self.volume as f32 / 100.0
     }

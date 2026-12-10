@@ -1428,7 +1428,7 @@ mod tests {
         apply(&mut moved, MemberIdx(2), Intent::TakeStage(off_stage), 0).unwrap();
         assert_eq!(gain(&moved, off_stage, None, 0.3), 0.3);
         assert_eq!(gain(&moved, seated, Some(0.1), 0.3), 0.1);
-        // In Multi the host's seat level scales my stage gain.
+        // In Multi the seat's level scales my stage gain.
         apply(&mut s, ME, Intent::SetMode(ModeKind::Multi), 0).unwrap();
         apply(
             &mut s,

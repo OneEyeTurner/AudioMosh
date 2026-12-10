@@ -1,7 +1,7 @@
 //! How loud a track is, and the one gain that brings it to the target. Integrated loudness by
-//! ITU-R BS.1770-4 over 48 kHz interleaved stereo: K-weighting, mean square over both channels in
-//! 400 ms blocks that overlap by 75 %, the absolute gate at -70 LUFS and the relative gate 10 LU
-//! below the mean of what passes it. Pure: no I/O, no threads, no clock.
+//! ITU-R BS.1770-5 over 48 kHz interleaved stereo: K-weighting, the two channels' mean squares
+//! summed in 400 ms blocks that overlap by 75 %, the absolute gate at -70 LUFS and the relative
+//! gate 10 LU below the mean of what passes it. Pure: no I/O, no threads, no clock.
 
 use crate::effects::CEILING;
 
@@ -16,7 +16,7 @@ const ABSOLUTE_GATE_LUFS: f64 = -70.0;
 const RELATIVE_GATE_LU: f64 = -10.0;
 const OFFSET: f64 = -0.691;
 
-/// One biquad of the K-weighting, in transposed direct form II, for 48 kHz.
+/// One biquad, in transposed direct form II.
 #[derive(Clone, Copy)]
 struct Biquad {
     b: [f64; 3],
@@ -98,7 +98,7 @@ pub struct Meter {
     /// The energies of the last steps of a block.
     recent: [f64; STEPS_PER_BLOCK],
     steps: usize,
-    /// The mean square of each full block.
+    /// The two channels' mean squares, summed, of each full block.
     blocks: Vec<f64>,
 }
 
@@ -328,8 +328,10 @@ mod tests {
                 .expect("ffmpeg prints I:");
             let samples: Vec<f32> = std::fs::read(&path)
                 .unwrap()
-                .chunks_exact(4)
-                .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| f32::from_le_bytes(*c))
                 .collect();
             let ours = measure(&samples).lufs.unwrap();
             assert!(

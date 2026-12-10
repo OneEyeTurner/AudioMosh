@@ -329,8 +329,7 @@ impl Mixer {
     }
 
     /// Plays only `streams`, the first `MAX_SUBSCRIPTIONS` of them. Frees the players and gains of streams left out.
-    /// A newly subscribed stream is at gain 1 until [`Mixer::set_gain`]. It sounds only once its
-    /// buffer fills, and a gain set before then applies from its first sample.
+    /// A newly subscribed stream is at gain 1 until [`Mixer::set_gain`].
     pub fn subscribe(&mut self, streams: &[StreamKey]) {
         let keep = &streams[..streams.len().min(MAX_SUBSCRIPTIONS)];
         self.subscribed.retain(|k, _| keep.contains(k));

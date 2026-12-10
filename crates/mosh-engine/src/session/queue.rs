@@ -49,8 +49,8 @@ const MIN_REPEAT_PLAY: Duration = Duration::from_secs(1);
 const NO_SEEK: u64 = u64::MAX;
 /// How much of a track the loudness measure reads: ten minutes of 48 kHz stereo.
 // shortcut: a track longer than this is measured by its first ten minutes and only ever turned
-// down, so a long quiet mix plays as it is, and not raised. Measure the whole track on a
-// background thread, or read the container's loudness tag, if users queue hour-long mixes.
+// down, so a long quiet mix plays as it is. Read the container's loudness tag if users queue
+// hour-long mixes.
 const MEASURE_LIMIT: usize = 10 * 60 * SAMPLE_RATE as usize * 2;
 
 /// `Session::enqueue` waited for the host to list the entry and gave up. The host may be gone, so
@@ -79,8 +79,9 @@ pub trait TrackHold: Send + Sync {
 }
 
 /// The file behind one of my entries. A fetched file is temporary: it is deleted when the last
-/// handle drops, once its entry has left the queue and its playback thread has let go of it. A
-/// held file lives as long as its hold, which drops at the same moment.
+/// handle drops, once its entry has left the queue and its playback thread and the loudness
+/// measurer have let go of it. A held file lives as long as its hold, which drops at the same
+/// moment.
 pub(super) struct TrackFile {
     path: PathBuf,
     /// A decoder hint for a file whose name has no extension, such as a download.
@@ -91,7 +92,6 @@ pub(super) struct TrackFile {
     artist: Option<String>,
     _temp: Option<TempDownload>,
     hold: Option<Arc<dyn TrackHold>>,
-    /// The one gain that levels the track, set the first time anything asks. See [`Self::gain`].
     gain: OnceLock<f32>,
 }
 
@@ -379,8 +379,8 @@ pub(super) struct Queue {
 
 /// Measures one file at a time in the order they come, so the playback thread that paces 20 ms
 /// frames is never starved. It ends when the queue drops its sender, after the file in hand. It
-/// skips a file nothing else holds, which left the queue, and holds a file only while measuring,
-/// so a temporary download is still deleted when its last other handle drops.
+/// skips a file that left the queue while it waited. A temporary download whose other handles
+/// drop is deleted when the measurer is done with it.
 fn measurer(files: mpsc::Receiver<Arc<TrackFile>>) {
     for file in files {
         if Arc::strong_count(&file) > 1 {
@@ -753,9 +753,9 @@ fn play(
     };
     // One gain for the whole play, repeats and seeks included. It waits for a measure in progress
     // on this file, or measures now when the measurer has not reached it.
-    // shortcut: a skip or `close` that comes during the measure waits for it, about half a second
-    // for a four-minute track in a release build. Check `stop` between chunks if users queue
-    // files that take longer to read.
+    // shortcut: a skip or `close` that comes during the measure waits for it, under a second for
+    // a four-minute track. Check `stop` between chunks if users queue files that take longer to
+    // read.
     let gain = track.gain();
     let started = Instant::now();
     let mut emit = |seq: u32, payload: &[u8]| {

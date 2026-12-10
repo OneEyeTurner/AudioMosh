@@ -8,15 +8,15 @@
 
   // My stage level, the one the stage bar's speaker sets. The slider moves freely and saves when
   // it is let go.
-  let volume = $state(store.settings.stageLevel);
+  let level = $state(store.settings.stageLevel);
   let sliding = false;
   $effect(() => {
     const saved = store.settings.stageLevel;
-    if (!sliding) volume = saved;
+    if (!sliding) level = saved;
   });
-  function saveVolume() {
+  function saveLevel() {
     sliding = false;
-    if (volume !== store.settings.stageLevel) store.releaseStageLevel(volume);
+    if (level !== store.settings.stageLevel) store.releaseStageLevel(level);
   }
 </script>
 
@@ -46,13 +46,13 @@
       step="5"
       data-testid="settings-volume"
       aria-describedby="settings-volume-help"
-      aria-valuetext={`${volume}%`}
-      bind:value={volume}
-      use:vars={{ "--fill": `${(volume / MAX_VOLUME) * 100}%` }}
+      aria-valuetext={`${level}%`}
+      bind:value={level}
+      use:vars={{ "--fill": `${(level / MAX_VOLUME) * 100}%` }}
       oninput={() => (sliding = true)}
-      onchange={saveVolume}
+      onchange={saveLevel}
     />
-    <span class="num muted pct" aria-hidden="true">{volume}%</span>
+    <span class="num muted pct" aria-hidden="true">{level}%</span>
   </div>
   <p class="help" id="settings-volume-help">How loud the stage plays for you, on this device. The speaker on the stage bar sets the same level.</p>
 </div>

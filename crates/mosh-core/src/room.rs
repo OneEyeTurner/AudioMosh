@@ -938,8 +938,7 @@ pub fn apply(
                 if !effects.is_valid() {
                     return Err(Reject::BadEffects);
                 }
-                // Every member may retune what plays now, as every member may skip it. An entry
-                // that still waits answers to its owner and the host.
+                // Every member may retune what plays now, as every member may skip it.
                 let playing = s.playing_tracks().any(|e| e.id == id);
                 let entry = s.queue.iter_mut().find(|e| e.id == id);
                 let entry = entry.ok_or(Reject::UnknownQueueEntry(id))?;

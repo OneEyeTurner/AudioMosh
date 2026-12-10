@@ -48,7 +48,7 @@ pub struct StageControls {
     /// or the host, so Loop works on it.
     pub repeat: bool,
     /// The host accepts `Intent::SetEffects` for the entry on stage from this member: any member,
-    /// as with `skip`. A host that predates this rule asks for more (see
+    /// as with `skip`. An older host lets only the owner and the host (see
     /// [`StageControls::under`]).
     pub effects: bool,
     /// This member can move the entry on stage to another point: it is the owner, whose machine
@@ -68,9 +68,10 @@ pub struct StageControls {
 
 impl StageControls {
     /// These controls as a host that speaks `host` enforces them. Below `/30` (0.4.0 speaks
-    /// `/20`) only the owner and the host set effects, so a guest gets `effects = false` and no
-    /// button. A `/30` host that predates the rule refuses a guest with `Reject::NotYours`, which
-    /// the app shows as a toast, because the wire did not change.
+    /// `/20`) only the owner and the host set effects.
+    // shortcut: a `/30` host built before the rule changed looks the same on the wire. It refuses
+    // a guest with `Reject::NotYours`, which the app shows as a toast. Take a new ALPN number for
+    // the rule if such hosts stay in use.
     pub fn under(mut self, host: Version) -> Self {
         if host < Version::V30 && self.role == Role::Guest {
             self.effects = false;

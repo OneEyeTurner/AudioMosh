@@ -82,7 +82,7 @@ async fn current(state: &AppState) -> Res<(Arc<Session>, Arc<Mutex<()>>)> {
     Ok((a.session.clone(), a.share_lock.clone()))
 }
 
-/// Gives the room's streams that the user has not set the saved default volume. It runs on its
+/// Gives the room's streams that hold no seat the saved default volume. It runs on its
 /// own, so a save never waits for a join that holds the room, and it reads the volume once it
 /// holds the room, so the latest save wins whatever order two of them get there in.
 pub(crate) fn apply_default_gain(app: &AppHandle) {

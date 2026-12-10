@@ -29,7 +29,7 @@
   const label = $derived(share?.label ?? "");
   const kind = $derived(share?.kind ?? "file");
   const what = $derived(row.queue ? (mine ? "your queue" : `${member.name}'s queue`) : label);
-  // The share on stage has its own volume here, outside Multi: a seat has only its seat level.
+  // The share on stage shows my stage level here, outside Multi: a seat has only its seat level.
   const showVolume = $derived(!!share && store.heard(row.member, row.source));
   // What the share's player plays or holds paused, if its owner shows it.
   const song = $derived(row.queue ? undefined : store.songFor({ member: row.member, source: row.source }));
