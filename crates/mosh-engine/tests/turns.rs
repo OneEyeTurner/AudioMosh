@@ -1,16 +1,17 @@
 mod common;
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::wavcheck::write_tone;
 use common::*;
-use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
+use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
+use mosh_core::invite::InviteToken;
 use mosh_core::playing::Playing;
 use mosh_core::progress::Progress;
-use mosh_core::room::{Intent, Mode, RoomState};
+use mosh_core::room::{Intent, Mode, RoomState, apply, join, move_host};
 use mosh_core::turns::{Mark, Slot, TurnRule};
-use mosh_core::wire::{GuestMsg, HostMsg};
+use mosh_core::wire::{GuestMsg, HostMsg, encode_frame};
 use mosh_engine::{Output, Room, RoomTicket, Session};
 
 const QUEUE: SourceId = SourceId::QUEUE;
@@ -308,17 +309,16 @@ async fn its_queue_is_no_turn_while_its_live_share_plays(
 }
 
 /// Host A hands the room to its heir C during A's own turn, with B's queue next in the row
-/// A, B, C. Returns C's state once it hosts and B is away, B's index, C's index, and, when B runs
-/// this build, how long B waited from the moved state to the turns behind it.
-async fn hand_off_on_the_hosts_turn(
-    b_old: bool,
-) -> (RoomState, MemberIdx, MemberIdx, Option<Duration>) {
+/// A, B, C, and D watching. Returns C's state once it hosts and B is away, the first state D holds
+/// that names C as host, and B's index.
+async fn hand_off_on_the_hosts_turn(b_old: bool) -> (RoomState, RoomState, MemberIdx) {
     let (a, ticket) = host().await;
     let mut b = match b_old {
         true => RawGuest::join_old(&ticket, "bo").await,
         false => RawGuest::join(&ticket, "bo").await,
     };
     let c = guest(&ticket, "cy").await;
+    let d = guest(&ticket, "dee").await;
     let (ai, bi, ci) = (a.me(), b.me, c.me());
     b.send_msg(&GuestMsg::Intent(Intent::Enqueue {
         title: "song".into(),
@@ -333,20 +333,22 @@ async fn hand_off_on_the_hosts_turn(
     })
     .await;
     start_turns(&a, &[ai, bi, ci]);
-    wait_state(&c, |s| {
-        s.heir == Some(ci) && s.turns.as_ref().is_some_and(|t| t.on_stage() == Some(ai))
-    })
-    .await;
+    for g in [&c, &d] {
+        wait_state(g, |s| {
+            s.heir == Some(ci) && s.turns.as_ref().is_some_and(|t| t.on_stage() == Some(ai))
+        })
+        .await;
+    }
+    let mut seen_by_d = d.state();
+    let seen_by_d =
+        tokio::spawn(async move { seen_by_d.wait_for(|s| s.host == ci).await.unwrap().clone() });
     let _ = drain(&mut b).await;
     a.leave().await;
-    let mut gap = None;
     if !b_old {
         while let Some(msg) = b.next_msg().await {
             if matches!(&msg, HostMsg::State(s) if s.host == ci) {
-                let moved = std::time::Instant::now();
                 let next = b.next_msg().await;
                 assert!(matches!(next, Some(HostMsg::Turns(Some(_)))), "{next:?}");
-                gap = Some(moved.elapsed());
                 break;
             }
         }
@@ -355,32 +357,91 @@ async fn hand_off_on_the_hosts_turn(
         s.host == ci && s.members.get(&bi).is_some_and(|m| m.is_away())
     })
     .await;
-    (s, bi, ci, gap)
+    (s, seen_by_d.await.unwrap(), bi)
+}
+
+fn on_stage_now(s: &RoomState) -> Option<MemberIdx> {
+    s.turns.as_ref().and_then(|t| t.on_stage())
 }
 
 #[tokio::test]
 async fn a_new_host_keeps_the_turn_of_a_member_on_this_build_after_a_hand_off() {
-    let (s, bi, _, gap) = hand_off_on_the_hosts_turn(false).await;
-    let gap = gap.expect("bo read the moved state");
-    eprintln!("the turns came {gap:?} after the moved state");
-    assert!(
-        gap < Duration::from_millis(500),
-        "within the new host's wait: {gap:?}"
-    );
+    let (s, d_saw, bi) = hand_off_on_the_hosts_turn(false).await;
+    assert_eq!(on_stage_now(&s), Some(bi), "bo keeps its turn");
     assert_eq!(
-        s.turns.as_ref().unwrap().on_stage(),
+        on_stage_now(&d_saw),
         Some(bi),
-        "bo keeps its turn"
+        "dee shows bo's turn before it rejoins"
     );
 }
 
 #[tokio::test]
 async fn a_new_host_passes_the_turn_of_a_0_4_0_member_after_a_hand_off() {
-    let (s, bi, ci, _) = hand_off_on_the_hosts_turn(true).await;
-    assert_eq!(
-        s.turns.as_ref().unwrap().on_stage(),
-        Some(ci),
-        "no silent turn on bo's queue"
-    );
+    let (s, d_saw, bi) = hand_off_on_the_hosts_turn(true).await;
+    let ci = s.host;
+    assert_eq!(on_stage_now(&s), Some(ci), "no silent turn on bo's queue");
     assert_eq!(marks_of(&s, bi), [Mark::Absent]);
+    assert_eq!(on_stage_now(&d_saw), Some(ci));
+}
+
+/// Old host A hands the room to C during A's own turn, with B's queue next, and never writes the
+/// turns behind the moved state. C waits out its 500 ms, then only C counts as ready, so A's turn
+/// passes to C and not to B, who has not reconnected and whose build C cannot know.
+#[tokio::test]
+async fn a_new_host_whose_old_hosts_turns_never_come_takes_the_turn_itself() {
+    let fake = endpoint().await;
+    let ticket = RoomTicket {
+        addr: fake.addr(),
+        invite: InviteToken([1; 16]),
+    };
+    let (took_turns, wait_took_turns) = tokio::sync::oneshot::channel::<()>();
+    let fake_host = tokio::spawn(async move {
+        let conn = (fake.accept().await.unwrap().accept().unwrap().await).unwrap();
+        let (mut send, _recv) = conn.accept_bi().await.unwrap();
+        let mut s = RoomState::default();
+        let a = join(&mut s, PeerId([0; 32]), "ann".into(), PeerAddr::default()).unwrap();
+        let b = join(&mut s, PeerId([2; 32]), "bo".into(), PeerAddr::default()).unwrap();
+        let cy = PeerId(*conn.remote_id().as_bytes());
+        let c = join(&mut s, cy, "cy".into(), PeerAddr::default()).unwrap();
+        apply(&mut s, a, info(), 0).unwrap();
+        let song = Intent::Enqueue {
+            title: "song".into(),
+            duration_ms: Some(180_000),
+        };
+        apply(&mut s, b, song, 0).unwrap();
+        apply(&mut s, c, info(), 0).unwrap();
+        let rule = TurnRule::in_turn(Slot::Song, &[a, b, c]);
+        apply(&mut s, a, Intent::SetTurns { rule, seed: 1 }, 0).unwrap();
+        assert_eq!(on_stage_now(&s), Some(a));
+        let welcome = HostMsg::Welcome {
+            you: c,
+            state: s.clone(),
+        };
+        send.write_all(&encode_frame(&welcome)).await.unwrap();
+        let turns = HostMsg::Turns(s.turns_at(0));
+        send.write_all(&encode_frame(&turns)).await.unwrap();
+        wait_took_turns.await.unwrap();
+        move_host(&mut s, c).unwrap();
+        send.write_all(&encode_frame(&HostMsg::State(s)))
+            .await
+            .unwrap();
+        let moved = Instant::now();
+        conn.closed().await;
+        (fake, moved, b)
+    });
+    let c = Room::join(endpoint().await, &ticket, "cy".into())
+        .await
+        .unwrap();
+    // The share A's state lists for C, which C keeps once it hosts.
+    c.intent(info());
+    wait_state(&c, |s| on_stage_now(s) == Some(MemberIdx(0))).await;
+    took_turns.send(()).unwrap();
+    let (_fake, moved, bi) = fake_host.await.unwrap();
+    let s = wait_state(&c, |s| s.host == c.me() && s.turns.is_some()).await;
+    assert!(
+        moved.elapsed() >= Duration::from_millis(500),
+        "cy waited for the turns"
+    );
+    assert_eq!(on_stage_now(&s), Some(c.me()), "no turn on bo's queue");
+    assert!(s.members[&bi].is_away());
 }
