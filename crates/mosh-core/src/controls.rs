@@ -10,6 +10,7 @@
 use crate::ids::{MemberIdx, SourceId, StreamKey};
 use crate::remote::{MediaAction, may_press};
 use crate::room::{Mode, RoomState};
+use crate::wire::Version;
 
 /// What kind of stream is on stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,8 +47,9 @@ pub struct StageControls {
     /// The host accepts `Intent::SetRepeat` for the entry on stage from this member: its owner
     /// or the host, so Loop works on it.
     pub repeat: bool,
-    /// The host accepts `Intent::SetEffects` for the entry on stage from this member: the same
-    /// members as `repeat`.
+    /// The host accepts `Intent::SetEffects` for the entry on stage from this member: any member,
+    /// as with `skip`. An older host lets only the owner and the host (see
+    /// [`StageControls::under`]).
     pub effects: bool,
     /// This member can move the entry on stage to another point: it is the owner, whose machine
     /// decodes the file (`Session::seek_queue`). No intent goes to the host, which only shows
@@ -62,6 +64,20 @@ pub struct StageControls {
     /// The host accepts `Intent::LeaveStage` for this seat from this member: in Multi, the seat's
     /// member or the host. The same members may set the seat's level (`Intent::SetSeatLevel`).
     pub leave: bool,
+}
+
+impl StageControls {
+    /// These controls as a host that speaks `host` enforces them. Below `/30` (0.4.0 speaks
+    /// `/20`) only the owner and the host set effects.
+    // shortcut: a `/30` host built before the rule changed looks the same on the wire. It refuses
+    // a guest with `Reject::NotYours`, which the app shows as a toast. Take a new ALPN number for
+    // the rule if such hosts stay in use.
+    pub fn under(mut self, host: Version) -> Self {
+        if host < Version::V30 && self.role == Role::Guest {
+            self.effects = false;
+        }
+        self
+    }
 }
 
 /// The controls `me` may use on each seat, in seat order. A seat whose stream is not published
@@ -105,7 +121,7 @@ fn seat_controls(state: &RoomState, me: MemberIdx, key: StreamKey) -> StageContr
         skip: entry.is_some(),
         volume: key.audible_to(me),
         repeat: entry.is_some() && (role == Role::Owner || me == state.host),
-        effects: entry.is_some() && (role == Role::Owner || me == state.host),
+        effects: entry.is_some(),
         seek: entry.is_some() && role == Role::Owner,
         next: may_press(state, me, key, MediaAction::Next).is_ok(),
         previous: may_press(state, me, key, MediaAction::Previous).is_ok(),
@@ -295,10 +311,11 @@ mod tests {
                 "member {me}: the owner hears its own queued track"
             );
             assert_eq!(
-                (c.repeat, c.effects),
-                (me != 2, me != 2),
-                "member {me}: only the owner and the host loop it or change its effects"
+                c.repeat,
+                me != 2,
+                "member {me}: only the owner and the host loop it"
             );
+            assert!(c.effects, "member {me}: anyone changes its effects");
             assert_eq!(c.seek, me == 1, "member {me}: only the owner moves it");
         }
     }
@@ -337,6 +354,28 @@ mod tests {
             (c.kind, c.entry, c.skip, c.repeat),
             (StageKind::Queued, head, true, false)
         );
+    }
+
+    #[test]
+    fn under_an_older_host_a_guest_gets_no_effects() {
+        let mut s = room();
+        go(&mut s, 0, Intent::SetMode(ModeKind::Queue));
+        enqueue(&mut s, 1);
+        publish(&mut s, 1, SourceId::QUEUE.0, SourceKind::File);
+        for host in [Version::V20, Version::V29] {
+            for me in 0..3 {
+                let c = controls(&s, me);
+                assert_eq!(
+                    c.clone().under(host).effects,
+                    me != 2,
+                    "{host:?} member {me}"
+                );
+            }
+        }
+        for me in 0..3 {
+            let c = controls(&s, me);
+            assert_eq!(c.clone().under(Version::V30), c, "member {me}");
+        }
     }
 
     #[test]

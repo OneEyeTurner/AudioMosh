@@ -44,7 +44,6 @@ use crate::view::{
 
 pub(crate) const MAX_TEXT: usize = 256;
 pub(crate) const MAX_APPS: usize = 64;
-const MAX_GAIN: f32 = 2.0;
 
 pub(crate) type Res<T> = Result<T, String>;
 
@@ -83,7 +82,7 @@ async fn current(state: &AppState) -> Res<(Arc<Session>, Arc<Mutex<()>>)> {
     Ok((a.session.clone(), a.share_lock.clone()))
 }
 
-/// Gives the room's streams that the user has not set the saved default volume. It runs on its
+/// Gives the room's streams that hold no seat the saved default volume. It runs on its
 /// own, so a save never waits for a join that holds the room, and it reads the volume once it
 /// holds the room, so the latest save wins whatever order two of them get there in.
 pub(crate) fn apply_default_gain(app: &AppHandle) {
@@ -863,20 +862,12 @@ fn join_failed(e: anyhow::Error) -> JoinFailed {
     }
 }
 
-#[derive(Serialize)]
-struct VolumeView {
-    member: u8,
-    source: u8,
-    gain: f32,
-}
-
 /// What a reloaded UI needs to pick the room up again.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Resumed {
     #[serde(flatten)]
     joined: Joined,
-    volumes: Vec<VolumeView>,
     handoff: Vec<HandoffView>,
     /// What the room's shares play, and the switch on each of this member's shares.
     playing: Vec<crate::playing::SongView>,
@@ -914,15 +905,6 @@ fn resumed(a: &Active) -> Resumed {
     );
     Resumed {
         joined: Joined { room },
-        volumes: s
-            .gains()
-            .into_iter()
-            .map(|(k, gain)| VolumeView {
-                member: k.member.0,
-                source: k.source.0,
-                gain,
-            })
-            .collect(),
         handoff: handoff::status(&a.handoff),
         playing: Vec::new(),
         show_playing: crate::playing::status(&a.watcher),
@@ -1819,17 +1801,7 @@ async fn enqueue_link(
     .map_err(|e| cause(&e))
 }
 
-#[tauri::command]
-pub async fn set_volume(state: State<'_, AppState>, member: u8, source: u8, gain: f32) -> Res<()> {
-    if !gain.is_finite() || !(0.0..=MAX_GAIN).contains(&gain) {
-        return Err("The volume must be between 0 and 200 percent.".into());
-    }
-    let (session, _) = current(&state).await?;
-    session.set_gain(KeyView { member, source }.into(), gain);
-    Ok(())
-}
-
-/// Sets this device's level for the whole Multi stage, 0 to 200 percent, and keeps it in
+/// Sets this device's level for the stage, in every mode, 0 to 200 percent, and keeps it in
 /// settings. It plays at once and never goes on the wire.
 #[tauri::command]
 pub async fn set_stage_level(
@@ -1890,7 +1862,8 @@ pub enum IntentSpec {
         id: u32,
         repeat: RepeatView,
     },
-    /// The entry's owner or the host: how it sounds.
+    /// How it sounds. Every member for an entry that plays now, its owner or the host for one
+    /// that waits.
     SetEffects {
         id: u32,
         effects: EffectsView,

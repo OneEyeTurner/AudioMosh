@@ -200,6 +200,8 @@ pub struct Analyzer {
     levels: [f32; BANDS],
     onsets: Onsets,
     beats: u8,
+    /// Multiplies every band's power: see [`Analyzer::hear_at`].
+    makeup: f32,
 }
 
 impl Analyzer {
@@ -232,7 +234,15 @@ impl Analyzer {
             levels: [0.0; BANDS],
             onsets: Onsets::new(),
             beats: 0,
+            makeup: 1.0,
         }
+    }
+
+    /// Reads the audio as `gain` times its amplitude from the next block on, for a stream that
+    /// plays under the level its bands should show. It changes no sample. [`Analyzer::reset`]
+    /// keeps it.
+    pub fn hear_at(&mut self, gain: f32) {
+        self.makeup = gain * gain;
     }
 
     /// Takes the next block of interleaved stereo frames.
@@ -333,7 +343,7 @@ impl Analyzer {
                 .iter()
                 .map(Complex::norm_sqr)
                 .sum();
-            level_of(power * self.norm)
+            level_of(power * self.norm * self.makeup)
         })
     }
 }
@@ -438,6 +448,26 @@ mod tests {
             // Nothing spills past the lowest band, not even into the second.
             assert!(l[1..].iter().all(|&x| x < 0.05), "{rate} Hz: {l:?}");
         }
+    }
+
+    #[test]
+    fn a_tone_heard_at_twice_its_amplitude_reads_like_one_twice_as_strong() {
+        let rate = 48_000;
+        let read = |amp: f32, gain: f32| {
+            let mut a = Analyzer::new(rate);
+            a.hear_at(gain);
+            feed(&mut a, rate, 0, 300, sine(500.0, amp, rate));
+            a.reset();
+            feed(&mut a, rate, 300, 300, sine(500.0, amp, rate));
+            a.levels()
+        };
+        let (made_up, strong) = (read(0.05, 2.0), read(0.1, 1.0));
+        for (a, b) in made_up.iter().zip(strong) {
+            assert!((a - b).abs() < 1e-3, "{made_up:?} against {strong:?}");
+        }
+        // 6 dB is 0.15 of the 40 dB the bars span.
+        let quiet = read(0.05, 1.0);
+        assert!((made_up[3] - quiet[3] - 0.15).abs() < 0.005, "{quiet:?}");
     }
 
     #[test]

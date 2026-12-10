@@ -360,9 +360,21 @@ async fn whoever_queued_a_track_hears_it_but_not_their_live_share() {
     g.close().await;
     h.close().await;
     let w = wavcheck::read(&wav);
-    let (song, share) = (w.amplitude_at(440.0), w.amplitude_at(660.0));
+    // Each tone where it is loudest, over 100 ms windows. The song fills one second of a
+    // recording whose length varies, and it plays levelled, at about 0.13.
+    let loudest = |hz: f64| {
+        let windows = w.samples.as_chunks::<9_600>().0.iter();
+        let level = |c: &[f32; 9_600]| {
+            wavcheck::Wav {
+                samples: c.to_vec(),
+            }
+            .amplitude_at(hz)
+        };
+        windows.map(level).fold(0.0, f64::max)
+    };
+    let (song, share) = (loudest(440.0), loudest(660.0));
     // The 20-cycle blocks leak about 4% of the song into the 660 Hz reading. A share the owner
-    // heard would read about as loud as the song.
+    // heard would read louder than the song.
     assert!(
         song > 0.05 && share < song / 10.0,
         "song {song:.4}, live share {share:.4}"
@@ -824,15 +836,24 @@ async fn share_back_after_the_last_track() -> Vec<String> {
     let frames = w.samples.len() / 2;
     let window = (0.1 * wavcheck::RATE) as usize;
     let windows = frames / window;
-    let loud = |i: usize, hz: f64| {
+    let amplitude = |i: usize, hz: f64| {
         let part = wavcheck::Wav {
             samples: w.samples[i * window * 2..(i + 1) * window * 2].to_vec(),
         };
-        part.amplitude_at(hz) > 0.05
+        part.amplitude_at(hz)
     };
-    let end = (0..windows).rev().find(|&i| loud(i, 440.0));
+    // The track's last window is read against the tone's own level, which levelling sets: a
+    // window is the track's once the tone fills a tenth of it, whatever gain the tone played at.
+    // A break in the share can leak as much as that into this reading, so the tone must also be
+    // the louder of the two there.
+    let tone = (0..windows)
+        .map(|i| amplitude(i, 440.0))
+        .fold(0.0, f64::max);
+    assert!(tone > 0.05, "the track never played: {tone:.4}");
+    let in_track = |i: usize| amplitude(i, 440.0) > (tone / 10.0).max(amplitude(i, 660.0));
+    let end = (0..windows).rev().find(|&i| in_track(i));
     let end = end.expect("the track never played") + 1;
-    let heard = (end..windows).find(|&i| loud(i, 660.0));
+    let heard = (end..windows).find(|&i| amplitude(i, 660.0) > 0.05);
     let heard = heard.expect("the share never came back after the track");
     let gap = Duration::from_millis((heard - end) as u64 * 100);
     let held = frozen(end * window..heard * window);
@@ -1289,4 +1310,100 @@ async fn the_owner_seeks_their_track_and_every_member_follows() {
     );
     bo.close().await;
     s.close().await;
+}
+
+/// A 48 kHz stereo 16-bit WAV of `samples`, one per frame, in both channels.
+fn write_song(path: &std::path::Path, samples: &[f32]) {
+    let data: Vec<u8> = samples
+        .iter()
+        .flat_map(|&s| {
+            let b = ((s * 32767.0) as i16).to_le_bytes();
+            [b[0], b[1], b[0], b[1]]
+        })
+        .collect();
+    let mut b = Vec::new();
+    b.extend(b"RIFF");
+    b.extend((36 + data.len() as u32).to_le_bytes());
+    b.extend(b"WAVEfmt ");
+    b.extend(16u32.to_le_bytes());
+    b.extend([1, 0, 2, 0]);
+    b.extend(48_000u32.to_le_bytes());
+    b.extend((48_000u32 * 4).to_le_bytes());
+    b.extend([4, 0, 16, 0]);
+    b.extend(b"data");
+    b.extend((data.len() as u32).to_le_bytes());
+    b.extend(data);
+    std::fs::write(path, b).unwrap();
+}
+
+/// Tremolo tones with a kick every half second, so it has peaks the way music does.
+fn music(secs: usize, tones: f64, kick: f64) -> Vec<f32> {
+    let tau = std::f64::consts::TAU;
+    (0..secs * 48_000)
+        .map(|i| {
+            let t = i as f64 / 48_000.0;
+            let tone = 0.3 * (tau * 220.0 * t).sin() * (0.6 + 0.4 * (tau * 2.0 * t).sin())
+                + 0.2 * (tau * 330.0 * t).sin()
+                + 0.15 * (tau * 660.0 * t).sin() * (0.5 + 0.5 * (tau * 5.0 * t).sin());
+            let thump = (-(t % 0.5) * 40.0).exp() * (tau * 55.0 * t).sin();
+            (tones * tone + kick * thump) as f32
+        })
+        .collect()
+}
+
+fn loudness_of(stereo: &[f32]) -> f64 {
+    let mut m = mosh_audio::loudness::Meter::new();
+    m.push(stereo);
+    m.finish(true).lufs.expect("a sounding track")
+}
+
+/// A quiet upload and a loud master queued one after the other reach a listener at about the
+/// same loudness.
+#[tokio::test]
+async fn a_quiet_and_a_loud_track_are_heard_at_about_the_same_level() {
+    const SECS: usize = 5;
+    let dir = Dir::new("levels");
+    let quiet: Vec<f32> = music(SECS, 0.25, 0.5).iter().map(|s| s * 0.2).collect();
+    // Hot and clipped, as a loud master is.
+    let loud: Vec<f32> = music(SECS, 0.6, 0.9)
+        .iter()
+        .map(|s| (s * 4.0).tanh() * 0.98)
+        .collect();
+    let stereo = |x: &[f32]| x.iter().flat_map(|&s| [s, s]).collect::<Vec<f32>>();
+    let (quiet_src, loud_src) = (loudness_of(&stereo(&quiet)), loudness_of(&stereo(&loud)));
+    assert!(loud_src - quiet_src > 15.0, "{quiet_src} and {loud_src}");
+    let (a, b) = (dir.0.join("quiet.wav"), dir.0.join("loud.wav"));
+    write_song(&a, &quiet);
+    write_song(&b, &loud);
+
+    let (room, ticket) = host().await;
+    let h = Session::start(room, Output::None).await.unwrap();
+    h.room().intent(Intent::SetMode(ModeKind::Queue));
+    let wav = dir.0.join("heard.wav");
+    let g = Session::start(guest(&ticket, "guest").await, Output::Wav(wav.clone()))
+        .await
+        .unwrap();
+    g.listen(Listen::Mix);
+    g.enqueue(&a).await.unwrap();
+    g.enqueue(&b).await.unwrap();
+    wait_within(h.room(), Duration::from_secs(40), |st| {
+        st.queue.is_empty() && st.next_queue_id == 2
+    })
+    .await;
+    g.close().await;
+    h.close().await;
+
+    // The tracks play back to back, so the second starts `SECS` seconds after the first. Each
+    // window leaves out the first and last half second.
+    let w = wavcheck::read(&wav);
+    let first = w.first_sound(0.001).expect("the first track was heard");
+    let window = |track: usize| {
+        let from = (first + track * SECS * 48_000 + 24_000) * 2;
+        &w.samples[from..from + (SECS - 1) * 48_000 * 2]
+    };
+    let (heard_quiet, heard_loud) = (loudness_of(window(0)), loudness_of(window(1)));
+    assert!(
+        (heard_loud - heard_quiet).abs() < 2.0,
+        "heard {heard_quiet:.1} LUFS and {heard_loud:.1} LUFS, from {quiet_src:.1} and {loud_src:.1}"
+    );
 }

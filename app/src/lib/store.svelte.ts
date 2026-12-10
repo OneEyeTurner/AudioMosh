@@ -108,7 +108,6 @@ class RoomStore {
   lobbyNotice = $state("");
   lobbyDetail = $state("");
 
-  volumes = $state<Record<string, number>>({});
   sequencerOpen = $state(false);
   /** When the latest room view arrived (`performance.now()`): a timed turn's `timeLeftMs` counts
    * down from it. */
@@ -425,7 +424,6 @@ class RoomStore {
     api.currentRoom().then((r) => {
       if (!r) return void this.#afterLaunch();
       if (this.phase !== "lobby") return;
-      this.volumes = Object.fromEntries(r.volumes.map((v) => [keyOf(v.member, v.source), v.gain]));
       this.handoff = Object.fromEntries(r.handoff.map((h) => [h.source, { policy: h.policy, held: h.held }]));
       this.showPlaying = Object.fromEntries(r.showPlaying.map((s) => [s.source, s.show]));
       this.songs = songsByKey(r.playing);
@@ -864,7 +862,6 @@ class RoomStore {
     this.reconnecting = false;
     this.#seatLevels.clear();
     this.seatDraft = {};
-    this.volumes = {};
     this.shares = [];
     this.handoff = {};
     this.handoffExplain = false;
@@ -969,8 +966,6 @@ class RoomStore {
     const kicked = this.#ends.kicked;
     if (kicked !== null && !v.members.some((m) => m.idx === kicked)) this.#ends = { ...this.#ends, kicked: null };
     if (this.sequencerOpen && v.mode.kind !== "roundRobin") this.sequencerOpen = false;
-    // The engine forgets a volume when its stream is unpublished.
-    for (const k of Object.keys(this.volumes)) if (!v.members.some((m) => m.sources.some((s) => keyOf(m.idx, s.id) === k))) delete this.volumes[k];
     this.#syncShares(v);
     this.#multiNotices(prev, v);
     for (const [k, level] of Object.entries(this.seatDraft)) {
@@ -1232,7 +1227,7 @@ class RoomStore {
   }
 
   #stageLevel = throttle((level: number) => void this.#saveStageLevel(level), SEAT_LEVEL_MS);
-  /** My level for the Multi stage moved. It plays here at once, within the throttle, and is saved. */
+  /** My level for the stage moved, in any mode. It plays here at once, within the throttle, and is saved. */
   dragStageLevel = (level: number) => this.#stageLevel.push(level);
   releaseStageLevel = (level: number) => this.#stageLevel.release(level);
   #saveStageLevel(level: number) {
@@ -1273,21 +1268,11 @@ class RoomStore {
     if (this.toasts.some((t) => t.kind === kind)) this.toasts = this.toasts.filter((t) => t.kind !== kind);
   }
 
-  /** I hear the stream on its own volume: the one on stage, in a mode with one stage. A seat in
-   * Multi plays at its seat level instead, so it has no volume of its own. */
+  /** I hear the stream at my stage level alone: the one on stage, in a mode with one stage. A
+   * seat in Multi plays at its seat level times my stage level, which Your level sets there. */
   heard(m: number, s: number): boolean {
     const v = this.view;
     return !!v && v.mode.kind !== "multi" && m !== v.me && sameKey(v.stage, m, s);
-  }
-  /** A stream's own volume, or the starting volume from settings. */
-  volume = (m: number, s: number) => this.volumes[keyOf(m, s)] ?? this.settings.volume / 100;
-  async setVolume(m: number, s: number, gain: number) {
-    this.volumes[keyOf(m, s)] = gain;
-    try {
-      await api.setVolume(m, s, gain);
-    } catch (e) {
-      this.#fail(e);
-    }
   }
 
   async loadApps() {

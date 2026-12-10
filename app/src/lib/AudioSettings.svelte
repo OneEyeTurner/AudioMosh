@@ -6,16 +6,16 @@
 
   onMount(() => void store.refreshOutputs());
 
-  // The slider moves freely and saves when it is let go.
-  let volume = $state(store.settings.volume);
+  // My stage level, the one the stage bar's speaker sets. It plays as the slider moves.
+  let level = $state(store.settings.stageLevel);
   let sliding = false;
   $effect(() => {
-    const saved = store.settings.volume;
-    if (!sliding) volume = saved;
+    const saved = store.settings.stageLevel;
+    if (!sliding) level = saved;
   });
-  function saveVolume() {
+  function saveLevel() {
     sliding = false;
-    if (volume !== store.settings.volume) void store.saveSettings({ volume });
+    store.releaseStageLevel(level);
   }
 </script>
 
@@ -34,7 +34,7 @@
 </div>
 
 <div class="setting">
-  <label class="setting-label" for="settings-volume">Starting volume</label>
+  <label class="setting-label" for="settings-volume">Stage volume</label>
   <div class="row">
     <input
       id="settings-volume"
@@ -45,15 +45,18 @@
       step="5"
       data-testid="settings-volume"
       aria-describedby="settings-volume-help"
-      aria-valuetext={`${volume}%`}
-      bind:value={volume}
-      use:vars={{ "--fill": `${(volume / MAX_VOLUME) * 100}%` }}
-      oninput={() => (sliding = true)}
-      onchange={saveVolume}
+      aria-valuetext={`${level}%`}
+      bind:value={level}
+      use:vars={{ "--fill": `${(level / MAX_VOLUME) * 100}%` }}
+      oninput={(e) => {
+        sliding = true;
+        store.dragStageLevel(e.currentTarget.valueAsNumber);
+      }}
+      onchange={saveLevel}
     />
-    <span class="num muted pct" aria-hidden="true">{volume}%</span>
+    <span class="num muted pct" aria-hidden="true">{level}%</span>
   </div>
-  <p class="help" id="settings-volume-help">Where each stream's volume starts. A stream you set yourself keeps its own.</p>
+  <p class="help" id="settings-volume-help">How loud the stage plays for you, on this device. The speaker on the stage bar sets the same level.</p>
 </div>
 
 <style>

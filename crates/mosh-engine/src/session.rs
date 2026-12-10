@@ -22,7 +22,7 @@ use mosh_audio::receive::{Measured, Mixer, SeatLevels, StreamStats, TARGET_FRAME
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::latency;
-use mosh_core::room::{Intent, Mode, Reject, RoomState, SourceInfo};
+use mosh_core::room::{Intent, Reject, RoomState, SourceInfo};
 use mosh_core::wire::{
     CHANNELS, FRAME_SAMPLES, MAX_SEAT_LEVEL, MAX_STAGE, MAX_SUBSCRIPTIONS, SAMPLE_RATE, valid_label,
 };
@@ -195,14 +195,18 @@ enum Cmd {
     Analyze(Measured),
 }
 
-/// Local volume per stream. The mixer resets a stream to gain 1 when it subscribes, so the
-/// session sends these, or the default gain for a stream without one, again after every
-/// subscribe and every output switch. Lock order: a guard on the sink watch first, then this.
+/// Local volume per stream heard off stage. A seated stream plays at the stage gain instead.
+/// The mixer resets a stream to gain 1 when it subscribes, so the session sends each stream's
+/// gain again after every subscribe and every output switch. Lock order: a guard on the sink
+/// watch first, then this.
 type Gains = Arc<Mutex<HashMap<StreamKey, f32>>>;
 
-/// The most a listener may turn the Multi stage up: its own level for the whole stage.
+/// The most a listener may turn the stage up: its own level for whatever holds the stage.
 pub const MAX_STAGE_GAIN: f32 = 2.0;
 
+/// A seated stream plays at its seat's level times this listener's stage gain, in every mode.
+/// Outside Multi every seat is at `MAX_SEAT_LEVEL`, so that is the stage gain. A stream off stage
+/// plays at its own gain, else the default.
 fn gain_for(
     state: &RoomState,
     key: StreamKey,
@@ -210,7 +214,7 @@ fn gain_for(
     default: f32,
     stage_gain: f32,
 ) -> f32 {
-    match state.seat(key).filter(|_| state.mode == Mode::Multi) {
+    match state.seat(key) {
         Some(seat) => f32::from(seat.level) / f32::from(MAX_SEAT_LEVEL) * stage_gain,
         None => own.unwrap_or(default),
     }
@@ -950,23 +954,19 @@ impl Session {
         self.listen.borrow().clone()
     }
 
-    /// The volumes set so far, for streams that are still published.
-    pub fn gains(&self) -> Vec<(StreamKey, f32)> {
-        let gains = self.gains.lock().unwrap_or_else(|e| e.into_inner());
-        gains.iter().map(|(&k, &g)| (k, g)).collect()
-    }
-
-    /// Sets the volume of every stream that has none of its own from [`Session::set_gain`], now
-    /// and when it is heard later. 1 until set. Set it right after [`Session::start`]: a stream
-    /// is heard only after the playout delay, so it never plays at the old default.
+    /// Sets the volume of every stream heard off stage that has none of its own from
+    /// [`Session::set_gain`], now and when it is heard later. A seated stream plays at the stage
+    /// gain instead. 1 until set. Set it right after [`Session::start`]: a stream is heard only
+    /// after the playout delay, so it never plays at the old default.
     pub fn set_default_gain(&self, gain: f32) {
         self.default_gain.send_replace(gain);
     }
 
-    /// Sets the local volume of `stream`. It takes effect when the stream is heard, and stays
-    /// across subscription changes and output switches until the stream is unpublished.
-    /// In Multi a seated stream plays at its seat's level instead (see [`Session::set_stage_gain`]):
-    /// the gain is kept and plays again once the stream is off stage or the room leaves Multi.
+    /// Sets the local volume of `stream` while it is heard off stage, as [`Listen::Solo`] and
+    /// [`Listen::Mix`] hear it. It takes effect when the stream is heard, and stays across
+    /// subscription changes and output switches until the stream is unpublished. A seated stream
+    /// plays at the stage gain instead (see [`Session::set_stage_gain`]): the gain is kept and
+    /// plays again once the stream leaves the stage.
     pub fn set_gain(&self, stream: StreamKey, gain: f32) {
         self.gains
             .lock()
@@ -975,9 +975,11 @@ impl Session {
         self.gain_set.send_replace(());
     }
 
-    /// Sets this listener's own level for the whole Multi stage, 0 to [`MAX_STAGE_GAIN`] (a `NaN`
-    /// changes nothing). A seated stream plays at its seat's level times this, in Multi only.
-    /// Local: it never goes on the wire. 1 until set.
+    /// Sets this listener's own level for the stage, 0 to [`MAX_STAGE_GAIN`] (a `NaN` changes
+    /// nothing). A seated stream plays at its seat's level times this, in every mode, so the level
+    /// holds when the stage changes owner. Outside Multi every seat is at full level. Local: it
+    /// never goes on the wire. 1 until set. Set it right after [`Session::start`]: a stream is
+    /// heard only after the playout delay, so it never plays at the old level.
     pub fn set_stage_gain(&self, gain: f32) {
         if !gain.is_nan() {
             self.stage_gain
@@ -985,7 +987,7 @@ impl Session {
         }
     }
 
-    /// This listener's level for the Multi stage, from [`Session::set_stage_gain`].
+    /// This listener's level for the stage, from [`Session::set_stage_gain`].
     pub fn stage_gain(&self) -> f32 {
         *self.stage_gain.borrow()
     }
@@ -1052,7 +1054,8 @@ impl Session {
     /// The first seat's seven band levels, 0 to 1 from bass to treble, and its beat count, as this
     /// member hears it, while [`Session::measure_stage`] or [`Session::hear_stage`] is on: measured
     /// after decode from the seat's stream before its local volume, or for my own live share on
-    /// that seat, from what it sends. The bands fall to 0 within `mosh_audio::levels::DECAY_MS`
+    /// that seat, from what it sends. A queued track is read
+    /// `mosh_audio::loudness::METER_MAKEUP_DB` over what plays. The bands fall to 0 within `mosh_audio::levels::DECAY_MS`
     /// when the seat goes quiet or stops, when this member listens to something else, or when
     /// measuring stops, and read 0 at once when the stage empties. The count goes up by one on each
     /// bass onset and keeps its value as the bands fall. My share's tap and the mixer each count on
@@ -1410,30 +1413,43 @@ mod tests {
     }
 
     #[test]
-    fn a_seated_stream_in_multi_plays_at_its_seat_level_times_my_stage_gain() {
+    fn a_seated_stream_plays_at_its_seat_level_times_my_stage_gain_in_every_mode() {
         let mut s = room();
+        let seated = key(1, 3);
+        let off_stage = key(2, 1);
+        let gain = |s: &RoomState, k, own, stage| gain_for(s, k, own, 0.7, stage);
+        // Outside Multi a seat is at full level, so the stage plays at my stage gain alone.
+        assert_eq!(s.seat(seated).map(|t| t.level), Some(MAX_SEAT_LEVEL));
+        assert_eq!(gain(&s, seated, Some(0.1), 0.3), 0.3);
+        assert_eq!(gain(&s, seated, None, 1.5), 1.5);
+        assert_eq!(gain(&s, off_stage, Some(0.1), 0.3), 0.1);
+        assert_eq!(gain(&s, off_stage, None, 0.3), 0.7);
+        // A new owner of the stage plays at the same level as the one before.
+        let mut moved = s.clone();
+        apply(&mut moved, MemberIdx(2), Intent::TakeStage(off_stage), 0).unwrap();
+        assert_eq!(gain(&moved, off_stage, None, 0.3), 0.3);
+        assert_eq!(gain(&moved, seated, Some(0.1), 0.3), 0.1);
+        // In Multi the seat's level scales my stage gain.
         apply(&mut s, ME, Intent::SetMode(ModeKind::Multi), 0).unwrap();
         apply(
             &mut s,
             MemberIdx(1),
             Intent::SetSeatLevel {
-                key: key(1, 3),
+                key: seated,
                 level: 40,
             },
             0,
         )
         .unwrap();
-        let seated = key(1, 3);
-        let off_stage = key(2, 1);
-        let gain = |s: &RoomState, k, own, stage| gain_for(s, k, own, 0.7, stage);
         assert!((gain(&s, seated, Some(0.1), 1.0) - 0.4).abs() < 1e-6);
         assert!((gain(&s, seated, None, 1.5) - 0.6).abs() < 1e-6);
         assert_eq!(gain(&s, seated, None, 0.0), 0.0);
         assert_eq!(gain(&s, off_stage, Some(0.1), 2.0), 0.1);
         assert_eq!(gain(&s, off_stage, None, 2.0), 0.7);
+        // Back out of Multi the seat is at full level again.
         apply(&mut s, ME, Intent::SetMode(ModeKind::Open), 0).unwrap();
-        assert_eq!(gain(&s, seated, Some(0.1), 2.0), 0.1);
-        assert_eq!(gain(&s, seated, None, 2.0), 0.7);
+        assert_eq!(gain(&s, seated, Some(0.1), 0.3), 0.3);
+        assert_eq!(gain(&s, off_stage, None, 0.3), 0.7);
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 use common::stalls::Stalls;
+use common::wavcheck::write_tone;
 use common::*;
 use mosh_audio::levels::Reading;
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
@@ -198,6 +199,27 @@ async fn tone_pair(output: Output) -> (Session, Session, StreamKey) {
     host.publish(SourceId(1), label("tone"), TONE)
         .await
         .unwrap();
+    let guest = Session::start(guest(&ticket, "g").await, output)
+        .await
+        .unwrap();
+    (host, guest, stream)
+}
+
+/// [`tone_pair`] with the 440 Hz tone off stage, where a stream plays at its own gain or the
+/// default. A first share at 880 Hz holds the stage: 880 Hz is 40 cycles of the 20-cycle block of
+/// [`wavcheck::Wav::amplitude_at`], so it reads as nothing at 440 Hz.
+async fn off_stage_pair(output: Output) -> (Session, Session, StreamKey) {
+    let (host_room, ticket) = host().await;
+    let host = Session::start(host_room, Output::None).await.unwrap();
+    let seated = SourceInput::Tone { hz: 880.0 };
+    host.publish(SourceId(1), label("seated"), seated)
+        .await
+        .unwrap();
+    let stream = key(host.room().me(), 2);
+    host.publish(SourceId(2), label("tone"), TONE)
+        .await
+        .unwrap();
+    assert!(!host.room().state().borrow().on_stage(stream));
     let guest = Session::start(guest(&ticket, "g").await, output)
         .await
         .unwrap();
@@ -511,7 +533,7 @@ async fn output_none_subscribes_to_nothing() {
 #[tokio::test]
 async fn gain_scales_a_stream_and_survives_resubscribing() {
     let path = wav_path("gain");
-    let (host, guest, stream) = tone_pair(Output::Wav(path.to_path_buf())).await;
+    let (host, guest, stream) = off_stage_pair(Output::Wav(path.to_path_buf())).await;
     guest.set_gain(stream, 0.0);
     // Mix subscribes the stream again, and a new subscription starts at gain 1.
     guest.listen(Listen::Solo(key(MemberIdx(9), 9)));
@@ -543,7 +565,7 @@ async fn gain_scales_a_stream_and_survives_resubscribing() {
 /// session closes as soon as the process runs again, before the WAV's writer renders the blocks it
 /// missed (Windows CI, 2026-12-09).
 #[tokio::test]
-async fn in_multi_a_seated_stream_plays_at_its_seat_level_times_the_stage_gain() {
+async fn a_seated_stream_plays_at_its_seat_level_times_the_stage_gain() {
     // The guest's jitter buffer plays on for 200 ms into a freeze.
     const LEAD: Duration = Duration::from_millis(300);
     let mut runs = Vec::new();
@@ -599,8 +621,9 @@ async fn seat_level_and_stage_gain() -> Result<(), Vec<Fault>> {
         .await
         .unwrap();
     let mut heard = Vec::new();
+    // A seated stream plays at the stage gain in every mode, and its own gain waits off stage.
     guest.set_gain(stream, 0.0);
-    guest.set_stage_gain(2.0);
+    guest.set_stage_gain(0.5);
     hold(&mut heard, Instant::now()).await;
     host.room()
         .intent(Intent::SetMode(mosh_core::room::ModeKind::Multi));
@@ -616,8 +639,10 @@ async fn seat_level_and_stage_gain() -> Result<(), Vec<Fault>> {
     hold(&mut heard, Instant::now()).await;
     guest.set_stage_gain(2.0);
     hold(&mut heard, Instant::now()).await;
+    // Out of Multi the seat is at full level again.
     host.room()
         .intent(Intent::SetMode(mosh_core::room::ModeKind::Open));
+    guest.set_stage_gain(0.5);
     hold(&mut heard, Instant::now()).await;
     guest.close().await;
     host.close().await;
@@ -648,10 +673,10 @@ async fn seat_level_and_stage_gain() -> Result<(), Vec<Fault>> {
     // Each check, the step it judges, and any other step whose audio it reads.
     let faults: Vec<Fault> = [
         (
-            open < 0.01,
+            (0.4..0.6).contains(&ratio(open)),
             1,
-            None,
-            format!("own gain 0 outside Multi played: {open}"),
+            Some(2),
+            format!("stage gain 0.5 outside Multi: {}", ratio(open)),
         ),
         (
             full > 0.2,
@@ -678,10 +703,10 @@ async fn seat_level_and_stage_gain() -> Result<(), Vec<Fault>> {
             format!("seat 50% times stage 2: {}", ratio(doubled)),
         ),
         (
-            back < 0.01,
+            (0.4..0.6).contains(&ratio(back)),
             6,
-            None,
-            format!("the stream's own gain is back outside Multi: {back}"),
+            Some(2),
+            format!("a full seat times stage 0.5 back in Open: {}", ratio(back)),
         ),
     ]
     .into_iter()
@@ -724,7 +749,7 @@ async fn the_stage_gain_is_local_and_stays_in_range() {
 #[tokio::test]
 async fn the_default_gain_sets_streams_without_their_own() {
     let path = wav_path("default-gain");
-    let (host, guest, stream) = tone_pair(Output::Wav(path.to_path_buf())).await;
+    let (host, guest, stream) = off_stage_pair(Output::Wav(path.to_path_buf())).await;
     guest.set_default_gain(0.0);
     // A new subscription takes the default.
     guest.listen(Listen::Solo(key(MemberIdx(9), 9)));
@@ -752,6 +777,129 @@ async fn the_default_gain_sets_streams_without_their_own() {
     assert!(
         own > 0.2,
         "the default replaced the stream's own gain: {own}"
+    );
+}
+
+/// What takes the stage from the host's live share.
+enum Next {
+    Share,
+    QueuedTrack,
+}
+
+#[tokio::test]
+async fn my_stage_level_holds_when_a_share_takes_the_stage() {
+    stage_level_across_a_new_owner(Next::Share).await;
+}
+
+#[tokio::test]
+async fn my_stage_level_holds_when_a_queued_track_takes_the_stage() {
+    stage_level_across_a_new_owner(Next::QueuedTrack).await;
+}
+
+/// A listener at stage level 0.3 hears the host's share at 0.3 of its source, then another
+/// member's stream takes the stage in Open mode. The new stream plays at 0.3 from its first frame.
+async fn stage_level_across_a_new_owner(next: Next) {
+    // Both sources peak at 0.5: the engine's tone and `write_tone`.
+    const SOURCE_PEAK: f32 = 0.5;
+    const TRACK_SECS: f64 = 5.0;
+    const LEVEL: f32 = 0.3;
+    // A stream peaks a little above its tone at any level, most where a queued track starts: a
+    // listener at level 1 hears 1.07 of the levelled track's peak there. 10% covers it.
+    const CODEC: f32 = 1.10;
+    let path = wav_path(match next {
+        Next::Share => "stage-level-share",
+        Next::QueuedTrack => "stage-level-queue",
+    });
+    let track = wav_path("stage-level-track");
+    let (host_room, ticket) = host().await;
+    let host = Session::start(host_room, Output::None).await.unwrap();
+    host.publish(SourceId(1), label("tone"), TONE)
+        .await
+        .unwrap();
+    let b = Session::start(guest(&ticket, "b").await, Output::None)
+        .await
+        .unwrap();
+    // What the new stream peaks at for a listener at level 1. Its owner's device levels a queued
+    // track before it plays, so that peak is the tone's times the gain the levelling gives it.
+    let (theirs, new_peak) = match next {
+        Next::Share => {
+            b.publish(SourceId(1), label("tone"), TONE).await.unwrap();
+            (key(b.room().me(), 1), SOURCE_PEAK)
+        }
+        Next::QueuedTrack => {
+            write_tone(&track, 440.0, TRACK_SECS);
+            b.enqueue(track.to_path_buf()).await.unwrap();
+            let tone: Vec<f32> = (0..(wavcheck::RATE * TRACK_SECS) as usize)
+                .flat_map(|i| {
+                    let s = (std::f64::consts::TAU * 440.0 * i as f64 / wavcheck::RATE).sin();
+                    [s as f32 * SOURCE_PEAK; 2]
+                })
+                .collect();
+            let mut meter = mosh_audio::loudness::Meter::new();
+            meter.push(&tone);
+            let levelled = SOURCE_PEAK * meter.finish(true).gain();
+            (key(b.room().me(), SourceId::QUEUE.0), levelled)
+        }
+    };
+    let room = guest(&ticket, "listener").await;
+    let opened = Instant::now();
+    let listener = Session::start(room, Output::Wav(path.to_path_buf()))
+        .await
+        .unwrap();
+    listener.set_stage_gain(LEVEL);
+    tokio::time::sleep(SETTLE * 4).await;
+    let switched = Instant::now();
+    b.room().intent(Intent::TakeStage(theirs));
+    wait_state(listener.room(), |s| s.first_seat() == Some(theirs)).await;
+    tokio::time::sleep(SETTLE * 5).await;
+    for s in [listener, b, host] {
+        s.close().await;
+    }
+    let w = wavcheck::read(&path);
+    let frame = |t: Instant| ((t - opened).as_secs_f64() * wavcheck::RATE) as usize;
+    let at = frame(switched);
+    // The level of a steady 440 Hz tone: the median over 100 ms windows, so that a stream which
+    // a busy machine starves for a moment still reads at the level it plays at.
+    let level = |samples: &[f32]| {
+        let mut windows: Vec<f64> = samples
+            .chunks_exact(secs_to_samples(Duration::from_millis(100)))
+            .map(|c| {
+                wavcheck::Wav {
+                    samples: c.to_vec(),
+                }
+                .amplitude_at(440.0)
+            })
+            .collect();
+        windows.sort_by(f64::total_cmp);
+        windows[windows.len() / 2] as f32
+    };
+    let first_level = level(&w.samples[at * 2 - secs_to_samples(SETTLE * 2)..at * 2]) / SOURCE_PEAK;
+    // Unsubscribing the first stream leaves silence until the new one fills its 200 ms buffer.
+    let gap = w
+        .zero_runs(100.0)
+        .into_iter()
+        .find(|r| r.end > at)
+        .expect("no gap between the two streams");
+    let new = &w.samples[gap.end * 2..];
+    let peak = |s: &[f32]| s.iter().fold(0.0f32, |a, s| a.max(s.abs())) / new_peak;
+    let first_frames = peak(&new[..secs_to_samples(Duration::from_millis(20))]);
+    let whole = peak(new);
+    let settled = level(&new[secs_to_samples(SETTLE)..]) / new_peak;
+    eprintln!(
+        "first owner {first_level:.3}, new owner: first 20 ms peak {first_frames:.3}, \
+         peak {whole:.3}, settled {settled:.3} (of the source)"
+    );
+    assert!(
+        whole <= LEVEL * CODEC,
+        "the new owner peaks at {whole} of its source (first 20 ms: {first_frames}), above {LEVEL}"
+    );
+    assert!(
+        (settled - LEVEL).abs() < 0.02,
+        "the new owner settles at {settled}, not {LEVEL}"
+    );
+    assert!(
+        (first_level - LEVEL).abs() < 0.02,
+        "the first owner plays at {first_level}, not {LEVEL}"
     );
 }
 

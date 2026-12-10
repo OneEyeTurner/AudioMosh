@@ -408,13 +408,14 @@ fn playing_view(s: &RoomState, c: &StageControls) -> Option<NowPlayingView> {
     })
 }
 
-fn seats(s: &RoomState, me: MemberIdx) -> Vec<SeatView> {
+fn seats(s: &RoomState, me: MemberIdx, host_speaks: Version) -> Vec<SeatView> {
     stage_controls(s, me)
-        .iter()
+        .into_iter()
+        .map(|c| c.under(host_speaks))
         .filter_map(|c| {
             let seat = s.seat(c.key)?;
             Some(SeatView {
-                playing: playing_view(s, c)?,
+                playing: playing_view(s, &c)?,
                 level: seat.level,
                 set_by: seat.set_by.map(|m| m.0),
                 can_level: c.leave,
@@ -432,7 +433,7 @@ pub fn room_view(
     looks: &LooksTable,
     host_speaks: Version,
 ) -> RoomView {
-    let seats = seats(s, me);
+    let seats = seats(s, me, host_speaks);
     RoomView {
         me: me.0,
         host: s.host.0,
@@ -1073,10 +1074,10 @@ mod tests {
         assert_eq!(v["queue"][0]["effects"], shown);
         assert_eq!(v["nowPlaying"]["effects"], shown);
         assert_eq!(
-            v["nowPlaying"]["can"]["effects"], false,
-            "only the owner and the host change them"
+            v["nowPlaying"]["can"]["effects"], true,
+            "every member changes what plays now"
         );
-        for who in [host, guest] {
+        for who in [host, guest, other] {
             assert!(
                 room_view(&s, who, &LooksTable::new(), Version::NEWEST)
                     .now_playing
@@ -1087,6 +1088,39 @@ mod tests {
         }
         let back: EffectsView = serde_json::from_value(shown).unwrap();
         assert_eq!(Effects::from(back), slowed);
+    }
+
+    #[test]
+    fn an_older_host_offers_a_guest_no_effects_on_the_track_that_plays() {
+        let mut s = RoomState::default();
+        let host = join(&mut s, PeerId([0; 32]), "host".into(), PeerAddr::default()).unwrap();
+        let owner = join(&mut s, PeerId([1; 32]), "owner".into(), PeerAddr::default()).unwrap();
+        let guest = join(&mut s, PeerId([2; 32]), "guest".into(), PeerAddr::default()).unwrap();
+        apply(&mut s, host, Intent::SetMode(ModeKind::Queue), 0).unwrap();
+        let queued = Intent::Enqueue {
+            title: "song".into(),
+            duration_ms: Some(40_000),
+        };
+        apply(&mut s, owner, queued, 0).unwrap();
+        let info = SourceInfo {
+            label: "song".into(),
+            kind: SourceKind::File,
+            remote: Default::default(),
+        };
+        apply(&mut s, owner, Intent::Publish(SourceId::QUEUE, info), 0).unwrap();
+        let can = |who, host_speaks| {
+            let v = room_view(&s, who, &LooksTable::new(), host_speaks);
+            (
+                v.now_playing.unwrap().can.effects,
+                v.seats[0].playing.can.effects,
+            )
+        };
+        for older in [Version::V20, Version::V29] {
+            assert_eq!(can(owner, older), (true, true), "{older:?}: the owner");
+            assert_eq!(can(host, older), (true, true), "{older:?}: the host");
+            assert_eq!(can(guest, older), (false, false), "{older:?}: a guest");
+        }
+        assert_eq!(can(guest, Version::V30), (true, true));
     }
 
     #[test]

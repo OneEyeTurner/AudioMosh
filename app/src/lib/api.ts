@@ -187,7 +187,6 @@ export interface AppInfo {
 export interface AppEntry { name: string; binary: string | null; knownPlayer: boolean }
 export interface Joined { room: RoomView }
 export interface Resumed extends Joined {
-  volumes: { member: number; source: number; gain: number }[];
   handoff: HandoffView[];
   playing: SongView[];
   showPlaying: ShowView[];
@@ -351,9 +350,7 @@ export const onLatency = (f: (raw: unknown) => void) => listen<unknown>("room://
 /** The menu that covers the room on this screen, or null. Rust sends none while "Show the room
  * when I'm in a menu" is off. */
 export const setMenu = (menu: MenuName | null) => call<void>("set_menu", { menu });
-export const setVolume = (member: number, source: number, gain: number) =>
-  call<void>("set_volume", { member, source, gain });
-/** This device's level for the whole Multi stage, 0 to 200 percent. It plays at once, is kept in
+/** This device's level for the stage, in every mode, 0 to 200 percent. It plays at once, is kept in
  * settings and never goes on the wire. */
 export const setStageLevel = (level: number) => call<void>("set_stage_level", { level });
 export const setOutput = (device: string | null) => call<void>("set_output", { device });

@@ -169,7 +169,9 @@ pub struct Settings {
     pub name: String,
     /// The output device. None plays to the system default.
     pub output: Option<String>,
-    /// The volume each stream starts at, in percent, 0 to [`MAX_VOLUME`].
+    /// The volume each stream off stage starts at, in percent, 0 to [`MAX_VOLUME`]. The app hears
+    /// only the stage, which plays at `stage_level`. A file with no `stageLevel`, as 0.4.0 wrote
+    /// it, starts `stage_level` at this.
     pub volume: u32,
     /// The mode a room you host starts in.
     pub host_mode: ModeName,
@@ -264,8 +266,8 @@ pub struct Settings {
     pub laser_type: u8,
     /// The mark this member's laser leaves, by its byte in the app's list of impacts.
     pub laser_impact: u8,
-    /// This device's level for the whole Multi stage, in percent, 0 to [`MAX_VOLUME`]. It never
-    /// goes on the wire. A field of its own, so older builds, which know no Multi stage, ignore it.
+    /// This device's level for the stage, in every mode, in percent, 0 to [`MAX_VOLUME`]. It never
+    /// goes on the wire. A field of its own, which 0.4.0 does not know and ignores.
     pub stage_level: u32,
     /// "Park the aliens": no saucer leaves its place. This device's choice only, never on the
     /// wire. A field of its own, so older builds ignore it. Off by default.
@@ -393,7 +395,7 @@ impl Settings {
         }
     }
 
-    /// The default gain for streams the user has not set, as the mixer takes it.
+    /// The default gain for streams that hold no seat, as the mixer takes it.
     pub fn gain(&self) -> f32 {
         self.volume as f32 / 100.0
     }
@@ -608,12 +610,13 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
     });
     let stage_bars = field(&obj, "stageBars", |_: &BarStyle| true).unwrap_or(d.stage_bars);
     let temperament = read_temperament(&obj, field(&obj, "chatter", |_: &Chatter| true));
+    let volume = field(&obj, "volume", |v: &u32| *v <= MAX_VOLUME).unwrap_or(d.volume);
     let settings = Settings {
         name: field(&obj, "name", |n: &String| name_ok(n.trim()))
             .map(|n| n.trim().to_owned())
             .unwrap_or(d.name),
         output: field(&obj, "output", output_ok).unwrap_or(d.output),
-        volume: field(&obj, "volume", |v: &u32| *v <= MAX_VOLUME).unwrap_or(d.volume),
+        volume,
         host_mode: field(&obj, "hostMode", |_: &ModeName| true).unwrap_or(d.host_mode),
         turn_sec: field(&obj, "turnSec", |s: &u64| turn_ok(*s)).unwrap_or(d.turn_sec),
         rr_preset: field(&obj, "rrPreset", |_: &RrPreset| true).unwrap_or(d.rr_preset),
@@ -659,7 +662,9 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         // does not know as the first, so going back and forth never loses the choice.
         laser_type: field(&obj, "laserType", |_: &u8| true).unwrap_or(d.laser_type),
         laser_impact: field(&obj, "laserImpact", |_: &u8| true).unwrap_or(d.laser_impact),
-        stage_level: field(&obj, "stageLevel", |v: &u32| *v <= MAX_VOLUME).unwrap_or(d.stage_level),
+        // 0.4.0 never writes this field. Its file starts the stage at its starting volume, which
+        // played the stage there, so a member who turned it down hears no jump after the update.
+        stage_level: field(&obj, "stageLevel", |v: &u32| *v <= MAX_VOLUME).unwrap_or(volume),
         avatar: avatar_now,
         look,
         saved_looks,
@@ -1156,7 +1161,7 @@ mod tests {
     }
 
     #[test]
-    fn your_level_for_the_multi_stage_starts_full_and_stays_in_range() {
+    fn your_stage_level_starts_full_and_stays_in_range() {
         assert_eq!(Settings::default().stage_level, 100);
         assert_eq!(Settings::default().stage_gain(), 1.0);
         assert_eq!(parse("{}").unwrap().stage_level, 100);
@@ -1173,6 +1178,15 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(ok.checked().unwrap().stage_gain(), 2.0);
+    }
+
+    #[test]
+    fn a_file_with_no_stage_level_starts_the_stage_at_its_starting_volume() {
+        let s = parse(V040).unwrap();
+        assert_eq!((s.volume, s.stage_level), (80, 80));
+        assert_eq!(parse(r#"{"volume":0}"#).unwrap().stage_level, 0);
+        let both = parse(r#"{"volume":40,"stageLevel":150}"#).unwrap();
+        assert_eq!(both.stage_level, 150, "a saved level stays");
     }
 
     #[test]

@@ -6,6 +6,7 @@ pub mod control;
 pub mod effects;
 pub mod file;
 pub mod levels;
+pub mod loudness;
 #[cfg(target_os = "macos")]
 pub mod main_loop;
 pub mod playback;
