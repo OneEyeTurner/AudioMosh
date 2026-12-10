@@ -630,8 +630,10 @@ sys.exit(0 if len(h) == 7 and h[3] >= 0.8 and max(h[0], h[1], h[4], h[5], h[6]) 
 
 # tools_fixture <dir>: a folder that stands in for the yt-dlp and Deno releases on GitHub, for the
 # debug-only MOSH_E2E_TOOLS. yt-dlp's checksums and their signature come from the engine's test data,
-# signed with its test key, and the yt-dlp build is the fake one they list. Deno's zip and its
-# checksum are made here. The app downloads, checks and installs from it as it would from GitHub.
+# signed with its test key, and the yt-dlp build is the fake one they list, which runs the script
+# MOSH_FAKE_YTDLP names in its place. Deno's zip and its checksum are made here. The app downloads,
+# checks and installs from it as it would from GitHub. thumbs/ holds the search results' thumbnails,
+# which the app reads from here and not from YouTube.
 tools_fixture() {
   local d=$1 td=$ROOT/crates/mosh-engine/src/tools/testdata triple ytf
   case $(uname -m) in
@@ -639,9 +641,9 @@ tools_fixture() {
     aarch64) triple=aarch64-unknown-linux-gnu ytf=yt-dlp_linux_aarch64 ;;
     *) return 1 ;;
   esac
-  rm -r -f -- "$d" && mkdir -p "$d/yt-dlp" "$d/deno" || return 1
+  rm -r -f -- "$d" && mkdir -p "$d/yt-dlp" "$d/deno" "$d/thumbs" || return 1
   cp "$td/test.key" "$d/trusted.key" && cp "$td/SHA2-256SUMS" "$td/SHA2-256SUMS.sig" "$d/yt-dlp/" || return 1
-  printf '#!/bin/sh\necho "fake yt-dlp for AudioMosh tests"\n' >"$d/yt-dlp/$ytf"
+  cp "$td/yt-dlp" "$d/yt-dlp/$ytf" || return 1
   printf '2026.12.06\n' >"$d/yt-dlp/latest"
   printf 'v2.9.8\n' >"$d/deno/latest"
   python3 -I -c '
@@ -650,6 +652,48 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("deno", "#!/bin/sh\necho \"deno 2.9.8 (fake for AudioMosh tests)\"\n")' "$d/deno/deno-$triple.zip" || return 1
   (cd "$d/deno" && sha256sum "deno-$triple.zip" >"deno-$triple.zip.sha256sum")
 }
+
+# search_fixture <out> <tools dir>: writes <out>/c-ytdlp.sh, the script MOSH_FAKE_YTDLP names, and two
+# thumbnails into <tools dir>/thumbs. The script answers a search with six lines, of which the app may
+# show three: one has an id that is no id, one has no marker, and one is a fourth result. It answers
+# the first result's watch link with a short WAV. Each run writes its arguments to
+# <out>/c-search-<n>.args or <out>/c-pick.args, one a line, for the checks.
+search_fixture() {
+  local d=$1 t=$2
+  cat >"$d/c-ytdlp.sh" <<EOF || return 1
+#!/bin/sh
+D='$d'
+EOF
+  cat >>"$d/c-ytdlp.sh" <<'EOF' || return 1
+for last; do :; done
+case $last in
+  ytsearch3:*)
+    n=$(ls "$D"/c-search-*.args 2>/dev/null | wc -l)
+    printf '%s\n' "$@" >"$D/c-search-$((n + 1)).args"
+    cat <<'HITS'
+audiomosh-hit {"id": "AudioMosh01", "title": "Night Drive (Official Audio)", "channel": "The Null Sinks", "uploader": "The Null Sinks", "duration": 214, "url": "https://example.invalid/not-this-link"}
+audiomosh-hit {"id": "../../../x", "title": "A result whose id is no id", "channel": "Nobody", "duration": 100}
+audiomosh-hit {"id": "AudioMosh02", "title": "Night Drive (Live at the Sine Wave Festival, full set)", "uploader": "Sine Wave Festival", "duration": 3723.4}
+{"id": "AudioMosh09", "title": "A line without the marker", "duration": 100}
+audiomosh-hit {"id": "AudioMosh03", "title": "Night Drive Radio 24/7", "channel": "Lo-fi Null", "live_status": "is_live"}
+audiomosh-hit {"id": "AudioMosh04", "title": "A fourth result", "channel": "Nobody", "duration": 60}
+HITS
+    ;;
+  'https://www.youtube.com/watch?v=AudioMosh01')
+    printf '%s\n' "$@" >"$D/c-pick.args"
+    echo 'audiomosh-meta {"title": "Night Drive (Official Audio)", "duration": 12, "ext": "wav"}' >&2
+    cat "$D/c-web/c-keep.wav"
+    ;;
+  *) echo "ERROR: journey C's yt-dlp was asked for something else" >&2; exit 1 ;;
+esac
+EOF
+  chmod +x "$d/c-ytdlp.sh" || return 1
+  convert -size 320x180 gradient:'#1d2b53-#ff77a8' "$t/thumbs/AudioMosh01.jpg" &&
+    convert -size 320x180 gradient:'#008751-#ffec27' "$t/thumbs/AudioMosh02.jpg"
+}
+
+# args_end <file>: the last two arguments a run of c-ytdlp.sh got, joined by "|".
+args_end() { tail -n 2 "$1" 2>/dev/null | paste -sd'|'; }
 
 # start_web <dir>: serves <dir> on 127.0.0.1 for the library's pasted link. Writes the port to
 # <dir>.port and one line per request ("GET /name") to <dir>.log, so a check can count downloads.
@@ -701,8 +745,9 @@ PY
   js=${js//__KEEP_LINK__/$keep_link}
   printf '%s' "${js//__LINK__/$link}" >"$OUT/c-script.js"
   tools_fixture "$OUT/tools"; check "C stand-in for the yt-dlp and Deno releases" $?
+  search_fixture "$OUT" "$OUT/tools"; check "C a yt-dlp that answers a search, and two thumbnails, with no network" $?
   rec_start c
-  MOSH_E2E_TOOLS=$OUT/tools APP_TIMEOUT=180 launch_app none "$OUT/c-script.js" "$SECRET/c-app.key" "$OUT/c-app.fifo" "$OUT/c-app.err"
+  MOSH_FAKE_YTDLP=$OUT/c-ytdlp.sh MOSH_E2E_TOOLS=$OUT/tools APP_TIMEOUT=180 launch_app none "$OUT/c-script.js" "$SECRET/c-app.key" "$OUT/c-app.fifo" "$OUT/c-app.err"
   local app=$LAUNCHED
   wait_for 60 has_file "$SECRET/c.ticket"; check "C app hosted (ticket issued)" $?
   [ -s "$SECRET/c.ticket" ] || { kill "$app" 2>/dev/null; return; }
@@ -732,6 +777,7 @@ PY
   wait_for 30 has_line "$log" "MENU " && shot c-menu
   wait_for 60 has_line "$log" YT_OFFER && shot c-youtube
   wait_for 30 has_line "$log" YT_ON && shot c-youtube-on
+  wait_for 30 has_line "$log" "SEARCH " && shot c-search
   wait_for 30 has_line "$log" YT_SETTINGS && shot c-youtube-settings
   wait_for 60 has_line "$log" STAGE_KEEP && shot c-stage-keep && crop_card c-stage-keep "$log" STAGE_KEEP
   wait_for 30 has_line "$log" KEEP_PRESSED && shot c-keep
@@ -821,6 +867,21 @@ PY
   check "C the queue bar offers Enable YouTube links, the notice and closed install commands, while its link box is in use" $? "$(grep '^E2E YT_OFFER ' "$log")"
   grep -q '^E2E YT_ON offer=false ytdlp=true versions=2026.12.06,2.9.8 focus=queue-link-input$' "$log"
   check "C one click installs yt-dlp and Deno, and focus goes to the paste box" $? "$(grep '^E2E YT_ON' "$log")"
+  grep -q '^E2E SEARCH count=3 role=combobox expanded=true controls=true list=listbox paused=true thumbs=2 remote=0 button=Search said=3 results. Use the up and down arrow keys to choose one. rows=Night Drive (Official Audio) / The Null Sinks / 3:34 | Night Drive (Live at the Sine Wave Festival, full set) / Sine Wave Festival / 1:02:03 | Night Drive Radio 24/7 / Lo-fi Null / Live$' "$log"
+  check "C words in the link box list three YouTube results after a pause, each with its title, channel and length, two with a thumbnail from a data: URL, in a listbox whose count the screen reader hears" $? "$(grep '^E2E SEARCH ' "$log")"
+  [ "$(args_end "$OUT/c-search-1.args")" = "--|ytsearch3:night drive" ] && grep -qx -- '--flat-playlist' "$OUT/c-search-1.args" &&
+    grep -qx -- '--simulate' "$OUT/c-search-1.args" && grep -q '^deno:/' "$OUT/c-search-1.args" && ! grep -qx -- '-o' "$OUT/c-search-1.args"
+  check "C the search runs AudioMosh's yt-dlp with its Deno, no download, and the words as the last argument after --" $? "$(args_end "$OUT/c-search-1.args")"
+  grep -q '^E2E SEARCH_KEYS walk=0,1,2 marked=2 live=true queued=0 error=Live streams cannot be queued.$' "$log"
+  check "C the arrow keys walk the results, one marked at a time, and Enter on the live one queues nothing and says why" $? "$(grep '^E2E SEARCH_KEYS' "$log")"
+  grep -q '^E2E SEARCH_PICK wrapped=0 queued=Night Drive (Official Audio) text="" list=false focus=queue-link-input$' "$log"
+  check "C ArrowDown wraps to the first result, and Enter queues it, clears the box and keeps the focus" $? "$(grep '^E2E SEARCH_PICK' "$log")"
+  [ "$(args_end "$OUT/c-pick.args")" = "--|https://www.youtube.com/watch?v=AudioMosh01" ]
+  check "C the picked result is fetched by the watch link AudioMosh builds from its id, not the link in yt-dlp's output" $? "$(args_end "$OUT/c-pick.args")"
+  grep -q '^E2E SEARCH_ESC expanded=false list=false text=--exec touch pwned queue=0$' "$log"
+  check "C Escape closes the results and keeps the words" $? "$(grep '^E2E SEARCH_ESC' "$log")"
+  [ "$(args_end "$OUT/c-search-2.args")" = "--|ytsearch3:--exec touch pwned" ] && [ ! -e "$OUT/c-search-3.args" ]
+  check "C words that start with -- stay one search argument, and the two searches ran yt-dlp twice" $? "$(args_end "$OUT/c-search-2.args") $(ls "$OUT"/c-search-*.args 2>/dev/null | wc -l) runs"
   grep -q '^E2E YT_SETTINGS ytdlp=2026.12.06 deno=2.9.8$' "$log"; check "C Settings shows the installed versions" $? "$(grep '^E2E YT_SETTINGS' "$log")"
   grep -q '^E2E YT_UPDATE yt-dlp 2026.12.06 and Deno 2.9.8 are the latest.$' "$log"; check "C Update now finds both current" $? "$(grep '^E2E YT_UPDATE' "$log")"
   grep -q '^E2E YT_REMOVED installed=false left=null$' "$log"; check "C Remove deletes AudioMosh's copies" $? "$(grep '^E2E YT_REMOVED' "$log")"
@@ -2656,7 +2717,7 @@ mkdir -p "$OUT"; chmod 700 "$OUT"
 if [ "$mode" = run ]; then
   # Clear the last run's own files, nothing else. Doctor never does.
   rm -r -f -- "$SECRET" "$OUT/xdg" "$OUT/tools" "$OUT/d-media" "$OUT/fx" "$REPORT"
-  rm -f -- "$OUT"/*.png "$OUT"/*.wav "$OUT"/*.log "$OUT"/*.err "$OUT"/*.js "$OUT"/*.fifo "$OUT"/*.mkv "$OUT"/*.sock
+  rm -f -- "$OUT"/*.png "$OUT"/*.wav "$OUT"/*.log "$OUT"/*.err "$OUT"/*.js "$OUT"/*.fifo "$OUT"/*.mkv "$OUT"/*.sock "$OUT"/*.args
   umask 077; mkdir -p -m 700 "$SECRET" "$OUT/xdg"
   : >"$OUT/journeys.tsv"
 else
