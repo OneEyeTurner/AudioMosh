@@ -1,0 +1,3 @@
+what  a guest's stage: every song plays at the level the guest set, a quiet song and a loud one come out as loud, and the guest changes the effects of a song another member plays
+shot  stagesound-effects a guest's Effects panel on another member's track
+shot  stagesound-level the stage bar's volume slider at 30% on a song, after the app quit and started again
