@@ -72,6 +72,10 @@
     for (let i = 0; i < 150 && levels() !== "good,fair,poor"; i++) await sleep(100);
     const r = document.getElementById("crew-title").closest("section").getBoundingClientRect();
     const card = [r.x, r.y, r.width, r.height].map((v) => Math.round(v * devicePixelRatio)).join(",");
+    // A name cut to its ellipsis is truncated: the bars and chips beside it took its room.
+    const fit = (n) => { const e = rowOf(n)?.querySelector(".name"); const ms = barsOf(n)?.querySelector(".ms");
+      return n + "=" + (!e ? "none" : e.scrollWidth <= e.clientWidth ? "whole" : "cut") + ":" + (ms && ms.offsetWidth > 0 ? "counter" : "bars"); };
+    await report("NAMES " + ["guest", "bo", "cy"].map(fit).join(" "));
     await shown("LATENCY " + ["guest", "bo", "cy"].map((n) => bars(n)).join(" ") + " host=" + (barsOf("ada") ? "bars" : "none") + " card=" + card);
     await click("host-menu-1");
     await wait("make-host-1");

@@ -22,5 +22,5 @@
   .good .ms { color: var(--green-text); }
   .fair .ms { color: var(--amber-text); }
   .poor .ms { color: var(--red-text); }
-  @container crew (max-width: 260px) { .ms { display: none; } }
+  @container who (max-width: 150px) { .ms { display: none; } }
 </style>

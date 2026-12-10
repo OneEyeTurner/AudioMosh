@@ -98,8 +98,10 @@
       <li class="member" data-testid={`member-${m.idx}`} data-aim={AIM.member(m.idx)}>
         <div class="head">
           <TalkingAlien member={m} />
-          <span class="name trunc"><TagDot look={m.look} avatar={m.avatar} /><bdi>{m.name}</bdi>{#if m.lovesCurrent}<span class="sr-only">, loves the song on stage</span>{/if}{#if busy.has(m.idx)}{@const menu = busy.get(m.idx)!}<span class="sr-only">, {menu === "other" ? "in a menu" : `in ${MENU_LABEL[menu]}`}</span>{/if}</span>
-          {#if latency.has(m.idx) && !m.away}<LatencyBars latency={latency.get(m.idx)!} you={m.idx === v.me} idx={m.idx} />{/if}
+          <span class="who">
+            <span class="name trunc"><TagDot look={m.look} avatar={m.avatar} /><bdi>{m.name}</bdi>{#if m.lovesCurrent}<span class="sr-only">, loves the song on stage</span>{/if}{#if busy.has(m.idx)}{@const menu = busy.get(m.idx)!}<span class="sr-only">, {menu === "other" ? "in a menu" : `in ${MENU_LABEL[menu]}`}</span>{/if}</span>
+            {#if latency.has(m.idx) && !m.away}<LatencyBars latency={latency.get(m.idx)!} you={m.idx === v.me} idx={m.idx} />{/if}
+          </span>
           {#if m.idx === v.host}<span class="chip chip-host"><Icon name="crown" size={11} />Host</span>{/if}
           {#if m.idx === v.me}<span class="chip chip-you">You</span>{/if}
           {#if holdsStage(v, m.idx)}<span class="chip chip-stage" role="img" aria-label="On stage" title="On stage" data-testid={`on-stage-${m.idx}`}><span class="chip-eq" aria-hidden="true"><i></i><i></i><i></i></span></span>{/if}
@@ -156,10 +158,12 @@
 <style>
   .list { display: flex; flex-direction: column; gap: 6px; }
   .poph { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px 2px; }
-  .members { display: flex; flex-direction: column; gap: 6px; container: crew / inline-size; }
+  .members { display: flex; flex-direction: column; gap: 6px; }
   .member { padding: 8px; border-radius: var(--radius-sm); background: var(--row); }
   .head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .name { font-weight: 600; flex: 1; }
+  /* The name and its bars share what the chips leave, and the counter goes first when it is short. */
+  .who { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; container: who / inline-size; }
   .confirm { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0 2px; font-size: 13px; }
   .confirm span { flex: 1; min-width: 100px; }
   .crown { display: contents; }
