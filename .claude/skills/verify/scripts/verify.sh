@@ -396,11 +396,10 @@ JOURNEY= # the folder journey that runs now; empty while a lettered journey runs
 JDIR= # that journey's folder, for its own scripts
 
 exit_trap_ours() { [ "$(builtin trap -p EXIT)" = "trap -- 'cleanup' EXIT" ]; }
+journey_main_shell() { [ -n "$JOURNEY" ] && [ "$BASH_SUBSHELL" = 0 ]; }
 
-# A folder journey's trap on EXIT in the main shell is refused as it is set, so cleanup runs on every exit.
-# A subshell's own trap runs as usual.
 trap() {
-  if [ -z "$JOURNEY" ] || [ "$BASH_SUBSHELL" != 0 ]; then builtin trap "$@"; return; fi
+  journey_main_shell || { builtin trap "$@"; return; }
   local rc=0
   builtin trap "$@" || rc=$?
   if ! exit_trap_ours; then

@@ -39,8 +39,7 @@ EOF
 chmod +x "$T/bin/import" "$T/bin/identify" "$T/bin/convert"
 
 # The loader, in the real verify.sh, in a child shell: bash cannot unset a `readonly -f` function, and
-# the child's EXIT trap clears $SECRET, so the ticket is copied before it exits. A made-up ticket sits in
-# $SECRET from the start, as a real one would.
+# the child's EXIT trap clears $SECRET, so the ticket is copied before it exits.
 CHILD='
 . "$SCRIPTS/verify.sh"
 OUT=$T/$RUN/out; SECRET=$OUT/.secret; REPORT=$OUT/report.txt; JOURNEYS_DIR=$JD
@@ -111,8 +110,7 @@ is "builtintrap fails once, after its run, for the trap builtin set" 1 "$(grep -
 has "builtintrap failed one check" "$V" "builtintrap${TAB}1"
 lacks "builtintrap's trap never runs" "$R" "builtintrap trap ran"
 
-# A journey that exits during its run ends the whole run, so each runs alone.
-exits() { # exits <journey in testdata/exits>
+exits_alone() { # exits_alone <journey in testdata/exits>
   mkdir -p "$T/$1/journeys"
   cp -r "$HERE/testdata/exits/$1" "$T/$1/journeys/"
   load "$1" "$T/$1/journeys"
@@ -123,9 +121,9 @@ exits() { # exits <journey in testdata/exits>
   lacks "$1's trap never runs" "$r" "$1 trap ran"
   has "$1 fails for the trap it set" "$r" "FAIL $1 leaves the EXIT trap to verify.sh"
 }
-exits helperexit
-exits unbound
-exits lowerexit
+exits_alone helperexit
+exits_alone unbound
+exits_alone lowerexit
 
 hasline "claims fails to load for its gallery line 3" "$R" '^FAIL claims loads from journeys/claims: gallery line 3'
 lacks "claims does not run" "$R" "claims ran"
@@ -154,7 +152,6 @@ lacks "nothing is sourced through a link" "$R" "far ran"
 has "a journey beside the links still loads" "$R" "PASS fine loads from journeys/fine"
 lacks "a linked folder has no row" "$T/links/out/journeys.tsv" "linked${TAB}"
 
-# A journeys/ that is itself a link to a folder that holds one whole journey.
 RL=$T/rootlink
 mkdir -p "$RL/far/solo"
 printf ': >"$OUT/solo.sourced"\nrun() { say "solo ran"; }\n' >"$RL/far/solo/run.sh"
