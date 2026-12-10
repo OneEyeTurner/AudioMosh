@@ -18,6 +18,7 @@ use url::Url;
 use crate::tools::Tools;
 
 pub(crate) mod http;
+pub mod search;
 mod tree;
 pub(crate) mod ytdlp;
 
