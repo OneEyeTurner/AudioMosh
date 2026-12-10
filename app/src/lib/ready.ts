@@ -69,9 +69,20 @@ export function noSong(kind: string, label: string, mine: boolean): { title: str
   return { title: kind === "system" ? `Everything on ${mine ? "your" : "their"} computer` : label, sub: "No song shown" };
 }
 
-export function wonWords(v: Pick<ReadyView, "me" | "members">, k: KeyView): string {
+/** The stream that took the one stage since the last view, or null. `before` is that view's first seat, undefined
+ * before the first view. A Multi seat takes nothing, and Multi's first seat is the one that stays when the room
+ * leaves Multi, so it takes nothing then either. */
+export function tookStage(before: KeyView | null | undefined, v: Pick<ReadyView, "mode" | "stage">): KeyView | null {
+  const at = v.stage;
+  if (before === undefined || !at || v.mode.kind === "multi" || sameKey(before, at.member, at.source)) return null;
+  return at;
+}
+
+/** What a screen reader hears when the votes put `k` on the Elected stage. Empty when no vote that counts names it:
+ * a stage the host gave back after a queue did not start has taken it with none. */
+export function wonWords(v: ReadyView, k: KeyView): string {
   const m = v.members.find((x) => x.idx === k.member);
-  if (!m) return "";
+  if (!m || v.mode.kind !== "elected" || !tally(v).has(`${k.member}:${k.source}`)) return "";
   const mine = m.idx === v.me;
   const label = m.sources.find((s) => s.id === k.source)?.label;
   const what = k.source === QUEUE_SOURCE || !label ? (mine ? "Your queue" : `${m.name}'s queue`) : mine ? `Your ${label}` : `${m.name}'s ${label}`;

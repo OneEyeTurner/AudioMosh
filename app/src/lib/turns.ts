@@ -162,7 +162,8 @@ export function pips(t: TurnsView): ("on" | "cur" | "off")[] {
 }
 
 export const IDLE_CARD = "The first member in the sequence to share or queue starts a turn.";
-export const IDLE_LINE = `The stage is empty. ${IDLE_CARD}`;
+/** The status line says only that the stage is empty: the stage card under it says who starts a turn. */
+export const IDLE_LINE = "The stage is empty.";
 /** The stage card's state while the player on turn holds its song paused. */
 export const PAUSED_TURN = "Paused · passes at 0:30";
 

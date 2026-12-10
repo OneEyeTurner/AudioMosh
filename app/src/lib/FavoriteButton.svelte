@@ -7,7 +7,7 @@
   // whether it is full, from the seat's song and the saved favorites. It is never disabled while a
   // save runs, which would drop the keyboard focus: the store ignores the click.
   let { song, testid = "stage-favorite" }: { song: StageSong | null; testid?: string } = $props();
-  const h = $derived(heart(store.favorites, song));
+  const h = $derived(heart(store.favoriteIndex, song));
 </script>
 
 {#if h.show}

@@ -7,6 +7,7 @@ import {
   activeAfterRemoval,
   coverHue,
   favoriteDate,
+  favoriteIndex,
   heart,
   isFavorite,
   isRowAct,
@@ -65,51 +66,63 @@ test("text folds exactly as Rust folds it", () => {
 });
 
 test("nothing on stage, or a share that shows no song, has no heart", () => {
-  assert.deepEqual(heart([], stageSong(null, undefined, null)), { show: false });
-  assert.deepEqual(heart([], stageSong(live(), undefined, null)), { show: false });
+  assert.deepEqual(heart(favoriteIndex([]), stageSong(null, undefined, null)), { show: false });
+  assert.deepEqual(heart(favoriteIndex([]), stageSong(live(), undefined, null)), { show: false });
   // A peer's queued title of only a zero-width space folds to nothing a favorite can keep.
-  assert.deepEqual(heart([], stageSong(queued("guest", "\u200b \u200d", 7), undefined, null)), { show: false });
+  assert.deepEqual(heart(favoriteIndex([]), stageSong(queued("guest", "\u200b \u200d", 7), undefined, null)), { show: false });
 });
 
 test("a live share's song shows an empty heart, then a full one once it is a favorite", () => {
   const s = stageSong(live(), song("Night Drive", "Mosh Test"), null);
   assert.deepEqual(s, { title: "Night Drive", artist: "Mosh Test", link: null, entry: null });
-  const off = heart([], s);
+  const off = heart(favoriteIndex([]), s);
   assert.equal(off.show && off.on, false);
   assert.equal(off.show && off.label, "Favorite Night Drive");
-  const on = heart([fav("night drive", "MOSH  TEST")], s);
+  const on = heart(favoriteIndex([fav("night drive", "MOSH  TEST")]), s);
   assert.equal(on.show && on.on, true);
   assert.equal(on.show && on.label, "Favorite Night Drive", "the label stays; aria-pressed changes");
-  assert.equal(heart([fav("Night Drive", "Someone else")], s).on, false);
+  assert.equal(heart(favoriteIndex([fav("Night Drive", "Someone else")]), s).on, false);
 });
 
 test("a queued track is favorited by its own title, with no artist", () => {
   const s = stageSong(queued(), undefined, "ignored");
   assert.deepEqual(s, { title: "audio", artist: "", link: null, entry: 7 }, "only the owner knows a link");
-  assert.equal(isFavorite([fav("Audio", "")], s), true);
+  assert.equal(isFavorite(favoriteIndex([fav("Audio", "")]), s), true);
   // My own download names its link, so another link with the same title is another song.
   const mine = stageSong(queued("owner"), undefined, "L1");
-  assert.equal(isFavorite([fav("audio", "", "L2")], mine), false);
-  assert.equal(isFavorite([fav("audio", "", "L1")], mine), true);
-  assert.equal(isFavorite([fav("audio", "")], mine), true, "a favorite made without the link");
+  assert.equal(isFavorite(favoriteIndex([fav("audio", "", "L2")]), mine), false);
+  assert.equal(isFavorite(favoriteIndex([fav("audio", "", "L1")]), mine), true);
+  assert.equal(isFavorite(favoriteIndex([fav("audio", "")]), mine), true, "a favorite made without the link");
   // A friend sees my download without its link: either favorite matches.
-  assert.equal(isFavorite([fav("audio", "", "L2")], s), true);
+  assert.equal(isFavorite(favoriteIndex([fav("audio", "", "L2")]), s), true);
 });
 
 test("the heart removes every favorite that is the song, and only those", () => {
   const s = stageSong(queued(), undefined, null);
-  const list = [fav("audio", "", "L1", "k1"), fav("audio", "", null, "k2"), fav("other", "", null, "k3")];
-  assert.deepEqual(matchingKeys(list, s), ["k1", "k2"]);
+  const list = favoriteIndex([fav("audio", "", "L1", "k1"), fav("other", "", null, "k3"), fav("audio", "", null, "k2")]);
+  assert.deepEqual(matchingKeys(list, s), ["k1", "k2"], "in the list's order");
 });
 
 test("a Library entry's heart is full for a favorite of the same song and link", () => {
   const entry = (title, artist, linkKey) => ({ title, artist, linkKey });
-  const list = [fav("Night Drive", "Mosh Test", null, "k1"), fav("audio", "", "L1", "k2")];
+  const list = favoriteIndex([fav("Night Drive", "Mosh Test", null, "k1"), fav("audio", "", "L1", "k2")]);
   const h = heart(list, librarySong(entry("night drive", "MOSH TEST", null)));
   assert.deepEqual(h, { show: true, on: true, label: "Favorite night drive", tip: "In your favorites. Click to remove it." });
   assert.ok(isFavorite(list, librarySong(entry("audio", null, "L1"))), "no artist reads as empty");
   assert.ok(!isFavorite(list, librarySong(entry("audio", null, "L2"))), "another link");
   assert.deepEqual(matchingKeys(list, librarySong(entry("Night Drive", "Mosh Test", "L9"))), ["k1"]);
+});
+
+test("the hearts of a whole library read each favorite once, not once for every row", () => {
+  let reads = 0;
+  const counted = (f) => Object.defineProperty({ ...f }, "title", { enumerable: true, get: () => (reads++, f.title) });
+  const favorites = Array.from({ length: 50 }, (_, i) => counted(fav(`Song ${i}`, "Band", i % 2 ? `L${i}` : null, `k${i}`)));
+  const index = favoriteIndex(favorites);
+  const rows = Array.from({ length: 400 }, (_, i) => librarySong({ title: `song ${i}`, artist: "BAND", linkKey: i % 4 === 1 ? `L${i}` : null }));
+  const on = rows.filter((row) => heart(index, row).on);
+  assert.equal(on.length, 50, "every favorite's song is in the library once, and its heart is full");
+  // Reading every favorite for every row would be 20,000 reads here.
+  assert.ok(reads <= favorites.length + rows.length, `${reads} reads of a favorite's title for ${favorites.length} favorites and ${rows.length} rows`);
 });
 
 test("a favorite's date is a day as the Library shows it, or nothing when unknown", () => {
@@ -248,11 +261,11 @@ test("a row is revealed with the least scroll", () => {
 test("the loved song is the first seat's song that is a favorite, else none", () => {
   const a = { title: "Night Drive", artist: "MOSH Test", link: null, entry: null };
   const b = { title: "Other", artist: "Band", link: null, entry: null };
-  const list = [fav("night drive", "MOSH  TEST"), fav("other", "band")];
+  const list = favoriteIndex([fav("night drive", "MOSH  TEST"), fav("other", "band")]);
   assert.equal(lovedSong(list, [b, a]), b);
   assert.equal(lovedSong(list, [null, a, b]), a);
-  assert.equal(lovedSong([fav("night drive", "MOSH  TEST")], [b, a]), a);
+  assert.equal(lovedSong(favoriteIndex([fav("night drive", "MOSH  TEST")]), [b, a]), a);
   assert.equal(lovedSong(list, [{ ...a, title: "Unsaved" }, null]), null);
   assert.equal(lovedSong(list, []), null);
-  assert.equal(lovedSong([], [a]), null);
+  assert.equal(lovedSong(favoriteIndex([]), [a]), null);
 });
