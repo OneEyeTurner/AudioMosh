@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "audiomosh-app"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3558,7 +3558,7 @@ dependencies = [
 
 [[package]]
 name = "mosh-audio"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "audio-stretch",
  "base64 0.22.1",
@@ -3586,7 +3586,7 @@ dependencies = [
 
 [[package]]
 name = "mosh-cli"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3599,7 +3599,7 @@ dependencies = [
 
 [[package]]
 name = "mosh-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "postcard",
  "proptest",
@@ -3611,7 +3611,7 @@ dependencies = [
 
 [[package]]
 name = "mosh-engine"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "bytes",
