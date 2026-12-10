@@ -1580,6 +1580,7 @@ run_app_hands_over() {
     shot m-latency
     cp "$OUT/m-latency.png" "$OUT/m-bars.png" && crop_card m-bars "$log" LATENCY &&
       convert "$OUT/m-bars.png" -filter point -resize 200% "$OUT/m-bars.png"
+    cp "$OUT/m-latency.png" "$OUT/m-row.png" && crop_box m-row "$log" NAMES
   fi
   wait_for 60 has_line "$log" MENU && shot m-menu
   wait_for 30 has_line "$log" CONFIRM && shot m-confirm
@@ -1606,7 +1607,7 @@ run_app_hands_over() {
   read -r gms bms cms < <(grep -oE '(guest|bo|cy)=[a-z]+:[0-9]:"[0-9]+' <<<"$lat" | sed 's/.*"//' | tr '\n' ' ')
   [ -n "$cms" ] && [ $((bms - gms)) -ge 200 ] && [ $((bms - gms)) -le 300 ] && [ $((cms - bms)) -ge 300 ] && [ $((cms - bms)) -le 400 ]
   check "M the figures follow the real holds: bo hears 250 ms after the guest, and cy 350 ms after bo, each within 50 ms" $? "guest ${gms:-?} ms, bo ${bms:-?} ms, cy ${cms:-?} ms"
-  grep -qE '^E2E NAMES guest=whole:[a-z]+ bo=whole:[a-z]+ cy=whole:[a-z]+$' "$log"
+  grep -qE '^E2E NAMES guest=whole:[a-z]+ bo=whole:[a-z]+ cy=whole:[a-z]+ box=[0-9,]+$' "$log"
   check "M each guest's name shows whole beside its bars, the guest's too with its On stage and Next host chips: a short row drops the counter first" $? "$(grep '^E2E NAMES' "$log")"
   grep -q '^E2E MENU expanded=true label="Make host now" sub="guest hosts\. You stay in the room\." disabled=false next=false$' "$log"
   check "M the guest's host menu offers Make host now, and no Make next host, since the guest is the next host already" $? "$(grep '^E2E MENU' "$log")"

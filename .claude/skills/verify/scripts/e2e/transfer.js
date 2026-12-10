@@ -75,7 +75,9 @@
     // A name cut to its ellipsis is truncated: the bars and chips beside it took its room.
     const fit = (n) => { const e = rowOf(n)?.querySelector(".name"); const ms = barsOf(n)?.querySelector(".ms");
       return n + "=" + (!e ? "none" : e.scrollWidth <= e.clientWidth ? "whole" : "cut") + ":" + (ms && ms.offsetWidth > 0 ? "counter" : "bars"); };
-    await report("NAMES " + ["guest", "bo", "cy"].map(fit).join(" "));
+    const row = rowOf("guest")?.getBoundingClientRect();
+    const box = row ? [row.x, row.y, row.width, row.height].map((v) => Math.round(v * devicePixelRatio)).join(",") : "none";
+    await report("NAMES " + ["guest", "bo", "cy"].map(fit).join(" ") + " box=" + box);
     await shown("LATENCY " + ["guest", "bo", "cy"].map((n) => bars(n)).join(" ") + " host=" + (barsOf("ada") ? "bars" : "none") + " card=" + card);
     await click("host-menu-1");
     await wait("make-host-1");
