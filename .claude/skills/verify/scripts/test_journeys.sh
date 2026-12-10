@@ -154,6 +154,21 @@ lacks "nothing is sourced through a link" "$R" "far ran"
 has "a journey beside the links still loads" "$R" "PASS fine loads from journeys/fine"
 lacks "a linked folder has no row" "$T/links/out/journeys.tsv" "linked${TAB}"
 
+# A journeys/ that is itself a link to a folder that holds one whole journey.
+RL=$T/rootlink
+mkdir -p "$RL/far/solo"
+printf ': >"$OUT/solo.sourced"\nrun() { say "solo ran"; }\n' >"$RL/far/solo/run.sh"
+printf 'what  a journey behind a linked journeys folder\n' >"$RL/far/solo/gallery"
+printf '# solo\n' >"$RL/far/solo/README.md"
+ln -s "$RL/far" "$RL/journeys"
+load rootlink "$RL/journeys"
+R=$T/rootlink/out/report.txt
+has "a journeys folder that is a link is one failed check" "$R" "FAIL journey folders are named for a journey: journeys: a link, not a folder"
+if [ -e "$T/rootlink/out/solo.sourced" ]; then fail "nothing is sourced through a linked journeys folder" "no solo.sourced"
+else pass "nothing is sourced through a linked journeys folder"; fi
+lacks "a journey behind a linked journeys folder does not run" "$R" "solo ran"
+lacks "a journey behind a linked journeys folder has no row" "$T/rootlink/out/journeys.tsv" "solo${TAB}"
+
 mkdir -p "$T/empty"
 load none "$T/empty"
 is "a lettered journey's helpers take its names as before" "PASS screenshot a-lobby: target/verify/a-lobby.png, 64 colors" "$(cat "$T/none/lettered.txt")"
@@ -216,6 +231,12 @@ gallery; is "ci.sh gallery exits 0 with no journeys.tsv" 0 "$?"
 is "fine fails with no journeys.tsv" false "$(q '.journeys[] | select(.id == "fine") | .pass')"
 is "A still passes with no journeys.tsv" true "$(q '.journeys[] | select(.id == "A") | .pass')"
 
+mv "$S/journeys" "$S/journeys.far"
+ln -s "$S/journeys.far" "$S/journeys"
+gallery; is "ci.sh gallery exits 0 with a linked journeys folder" 0 "$?"
+is "the gallery lists no journey through a linked journeys folder" "" \
+  "$(q '[.journeys[].id | select(test("^[A-Z]$") | not)] | join(" ")')"
+
 P3=$T/p3
 mkdir -p "$P3"
 # shellcheck disable=SC1091 # found through $HERE at run time
@@ -239,6 +260,11 @@ is "journey_names lists the names a journey may have" "ab abcdefghijklmnopqrstuv
 journey_names >/dev/null 2>"$T/names.err"; is "journey_names returns 1 for the others" 1 "$?"
 for n in x Bad a-b 9lives abcdefghijklmnopqrstuvwxy; do has "journey_names names journeys/$n" "$T/names.err" "journeys/$n:"; done
 lacks "journey_names says nothing of a file" "$T/names.err" "journeys/file"
+JOURNEYS_DIR=$RL/journeys
+is "journey_names names no journey through a linked journeys folder" "" "$(journey_names 2>/dev/null)"
+journey_names >/dev/null 2>"$T/names.err"; is "journey_names returns 1 for a linked journeys folder" 1 "$?"
+is "journey_names names the linked journeys folder" "journeys: a link, not a folder" "$(cat "$T/names.err")"
+JOURNEYS_DIR=$P3/journeys
 
 gal() { mkdir -p "$P3/journeys/tt"; printf '%s\n' "$1" >"$P3/journeys/tt/gallery"; }
 gal $'# a comment\n\nwhat  what it shows\ntone  440 tt-heard.wav\nshot  tt-menu the menu: open\nclip  tt-close 20,15,10 the card closing'
@@ -330,6 +356,8 @@ is "the lint refuses each line of starts/traps.sh, which calls builtin or comman
   "$(every_line traps.sh)" "$(refused traps.sh "calls builtin or command trap")"
 lacks "the lint allows each line of starts/run.sh" "$T/lint.out" "journeys/starts/run.sh:"
 lacks "the lint names no temp folder" "$T/lint.out" "$T"
+lint_journeys "$RL/journeys" >"$T/lint.out" 2>&1
+has "the lint refuses a journeys folder that is a link" "$T/lint.out" "journeys: a link"
 
 is "each folder of the real journeys/ is a whole journey" "" "$(lint_journeys "$REAL")"
 
