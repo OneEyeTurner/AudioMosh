@@ -20,6 +20,7 @@ use mosh_core::busy::{self, Menu};
 use mosh_core::chatter::{Feeling, Floor, Said, Say};
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use mosh_core::invite::{Gate, InviteId, InvitePolicy, InviteToken, KnockId};
+use mosh_core::latency::{self, Delay};
 use mosh_core::looks::Looks;
 use mosh_core::love::{self, Loves, Play};
 use mosh_core::playing::{self, Playing, Shown};
@@ -376,6 +377,9 @@ pub struct Bubble {
 /// Every member at work in a menu, in member order. See [`mosh_core::busy`].
 pub type AtWork = Vec<(MemberIdx, Menu)>;
 
+/// Each guest's delay to the host, in member order. See [`mosh_core::latency`].
+pub type Delays = Vec<(MemberIdx, Delay)>;
+
 /// Where the handle sends intents, subscriptions and audio right now.
 pub(crate) enum Link {
     Host {
@@ -540,6 +544,7 @@ pub struct Room {
     shots: broadcast::Sender<Shot>,
     /// Who works in which menu, as the host shows it.
     at_work: watch::Receiver<AtWork>,
+    delays: watch::Receiver<Delays>,
     /// The invites and knocks while this member hosts. Empty otherwise.
     gate: watch::Receiver<GateView>,
     // Async mutexes so one task can receive through `&Room` while other threads call `send_audio`.
@@ -681,6 +686,7 @@ impl Room {
         let (looks_tx, looks_rx) = watch::channel(LooksTable::new());
         let (shots_tx, _) = broadcast::channel(SHOT_QUEUE);
         let (at_work_tx, at_work) = watch::channel(AtWork::new());
+        let (delays_tx, delays) = watch::channel(Delays::new());
         let (gate_view, gate) = watch::channel(GateView::default());
         let (audio_tx, audio) = mpsc::channel(AUDIO_QUEUE);
         let (events_tx, events) = mpsc::channel(EVENT_QUEUE);
@@ -700,6 +706,7 @@ impl Room {
             looks_tx,
             shots_tx: shots_tx.clone(),
             at_work_tx,
+            delays_tx,
             gate_view,
             clock,
             audio_tx,
@@ -719,6 +726,7 @@ impl Room {
             looks: looks_rx,
             shots: shots_tx,
             at_work,
+            delays,
             gate,
             audio: audio.into(),
             events: events.into(),
@@ -1106,6 +1114,27 @@ impl Room {
         }
     }
 
+    /// Each guest's delay to the host, as the host shows it, in member order: the round trip the
+    /// host measured and the own delay the guest said, which [`Delay::heard`] turns into how long
+    /// after the host sends audio that guest hears it. The host is not in it, and a guest has no
+    /// row until the host reads its round trip. Empty for a moment after a host change, and always
+    /// empty in a room whose host speaks no `audiomosh/30`. See [`mosh_core::latency`].
+    pub fn delays(&self) -> watch::Receiver<Delays> {
+        self.delays.clone()
+    }
+
+    /// Says how long this member's own buffer and output hold audio before its ears hear it, in
+    /// ms. The engine says it again every 2 s, as the host keeps the latest. Nothing goes while
+    /// this member hosts, and a host that speaks no `audiomosh/30` hears nothing.
+    pub fn set_own_delay(&self, ms: u16) {
+        let ms = ms.min(latency::MAX_MS);
+        if let Link::Guest { cmd, .. } =
+            &*self.shared.link.read().unwrap_or_else(|e| e.into_inner())
+        {
+            let _ = cmd.try_send(GuestMsg::OwnDelay(ms));
+        }
+    }
+
     /// Each member's looks as the host shows them: an entry for every member that set some, which
     /// goes when it leaves. Across a host change each member keeps the looks the last host showed
     /// until it says its own again. Empty under a host before `audiomosh/23`.
@@ -1439,6 +1468,7 @@ struct Driver {
     looks_tx: watch::Sender<LooksTable>,
     shots_tx: broadcast::Sender<Shot>,
     at_work_tx: watch::Sender<AtWork>,
+    delays_tx: watch::Sender<Delays>,
     gate_view: watch::Sender<GateView>,
     /// The gate's clock, for every term this member hosts.
     clock: Clock,
@@ -1554,6 +1584,7 @@ impl Driver {
             self.looks_tx.clone(),
             self.shots_tx.clone(),
             self.at_work_tx.clone(),
+            self.delays_tx.clone(),
         ));
         router.sinks.write().unwrap().insert(
             me,
@@ -1645,6 +1676,7 @@ impl Driver {
             // Shots and menus do not outlive their host: members say their menus again.
             volley: Volley::default(),
             at_work: busy::Board::default(),
+            delays: latency::Board::default(),
             seen_tracks: Default::default(),
         };
         // Each member's looks show as the last host showed them until it restates its own.
@@ -1680,6 +1712,7 @@ impl Driver {
             looks_tx: &self.looks_tx,
             shots_tx: &self.shots_tx,
             at_work_tx: &self.at_work_tx,
+            delays_tx: &self.delays_tx,
             shared: &self.shared,
             cmd_rx,
             events: &self.events,
@@ -1805,13 +1838,15 @@ impl Driver {
         Next::Guest(c)
     }
 
-    /// Forgets what the last host showed: each share's song and progress, and who was at work.
-    /// Every member's looks carry over instead (`carry_looks`).
+    /// Forgets what the last host showed: each share's song and progress, who was at work, and
+    /// each guest's delay. Every member's looks carry over instead (`carry_looks`).
     fn clear_boards(&self) {
         self.playing_tx.send_replace(Shown::new());
         self.progress_tx.send_replace(Progresses::new());
         self.at_work_tx
             .send_if_modified(|a| !std::mem::take(a).is_empty());
+        self.delays_tx
+            .send_if_modified(|d| !std::mem::take(d).is_empty());
     }
 
     /// Each member's looks as the room shows them now, by key.

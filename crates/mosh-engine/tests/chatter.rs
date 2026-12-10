@@ -525,8 +525,8 @@ async fn reactions_sent(g: &mut RawGuest) -> Vec<Reaction> {
 async fn a_new_reaction_reaches_a_28_member_and_no_older_one() {
     let (h, ticket) = host().await;
     let a = guest(&ticket, "ann").await;
-    assert_eq!(a.host_speaks(), Version::V29);
-    let mut new = RawGuest::join(&ticket, "v29").await;
+    assert_eq!(a.host_speaks(), Version::NEWEST);
+    let mut new = RawGuest::join(&ticket, "v30").await;
     let mut v28 = RawGuest::join_speaking(&ticket, "v28", ALPN_28).await;
     let mut older = [
         RawGuest::join_speaking(&ticket, "v20", ALPN_20).await,

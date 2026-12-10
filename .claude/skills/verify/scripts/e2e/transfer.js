@@ -16,13 +16,22 @@
     await click("share-submit");
     await openIn("audio-toggle", "my-share-0", 10000);
     await closeIn("audio-toggle");
-    // The link asks first, so the guest knocks and waits for Admit.
-    let knock = null;
-    for (let i = 0; i < 300 && !knock; i++) { knock = document.querySelector('[data-testid^="knock-admit-"]'); if (!knock) await sleep(100); }
-    if (!knock) throw new Error("timeout waiting for a knock");
-    knock.click();
-    await openIn("crew-button", "member-1", 30000);
-    await closeIn("crew-button");
+    const PAST_CLICK_GUARD_MS = 500;
+    const admit = async (idx) => {
+      const end = Date.now() + 60000;
+      while (crewCount() <= idx) {
+        if (Date.now() > end) throw new Error("timeout waiting to let member " + idx + " in");
+        const knock = document.querySelector('[data-testid^="knock-admit-"]');
+        if (!knock) { await sleep(100); continue; }
+        await sleep(PAST_CLICK_GUARD_MS);
+        knock.click();
+        for (let i = 0; i < 30 && crewCount() <= idx; i++) await sleep(100);
+      }
+    };
+    await admit(1);
+    await report("GUEST_IS_MEMBER_1");
+    await admit(2);
+    await admit(3);
     // A name sits in <bdi>, and a toast's text carries direction marks around a name, which the check does not read.
     const bare = (s) => (s ?? "").replace(/[⁨⁩]/g, "").trim();
     await click("stage-1-0");
@@ -49,6 +58,27 @@
     };
     await report("BEFORE " + (await seen()));
     const shown = async (line) => { await report(line); await sleep(2500); };
+    const rowOf = (name) => [...document.querySelectorAll('[data-testid^="member-"]')].find((m) => bare(m.querySelector(".name bdi")?.textContent) === name);
+    const barsOf = (name) => rowOf(name)?.querySelector('[data-testid^="latency-"]');
+    const bars = (name) => {
+      const b = barsOf(name);
+      if (!b) return name + "=none";
+      const label = b.getAttribute("aria-label");
+      return name + "=" + b.dataset.level + ":" + b.querySelectorAll(".bar.lit").length + ":" + JSON.stringify(bare(b.querySelector(".ms")?.textContent)) +
+        ":" + JSON.stringify(label) + (b.title === label ? "" : ":title=" + JSON.stringify(b.title));
+    };
+    await openIn("crew-button", "member-3");
+    const levels = () => ["guest", "bo", "cy"].map((n) => barsOf(n)?.dataset.level ?? "none").join(",");
+    for (let i = 0; i < 150 && levels() !== "good,fair,poor"; i++) await sleep(100);
+    const r = document.getElementById("crew-title").closest("section").getBoundingClientRect();
+    const card = [r.x, r.y, r.width, r.height].map((v) => Math.round(v * devicePixelRatio)).join(",");
+    // A name cut to its ellipsis is truncated: the bars and chips beside it took its room.
+    const fit = (n) => { const e = rowOf(n)?.querySelector(".name"); const ms = barsOf(n)?.querySelector(".ms");
+      return n + "=" + (!e ? "none" : e.scrollWidth <= e.clientWidth ? "whole" : "cut") + ":" + (ms && ms.offsetWidth > 0 ? "counter" : "bars"); };
+    const row = rowOf("guest")?.getBoundingClientRect();
+    const box = row ? [row.x, row.y, row.width, row.height].map((v) => Math.round(v * devicePixelRatio)).join(",") : "none";
+    await report("NAMES " + ["guest", "bo", "cy"].map(fit).join(" ") + " box=" + box);
+    await shown("LATENCY " + ["guest", "bo", "cy"].map((n) => bars(n)).join(" ") + " host=" + (barsOf("ada") ? "bars" : "none") + " card=" + card);
     await click("host-menu-1");
     await wait("make-host-1");
     const item = q("make-host-1");
@@ -71,6 +101,7 @@
     await sleep(9000);
     const st = await invoke("stats");
     await report("STILL " + (await seen()) + " rx=" + (st.packetsReceived > 0) + " tx=" + (st.packetsSent > 0));
+    await report("YOU " + bars("ada"));
     await report("EXIT 0");
   } catch (e) { await report("FAIL " + e.message); await report("EXIT 1"); }
 })();

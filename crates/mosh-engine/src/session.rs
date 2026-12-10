@@ -18,9 +18,10 @@ use mosh_audio::capture::{self, Capture, CaptureTarget};
 use mosh_audio::codec::FRAME_LEN;
 use mosh_audio::levels::{Analyzer, BANDS, CarriedBeats, Levels, Meter, Reading};
 use mosh_audio::playback::{Playback, PlaybackHandle};
-use mosh_audio::receive::{Measured, Mixer, SeatLevels, StreamStats};
+use mosh_audio::receive::{Measured, Mixer, SeatLevels, StreamStats, TARGET_FRAMES};
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
+use mosh_core::latency;
 use mosh_core::room::{Intent, Mode, Reject, RoomState, SourceInfo};
 use mosh_core::wire::{
     CHANNELS, FRAME_SAMPLES, MAX_SEAT_LEVEL, MAX_STAGE, MAX_SUBSCRIPTIONS, SAMPLE_RATE, valid_label,
@@ -30,10 +31,10 @@ use tokio::task::JoinHandle as TaskHandle;
 
 use self::queue::{Naming, Queue, TrackFile};
 pub use self::queue::{NotListed, QueuedDownload, TrackHold};
-use crate::Room;
 use crate::fetch::Fetched;
 use crate::router::DropStats;
 use crate::wav::WavWriter;
+use crate::{AudioIn, Room};
 
 mod queue;
 
@@ -370,6 +371,23 @@ impl Sink {
             _ => 0,
         }
     }
+
+    fn own_delay_ms(&self, hold: Duration) -> Option<u16> {
+        let device = match self {
+            Sink::None => return None,
+            Sink::Device { handle, .. } => handle.output_ms(),
+            Sink::Wav { .. } => 0.0,
+        };
+        let buffer = TARGET_FRAMES as f64 * 1_000.0 / f64::from(SAMPLE_RATE);
+        let over_target = self
+            .streams()
+            .iter()
+            .map(|(_, s)| s.error_ms)
+            .reduce(f64::max)
+            .unwrap_or(0.0);
+        let ms = buffer + over_target + device + hold.as_secs_f64() * 1_000.0;
+        Some(ms.round().clamp(0.0, f64::from(latency::MAX_MS)) as u16)
+    }
 }
 
 /// Renders 10 ms blocks on a monotonic clock from `start`, so the file has real time in it,
@@ -643,7 +661,8 @@ pub struct Session {
     /// Whether anyone shows the stage bars or listens for the alien. Nothing is measured while no
     /// one does.
     measure: watch::Sender<Measure>,
-    tasks: [AbortOnDrop; 2],
+    hold: watch::Sender<Duration>,
+    tasks: [AbortOnDrop; 3],
     queue: Queue,
 }
 
@@ -683,17 +702,13 @@ impl Session {
             },
             measure_rx,
         ));
-        let receive = tokio::spawn({
-            let (room, sink, received) = (room.clone(), sink_rx, received.clone());
-            async move {
-                while let Some(a) = room.recv_audio().await {
-                    received.fetch_add(1, Ordering::Relaxed);
-                    // The sink takes packets and subscriptions in one ordered queue, so a packet
-                    // that outlives its subscription makes no player.
-                    sink.borrow().packet(a.stream, a.seq, a.payload.to_vec());
-                }
-            }
-        });
+        let (hold, hold_rx) = watch::channel(Duration::ZERO);
+        let report = tokio::spawn(report_own_delay(
+            room.clone(),
+            sink_rx.clone(),
+            hold_rx.clone(),
+        ));
+        let receive = tokio::spawn(receive(room.clone(), sink_rx, received.clone(), hold_rx));
         let (stopped_tx, stopped) = tmpsc::unbounded_channel();
         Ok(Session {
             room,
@@ -711,7 +726,12 @@ impl Session {
             own_stage: Arc::default(),
             stage_beats: AtomicU32::new(CarriedBeats::START.to_bits()),
             measure,
-            tasks: [AbortOnDrop(follow), AbortOnDrop(receive)],
+            hold,
+            tasks: [
+                AbortOnDrop(follow),
+                AbortOnDrop(receive),
+                AbortOnDrop(report),
+            ],
             queue,
         })
     }
@@ -970,6 +990,13 @@ impl Session {
         *self.stage_gain.borrow()
     }
 
+    /// Holds each received packet back by `hold` before it plays, as a slow network would. A test
+    /// lever: the own delay this member reports to the host grows by `hold`, so the figure stays
+    /// true. Zero until set; a change takes effect on the packets that arrive after it.
+    pub fn set_hold(&self, hold: Duration) {
+        self.hold.send_replace(hold);
+    }
+
     /// Switches where received audio plays while the session runs. The new output opens on a
     /// blocking thread before the old one closes, so a failure leaves the old one playing.
     pub async fn set_output(&self, output: Output) -> Result<()> {
@@ -1156,6 +1183,61 @@ impl Session {
                 return;
             }
             tokio::time::sleep(CLOSE_POLL).await;
+        }
+    }
+}
+
+/// Held packets wait in this task's queue, never in an audio callback.
+async fn receive(
+    room: Arc<Room>,
+    sink: watch::Receiver<Arc<Sink>>,
+    received: Arc<AtomicU64>,
+    hold: watch::Receiver<Duration>,
+) {
+    let mut held: VecDeque<(Instant, AudioIn)> = VecDeque::new();
+    loop {
+        let next = held
+            .front()
+            .map(|(at, _)| tokio::time::Instant::from_std(*at));
+        tokio::select! {
+            a = room.recv_audio() => {
+                let Some(a) = a else { break };
+                received.fetch_add(1, Ordering::Relaxed);
+                let hold = *hold.borrow();
+                if hold.is_zero() && held.is_empty() {
+                    // The sink takes packets and subscriptions in one ordered queue, so a packet
+                    // that outlives its subscription makes no player.
+                    sink.borrow().packet(a.stream, a.seq, a.payload.to_vec());
+                } else {
+                    held.push_back((Instant::now() + hold, a));
+                }
+            }
+            _ = tokio::time::sleep_until(next.unwrap_or_else(tokio::time::Instant::now)),
+                if next.is_some() =>
+            {
+                let now = Instant::now();
+                while held.front().is_some_and(|(at, _)| *at <= now) {
+                    if let Some((_, a)) = held.pop_front() {
+                        sink.borrow().packet(a.stream, a.seq, a.payload.to_vec());
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn report_own_delay(
+    room: Arc<Room>,
+    sink: watch::Receiver<Arc<Sink>>,
+    hold: watch::Receiver<Duration>,
+) {
+    let mut every = tokio::time::interval(Duration::from_millis(latency::EVERY_MS));
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        every.tick().await;
+        let own = sink.borrow().own_delay_ms(*hold.borrow());
+        if let Some(ms) = own {
+            room.set_own_delay(ms);
         }
     }
 }

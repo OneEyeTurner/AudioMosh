@@ -1,5 +1,5 @@
 import * as api from "./api";
-import type { AppEntry, AppInfo, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Intent, KeyView, MemberView, ModeKind, NowPlayingView, ProgressView, RoomView, Rule, ShareSpec, SongView, SourceKind } from "./api";
+import type { AppEntry, AppInfo, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Intent, KeyView, LatencyView, MemberView, ModeKind, NowPlayingView, ProgressView, RoomView, Rule, ShareSpec, SongView, SourceKind } from "./api";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./util";
@@ -27,6 +27,7 @@ import { wonOver, type FeelingName, type Temperament, type Tint } from "./feelin
 import { DONE_MS, PRESS_WAIT_MS, answered, hostLeft, settled, started, type MediaKey, type Press } from "./presses";
 import { markOf, shownMark, type MarkId } from "./marks";
 import { parseBusy, type Busy } from "./lasers";
+import { parseLatency } from "./latency";
 import { decode } from "./look";
 
 /** A button on a toast; the toast closes after it runs. `aria` says what a press does, and is read
@@ -163,6 +164,8 @@ class RoomStore {
   /** Members at work in a menu that covers their room, as the host last said. Which menu, never
    * what is in it. */
   busy = $state<Busy[]>([]);
+  /** Each guest's delay to the host, as the host last said. The host has no row. */
+  latency = $state<LatencyView[]>([]);
   /** Members whose alien flew from its card to the control of their menu on this screen.
    * `MenuPresence` keeps it, so each card's alien fades while it is away. */
   away = $state<Record<number, true>>({});
@@ -304,6 +307,7 @@ class RoomStore {
         this.#limits = FRESH_LIMITS;
         // The new host's board starts empty; each member tells it their menu again.
         this.busy = [];
+        this.latency = [];
       },
       reconnecting: (on) => {
         if (this.phase === "room") this.reconnecting = on;
@@ -373,6 +377,7 @@ class RoomStore {
     });
     // Like the songs, a room may send its board before the join returns. Leaving clears it.
     const offBusy = await api.onBusy((raw) => (this.busy = parseBusy(raw)));
+    const offLatency = await api.onLatency((raw) => (this.latency = parseLatency(raw)));
     // A link that launched the app arrived before this page listened.
     void this.#loadInbox();
     // A drag only counts in a room or the library, and only when it carries files: text dragged
@@ -419,6 +424,7 @@ class RoomStore {
     return () => {
       off();
       offBusy();
+      offLatency();
       offDrop();
     };
   }
@@ -848,6 +854,7 @@ class RoomStore {
     this.unread = 0;
     this.chatOpen = false;
     this.busy = [];
+    this.latency = [];
     this.away = {};
     this.#heardAt = null;
     this.#limits = FRESH_LIMITS;

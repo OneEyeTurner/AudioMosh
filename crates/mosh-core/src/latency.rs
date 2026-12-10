@@ -1,0 +1,302 @@
+//! Latency to the host: how long after the host sends audio a member hears it. The host reads
+//! each guest's network round trip, each guest says its own buffer and output delay, and the host
+//! sends everyone the table. The figure is half the round trip (the way out) plus the member's own
+//! delay, or the network half alone for a member that reports none. Pure: no clock.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::ids::MemberIdx;
+use crate::wire::MAX_MEMBERS;
+
+/// The host reads the round trips, and members report their own delay, this often.
+pub const EVERY_MS: u64 = 2_000;
+/// No figure on the wire is over this. Senders clamp to it and a receiver refuses more.
+pub const MAX_MS: u16 = 10_000;
+/// A room's own delay: the 200 ms buffer target and about 50 ms of output. Past it, a member
+/// that hears the audio late is behind.
+pub const FLOOR_MS: u16 = 250;
+/// A figure this far past the floor (or from zero, for the network alone) is good.
+pub const GOOD_MS: u16 = 100;
+/// A figure this far past the floor is fair. Beyond it is poor.
+pub const FAIR_MS: u16 = 350;
+/// A figure keeps the level it showed until it is this far across an edge, so one that wobbles
+/// on an edge keeps its color.
+pub const HOLD_MS: u16 = 20;
+
+/// What the host knows of one member: the network round trip it measured, and the member's own
+/// buffer and output delay when it reports one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Delay {
+    pub rtt_ms: u16,
+    pub own_ms: Option<u16>,
+}
+
+/// How long a member takes to hear the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heard {
+    /// The network's way out plus the member's own delay: what the ears get.
+    Ears(u16),
+    /// The network's way out alone, for a member that reports no own delay.
+    Network(u16),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Level {
+    Good,
+    Fair,
+    Poor,
+}
+
+impl Level {
+    /// The app's and the CLI's name for it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Level::Good => "good",
+            Level::Fair => "fair",
+            Level::Poor => "poor",
+        }
+    }
+}
+
+impl Delay {
+    /// The way out: half the round trip, rounded up.
+    pub fn one_way_ms(self) -> u16 {
+        self.rtt_ms.div_ceil(2)
+    }
+
+    pub fn heard(self) -> Heard {
+        let way = self.one_way_ms();
+        match self.own_ms {
+            Some(own) => Heard::Ears(way.saturating_add(own)),
+            None => Heard::Network(way),
+        }
+    }
+}
+
+impl Heard {
+    pub fn ms(self) -> u16 {
+        match self {
+            Heard::Ears(ms) | Heard::Network(ms) => ms,
+        }
+    }
+
+    /// Ears are judged past the room's own delay, the network from zero.
+    pub fn level(self) -> Level {
+        let past = self.past();
+        if past <= GOOD_MS {
+            Level::Good
+        } else if past <= FAIR_MS {
+            Level::Fair
+        } else {
+            Level::Poor
+        }
+    }
+
+    /// The level after `last`, the one this member showed: `last` until the figure is
+    /// [`HOLD_MS`] across one of its edges.
+    pub fn level_after(self, last: Option<Level>) -> Level {
+        let past = self.past();
+        match last {
+            Some(Level::Good) if past <= GOOD_MS + HOLD_MS => Level::Good,
+            Some(Level::Fair) if past + HOLD_MS > GOOD_MS && past <= FAIR_MS + HOLD_MS => {
+                Level::Fair
+            }
+            Some(Level::Poor) if past + HOLD_MS > FAIR_MS => Level::Poor,
+            _ => self.level(),
+        }
+    }
+
+    fn past(self) -> u16 {
+        match self {
+            Heard::Ears(ms) => ms.saturating_sub(FLOOR_MS),
+            Heard::Network(ms) => ms,
+        }
+    }
+}
+
+/// The host's record of each guest's round trip and own delay. Each host starts its own: guests
+/// report their own delay again every [`EVERY_MS`].
+#[derive(Debug, Default)]
+pub struct Board {
+    rows: BTreeMap<MemberIdx, Row>,
+}
+
+#[derive(Debug, Default)]
+struct Row {
+    rtt_ms: Option<u16>,
+    own_ms: Option<u16>,
+}
+
+impl Board {
+    /// Member `who`'s network round trip, in ms. `who` comes from the connection.
+    pub fn rtt(&mut self, who: MemberIdx, ms: u16) {
+        self.rows.entry(who).or_default().rtt_ms = Some(ms.min(MAX_MS));
+    }
+
+    /// Member `who` says its own buffer and output delay, in ms. `who` comes from the connection.
+    pub fn own(&mut self, who: MemberIdx, ms: u16) {
+        self.rows.entry(who).or_default().own_ms = Some(ms.min(MAX_MS));
+    }
+
+    /// Member `who` left or dropped.
+    pub fn leave(&mut self, who: MemberIdx) {
+        self.rows.remove(&who);
+    }
+
+    /// The table to send, in member order. A member with no round trip yet has no row.
+    pub fn table(&self) -> Vec<(MemberIdx, Delay)> {
+        self.rows
+            .iter()
+            .filter_map(|(who, row)| {
+                Some((
+                    *who,
+                    Delay {
+                        rtt_ms: row.rtt_ms?,
+                        own_ms: row.own_ms,
+                    },
+                ))
+            })
+            .collect()
+    }
+}
+
+/// Whether a table from a peer is within the limits: at most [`MAX_MEMBERS`] rows, members that
+/// can exist in strictly ascending order, and no figure over [`MAX_MS`].
+pub fn check(table: &[(MemberIdx, Delay)]) -> Result<(), &'static str> {
+    if table.len() > MAX_MEMBERS {
+        return Err("too many delays");
+    }
+    let mut last = None;
+    for (who, delay) in table {
+        if usize::from(who.0) >= MAX_MEMBERS || last.is_some_and(|l| l >= who.0) {
+            return Err("delays out of order");
+        }
+        last = Some(who.0);
+        if delay.rtt_ms > MAX_MS || delay.own_ms.is_some_and(|o| o > MAX_MS) {
+            return Err("delay too large");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn m(i: u8) -> MemberIdx {
+        MemberIdx(i)
+    }
+
+    fn d(rtt_ms: u16, own_ms: Option<u16>) -> Delay {
+        Delay { rtt_ms, own_ms }
+    }
+
+    #[test]
+    fn ears_are_judged_past_the_floor_and_the_network_from_zero() {
+        let ears = |past: u16| Heard::Ears(FLOOR_MS + past).level();
+        assert_eq!(ears(0), Level::Good);
+        assert_eq!(ears(GOOD_MS), Level::Good);
+        assert_eq!(ears(GOOD_MS + 1), Level::Fair);
+        assert_eq!(ears(FAIR_MS), Level::Fair);
+        assert_eq!(ears(FAIR_MS + 1), Level::Poor);
+        assert_eq!(Heard::Ears(0).level(), Level::Good, "under the floor");
+        let net = |ms: u16| Heard::Network(ms).level();
+        assert_eq!(net(0), Level::Good);
+        assert_eq!(net(GOOD_MS), Level::Good);
+        assert_eq!(net(GOOD_MS + 1), Level::Fair);
+        assert_eq!(net(FAIR_MS), Level::Fair);
+        assert_eq!(net(FAIR_MS + 1), Level::Poor);
+    }
+
+    #[test]
+    fn a_level_has_its_name() {
+        let names = [Level::Good, Level::Fair, Level::Poor].map(Level::name);
+        assert_eq!(names, ["good", "fair", "poor"]);
+    }
+
+    #[test]
+    fn a_level_holds_until_the_figure_is_well_across_an_edge() {
+        let fair = Some(Level::Fair);
+        // 600 ms to hear is the edge between fair and poor.
+        assert_eq!(Heard::Ears(605).level(), Level::Poor);
+        assert_eq!(Heard::Ears(605).level_after(fair), Level::Fair);
+        assert_eq!(Heard::Ears(620).level_after(fair), Level::Fair);
+        assert_eq!(Heard::Ears(621).level_after(fair), Level::Poor);
+        assert_eq!(Heard::Ears(595).level_after(Some(Level::Poor)), Level::Poor);
+        assert_eq!(Heard::Ears(580).level_after(Some(Level::Poor)), Level::Fair);
+        // 350 ms is the edge between good and fair.
+        assert_eq!(Heard::Ears(345).level_after(fair), Level::Fair);
+        assert_eq!(Heard::Ears(330).level_after(fair), Level::Good);
+        assert_eq!(Heard::Ears(370).level_after(Some(Level::Good)), Level::Good);
+        assert_eq!(Heard::Ears(371).level_after(Some(Level::Good)), Level::Fair);
+        // A jump past both edges, and a first figure, take the plain level.
+        assert_eq!(Heard::Ears(900).level_after(Some(Level::Good)), Level::Poor);
+        assert_eq!(Heard::Network(110).level_after(None), Level::Fair);
+        assert_eq!(
+            Heard::Network(110).level_after(Some(Level::Good)),
+            Level::Good
+        );
+    }
+
+    #[test]
+    fn what_is_heard_adds_the_way_out_to_the_own_delay() {
+        assert_eq!(d(40, Some(260)).heard(), Heard::Ears(280));
+        assert_eq!(d(41, Some(260)).heard(), Heard::Ears(281), "rounds up");
+        assert_eq!(d(40, None).heard(), Heard::Network(20));
+        assert_eq!(d(40, None).one_way_ms(), 20);
+        assert_eq!(d(0, None).heard(), Heard::Network(0));
+        assert_eq!(d(u16::MAX, Some(u16::MAX)).heard(), Heard::Ears(u16::MAX));
+        assert_eq!(d(40, Some(260)).heard().ms(), 280);
+        assert_eq!(d(40, None).heard().ms(), 20);
+    }
+
+    #[test]
+    fn the_board_lists_a_member_once_it_has_a_round_trip() {
+        let mut b = Board::default();
+        b.own(m(2), 250);
+        assert_eq!(b.table(), vec![], "no round trip yet");
+        b.rtt(m(2), 30);
+        assert_eq!(b.table(), vec![(m(2), d(30, Some(250)))]);
+        b.rtt(m(1), 10);
+        assert_eq!(
+            b.table(),
+            vec![(m(1), d(10, None)), (m(2), d(30, Some(250)))],
+            "in member order"
+        );
+        b.rtt(m(1), 12);
+        assert_eq!(b.table()[0], (m(1), d(12, None)));
+        b.leave(m(2));
+        assert_eq!(b.table(), vec![(m(1), d(12, None))]);
+        b.leave(m(1));
+        assert_eq!(b.table(), vec![]);
+    }
+
+    #[test]
+    fn the_board_clamps_to_the_wire_limit() {
+        let mut b = Board::default();
+        b.rtt(m(1), u16::MAX);
+        b.own(m(1), u16::MAX);
+        assert_eq!(b.table(), vec![(m(1), d(MAX_MS, Some(MAX_MS)))]);
+        assert_eq!(check(&b.table()), Ok(()));
+    }
+
+    #[test]
+    fn a_table_outside_the_limits_is_refused() {
+        let row = |i: u8| (m(i), d(1, Some(1)));
+        assert_eq!(check(&[]), Ok(()));
+        assert_eq!(check(&[row(0), row(3), row(15)]), Ok(()));
+        let full: Vec<_> = (0..MAX_MEMBERS as u8).map(row).collect();
+        assert_eq!(check(&full), Ok(()));
+        let long: Vec<_> = (0..=MAX_MEMBERS as u8).map(row).collect();
+        assert!(check(&long).is_err());
+        assert!(check(&[row(2), row(1)]).is_err(), "unsorted");
+        assert!(check(&[row(1), row(1)]).is_err(), "duplicate");
+        assert!(check(&[row(MAX_MEMBERS as u8)]).is_err(), "no such member");
+        assert!(check(&[(m(1), d(MAX_MS + 1, None))]).is_err());
+        assert!(check(&[(m(1), d(1, Some(MAX_MS + 1)))]).is_err());
+        assert_eq!(check(&[(m(1), d(MAX_MS, Some(MAX_MS)))]), Ok(()));
+    }
+}

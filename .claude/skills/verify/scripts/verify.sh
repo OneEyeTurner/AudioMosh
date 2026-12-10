@@ -1577,6 +1577,21 @@ run_app_hands_over() {
   launch_mosh "wav:$OUT/m-join.wav" "$SECRET/m.ticket" "$OUT/m-join.fifo" "$peer_err" \
     join - --name guest --identity "$SECRET/m-guest.key" --listen solo:0:0 --publish tone:330 --relays disabled --duration 90
   local peer=$LAUNCHED
+  wait_for 60 has_line "$log" GUEST_IS_MEMBER_1
+  # bo or cy may take over as the room closes, and a new host prints its invite to stdout, so
+  # theirs goes nowhere.
+  launch_mosh "wav:$OUT/m-bo.wav" "$SECRET/m.ticket" /dev/null "$OUT/m-bo.err" \
+    join - --name bo --identity "$SECRET/m-bo.key" --hold-ms 250 --relays disabled --duration 90
+  local bo=$LAUNCHED
+  launch_mosh "wav:$OUT/m-cy.wav" "$SECRET/m.ticket" /dev/null "$OUT/m-cy.err" \
+    join - --name cy --identity "$SECRET/m-cy.key" --hold-ms 600 --relays disabled --duration 90
+  local cy=$LAUNCHED
+  if wait_for 60 has_line "$log" LATENCY; then
+    shot m-latency
+    cp "$OUT/m-latency.png" "$OUT/m-bars.png" && crop_card m-bars "$log" LATENCY &&
+      convert "$OUT/m-bars.png" -filter point -resize 200% "$OUT/m-bars.png"
+    cp "$OUT/m-latency.png" "$OUT/m-row.png" && crop_box m-row "$log" NAMES
+  fi
   wait_for 60 has_line "$log" MENU && shot m-menu
   wait_for 30 has_line "$log" CONFIRM && shot m-confirm
   # Both sides now know the guest hosts. The bytes each WAV holds by then are where the measure starts.
@@ -1587,14 +1602,25 @@ run_app_hands_over() {
   shot m-after
   wait "$app"; local rc=$?
   rec_stop
-  kill -INT "$peer" 2>/dev/null; wait "$peer"; local prc=$?
+  kill -INT "$peer" "$bo" "$cy" 2>/dev/null; wait "$peer"; local prc=$?
+  wait "$bo"; local brc=$?; wait "$cy"; local crc=$?
   sleep 0.5
   check "M app exit 0" "$rc" "exit $rc"
   check "M mosh join exit 0" "$prc" "exit $prc"
+  check "M mosh join bo and cy exit 0" $((brc | crc)) "bo exit $brc, cy exit $crc"
   grep -q '^E2E BEFORE host=ada me=0:ada share=live copyInvite=true modeChip=true why=none hostMenu=true next=1:"Hosts the room when you leave" stage="guest"$' "$log"
   check "M before the hand-over the app hosts: Copy invite link, the mode chip and the guest's host menu, the guest marked Next host, the guest's tone on stage" $? "$(grep '^E2E BEFORE' "$log")"
+  local lat; lat=$(grep '^E2E LATENCY ' "$log")
+  grep -qE '^E2E LATENCY guest=good:3:"[0-9]+ ms":"[0-9]+ ms to hear the host, good: [0-9]+ ms on the network and [0-9]+ ms in their buffer and speakers" bo=fair:2:"[0-9]+ ms":"[0-9]+ ms to hear the host, fair: [0-9]+ ms on the network and [0-9]+ ms in their buffer and speakers" cy=poor:1:"[0-9]+ ms":"[0-9]+ ms to hear the host, poor: [0-9]+ ms on the network and [0-9]+ ms in their buffer and speakers" host=none ' <<<"$lat"
+  check "M Everyone here shows each guest's latency to the host: the guest good with 3 bars lit, bo (held 250 ms) fair with 2, cy (held 600 ms) poor with 1, each with its ms counter, and a name and title that say the figure, the level and its network and buffer parts, and none on the host's own row" $? "$lat"
+  local gms bms cms
+  read -r gms bms cms < <(grep -oE '(guest|bo|cy)=[a-z]+:[0-9]:"[0-9]+' <<<"$lat" | sed 's/.*"//' | tr '\n' ' ')
+  [ -n "$cms" ] && [ $((bms - gms)) -ge 200 ] && [ $((bms - gms)) -le 300 ] && [ $((cms - bms)) -ge 300 ] && [ $((cms - bms)) -le 400 ]
+  check "M the figures follow the real holds: bo hears 250 ms after the guest, and cy 350 ms after bo, each within 50 ms" $? "guest ${gms:-?} ms, bo ${bms:-?} ms, cy ${cms:-?} ms"
+  grep -qE '^E2E NAMES guest=whole:[a-z]+ bo=whole:[a-z]+ cy=whole:[a-z]+ box=[0-9,]+$' "$log"
+  check "M each guest's name shows whole beside its bars, the guest's too with its On stage and Next host chips: a short row drops the counter first" $? "$(grep '^E2E NAMES' "$log")"
   grep -q '^E2E MENU expanded=true label="Make host now" sub="guest hosts\. You stay in the room\." disabled=false next=false$' "$log"
-  check "M the guest's host menu offers Make host now, and no Make next host, since the only guest is the next host already" $? "$(grep '^E2E MENU' "$log")"
+  check "M the guest's host menu offers Make host now, and no Make next host, since the guest is the next host already" $? "$(grep '^E2E MENU' "$log")"
   grep -q '^E2E CONFIRM lines=\[.*"guest gets the host.s controls.*You stay in the room with your shares and songs\."\] go="Make guest host" focus=transfer-go-1$' "$log"
   check "M Make host now opens the confirm, and the focus moves to Make guest host" $? "$(grep '^E2E CONFIRM' "$log")"
   grep -q '^"ada" handed the room to "guest"\.$' "$peer_err"; check "M the guest prints that ada handed the room to it" $? "$(grep 'handed the room' "$peer_err")"
@@ -1605,6 +1631,8 @@ run_app_hands_over() {
   grep -q '^E2E HANDED .* confirm=false toasts=\["guest is the host now\. You are still in the room\."\]$' "$log"
   check "M the toast reads: guest is the host now. You are still in the room." $? "$(grep '^E2E HANDED' "$log" | sed 's/.* toasts=/toasts=/')"
   grep -q '^E2E STILL .* rx=true tx=true$' "$log"; check "M the app still sent and received packets" $? "$(grep '^E2E STILL' "$log" | sed 's/.* rx=/rx=/')"
+  grep -qE '^E2E YOU ada=good:3:"[0-9]+ ms":"[0-9]+ ms to hear the host, good: [0-9]+ ms on the network and [0-9]+ ms in your buffer and speakers"$' "$log"
+  check "M now a guest, the app reads its own latency to the new host from the mosh host's table, with its own buffer in it" $? "$(grep '^E2E YOU' "$log")"
   cut_wav "$OUT/m-app.wav" "$OUT/m-heard.wav" "$app_at"
   cut_wav "$OUT/m-join.wav" "$OUT/m-join-after.wav" "$peer_at"
   tone "M the app heard the guest after the hand-over" "$OUT/m-heard.wav" 330

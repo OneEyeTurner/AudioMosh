@@ -14,6 +14,7 @@ use crate::avatar::Avatar;
 use crate::chatter::{Feeling, Said, Say, Words};
 use crate::ids::{MemberIdx, PeerAddr, SourceId, StreamKey};
 use crate::invite::InviteToken;
+use crate::latency::{self, Delay};
 use crate::looks::Looks;
 use crate::love::Play;
 use crate::playing::{self, Playing};
@@ -26,7 +27,10 @@ use crate::turns::{TurnRule, TurnsAt};
 pub mod v20;
 
 /// The newest protocol version, which this build offers first.
-pub const ALPN: &[u8] = b"audiomosh/29";
+pub const ALPN: &[u8] = b"audiomosh/30";
+/// The protocol of the builds that move a queued song, which this build still speaks: it differs
+/// only in the messages it lacks (see [`Message::since`]), the latency messages.
+pub const ALPN_29: &[u8] = b"audiomosh/29";
 /// The protocol of the builds with the reactions headbang, dizzy and hype, which this build still
 /// speaks: it differs only in the messages it lacks (see [`Message::since`]).
 pub const ALPN_28: &[u8] = b"audiomosh/28";
@@ -58,8 +62,8 @@ pub const ALPN_21: &[u8] = b"audiomosh/21";
 /// The protocol of AudioMosh 0.4.0, which this build still speaks.
 pub const ALPN_20: &[u8] = b"audiomosh/20";
 /// Every protocol this build speaks, newest first: the order an accepting endpoint prefers.
-pub const ALPNS: [&[u8]; 10] = [
-    ALPN, ALPN_28, ALPN_27, ALPN_26, ALPN_25, ALPN_24, ALPN_23, ALPN_22, ALPN_21, ALPN_20,
+pub const ALPNS: [&[u8]; 11] = [
+    ALPN, ALPN_29, ALPN_28, ALPN_27, ALPN_26, ALPN_25, ALPN_24, ALPN_23, ALPN_22, ALPN_21, ALPN_20,
 ];
 
 /// A protocol version this build speaks. A connection speaks the one its ALPN negotiated, and
@@ -87,15 +91,18 @@ pub enum Version {
     V28,
     /// `audiomosh/29`: moving a queued song (see [`Intent::MoveQueued`]).
     V29,
+    /// `audiomosh/30`: latency to the host (see [`HostMsg::Delays`], [`GuestMsg::OwnDelay`]).
+    V30,
 }
 
 impl Version {
-    pub const NEWEST: Version = Version::V29;
+    pub const NEWEST: Version = Version::V30;
 
     /// The version a negotiated ALPN names, or `None` for one this build does not speak.
     pub fn from_alpn(alpn: &[u8]) -> Option<Version> {
         match alpn {
-            ALPN => Some(Version::V29),
+            ALPN => Some(Version::V30),
+            ALPN_29 => Some(Version::V29),
             ALPN_28 => Some(Version::V28),
             ALPN_27 => Some(Version::V27),
             ALPN_26 => Some(Version::V26),
@@ -122,6 +129,7 @@ impl Version {
             Version::V27 => 27,
             Version::V28 => 28,
             Version::V29 => 29,
+            Version::V30 => 30,
         }
     }
 }
@@ -275,6 +283,10 @@ pub enum GuestMsg {
     /// `busy::RESTATE_MS` while a menu is open; the host keeps the latest. A byte the host does
     /// not know reads as `Menu::Other`. See [`crate::busy`]. Since [`Version::V25`].
     Busy(Option<u8>),
+    /// The sender's own buffer and output delay in ms: how long audio waits in it before its ears
+    /// hear it. Said every `latency::EVERY_MS`; the host keeps the latest. Since [`Version::V30`];
+    /// an older host is sent nothing.
+    OwnDelay(u16),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -354,6 +366,11 @@ pub enum HostMsg {
     /// A `RoomState` never carries them, so every version shares its bytes: round robin shows a
     /// peer before `/27` only the turn on stage, in its `turn_ms`. Since [`Version::V27`].
     Turns(Option<TurnsAt>),
+    /// Every guest's network round trip to the host, with the own delay it said, at most
+    /// [`MAX_MEMBERS`] rows in strictly ascending member order. The host is not in it. After
+    /// `Welcome`, once when it has a row, then whenever it changes. See [`crate::latency`]. Since
+    /// [`Version::V30`]; an older member is sent nothing.
+    Delays(Vec<(MemberIdx, Delay)>),
 }
 
 /// A control message that can be framed and that knows its own limits.
@@ -423,6 +440,10 @@ impl Message for GuestMsg {
             GuestMsg::Looks(l) => check_looks(l),
             // Every byte names a menu: an unknown one reads as `Menu::Other`.
             GuestMsg::Busy(_) => Ok(()),
+            GuestMsg::OwnDelay(ms) if *ms > latency::MAX_MS => {
+                Err(WireError::Limit("delay too large"))
+            }
+            GuestMsg::OwnDelay(_) => Ok(()),
         }
     }
 
@@ -469,6 +490,7 @@ impl Message for GuestMsg {
             ) => Version::V26,
             GuestMsg::Intent(Intent::SetTurns { .. } | Intent::PassTurn) => Version::V27,
             GuestMsg::Intent(Intent::MoveQueued { .. }) => Version::V29,
+            GuestMsg::OwnDelay(_) => Version::V30,
         }
     }
 
@@ -511,6 +533,7 @@ impl Message for HostMsg {
             }
             HostMsg::Busy(_) => Ok(()),
             HostMsg::Turns(t) => check_turns(t),
+            HostMsg::Delays(table) => latency::check(table).map_err(WireError::Limit),
         }
     }
 
@@ -534,6 +557,7 @@ impl Message for HostMsg {
             HostMsg::SaidFelt { .. } | HostMsg::Looks(_) => Version::V23,
             HostMsg::Shot { .. } | HostMsg::Busy(_) => Version::V25,
             HostMsg::Turns(_) => Version::V27,
+            HostMsg::Delays(_) => Version::V30,
         }
     }
 
@@ -1282,6 +1306,8 @@ mod tests {
             GuestMsg::Busy(Some(1)),
             GuestMsg::Busy(Some(u8::MAX)),
             GuestMsg::Busy(None),
+            GuestMsg::OwnDelay(0),
+            GuestMsg::OwnDelay(latency::MAX_MS),
         ]
     }
 
@@ -1422,6 +1448,12 @@ mod tests {
             HostMsg::Busy(
                 (0..MAX_MEMBERS as u8)
                     .map(|m| (MemberIdx(m), u8::MAX - m))
+                    .collect(),
+            ),
+            HostMsg::Delays(vec![]),
+            HostMsg::Delays(
+                (0..MAX_MEMBERS as u8)
+                    .map(|m| (MemberIdx(m), delay(u16::from(m) * 7, Some(latency::MAX_MS))))
                     .collect(),
             ),
         ]
@@ -2000,7 +2032,8 @@ mod tests {
     #[test]
     fn each_alpn_names_its_version_and_the_newest_comes_first() {
         let alpns = [
-            b"audiomosh/29".as_slice(),
+            b"audiomosh/30".as_slice(),
+            b"audiomosh/29",
             b"audiomosh/28",
             b"audiomosh/27",
             b"audiomosh/26",
@@ -2013,8 +2046,9 @@ mod tests {
         ];
         assert_eq!(ALPNS, alpns);
         assert_eq!(Version::from_alpn(ALPN), Some(Version::NEWEST));
-        assert_eq!(Version::NEWEST, Version::V29);
-        assert_eq!(Version::from_alpn(ALPN), Some(Version::V29));
+        assert_eq!(Version::NEWEST, Version::V30);
+        assert_eq!(Version::from_alpn(ALPN), Some(Version::V30));
+        assert_eq!(Version::from_alpn(ALPN_29), Some(Version::V29));
         assert_eq!(Version::from_alpn(ALPN_28), Some(Version::V28));
         assert_eq!(Version::from_alpn(ALPN_27), Some(Version::V27));
         assert_eq!(Version::from_alpn(ALPN_26), Some(Version::V26));
@@ -2032,6 +2066,7 @@ mod tests {
                 && Version::V26 < Version::V27
                 && Version::V27 < Version::V28
                 && Version::V28 < Version::V29
+                && Version::V29 < Version::V30
         );
         for alpn in ALPNS {
             let number = std::str::from_utf8(&alpn[b"audiomosh/".len()..]).unwrap();
@@ -2040,7 +2075,7 @@ mod tests {
                 number
             );
         }
-        for other in [&b"audiomosh/19"[..], b"audiomosh/30", b"audiomosh/2", b""] {
+        for other in [&b"audiomosh/19"[..], b"audiomosh/31", b"audiomosh/2", b""] {
             assert_eq!(Version::from_alpn(other), None);
         }
     }
@@ -2108,6 +2143,62 @@ mod tests {
             d.push(&encode_frame(m));
             assert_eq!(d.next_msg(), Err(WireError::TooNew), "{m:?}");
         }
+    }
+
+    fn delay(rtt_ms: u16, own_ms: Option<u16>) -> Delay {
+        Delay { rtt_ms, own_ms }
+    }
+
+    /// The latency messages go last in their enums, so every older message keeps its bytes, and a
+    /// connection before `/30` neither sends nor reads them.
+    #[test]
+    fn the_latency_messages_go_last_and_need_30() {
+        let own = GuestMsg::OwnDelay(300);
+        let table = HostMsg::Delays(vec![
+            (MemberIdx(1), delay(40, Some(260))),
+            (MemberIdx(3), delay(9, None)),
+        ]);
+        assert_eq!(hex(&postcard::to_stdvec(&own).unwrap()), "0fac02");
+        assert_eq!(
+            hex(&postcard::to_stdvec(&table).unwrap()),
+            "12020128018402030900"
+        );
+        assert_eq!(postcard::to_stdvec(&GuestMsg::Busy(None)).unwrap(), [14, 0]);
+        fn check<T: Message + std::fmt::Debug + PartialEq>(m: &T) {
+            assert_eq!(m.since(), Version::V30, "{m:?}");
+            assert_eq!(m.older(), None, "{m:?}");
+            for old in spoken(..Version::V30) {
+                assert_eq!(encode_frame_for(m, old), None, "{m:?} on {old:?}");
+                let mut d = FrameDecoder::<T>::speaking(old);
+                d.push(&encode_frame(m));
+                assert_eq!(d.next_msg(), Err(WireError::TooNew), "{m:?} on {old:?}");
+            }
+            assert_eq!(encode_frame_for(m, Version::V30), Some(encode_frame(m)));
+            let mut d = FrameDecoder::<T>::speaking(Version::V30);
+            d.push(&encode_frame(m));
+            assert_eq!(d.next_msg(), Ok(Some(m.clone())), "{m:?}");
+        }
+        check(&own);
+        check(&table);
+        check(&HostMsg::Delays(vec![]));
+    }
+
+    #[test]
+    fn a_delay_table_or_own_delay_outside_the_limits_is_refused() {
+        let row = |m: u8| (MemberIdx(m), delay(1, None));
+        rejected(&HostMsg::Delays((0..=MAX_MEMBERS as u8).map(row).collect()));
+        rejected(&HostMsg::Delays(vec![row(2), row(1)]));
+        rejected(&HostMsg::Delays(vec![row(1), row(1)]));
+        rejected(&HostMsg::Delays(vec![(
+            MemberIdx(0),
+            delay(latency::MAX_MS + 1, None),
+        )]));
+        rejected(&HostMsg::Delays(vec![(
+            MemberIdx(0),
+            delay(0, Some(latency::MAX_MS + 1)),
+        )]));
+        rejected(&GuestMsg::OwnDelay(latency::MAX_MS + 1));
+        assert!(GuestMsg::OwnDelay(latency::MAX_MS).validate().is_ok());
     }
 
     #[test]

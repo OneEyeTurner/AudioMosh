@@ -15,6 +15,7 @@ use mosh_core::invite::{
     Door, DoorList, Gate, InviteError, InviteId, InviteInfo, InvitePolicy, InviteToken, Knock,
     KnockId, Refusal,
 };
+use mosh_core::latency;
 use mosh_core::looks::Looks;
 use mosh_core::love::{self, Fans, Loves, Play};
 use mosh_core::migrate::{accepts_claim, yields};
@@ -42,7 +43,7 @@ use crate::net::SILENT_MS;
 use crate::room::{ON_KEY, Press, Shared, TransferError};
 use crate::router::{Bucket, Out, Router, Sink};
 use crate::{
-    AtWork, Bubble, LooksTable, Progresses, RoomEvent, RoomTicket, Timed, addr, instant_at,
+    AtWork, Bubble, Delays, LooksTable, Progresses, RoomEvent, RoomTicket, Timed, addr, instant_at,
     turns_clock_ms,
 };
 
@@ -249,6 +250,11 @@ pub(crate) enum HostCmd {
         session: u64,
         menu: Option<Menu>,
     },
+    OwnDelay {
+        who: MemberIdx,
+        session: u64,
+        ms: u16,
+    },
     Leave {
         who: MemberIdx,
         session: u64,
@@ -400,6 +406,7 @@ pub(crate) struct Actor {
     pub volley: Volley,
     /// Who works in which menu. See [`mosh_core::busy`].
     pub at_work: busy::Board,
+    pub delays: latency::Board,
     /// For each owner whose queue plays, the play of its track (entry id and play count) that
     /// the owner's last progress was for, so a seek is told from the next track or the next play.
     /// Multi plays one queue per seat at once.
@@ -454,6 +461,8 @@ impl Actor {
             tokio::time::interval_at(tokio::time::Instant::now() + PROBE_EVERY, PROBE_EVERY);
         prober.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let (probed_tx, mut probed_rx) = mpsc::channel(MAX_MEMBERS * 2);
+        let mut reader = tokio::time::interval(Duration::from_millis(latency::EVERY_MS));
+        reader.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut joining = false;
         self.watch_start(None, None, turns_clock_ms());
         let ending = loop {
@@ -473,6 +482,11 @@ impl Actor {
                     self.board.tick(now_ms);
                 }
                 _ = prober.tick() => self.probe(&probed_tx),
+                // Reports only write the board, so a guest that floods them sends nothing more.
+                _ = reader.tick() => {
+                    self.read_round_trips();
+                    self.publish_delays();
+                }
                 Some(probed) = probed_rx.recv() => match probed {
                     Probed::Claim { peer, addr, term } => {
                         if !joining && self.alone() && yields(&self.state, self.host, term, peer) {
@@ -629,6 +643,26 @@ impl Actor {
         if let Some(at_work) = self.at_work.take(now_ms) {
             self.router.at_work.send_replace(at_work);
         }
+    }
+
+    fn read_round_trips(&mut self) {
+        let sinks = self.router.sinks.read().unwrap();
+        for (who, sink) in sinks.iter() {
+            let Out::Conn(c) = &sink.out else { continue };
+            if let Some(rtt) = c.paths().iter().find(|p| p.is_selected()).map(|p| p.rtt()) {
+                let ms = rtt.as_millis().min(u128::from(latency::MAX_MS));
+                self.delays.rtt(*who, ms as u16);
+            }
+        }
+    }
+
+    fn publish_delays(&self) {
+        let table = self.delays.table();
+        self.router.delays.send_if_modified(|shown| {
+            let changed = *shown != table;
+            *shown = table;
+            changed
+        });
     }
 
     /// Fires a laser from `from`: the member the host stamped from the connection, or itself.
@@ -1380,6 +1414,11 @@ impl Actor {
                 }
                 self.at_work.set(who, menu, now_ms);
             }
+            HostCmd::OwnDelay { who, session, ms } => {
+                if self.is_current(who, session) {
+                    self.delays.own(who, ms);
+                }
+            }
             HostCmd::Leave { who, session, why } => {
                 if self.is_current(who, session) {
                     match why {
@@ -1477,6 +1516,7 @@ impl Actor {
         away(&mut self.state, who, until);
         self.volley.leave(who);
         self.at_work.leave(who);
+        self.delays.leave(who);
         let sink = self.router.sinks.write().unwrap().remove(&who);
         self.router.forget_member(who);
         if let Some(Sink {
@@ -1503,6 +1543,7 @@ impl Actor {
         leave(&mut self.state, who);
         self.volley.leave(who);
         self.at_work.leave(who);
+        self.delays.leave(who);
         let sink = self.router.sinks.write().unwrap().remove(&who);
         self.router.forget_member(who);
         if let Some(Sink {
@@ -1958,6 +1999,7 @@ async fn enter(greeted: Greeted, ctx: Arc<Ctx>) {
         looks: ctx.router.looks.subscribe(),
         shots: ctx.router.shots.subscribe(),
         at_work: ctx.router.at_work.subscribe(),
+        delays: ctx.router.delays.subscribe(),
     };
     control_writer(conn, &mut send, version, idx, watches, ctrl_rx).await;
 }
@@ -2153,6 +2195,8 @@ async fn control_reader(
                 session,
                 menu: menu.map(Menu::from_byte),
             },
+            // The member is the connection's, not the message's.
+            Ok(Some(GuestMsg::OwnDelay(ms))) => HostCmd::OwnDelay { who, session, ms },
             Ok(Some(GuestMsg::Bye)) => break leave(Why::Left),
             // A broken protocol ends the session too: a repeated Hello, a Probe, a bad frame.
             Ok(Some(_)) => break leave(Why::Broke),
@@ -2311,6 +2355,7 @@ struct Watches {
     looks: watch::Receiver<LooksTable>,
     shots: broadcast::Receiver<Shot>,
     at_work: watch::Receiver<AtWork>,
+    delays: watch::Receiver<Delays>,
 }
 
 /// The board as a guest reads it: each menu as its byte.
@@ -2573,6 +2618,7 @@ async fn control_writer(
         looks: mut looks_rx,
         shots: mut shots_rx,
         at_work: mut at_work_rx,
+        delays: mut delays_rx,
     } = w;
     let peer = Peer::new(version).member(you);
     let welcome = HostMsg::Welcome {
@@ -2609,6 +2655,14 @@ async fn control_writer(
     let at_work = at_work_rx.borrow_and_update().clone();
     if !at_work.is_empty()
         && write_msg(send, &at_work_msg(&at_work), version)
+            .await
+            .is_err()
+    {
+        return;
+    }
+    let delays = delays_rx.borrow_and_update().clone();
+    if !delays.is_empty()
+        && write_msg(send, &HostMsg::Delays(delays), version)
             .await
             .is_err()
     {
@@ -2654,6 +2708,10 @@ async fn control_writer(
             changed = at_work_rx.changed() => {
                 if changed.is_err() { break }
                 Next::AfterState(at_work_msg(&at_work_rx.borrow_and_update()))
+            }
+            changed = delays_rx.changed() => {
+                if changed.is_err() { break }
+                Next::AfterState(HostMsg::Delays(delays_rx.borrow_and_update().clone()))
             }
             _ = conn.closed() => return,
         };
@@ -2728,6 +2786,7 @@ mod tests {
             watch::channel(LooksTable::new()).0,
             broadcast::channel(4).0,
             watch::channel(AtWork::new()).0,
+            watch::channel(Delays::new()).0,
         ))
     }
 
@@ -3227,6 +3286,7 @@ mod tests {
                 watch::channel(LooksTable::new()).0,
                 broadcast::channel(4).0,
                 watch::channel(AtWork::new()).0,
+                watch::channel(Delays::new()).0,
             )),
             host,
             me,
@@ -3263,6 +3323,7 @@ mod tests {
             start_wait: None,
             volley: Volley::default(),
             at_work: busy::Board::default(),
+            delays: latency::Board::default(),
             seen_tracks: HashMap::new(),
         }
     }
@@ -3375,6 +3436,41 @@ mod tests {
         actor.arrive(a);
         assert!(matches!(answer.await, Ok(Answer::Joined(..))));
         assert!(actor.lost.is_empty(), "a device that is back is not probed");
+    }
+
+    /// A device that reconnects keeps its index, and its old connection's reader may still queue
+    /// a report: the host takes a guest's own delay only from the session that holds the index.
+    #[tokio::test]
+    async fn an_own_delay_from_a_guests_previous_session_is_dropped() {
+        let mut actor = actor().await;
+        let open = InviteToken([1; 16]);
+        actor
+            .gate
+            .create(open, InvitePolicy::OPEN, None, 0)
+            .unwrap();
+        let guest = bind(SecretKey::generate(), Relays::Disabled).await.unwrap();
+        let mut sessions = Vec::new();
+        for _ in 0..2 {
+            let (a, answer) = arrival(&actor, &guest, open).await;
+            actor.arrive(a);
+            let Ok(Answer::Joined(who, session)) = answer.await else {
+                panic!("the device did not join");
+            };
+            sessions.push((who, session));
+        }
+        let [(who, before), (again, now)] = sessions[..] else {
+            unreachable!()
+        };
+        assert_eq!(again, who, "the device keeps its index");
+        actor.delays.rtt(who, 40);
+        let own = |session, ms| HostCmd::OwnDelay { who, session, ms };
+        actor.handle(own(now, 120), 0);
+        actor.handle(own(before, 900), 0);
+        let held = latency::Delay {
+            rtt_ms: 40,
+            own_ms: Some(120),
+        };
+        assert_eq!(actor.delays.table(), [(who, held)]);
     }
 
     #[tokio::test]
