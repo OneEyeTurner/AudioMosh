@@ -188,7 +188,7 @@
         <tbody>
           {#each shown as e (e.id)}
             {@const busy = !!library.busy[e.id]}
-            {@const h = heart(store.favorites, librarySong(e))}
+            {@const h = heart(store.favoriteIndex, librarySong(e))}
             <tr data-testid={`library-entry-${e.id}`} data-kind={e.kind} class:missing={e.missing}>
               <td class="c-title">
                 <div class="cell">

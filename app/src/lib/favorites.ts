@@ -43,16 +43,33 @@ export function textKey(s: string): string {
 /** Title and artist as one key, as `favorites::song_key` makes it. */
 export const songKey = (title: string, artist: string) => `${textKey(title)}\u001f${textKey(artist)}`;
 
-/** Whether favorite `f` is song `s`: the same title and artist, and not two different links. A
- * friend's queued download has no link here, so it matches a favorite made from the link. */
-export function matches(f: FavoriteView, s: HeartSong): boolean {
-  return songKey(f.title, f.artist) === songKey(s.title, s.artist) && (f.link === null || s.link === null || f.link.id === s.link);
+/** The favorites under each song key. The Library draws a heart on every row, so a heart looks
+ * its song up here and never reads the whole list. Build it once for each list. */
+export type FavoriteIndex = ReadonlyMap<string, readonly FavoriteView[]>;
+
+export function favoriteIndex(list: readonly FavoriteView[]): FavoriteIndex {
+  const index = new Map<string, FavoriteView[]>();
+  for (const f of list) {
+    const key = songKey(f.title, f.artist);
+    const same = index.get(key);
+    if (same) same.push(f);
+    else index.set(key, [f]);
+  }
+  return index;
 }
 
-export const isFavorite = (list: FavoriteView[], s: HeartSong | null) => s !== null && list.some((f) => matches(f, s));
+/** Every favorite that is song `s`, in the list's order: the same title and artist, and not two
+ * different links. A friend's queued download has no link here, so it matches a favorite made from
+ * the link. */
+function favoritesOf(index: FavoriteIndex, s: HeartSong): readonly FavoriteView[] {
+  const same = index.get(songKey(s.title, s.artist)) ?? [];
+  return s.link === null ? same : same.filter((f) => f.link === null || f.link.id === s.link);
+}
+
+export const isFavorite = (index: FavoriteIndex, s: HeartSong | null) => s !== null && favoritesOf(index, s).length > 0;
 
 /** The keys of every favorite that is `s`, which the heart removes together. */
-export const matchingKeys = (list: FavoriteView[], s: HeartSong) => list.filter((f) => matches(f, s)).map((f) => f.key);
+export const matchingKeys = (index: FavoriteIndex, s: HeartSong) => favoritesOf(index, s).map((f) => f.key);
 
 export const librarySong = (e: LibraryEntry): HeartSong => ({ title: e.title, artist: e.artist ?? "", link: e.linkKey });
 
@@ -72,16 +89,16 @@ export type Heart = { show: false } | { show: true; on: boolean; label: string; 
 
 /** A seat's heart, or a Library entry's. Its label stays the same pressed or not: `aria-pressed`
  * says which. */
-export function heart(list: FavoriteView[], s: HeartSong | null): Heart {
+export function heart(index: FavoriteIndex, s: HeartSong | null): Heart {
   if (!s) return { show: false };
-  const on = isFavorite(list, s);
+  const on = isFavorite(index, s);
   return { show: true, on, label: `Favorite ${s.title}`, tip: on ? "In your favorites. Click to remove it." : "Add to your favorites" };
 }
 
 /** The song the room hears me love: the first seat's song that is one of my favorites, or null.
  * `songs` holds each seat's song in seat order, null for a seat that shows none. */
-export function lovedSong(list: FavoriteView[], songs: readonly (StageSong | null)[]): StageSong | null {
-  return songs.find((s) => isFavorite(list, s)) ?? null;
+export function lovedSong(index: FavoriteIndex, songs: readonly (StageSong | null)[]): StageSong | null {
+  return songs.find((s) => isFavorite(index, s)) ?? null;
 }
 
 /** What the room was last told about the stage song, so the same answer goes out once. */

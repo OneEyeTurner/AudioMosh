@@ -22,7 +22,7 @@ import {
 } from "./bubbles";
 import type { RecentRoom } from "./recent";
 import type { LibraryEntry } from "./library";
-import { librarySong, loveKey, lovedSong, matchingKeys, stageSong, type FavoriteView, type StageSong } from "./favorites";
+import { favoriteIndex, librarySong, loveKey, lovedSong, matchingKeys, stageSong, type FavoriteView, type StageSong } from "./favorites";
 import { Cheers } from "./fans";
 import { wonOver, type FeelingName, type Temperament, type Tint } from "./feelings";
 import { DONE_MS, PRESS_WAIT_MS, answered, hostLeft, settled, started, type MediaKey, type Press } from "./presses";
@@ -152,6 +152,8 @@ class RoomStore {
   shareSheet = $state(false);
   /** This machine's favorite songs, the newest first, as Rust saved them. */
   favorites = $state<FavoriteView[]>([]);
+  /** `favorites` by song, which every heart reads. */
+  favoriteIndex = $derived(favoriteIndex(this.favorites));
   /** A favorite is being saved or removed, so the heart waits. */
   favoriteBusy = $state(false);
   /** Counts saves from a heart, so the Favorites button bumps on each. */
@@ -259,7 +261,7 @@ class RoomStore {
     return this.songOf(this.view?.nowPlaying);
   }
 
-  lovedSong = $derived(lovedSong(this.favorites, (this.view?.seats ?? []).map((s) => this.songOf(s))));
+  lovedSong = $derived(lovedSong(this.favoriteIndex, (this.view?.seats ?? []).map((s) => this.songOf(s))));
 
   #timers: ReturnType<typeof setInterval>[] = [];
   #boardTimer: ReturnType<typeof setTimeout> | undefined;
@@ -519,12 +521,12 @@ class RoomStore {
 
   /** A seat's heart: favorites its song, or removes every favorite that is it. */
   async toggleFavorite(s: StageSong) {
-    await this.#toggleFavorite(s.title, matchingKeys(this.favorites, s), () => api.addFavorite({ title: s.title, artist: s.artist, entry: s.entry }));
+    await this.#toggleFavorite(s.title, matchingKeys(this.favoriteIndex, s), () => api.addFavorite({ title: s.title, artist: s.artist, entry: s.entry }));
   }
 
   /** A Library entry's heart, as a seat's. */
   async toggleLibraryFavorite(e: LibraryEntry) {
-    await this.#toggleFavorite(e.title, matchingKeys(this.favorites, librarySong(e)), () => api.addLibraryFavorite(e.id));
+    await this.#toggleFavorite(e.title, matchingKeys(this.favoriteIndex, librarySong(e)), () => api.addLibraryFavorite(e.id));
   }
 
   async #toggleFavorite(title: string, keys: string[], add: () => Promise<api.FavoriteAdded>) {
