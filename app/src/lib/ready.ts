@@ -12,6 +12,8 @@ export interface ReadyView {
   queue: { id: number; owner: number }[];
   /** Round robin's turns. Null in any other mode, and when a 0.4.0 host sends none: the old display. */
   turns: TurnsView | null;
+  /** In Queue mode, what takes the stage when the stream on it ends. */
+  queueNext: KeyView | null;
 }
 
 export type RowMark = { kind: "votes"; n: number } | { kind: "turn"; turns: number[] } | { kind: "place"; n: number } | { kind: "seat"; n: number } | null;
@@ -63,8 +65,7 @@ function nextKey(v: ReadyView): KeyView | null {
     const after = v.stage.member;
     next = turns.find((k) => k.member > after) ?? turns[0] ?? null;
   } else if (v.mode.kind === "queue") {
-    const e = v.queue[1];
-    next = e ? { member: e.owner, source: QUEUE_SOURCE } : null;
+    next = v.queueNext;
   }
   return next && !sameKey(v.stage, next.member, next.source) ? next : null;
 }

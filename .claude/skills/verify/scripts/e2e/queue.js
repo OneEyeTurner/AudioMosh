@@ -280,8 +280,11 @@
     // Before the head plays, the card says "until the next song starts", so wait for no note.
     const again = await invoke("enqueue_files", { paths: ["__TRACK__"] });
     await settle("0:255", (n) => n === "none");
+    // The song is the queue's last, so the share it took the stage from plays next.
+    const shareState = () => q("source-0-0")?.querySelector(".state")?.textContent.trim() || "none";
+    for (let i = 0; i < 30 && shareState() !== "Next"; i++) await sleep(100);
     q("stage-card").closest(".body")?.scrollTo(0, 0);
-    await report("QUEUE_BACK failed=" + again.length + " stage=" + (await stageOf()) + " note=" + noteOf());
+    await report("QUEUE_BACK failed=" + again.length + " stage=" + (await stageOf()) + " note=" + noteOf() + " share=" + shareState());
     await sleep(2500);
     const playing = (await queueNow())[0];
     if (playing) (await openIn("queue-toggle", "queue-remove-" + playing.id)).click();

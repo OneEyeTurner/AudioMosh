@@ -1368,6 +1368,30 @@ fn queue_stage(
     )
 }
 
+/// In Queue mode, what takes the stage once the stream on it ends, by the rule `apply` follows
+/// then: the head of the queue after the song on stage plays out, a repeat put back included, or
+/// with the queue spent, the share the stage falls back to. A share on stage gives way to the
+/// head. `None` in any other mode, or while nothing would change.
+pub fn queue_next(s: &RoomState) -> Option<StreamKey> {
+    if s.mode != Mode::Queue {
+        return None;
+    }
+    let playing = s.first_seat().is_some_and(|k| k.source == SourceId::QUEUE);
+    let mut queue = s.queue.clone();
+    if playing && !queue.is_empty() {
+        played_out(&mut queue, 0);
+    }
+    if let Some(head) = queue.first() {
+        return Some(StreamKey {
+            member: head.owner,
+            source: SourceId::QUEUE,
+        });
+    }
+    playing
+        .then(|| (s.fallback.filter(|k| s.is_published(*k))).or_else(|| first_live_share(s)))
+        .flatten()
+}
+
 fn stale_vote(s: &RoomState, v: StreamKey) -> bool {
     if v.source == SourceId::QUEUE {
         !s.members.contains_key(&v.member)
@@ -2543,6 +2567,81 @@ mod tests {
         );
         join(&mut s, peer(1), "m1".into(), PeerAddr::default()).unwrap();
         assert_eq!(s.first_seat(), Some(key(1, 0)), "back, and on stage");
+    }
+
+    #[test]
+    fn queue_next_names_what_takes_the_stage_when_the_song_on_it_ends() {
+        let mut s = room(3);
+        publish(&mut s, 2, 0);
+        go(&mut s, 0, Intent::TakeStage(key(2, 0))).unwrap();
+        mode(&mut s, ModeKind::Queue);
+        assert_eq!(queue_next(&s), None, "a share plays and nobody queues");
+        let a = enqueue(&mut s, 0, "a");
+        enqueue(&mut s, 1, "b");
+        assert_eq!(
+            queue_next(&s),
+            Some(key(0, 255)),
+            "the head, once it starts"
+        );
+        publish(&mut s, 0, 255);
+        publish(&mut s, 1, 255);
+        assert_eq!(s.first_seat(), Some(key(0, 255)));
+        assert_eq!(queue_next(&s), Some(key(1, 255)));
+        go(
+            &mut s,
+            0,
+            Intent::SetRepeat {
+                id: a,
+                repeat: Repeat::Loop,
+            },
+        )
+        .unwrap();
+        let mut ends = 0;
+        while ends < 4 {
+            let next = queue_next(&s);
+            end_head(&mut s);
+            assert_eq!(s.first_seat(), next, "after {ends} ends");
+            ends += 1;
+        }
+        go(
+            &mut s,
+            0,
+            Intent::SetRepeat {
+                id: a,
+                repeat: Repeat::Off,
+            },
+        )
+        .unwrap();
+        while s.queue.len() > 1 {
+            end_head(&mut s);
+        }
+        assert_eq!(
+            queue_next(&s),
+            Some(key(2, 0)),
+            "the share it took the stage from"
+        );
+        end_head(&mut s);
+        assert_eq!(s.first_seat(), Some(key(2, 0)));
+        assert_eq!(queue_next(&s), None);
+    }
+
+    #[test]
+    fn queue_next_falls_back_to_the_first_live_share_and_is_none_outside_queue_mode() {
+        let mut s = room(3);
+        mode(&mut s, ModeKind::Queue);
+        enqueue(&mut s, 0, "a");
+        publish(&mut s, 0, 255);
+        publish(&mut s, 2, 0);
+        assert_eq!(s.first_seat(), Some(key(0, 255)));
+        assert_eq!(
+            queue_next(&s),
+            Some(key(2, 0)),
+            "no fallback: the first live share"
+        );
+        enqueue(&mut s, 0, "a again");
+        assert_eq!(queue_next(&s), Some(key(0, 255)), "its owner's next song");
+        mode(&mut s, ModeKind::Open);
+        assert_eq!(queue_next(&s), None);
     }
 
     #[test]

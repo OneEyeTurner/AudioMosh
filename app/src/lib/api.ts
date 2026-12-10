@@ -152,6 +152,8 @@ export interface RoomView {
   hostSpeaks: number;
   /** Null for any mode but round robin, and for a round robin a 0.4.0 host runs. */
   turns: TurnsView | null;
+  /** In Queue mode, what takes the stage when the stream on it ends. */
+  queueNext: KeyView | null;
 }
 
 /** "When someone else takes the stage", for one share. */

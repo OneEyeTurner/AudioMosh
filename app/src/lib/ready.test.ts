@@ -15,6 +15,7 @@ const view = (over = {}) => ({
     { idx: 3, name: "Di", away: false, vote: null, sources: [] },
   ],
   queue: [{ id: 10, owner: 3 }, { id: 11, owner: 1 }, { id: 12, owner: 3 }, { id: 13, owner: 0 }],
+  queueNext: null,
   ...over,
 });
 const withMembers = (patch) => (v) => ({ ...v, members: v.members.map((m) => ({ ...m, ...(patch[m.idx] ?? {}) })) });
@@ -90,23 +91,29 @@ test("Round robin leaves an away member out of the turns, as the host does (a 0.
   assert.ok(rows.every((r) => r.state !== "next"));
 });
 
-test("Queue mode: a queue's place is its first song's place in the room's queue, and Next follows the head", () => {
-  const v = view({ mode: { kind: "queue" }, stage: { member: 3, source: Q } });
+test("Queue mode: a queue's place is its first song's place in the room's queue, and Next is the room's next", () => {
+  const v = view({ mode: { kind: "queue" }, stage: { member: 3, source: Q }, queueNext: { member: 1, source: Q } });
   const rows = readyRows(v);
   assert.deepEqual(at(rows, 3, Q).mark, { kind: "place", n: 1 });
   assert.deepEqual(at(rows, 1, Q).mark, { kind: "place", n: 2 });
   assert.deepEqual(at(rows, 0, Q).mark, { kind: "place", n: 4 });
   assert.equal(at(rows, 3, Q).state, "stage");
-  assert.equal(at(rows, 1, Q).state, "next", "the second entry's owner plays after the head");
+  assert.equal(at(rows, 1, Q).state, "next", "the room says the second entry's owner plays after the head");
   assert.equal(at(rows, 0, Q).state, null);
   assert.equal(at(rows, 1, 0).state, "live", "a share is only live: the room plays the queue");
   assert.equal(at(rows, 1, 0).mark, null);
   assert.ok(rows.every((r) => r.play === null));
 });
 
-test("Queue mode: nobody is next when the second song is the head owner's too", () => {
-  const rows = readyRows(view({ mode: { kind: "queue" }, stage: { member: 3, source: Q }, queue: [{ id: 10, owner: 3 }, { id: 12, owner: 3 }] }));
+test("Queue mode: nobody is next when the head's owner plays again", () => {
+  const rows = readyRows(view({ mode: { kind: "queue" }, stage: { member: 3, source: Q }, queue: [{ id: 10, owner: 3 }, { id: 12, owner: 3 }], queueNext: { member: 3, source: Q } }));
   assert.ok(rows.every((r) => r.state !== "next"));
+});
+
+test("Queue mode: on the last song, the share the stage falls back to is Next", () => {
+  const rows = readyRows(view({ mode: { kind: "queue" }, stage: { member: 3, source: Q }, queue: [{ id: 10, owner: 3 }], queueNext: { member: 2, source: 1 } }));
+  assert.equal(at(rows, 2, 1).state, "next");
+  assert.equal(at(rows, 2, 0).state, "live");
 });
 
 test("a queue row lists its songs, by place in its owner's queue and, in Queue mode, in the room's", () => {
