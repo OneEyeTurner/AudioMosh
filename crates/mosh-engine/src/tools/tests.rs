@@ -6,8 +6,9 @@ use super::release::{DAY_MS, HOUR_MS, WEEK_MS, platform};
 use super::*;
 
 /// The file whose digest every yt-dlp line of `testdata/SHA2-256SUMS` lists. GnuPG signed that
-/// list with `testdata/test.key`.
-const FAKE_YTDLP: &[u8] = b"#!/bin/sh\necho \"fake yt-dlp for AudioMosh tests\"\n";
+/// list with `testdata/test.key`, whose private half was not kept. The file runs the script
+/// `MOSH_FAKE_YTDLP` names in its place, so a test gives it answers without a new signature.
+const FAKE_YTDLP: &[u8] = include_bytes!("testdata/yt-dlp");
 const SUMS: &[u8] = include_bytes!("testdata/SHA2-256SUMS");
 const SUMS_SIG: &[u8] = include_bytes!("testdata/SHA2-256SUMS.sig");
 const TEST_KEY: &str = include_str!("testdata/test.key");
