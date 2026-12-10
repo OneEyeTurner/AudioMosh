@@ -34,3 +34,26 @@ opt-level = 3
 
 [profile.dev.package.rustfft]
 opt-level = 3
+
+# The queue decodes a whole track to measure its loudness before the track first plays. Unoptimized,
+# four minutes of AAC take 14 s. With the decoders and mosh-audio optimized they take 0.7 s.
+[profile.dev.package.mosh-audio]
+opt-level = 2
+
+[profile.dev.package.symphonia-core]
+opt-level = 3
+
+[profile.dev.package.symphonia-codec-aac]
+opt-level = 3
+
+[profile.dev.package.symphonia-bundle-mp3]
+opt-level = 3
+
+[profile.dev.package.symphonia-codec-vorbis]
+opt-level = 3
+
+[profile.dev.package.symphonia-bundle-flac]
+opt-level = 3
+
+[profile.dev.package.symphonia-codec-pcm]
+opt-level = 3
