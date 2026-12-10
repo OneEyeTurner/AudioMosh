@@ -1,9 +1,10 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { store } from "./store.svelte";
   import { youtube } from "./youtube.svelte";
   import { offer } from "./youtube";
   import * as api from "./api";
-  import { announce, inputKind, Searcher, type SearchState, type ShownHit } from "./search";
+  import { announce, inputKind, Searcher, typedByHand, type SearchState, type ShownHit } from "./search";
   import { fmtMegabytes } from "./util";
   import Icon from "./Icon.svelte";
   import InstallYourself from "./InstallYourself.svelte";
@@ -35,7 +36,7 @@
   const activeId = $derived(listed && listed.active !== null ? `queue-search-option-${listed.active}` : undefined);
 
   $effect(() => {
-    if (!searchEnabled) searcher.typed("", false);
+    if (!searchEnabled) searcher.typed(untrack(() => url), false);
   });
   $effect(() => () => searcher.reset());
 
@@ -136,7 +137,8 @@
       oninput={(e) => {
         store.linkError = store.linkAdded = "";
         youtube.justEnabled = false;
-        searcher.typed(e.currentTarget.value, searchEnabled);
+        if (typedByHand(e instanceof InputEvent ? e.inputType : undefined)) searcher.typed(e.currentTarget.value, searchEnabled);
+        else searcher.pasted(e.currentTarget.value, searchEnabled);
       }}
       onkeydown={keydown}
       readonly={busy}

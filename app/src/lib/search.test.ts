@@ -2,7 +2,7 @@
 // syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test, mock, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { announce, inputKind, lengthText, MIN_AUTO_CHARS, PAUSE_MS, Searcher } from "./search.ts";
+import { announce, inputKind, lengthText, MIN_AUTO_CHARS, PAUSE_MS, Searcher, typedByHand } from "./search.ts";
 
 afterEach(() => mock.timers.reset());
 
@@ -97,6 +97,40 @@ test("Enter searches at once and the pending pause does not search again", () =>
   assert.equal(searches.length, 1);
   mock.timers.tick(PAUSE_MS * 2);
   assert.equal(searches.length, 1);
+});
+
+test("only a key types by hand: a paste, a drop, an undo and a change with no type do not", () => {
+  for (const t of ["insertText", "insertCompositionText", "insertFromComposition", "deleteContentBackward", "deleteByCut"]) assert.equal(typedByHand(t), true, t);
+  for (const t of ["insertFromPaste", "insertFromDrop", "insertFromYank", "insertReplacementText", "historyUndo", "historyRedo", "delete", "", undefined]) assert.equal(typedByHand(t), false, String(t));
+});
+
+test("a paste of words starts no search after the pause, and Enter then starts it", () => {
+  const { searcher, searches } = rig();
+  searcher.pasted("hunter2 room secret", true);
+  assert.equal(searcher.state.phase, "idle");
+  mock.timers.tick(PAUSE_MS * 3);
+  assert.equal(searches.length, 0);
+  searcher.submit("hunter2 room secret");
+  assert.deepEqual(searches.map((s) => s.words), ["hunter2 room secret"]);
+});
+
+test("what is typed after a paste waits too, until Enter or an empty box", () => {
+  const { searcher, searches } = rig();
+  searcher.pasted("hunter2", false);
+  searcher.typed("hunter2", false);
+  searcher.typed("hunter2 x", true);
+  mock.timers.tick(PAUSE_MS * 3);
+  assert.equal(searches.length, 0);
+  searcher.typed("", true);
+  searcher.typed("daft punk", true);
+  mock.timers.tick(PAUSE_MS);
+  assert.deepEqual(searches.map((s) => s.words), ["daft punk"]);
+  searcher.pasted("daft punk live", true);
+  assert.equal(searcher.state.phase, "idle");
+  searcher.submit("daft punk live");
+  searcher.typed("daft punk live 2007", true);
+  mock.timers.tick(PAUSE_MS);
+  assert.deepEqual(searches.map((s) => s.words), ["daft punk", "daft punk live", "daft punk live 2007"]);
 });
 
 test("Enter for the same words only opens the list", async () => {

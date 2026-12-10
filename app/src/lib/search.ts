@@ -24,6 +24,12 @@ export function inputKind(text: string): InputKind {
   return /^[a-z][a-z0-9+.-]*:\/\//i.test(t) ? "link" : "words";
 }
 
+/** Whether an `input` event of this `inputType` typed or deleted text key by key. A paste, a drop,
+ * an undo and a change that names no type did not. */
+export function typedByHand(inputType: string | undefined): boolean {
+  return /^(insertText|insertCompositionText|insertFromComposition|delete[A-Z][A-Za-z]*)$/.test(inputType ?? "");
+}
+
 /** "3:34", "1:02:03", "Live", or "" when unknown. */
 export function lengthText(hit: Pick<SearchHit, "lengthMs" | "live">): string {
   if (hit.live) return "Live";
@@ -66,6 +72,7 @@ export class Searcher {
   #state: SearchState = { phase: "idle" };
   #seq = 0;
   #timer: ReturnType<typeof setTimeout> | null = null;
+  #held = false;
 
   constructor(deps: SearchDeps) {
     this.#deps = deps;
@@ -80,10 +87,11 @@ export class Searcher {
     return s.phase === "results" && s.open && s.active !== null ? (s.hits[s.active] ?? null) : null;
   }
 
-  /** Each change of the text. Words restart the pause; anything else goes idle. */
+  /** Each change of the text by a key. Words restart the pause; anything else goes idle. */
   typed(text: string, enabled: boolean): void {
     this.#clearTimer();
-    const words = enabled && inputKind(text) === "words" ? tidy(text) : "";
+    if (inputKind(text) === "empty") this.#held = false;
+    const words = enabled && !this.#held && inputKind(text) === "words" ? tidy(text) : "";
     const s = this.#state;
     if ([...words].length < MIN_AUTO_CHARS) return this.#stop();
     if (s.phase !== "waiting" && "words" in s && s.words === words) return;
@@ -96,11 +104,19 @@ export class Searcher {
     }, PAUSE_MS);
   }
 
+  /** A change of the text that no key typed, such as a paste. The pause never searches it, nor
+   * what is typed after it, until Enter or an empty box: a wrong clipboard may hold a secret. */
+  pasted(text: string, enabled: boolean): void {
+    this.#held = true;
+    this.typed(text, enabled);
+  }
+
   /** Enter with no option picked, or the Search button: search now. The same words already
    * searching or shown only open the list. */
   submit(text: string): void {
     this.#clearTimer();
     if (inputKind(text) !== "words") return;
+    this.#held = false;
     const words = tidy(text);
     const s = this.#state;
     if (s.phase === "searching" && s.words === words) return;
@@ -142,6 +158,7 @@ export class Searcher {
 
   /** After a pick, or when the box is cleared: forget everything. */
   reset(): void {
+    this.#held = false;
     this.#stop();
   }
 

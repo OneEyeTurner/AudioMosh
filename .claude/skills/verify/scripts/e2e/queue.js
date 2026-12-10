@@ -342,8 +342,10 @@
       const at = () => (box.getAttribute("aria-activedescendant") ?? "none").replace("queue-search-option-", "");
       const pics = () => [...q("queue-search-results").querySelectorAll("img")].map((i) => i.getAttribute("src") ?? "");
       const drawn = () => pics().filter((src) => src.startsWith("data:image/jpeg;base64,")).length;
+      // A change of the box's text as the webview reports it: "insertText" for a key, "insertFromPaste" for a paste.
+      const change = async (text, inputType) => { box.focus(); box.value = text; box.dispatchEvent(new InputEvent("input", { inputType, bubbles: true })); await sleep(150); };
       const typedAt = performance.now();
-      await type("queue-link-input", "night drive");
+      await change("night drive", "insertText");
       await wait("queue-search-option-0", 10000);
       const paused = performance.now() - typedAt >= 500;
       for (let i = 0; i < 50 && drawn() < 2; i++) await sleep(100);
@@ -370,7 +372,10 @@
       if (got) (await openIn("queue-toggle", "queue-remove-" + got.id)).click();
       for (let i = 0; i < 50 && (await queueNow()).length > 0; i++) await sleep(100);
       await closeIn("queue-toggle");
-      await type("queue-link-input", "--exec touch pwned");
+      await change("--exec touch pwned", "insertFromPaste");
+      await sleep(1800); // three of the pauses that start a typed search
+      await shown("SEARCH_PASTE expanded=" + box.getAttribute("aria-expanded") + " list=" + !!q("queue-search-results") + " busy=" + !!q("queue-search-status") +
+        " button=" + q("queue-link-add").textContent.trim() + " text=" + box.value);
       await key("Enter");
       await wait("queue-search-option-0", 10000);
       await key("Escape");

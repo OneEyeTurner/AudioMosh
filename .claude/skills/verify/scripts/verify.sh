@@ -772,6 +772,8 @@ PY
   wait_for 60 has_line "$log" YT_OFFER && shot c-youtube
   wait_for 30 has_line "$log" YT_ON && shot c-youtube-on
   wait_for 30 has_line "$log" "SEARCH " && shot c-search
+  local pasted=
+  wait_for 30 has_line "$log" SEARCH_PASTE && pasted=$(ls "$OUT"/c-search-*.args 2>/dev/null | wc -l) && shot c-paste
   wait_for 30 has_line "$log" YT_SETTINGS && shot c-youtube-settings
   wait_for 60 has_line "$log" STAGE_KEEP && shot c-stage-keep && crop_card c-stage-keep "$log" STAGE_KEEP
   wait_for 30 has_line "$log" KEEP_PRESSED && shot c-keep
@@ -872,10 +874,12 @@ PY
   check "C ArrowDown wraps to the first result, and Enter queues it, clears the box and keeps the focus" $? "$(grep '^E2E SEARCH_PICK' "$log")"
   [ "$(args_end "$OUT/c-pick.args")" = "--|https://www.youtube.com/watch?v=AudioMosh01" ]
   check "C the picked result is fetched by the watch link AudioMosh builds from its id, not the link in yt-dlp's output" $? "$(args_end "$OUT/c-pick.args")"
+  grep -q '^E2E SEARCH_PASTE expanded=false list=false busy=false button=Search text=--exec touch pwned$' "$log" && [ "$pasted" = 1 ]
+  check "C pasted words wait in the box: three pauses later nothing is listed and yt-dlp has not run again" $? "$(grep '^E2E SEARCH_PASTE' "$log") runs=$pasted"
   grep -q '^E2E SEARCH_ESC expanded=false list=false text=--exec touch pwned queue=0$' "$log"
   check "C Escape closes the results and keeps the words" $? "$(grep '^E2E SEARCH_ESC' "$log")"
   [ "$(args_end "$OUT/c-search-2.args")" = "--|ytsearch3:--exec touch pwned" ] && [ ! -e "$OUT/c-search-3.args" ]
-  check "C words that start with -- stay one search argument, and the two searches ran yt-dlp twice" $? "$(args_end "$OUT/c-search-2.args") $(ls "$OUT"/c-search-*.args 2>/dev/null | wc -l) runs"
+  check "C Enter searches the pasted words, which start with -- and stay one search argument, and the two searches ran yt-dlp twice" $? "$(args_end "$OUT/c-search-2.args") $(ls "$OUT"/c-search-*.args 2>/dev/null | wc -l) runs"
   grep -q '^E2E YT_SETTINGS ytdlp=2026.12.06 deno=2.9.8$' "$log"; check "C Settings shows the installed versions" $? "$(grep '^E2E YT_SETTINGS' "$log")"
   grep -q '^E2E YT_UPDATE yt-dlp 2026.12.06 and Deno 2.9.8 are the latest.$' "$log"; check "C Update now finds both current" $? "$(grep '^E2E YT_UPDATE' "$log")"
   grep -q '^E2E YT_REMOVED installed=false left=null$' "$log"; check "C Remove deletes AudioMosh's copies" $? "$(grep '^E2E YT_REMOVED' "$log")"
