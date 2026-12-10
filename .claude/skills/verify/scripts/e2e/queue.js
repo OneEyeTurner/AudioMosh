@@ -333,9 +333,6 @@
     const tools = await invoke("tools_status");
     q("queue-link-input").scrollIntoView({ block: "center" });
     await shown("YT_ON offer=" + !!q("youtube-optin") + " ytdlp=" + tools.ytdlp + " versions=" + tools.managed?.ytdlp + "," + tools.managed?.deno + " focus=" + document.activeElement?.id);
-    // Search: words in the link box, with YouTube links on. verify.sh names a script in
-    // MOSH_FAKE_YTDLP that answers in place of the installed fake, and the thumbnails come from the
-    // tools folder, so nothing reaches YouTube.
     {
       const box = q("queue-link-input");
       const options = () => [...document.querySelectorAll('[data-testid^="queue-search-option-"]')];
@@ -355,8 +352,6 @@
         " controls=" + (box.getAttribute("aria-controls") === q("queue-search-results").id) + " list=" + q("queue-search-results").getAttribute("role") +
         " paused=" + paused + " thumbs=" + drawn() + " remote=" + pics().filter((src) => !src.startsWith("data:")).length + " button=" + q("queue-link-add").textContent.trim() +
         " marked=" + options().filter((o) => o.getAttribute("aria-selected") === "true").length + " said=" + said() + " rows=" + options().map(rowText).join(" | ");
-      // The arrow keys walk the three results. The shot shows the first one marked. The third is
-      // live: Enter on it queues nothing and says why.
       const walk = [];
       await key("ArrowDown"); walk.push(at());
       await shown(found);
@@ -366,7 +361,6 @@
       await key("Enter");
       await sleep(500);
       await report("SEARCH_KEYS walk=" + walk.join(",") + " marked=" + marked + " live=" + liveOff + " queued=" + (await queueNow()).length + " error=" + (q("queue-link-error")?.textContent.trim() ?? "none"));
-      // One more ArrowDown wraps to the first result, and Enter queues it as a pasted link is queued.
       await key("ArrowDown");
       const wrapped = at();
       await key("Enter");
@@ -376,8 +370,6 @@
       if (got) (await openIn("queue-toggle", "queue-remove-" + got.id)).click();
       for (let i = 0; i < 50 && (await queueNow()).length > 0; i++) await sleep(100);
       await closeIn("queue-toggle");
-      // Words that look like an option stay words. Enter searches at once, and Escape closes the list
-      // and keeps the words.
       await type("queue-link-input", "--exec touch pwned");
       await key("Enter");
       await wait("queue-search-option-0", 10000);

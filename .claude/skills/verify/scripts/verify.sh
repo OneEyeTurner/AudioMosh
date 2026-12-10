@@ -630,10 +630,8 @@ sys.exit(0 if len(h) == 7 and h[3] >= 0.8 and max(h[0], h[1], h[4], h[5], h[6]) 
 
 # tools_fixture <dir>: a folder that stands in for the yt-dlp and Deno releases on GitHub, for the
 # debug-only MOSH_E2E_TOOLS. yt-dlp's checksums and their signature come from the engine's test data,
-# signed with its test key, and the yt-dlp build is the fake one they list, which runs the script
-# MOSH_FAKE_YTDLP names in its place. Deno's zip and its checksum are made here. The app downloads,
-# checks and installs from it as it would from GitHub. thumbs/ holds the search results' thumbnails,
-# which the app reads from here and not from YouTube.
+# signed with its test key, and the yt-dlp build is the fake one they list. Deno's zip and its
+# checksum are made here. The app downloads, checks and installs from it as it would from GitHub.
 tools_fixture() {
   local d=$1 td=$ROOT/crates/mosh-engine/src/tools/testdata triple ytf
   case $(uname -m) in
@@ -654,10 +652,7 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
 }
 
 # search_fixture <out> <tools dir>: writes <out>/c-ytdlp.sh, the script MOSH_FAKE_YTDLP names, and two
-# thumbnails into <tools dir>/thumbs. The script answers a search with six lines, of which the app may
-# show three: one has an id that is no id, one has no marker, and one is a fourth result. It answers
-# the first result's watch link with a short WAV. Each run writes its arguments to
-# <out>/c-search-<n>.args or <out>/c-pick.args, one a line, for the checks.
+# thumbnails into <tools dir>/thumbs.
 search_fixture() {
   local d=$1 t=$2
   cat >"$d/c-ytdlp.sh" <<EOF || return 1
@@ -692,7 +687,6 @@ EOF
     convert -size 320x180 gradient:'#008751-#ffec27' "$t/thumbs/AudioMosh02.jpg"
 }
 
-# args_end <file>: the last two arguments a run of c-ytdlp.sh got, joined by "|".
 args_end() { tail -n 2 "$1" 2>/dev/null | paste -sd'|'; }
 
 # start_web <dir>: serves <dir> on 127.0.0.1 for the library's pasted link. Writes the port to
