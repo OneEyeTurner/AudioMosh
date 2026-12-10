@@ -36,12 +36,13 @@
   const uid = $props.id();
   const art = $derived(mark ? drawMark(mark, { a: look, size, id: uid }) : null);
   const worn = $derived(wearing(look, mark));
-  $effect(() => {
-    if (mark && moves(mark)) return beat.show();
-  });
   // The app's CSP drops style attributes, so a drawn element carries its own style in `data-css`,
-  // set here through the CSSOM, which the CSP allows, after each new drawing is in the page.
+  // set here through the CSSOM, which the CSP allows, after each new drawing is in the page. The
+  // beat values reach a moving mark the same way, on this element.
   let wrap = $state<HTMLElement | SVGGElement>();
+  $effect(() => {
+    if (wrap && mark && moves(mark)) return beat.show(wrap);
+  });
   $effect(() => {
     if (!art || !wrap) return;
     for (const el of wrap.querySelectorAll<SVGElement>("svg.layer [data-css]")) el.style.cssText = el.dataset.css ?? "";
@@ -93,7 +94,7 @@
   span.mark > .layer { position: absolute; left: calc(var(--mark-s) * -0.6); top: calc(var(--mark-s) * -0.6); width: calc(var(--mark-s) * 2.2); height: calc(var(--mark-s) * 2.2); overflow: visible; pointer-events: none; }
 
   /* `markArt.ts` draws with these classes; `markArt.test.ts` checks each one is here. Whatever
-     moves reads the beat values on the root, by transform and opacity only. */
+     moves reads the beat values `beat.svelte.ts` writes on this element, by transform and opacity only. */
   /* The accent as text reads it: a named accent on a row of the default ground is under 3:1. */
   .mark :global(.acc) { stroke: var(--accent-text); }
   .mark :global(.cut) { fill: var(--ground); stroke: var(--ground); stroke-linejoin: round; }
@@ -128,7 +129,7 @@
   @keyframes glint { 0%, 70% { transform: translateX(-30px); } 100% { transform: translateX(80px); } }
 
   /* Still: under reduced motion and on a silent or paused stage, each mark holds its still pose
-     from the values on the root and runs no animation. The alien keeps its own moods. */
+     from the beat values on this element and runs no animation. The alien keeps its own moods. */
   .still .layer :global(*) { animation: none !important; }
   .still :global(.rip) { opacity: 0.5; transform: scale(1.14); }
   .still :global(.sd) { opacity: 1; transform: translateY(calc(var(--still) * -1px)); }

@@ -21,7 +21,8 @@
     if (await refuseDuringDiscordShare()) return;
     await report("LOBBY");
     const root = document.documentElement;
-    const beatValue = (k) => root.style.getPropertyValue(`--mk-${k}`).trim();
+    // The beat values the moon on the guest's row reads, on its own element.
+    const beatValue = (k) => rowMark(1)?.style.getPropertyValue(`--mk-${k}`).trim();
     const stageOf = async () => {
       const r = (await invoke("current_room")).room;
       return r.stage ? r.stage.member + ":" + r.stage.source : "none";
