@@ -334,8 +334,9 @@ mpv_quiet() { mpv_ipc "$1" '["set_property", "volume", 0]' 2>/dev/null; }
 # loud_player <mpv pid> <ipc socket> <reason file>: the only way to turn mpv up, to 100 for D's beat,
 # still into the null sink launch_player checked. A Discord share that started after mpv launched
 # would capture it, so it checks for one again first. While mpv is loud, a loop checks every 2 s and
-# stops mpv on a share or an unreadable PipeWire. A loop that ends any other way turns mpv down as it
-# goes, or stops it when mpv cannot be reached. Either refusal writes its reason to the file.
+# stops mpv on a share or an unreadable PipeWire, and ends once mpv has exited, so it never signals a
+# process that took mpv's pid. A loop that ends any other way turns mpv down as it goes, or stops it
+# when mpv cannot be reached. Either refusal writes its reason to the file.
 # Returns 1 when it refuses.
 loud_player() {
   local pid=$1 ipc=$2 why=$3
@@ -346,7 +347,7 @@ loud_player() {
   mpv_ipc "$ipc" '["set_property", "volume", 100]' || return 1
   (
     trap 'mpv_quiet "$ipc" || kill "$pid" 2>/dev/null' EXIT
-    while sleep 2; do
+    while sleep 2 && kill -0 "$pid" 2>/dev/null; do
       discord_live || continue
       kill "$pid" 2>/dev/null
       echo "a Discord share with audio started, or PipeWire became unreadable, while mpv played at 100, so mpv was stopped" >"$why"
@@ -364,19 +365,27 @@ quiet_player() {
 }
 
 # The only way to start E's tone app. pw-play plays the WAV into the null sink $1 only, as the app
-# mosh-level-tone, never moves to another sink, and stops after 40 s. WirePlumber saves a stream's
-# volume under its media.role first, and pw-play's default role is Music, which the owner's own
-# players share. So the tone has a role of its own, and its volume steps touch no other app's.
+# mosh-level-tone, never moves to another sink, and stops after 40 s. It runs as the script's own
+# child, not under timeout, so PLAYERS holds its pid and cleanup's SIGKILL reaches it. WirePlumber
+# saves a stream's volume under its media.role first, and pw-play's default role is Music, which the
+# owner's own players share. So the tone has a role of its own, and its volume steps touch no other
+# app's.
 # launch_tone <null sink> <wav> <log>; sets LAUNCHED to the pid and LAUNCHED_AT to the start time
 launch_tone() {
   local sink=$1 wav=$2 log=$3
   null_sink "$sink" || { echo "refusing to play: $sink is not a null sink" >&2; exit 1; }
   if discord_live; then echo "refusing to play: a Discord share with audio is live, or PipeWire is unreadable" >&2; exit 1; fi
   LAUNCHED_AT=$(now)
-  timeout 40 pw-play --target "$sink" \
+  pw-play --target "$sink" \
     -P '{ application.name = "mosh-level-tone" media.role = "mosh-level-tone" node.dont-reconnect = true node.dont-fallback = true }' \
     "$wav" </dev/null >"$log" 2>&1 &
   LAUNCHED=$!; PIDS+=("$LAUNCHED"); PLAYERS+=("$LAUNCHED")
+  local tone=$LAUNCHED
+  (
+    for ((i = 0; i < 40; i++)); do sleep 1; kill -0 "$tone" 2>/dev/null || exit; done
+    kill "$tone" 2>/dev/null
+  ) &
+  PIDS+=("$!")
 }
 # The PipeWire node of E's tone app, once it plays.
 tone_node() {

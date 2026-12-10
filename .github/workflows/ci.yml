@@ -288,7 +288,9 @@ jobs:
       # The CPU reading must count the app's helpers and read nothing for a process that is gone.
       # The Discord check must stop a run on a discord_capture node in any array pw-dump prints, and on
       # an empty, cut or removals-only dump.
-      - name: Test the tone, level, stage, timeline, CPU, Multi and Discord checks
+      # The player checks must fail a null sink unloaded while a player lives, an mpv stream that may
+      # move to another sink, a loud mpv a share does not stop, and a guard or limit that outlives its player.
+      - name: Test the tone, level, stage, timeline, CPU, Multi, Discord and player checks
         run: |
           python3 -I .claude/skills/verify/scripts/test_tone.py
           python3 -I .claude/skills/verify/scripts/test_levels.py
@@ -298,6 +300,7 @@ jobs:
           python3 -I .claude/skills/verify/scripts/test_cpu.py
           python3 -I .claude/skills/verify/scripts/test_multi.py
           python3 -I .claude/skills/verify/scripts/test_pwdump.py
+          python3 -I .claude/skills/verify/scripts/test_players.py
       - name: Run the journeys
         id: run
         run: |
