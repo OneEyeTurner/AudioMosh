@@ -19,16 +19,24 @@
     for (let i = 0; i < 50 && !(img.complete && img.naturalWidth); i++) await sleep(100);
     return `${img.naturalWidth}x${img.naturalHeight} data=${img.src.startsWith("data:image/jpeg;base64,")}`;
   }
-  // The text of the first toast of `kind`, without its bidi isolates.
-  async function waitToast(kind, ms) {
+  // A toast's text, without its bidi isolates.
+  const toastText = (t) => t.textContent.replace(/[\u2066-\u2069]/g, "").replace(/\s+/g, " ").trim();
+  const toastWith = (kind, has) => [...document.querySelectorAll(`[data-testid='toast'][data-kind='${kind}']`)].find((t) => toastText(t).includes(has));
+  // The text of the first toast of `kind` that has `has` in it.
+  async function waitToast(kind, ms, has = "") {
     const end = Date.now() + ms;
     while (Date.now() < end) {
-      const t = document.querySelector(`[data-testid='toast'][data-kind='${kind}']`);
-      if (t) return t.textContent.replace(/[\u2066-\u2069]/g, "").replace(/\s+/g, " ").trim();
+      const t = toastWith(kind, has);
+      if (t) return toastText(t);
       await sleep(100);
     }
     throw new Error(`timeout waiting for a ${kind} toast`);
   }
+  // Closes the toasts in `within` once verify.sh has shot them.
+  const clearAfterShot = async (within = document) => {
+    await sleep(2500);
+    within.querySelectorAll("[data-testid='toast-dismiss']").forEach((b) => b.click());
+  };
   const mineRead = async (read) => {
     await openIn("audio-toggle", "my-share-0");
     const seen = read();
@@ -137,9 +145,16 @@
     for (let i = 0; i < 50 && q("stage-favorite")?.dataset.state !== "on"; i++) await sleep(100);
     const saved = (await invoke("favorites")).favorites.map((f) => `${f.title} · ${f.artist}`).join(",");
     await report(`HEART before=${before} had=${had} after=${q("stage-favorite").dataset.state} pressed=${q("stage-favorite").getAttribute("aria-pressed")} saved=${saved}`);
+    // The save's toast shows the cover it kept. verify.sh shoots it.
+    const said = await waitToast("love", 5000, "Saved");
+    const savedToast = toastWith("love", "Saved");
+    const thumb = savedToast.querySelector("[data-testid='toast-thumb']");
+    for (let i = 0; i < 30 && thumb && !thumb.naturalWidth; i++) await sleep(100);
+    await report(`SAVED ${said} thumb=${thumb ? `${thumb.naturalWidth}x${thumb.naturalHeight}` : "none"}`);
+    await clearAfterShot(savedToast);
     await report("CHEER me=" + ((await cheered) ? "cheer" : mood(0)));
     // mosh join loves the song, and the host tells this app, its owner. verify.sh shoots the toast.
-    await report("LOVED " + (await waitToast("love", 20000)));
+    await report("LOVED " + (await waitToast("love", 20000, " loved ")));
     const both = async () => { await crewOpen(); return `me=${mood(0)} guest=${mood(1)}`; };
     for (let i = 0; i < 150; i++) {
       await crewOpen();
@@ -289,8 +304,8 @@
       const titles = (await invoke("favorites")).favorites.map((f) => f.title).join(",");
       return `pressed=${b.getAttribute("aria-pressed")} label=${b.getAttribute("aria-label")} saved=${titles}`;
     };
-    await report("LIBSAVED " + (await libraryHeart(true)));
-    await sleep(2500);
+    await report("LIBSAVED " + (await libraryHeart(true)) + " toast=" + (await waitToast("love", 5000, listed.title)));
+    await clearAfterShot();
     await report("LIBREMOVED " + (await libraryHeart(false)));
     await click("library-close");
     (await openIn("audio-toggle", "show-playing-0")).click();

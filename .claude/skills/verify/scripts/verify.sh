@@ -965,6 +965,7 @@ run_app_shows_playing() {
   # so the toast's shot is not held up.
   local clipping=
   if wait_for 60 has_line "$log" CLIP; then clip d-dance 5 & clipping=$!; fi
+  wait_for 30 has_line "$log" SAVED && shot d-saved
   wait_for 60 has_line "$log" LOVED && shot d-loved
   wait_for 30 has_line "$log" BADGE && shot d-fans-still
   # THEME1 comes once the first cover's colors have settled, and THEME2 once the second's have.
@@ -1084,6 +1085,8 @@ run_app_shows_playing() {
   grep -q '^E2E HINT_OK gone=true$' "$log"; check "D Got it closes the hint" $? "$(grep '^E2E HINT_OK' "$log")"
   grep -q '^E2E HEART before=off had=1 after=on pressed=true saved=Night Drive · Mosh Test,Moon 🌙 Drive · Mosh Test$' "$log"
   check "D the heart favorites the song on stage" $? "$(grep '^E2E HEART ' "$log")"
+  grep -q '^E2E SAVED Saved Night Drive to your favorites, with its cover. thumb=64x64$' "$log"
+  check "D a toast says the song went to your favorites, with the cover it kept" $? "$(grep '^E2E SAVED' "$log")"
   grep -q '^E2E HEART2 state=off$' "$log"; check "D the next song's heart is empty" $? "$(grep '^E2E HEART2' "$log")"
   grep -q '^E2E LOVED guest loved Night Drive$' "$log"
   check "D the app, the song's owner, shows that guest loved it" $? "$(grep '^E2E LOVED' "$log")"
@@ -1114,8 +1117,8 @@ run_app_shows_playing() {
     && awk '{ exit !($2 <= 4096) }' <<<"$covers"
   check "D the cover is one 64 px JPEG of at most 4 KiB, named by the favorite's key" $? "$covers"
   grep -q '^E2E APPEARANCE accent=album mood=album$' "$log"; check "D Settings shows Album art picked, as a new install has it" $? "$(grep '^E2E APPEARANCE' "$log")"
-  grep -q '^E2E LIBSAVED pressed=true label=Favorite Second Wind saved=Second Wind,Night Drive,Moon 🌙 Drive$' "$log"
-  check "D a Library entry's heart saves its song" $? "$(grep '^E2E LIBSAVED' "$log")"
+  grep -q '^E2E LIBSAVED pressed=true label=Favorite Second Wind saved=Second Wind,Night Drive,Moon 🌙 Drive toast=Saved Second Wind to your favorites.$' "$log"
+  check "D a Library entry's heart saves its song, and a toast says so" $? "$(grep '^E2E LIBSAVED' "$log")"
   grep -q '^E2E LIBREMOVED pressed=false label=Favorite Second Wind saved=Night Drive,Moon 🌙 Drive$' "$log"
   check "D pressed again, the Library heart removes the song" $? "$(grep '^E2E LIBREMOVED' "$log")"
   python3 -I -c '
