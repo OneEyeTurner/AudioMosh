@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { noSong, readyRows, seatWords, splitWaiting, startingOwner, wonWords } from "./ready.ts";
+import { noSong, readyRows, seatWords, splitWaiting, startingOwner, tookStage, wonWords } from "./ready.ts";
 
 const Q = 255;
 const view = (over = {}) => ({
@@ -396,10 +396,47 @@ test("no other mode sets a row aside", () => {
   }
 });
 
+const votes = (to) => (v) => ({ ...v, members: v.members.map((m) => ({ ...m, vote: to[m.idx] ?? null })) });
+
 test("the Elected win names whose source holds the stage", () => {
-  const v = withMembers({ 0: { sources: [{ id: 0, label: "Spotify" }] } })(view());
-  assert.equal(wonWords(v, { member: 2, source: 1 }), "Cy's mpv has the most votes and is on stage.");
-  assert.equal(wonWords(v, { member: 3, source: Q }), "Di's queue has the most votes and is on stage.");
-  assert.equal(wonWords(v, { member: 0, source: 0 }), "Your Spotify has the most votes and is on stage.");
-  assert.equal(wonWords(v, { member: 0, source: Q }), "Your queue has the most votes and is on stage.");
+  const elected = withMembers({ 0: { sources: [{ id: 0, label: "Spotify" }] } })(view({ mode: { kind: "elected" } }));
+  const won = (k) => wonWords(votes({ 1: k })(elected), k);
+  assert.equal(won({ member: 2, source: 1 }), "Cy's mpv has the most votes and is on stage.");
+  assert.equal(won({ member: 3, source: Q }), "Di's queue has the most votes and is on stage.");
+  assert.equal(won({ member: 0, source: 0 }), "Your Spotify has the most votes and is on stage.");
+  assert.equal(won({ member: 0, source: Q }), "Your queue has the most votes and is on stage.");
+});
+
+test("a stream that holds the stage with no vote for it has not won it", () => {
+  const mpv = { member: 2, source: 1 };
+  const elected = view({ mode: { kind: "elected" }, stage: mpv });
+  assert.equal(wonWords(elected, mpv), "", "nobody voted: the seat that stays when the room leaves Multi, or a stage given back");
+  assert.equal(wonWords(votes({ 0: { member: 1, source: 0 } })(elected), mpv), "", "the only vote is for another stream");
+  // Di went away: a vote for the queue stays, and counts for nothing.
+  const away = withMembers({ 3: { away: true } })(votes({ 0: { member: 3, source: Q } })(view({ mode: { kind: "elected" } })));
+  assert.equal(wonWords(away, { member: 3, source: Q }), "");
+  assert.equal(wonWords(votes({ 0: mpv })(view({ stage: mpv })), mpv), "", "Open mode elects nobody");
+});
+
+test("a stream takes the one stage when it was not the first seat before", () => {
+  const spotify = { member: 1, source: 0 };
+  const mpv = { member: 2, source: 1 };
+  const open = view({ stage: mpv });
+  assert.equal(tookStage(undefined, open), null, "the first view of a room: nothing moved");
+  assert.equal(tookStage(mpv, open), null, "the same stream holds the stage");
+  assert.deepEqual(tookStage(spotify, open), mpv);
+  assert.deepEqual(tookStage(null, open), mpv, "an empty stage was taken");
+  assert.equal(tookStage(spotify, view()), null, "the stage emptied");
+});
+
+test("the seat that stays when the room leaves Multi takes nothing", () => {
+  const first = { member: 1, source: 0 };
+  const other = { member: 2, source: 1 };
+  const multi = view({ mode: { kind: "multi" }, stage: first, seats: [{ key: first }, { key: other }] });
+  assert.equal(tookStage(null, multi), null, "a seat taken in Multi is no win");
+  assert.equal(tookStage(other, multi), null, "nor is a seat that moves up to first");
+  for (const kind of ["open", "elected", "queue", "roundRobin"]) {
+    assert.equal(tookStage(multi.stage, view({ mode: { kind }, stage: first })), null, kind);
+  }
+  assert.deepEqual(tookStage(multi.stage, view({ mode: { kind: "elected" }, stage: other })), other, "the votes moved the stage as the room left Multi");
 });

@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from "svelte";
   import { store } from "./store.svelte";
-  import { fmtTurn, findMember, keyOf, sameKey } from "./util";
+  import type { KeyView } from "./api";
+  import { fmtTurn, findMember, sameKey } from "./util";
   import { MODE_LABEL } from "./modes";
-  import { readyRows, splitWaiting, wonWords, type Row } from "./ready";
+  import { readyRows, splitWaiting, tookStage, wonWords, type Row } from "./ready";
   import { AIM } from "./lasers";
   import { roundSummary, slotsOf, MARK_PATH } from "./turns";
   import { turnLeft } from "./turnclock.svelte";
@@ -58,17 +59,15 @@
   }
   onDestroy(() => clearTimeout(markTimer));
 
-  const soloStageId = $derived(mode.kind !== "multi" && v.stage ? keyOf(v.stage.member, v.stage.source) : null);
-  let lastStage: string | null | undefined;
+  let lastStage: KeyView | null | undefined;
   let said = $state("");
   $effect(() => {
-    const id = soloStageId;
-    const before = lastStage;
-    lastStage = id;
-    if (before === undefined || !id || id === before) return;
+    const took = tookStage(lastStage, v);
+    lastStage = v.stage;
+    if (!took) return;
     untrack(() => {
-      void land(v.stage!);
-      if (mode.kind === "elected") said = wonWords(v, v.stage!);
+      void land(took);
+      said = wonWords(v, took);
     });
   });
 </script>
