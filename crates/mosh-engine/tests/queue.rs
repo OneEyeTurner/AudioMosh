@@ -836,15 +836,24 @@ async fn share_back_after_the_last_track() -> Vec<String> {
     let frames = w.samples.len() / 2;
     let window = (0.1 * wavcheck::RATE) as usize;
     let windows = frames / window;
-    let loud = |i: usize, hz: f64| {
+    let amplitude = |i: usize, hz: f64| {
         let part = wavcheck::Wav {
             samples: w.samples[i * window * 2..(i + 1) * window * 2].to_vec(),
         };
-        part.amplitude_at(hz) > 0.05
+        part.amplitude_at(hz)
     };
-    let end = (0..windows).rev().find(|&i| loud(i, 440.0));
+    // The track's last window is read against the tone's own level, which levelling sets: a
+    // window is the track's once the tone fills a tenth of it, whatever gain the tone played at.
+    // A break in the share can leak as much as that into this reading, so the tone must also be
+    // the louder of the two there.
+    let tone = (0..windows)
+        .map(|i| amplitude(i, 440.0))
+        .fold(0.0, f64::max);
+    assert!(tone > 0.05, "the track never played: {tone:.4}");
+    let in_track = |i: usize| amplitude(i, 440.0) > (tone / 10.0).max(amplitude(i, 660.0));
+    let end = (0..windows).rev().find(|&i| in_track(i));
     let end = end.expect("the track never played") + 1;
-    let heard = (end..windows).find(|&i| loud(i, 660.0));
+    let heard = (end..windows).find(|&i| amplitude(i, 660.0) > 0.05);
     let heard = heard.expect("the share never came back after the track");
     let gap = Duration::from_millis((heard - end) as u64 * 100);
     let held = frozen(end * window..heard * window);
