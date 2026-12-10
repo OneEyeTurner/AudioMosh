@@ -306,7 +306,8 @@
     };
     await report("LIBSAVED " + (await libraryHeart(true)) + " toast=" + (await waitToast("love", 5000, listed.title)));
     await clearAfterShot();
-    await report("LIBREMOVED " + (await libraryHeart(false)));
+    await report("LIBREMOVED " + (await libraryHeart(false)) + " toast=" + (await waitToast("info", 5000, listed.title)));
+    await clearAfterShot();
     await click("library-close");
     (await openIn("audio-toggle", "show-playing-0")).click();
     await waitText("stage-label", "mpv", 10000);

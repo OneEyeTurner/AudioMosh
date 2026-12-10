@@ -531,6 +531,7 @@ class RoomStore {
     try {
       if (keys.length) {
         this.favorites = await api.removeFavorites(keys);
+        this.toast(`Removed ${title} from your favorites.`, "info");
       } else {
         const { favorites, cover } = await add();
         this.favorites = favorites;
