@@ -25,7 +25,8 @@ pub const MAX_QUERY_CHARS: usize = 200;
 pub const MAX_HITS: usize = 3;
 /// Channel names are labels.
 pub const MAX_CHANNEL_CHARS: usize = MAX_LABEL_CHARS;
-/// Measured: 2 s on a pip-installed yt-dlp. The standalone build unpacks itself first.
+/// A real search took 1.3 s, the median of five on 2026-12-10 (`tests/search_live.rs`). The
+/// standalone yt-dlp unpacks itself first, and a slow network takes longer.
 pub const SEARCH_TIMEOUT: Duration = Duration::from_secs(20);
 /// Stdout lines read before the search gives up on finding more hits.
 const MAX_LINES: usize = 64;
@@ -207,7 +208,12 @@ async fn run(query: &SearchQuery, opts: &FetchOptions) -> Result<Vec<Hit>, Searc
     let mut lines = 0;
     while let Some((line, ended)) = next_line(&mut out).await {
         lines += 1;
-        hits.extend(parse_hit(&line));
+        // The page keys a row by its id, so an id seen before is no new hit.
+        if let Some(hit) = parse_hit(&line)
+            && hits.iter().all(|h: &Hit| h.id != hit.id)
+        {
+            hits.push(hit);
+        }
         if hits.len() >= MAX_HITS || lines >= MAX_LINES {
             // The tree ends with this function, and the pipes with it.
             stderr_task.abort();

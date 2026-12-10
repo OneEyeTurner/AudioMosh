@@ -125,10 +125,25 @@ async fn lines_that_are_not_hits_are_skipped() {
 
 #[tokio::test]
 async fn endless_hits_stop_at_three_and_ytdlp_is_ended() {
-    let stub = Stub::new(r#"exec yes 'audiomosh-hit {"id": "vid00000001", "title": "Again"}'"#);
+    let stub = Stub::new(
+        r#"n=0
+while :; do
+  n=$((n + 1))
+  printf 'audiomosh-hit {"id": "vid%08d", "title": "Again"}\n' "$n"
+done"#,
+    );
     let started = Instant::now();
     let found = stub.search("songs").await.unwrap();
     assert_eq!(found.len(), MAX_HITS);
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn a_repeated_id_is_one_hit() {
+    let stub = Stub::new(r#"exec yes 'audiomosh-hit {"id": "vid00000001", "title": "Again"}'"#);
+    let started = Instant::now();
+    let found = stub.search("songs").await.unwrap();
+    assert_eq!(found.len(), 1);
     assert!(started.elapsed() < Duration::from_secs(5));
 }
 
