@@ -165,6 +165,13 @@ const CPU_HOLD_MS = __CPU_WINDOW_S__ * 1000 + 800;
     await cpu("CPU_FOUR");
     await report("FOUR " + seen() + " bars=" + loudestBands());
     await sleep(1000);
+    // The wave look on four seats: each seat's wave draws with a gradient of its own.
+    for (let i = 0; i < 14 && tiles()[0]?.querySelector("[data-look]")?.dataset.look !== "wave"; i++) { await click("stage-bars-style"); await sleep(400); }
+    await sleep(800);
+    const waves = tiles().map((t) => [t.querySelector("linearGradient")?.id, getComputedStyle(t.querySelector("[data-testid^='seat-wave-']") ?? t).stroke]);
+    const ids = [...document.querySelectorAll("[id]")].map((e) => e.id);
+    await report("WAVE look=" + tiles().map((t) => t.querySelector("[data-look]")?.dataset.look).join(",") +
+      " own=" + waves.every(([id, stroke]) => !!id && stroke === `url("#${id}")`) + " dupIds=" + ids.filter((x, i) => ids.indexOf(x) !== i).join(","));
     await report("EXIT 0");
   } catch (e) { await report("FAIL " + e.message); await report("EXIT 1"); }
 })();

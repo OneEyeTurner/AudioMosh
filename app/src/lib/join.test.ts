@@ -134,6 +134,13 @@ test("members who take or give up a seat are named once, and a swap names no one
   assert.deepEqual(seatMoves(view({ mode: { kind: "open" }, seats: [seat(2)] }), before), { joined: [], left: [] }, "a mode change");
 });
 
+test("the member whose seat the host takes hears the toast, not a line that it left", () => {
+  const seated = view({ seats: [seat(2), seat(1), seat(3)] });
+  const gone = view({ seats: [seat(2)] });
+  assert.deepEqual(seatMoves(seated, gone, takenOff(seated, gone, null)), { joined: [], left: [3] });
+  assert.deepEqual(seatMoves(seated, gone, takenOff(seated, gone, { member: 1, source: 0 })), { joined: [], left: [1, 3] }, "I left it myself");
+});
+
 test("the host taking my seat away is told, and my own leave, a swap or a stopped share is not", () => {
   const seated = view({ seats: [seat(2), seat(1)] });
   const gone = view({ seats: [seat(2)] });

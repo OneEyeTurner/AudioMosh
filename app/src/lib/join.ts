@@ -61,10 +61,11 @@ function leavers(prev: JoinView, next: JoinView): number[] {
 }
 
 /** Who took a seat and who gave one up between two Multi states, in seat order. It counts members,
- * not streams, so a swap is neither. Nothing on a mode change. */
-export function seatMoves(prev: JoinView | null, next: JoinView): { joined: number[]; left: number[] } {
+ * not streams, so a swap is neither. Nothing on a mode change. The member whose seat the host took
+ * (`takenOff`) hears the toast for it instead, so it is not among those who left. */
+export function seatMoves(prev: JoinView | null, next: JoinView, takenOff: Key | null = null): { joined: number[]; left: number[] } {
   if (!prev || prev.mode.kind !== "multi" || next.mode.kind !== "multi") return { joined: [], left: [] };
-  return { joined: leavers(next, prev), left: leavers(prev, next) };
+  return { joined: leavers(next, prev), left: leavers(prev, next).filter((m) => m !== takenOff?.member) };
 }
 
 /** My seat the host took off the stage: mine in `prev` and gone in `next` while Multi stays, with
