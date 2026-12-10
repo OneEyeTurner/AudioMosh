@@ -74,19 +74,24 @@ function ink() {
 // The canvas pixels the stage visual must keep clear. `below` counts the back canvas's pixels with
 // ink under the line where the card's row ends, plus its bottom margin and the card's gap (the
 // stage bar's progress line starts there), and `outside` those of the front canvas that are not
-// inside the cover's box. `edge` is the most opaque pixel of the back canvas's outermost ring: the
-// card is open on the room's ground, so the back fades out before it meets the card's edge. `text`
-// is the most opaque pixel of the back canvas under any line of text the card shows, found from its
-// text nodes: the theme gives text its contrast on the bare ground. The device pixels are read at
-// full size.
+// inside the cover's box. The back canvas reaches past the card into the page's gutter. `edge` is
+// the most opaque pixel of its outermost ring, on the sides where the room's ground goes on: the
+// back fades out before it ends there. A side on the edge of what scrolls the card, which is the
+// window's own edge, is left out: a picture runs off the window. `text` is the most opaque pixel of
+// the back canvas under any line of text the card shows, found from its text nodes: the theme gives
+// text its contrast on the bare ground. The device pixels are read at full size.
 function spill() {
   const card = q("stage-card"), back = q("stage-visual-back"), front = q("stage-visual-front");
   if (!card || !back || !front || !back.width) return null;
-  const row = card.querySelector(".row").getBoundingClientRect(), box = card.getBoundingClientRect();
-  const dpr = back.width / (box.width - 2 * card.clientLeft);
-  const top = box.top + card.clientTop;
-  const left = box.left + card.clientLeft;
+  const row = card.querySelector(".row").getBoundingClientRect(), box = front.getBoundingClientRect(), view = back.getBoundingClientRect();
+  const dpr = back.width / view.width;
+  // The back canvas's own corner: its pixels are counted from there. The front canvas is the card's.
+  const top = view.top, left = view.left;
   const limit = row.bottom - top + (parseFloat(getComputedStyle(card.querySelector(".row")).marginBottom) || 0) + (parseFloat(getComputedStyle(card).rowGap) || 0);
+  let scroller = card.parentElement;
+  while (scroller && getComputedStyle(scroller).overflowX === "visible") scroller = scroller.parentElement;
+  const sLeft = scroller ? scroller.getBoundingClientRect().left + scroller.clientLeft : -Infinity;
+  const open = { left: view.left <= sLeft + 0.5, right: !!scroller && view.right >= sLeft + scroller.clientWidth - 0.5 };
   const inkIn = (c, y0, y1, skip) => {
     const w = c.width, h = Math.max(0, Math.min(c.height, Math.round(y1)) - Math.max(0, Math.round(y0)));
     if (!h) return 0;
@@ -103,12 +108,12 @@ function spill() {
   // The cover's box in device pixels, 3 CSS pixels wider on every side: the Moons clip the front
   // canvas to the box plus 2, and a pixel more is for anti-aliasing.
   const pad = 3 * dpr;
-  const cover = art ? [(art.left - left) * dpr - pad, (art.top - top) * dpr - pad, (art.right - left) * dpr + pad, (art.bottom - top) * dpr + pad] : null;
+  const cover = art ? [(art.left - box.left) * dpr - pad, (art.top - box.top) * dpr - pad, (art.right - box.left) * dpr + pad, (art.bottom - box.top) * dpr + pad] : null;
   const w = back.width, h = back.height, d = back.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, w, h).data;
   const edge = () => {
     let most = 0;
     for (let x = 0; x < w; x++) most = Math.max(most, d[x * 4 + 3], d[((h - 1) * w + x) * 4 + 3]);
-    for (let y = 0; y < h; y++) most = Math.max(most, d[y * w * 4 + 3], d[(y * w + w - 1) * 4 + 3]);
+    for (let y = 0; y < h; y++) most = Math.max(most, open.left ? 0 : d[y * w * 4 + 3], open.right ? 0 : d[(y * w + w - 1) * 4 + 3]);
     return most;
   };
   // Text a person sees: not under an element at opacity 0 or not visible, cut by every element up
@@ -138,5 +143,5 @@ function spill() {
     }
     return most;
   };
-  return { edge: edge(), text: text(), below: inkIn(back, (limit + 1) * dpr, back.height), outside: inkIn(front, 0, front.height, cover) };
+  return { edge: edge(), text: text(), below: inkIn(back, (limit + 1) * dpr, back.height), outside: inkIn(front, 0, front.height, cover), open: (open.left ? "l" : "") + (open.right ? "r" : "") || "none", gutter: Math.round(box.left - view.left) };
 }

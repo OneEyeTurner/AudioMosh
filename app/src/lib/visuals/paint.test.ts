@@ -116,6 +116,16 @@ test("the geometry reads the cover's centre and side though a thump has grown it
   assert.equal(calm.hasCover, true);
 });
 
+test("the geometry's view is the back canvas's box, and the card's own when the canvas has no gutter", () => {
+  const row = { x: 18, y: 44, w: 410, h: 112 };
+  const o = { scale: 1, hasCover: true, marginBelow: 10, gap: 12 };
+  assert.deepEqual(geometryOf({ w: 446, h: 200 }, row, null, o).view, { x: 0, y: 0, w: 446, h: 200 });
+  const view = { x: -16, y: -16, w: 478, h: 232 };
+  const g = geometryOf({ w: 446, h: 200 }, row, null, { ...o, view });
+  assert.deepEqual(g.view, view);
+  assert.deepEqual([g.w, g.h, g.limit], [446, 200, 178], "the card's own measures do not move with the gutter");
+});
+
 test("with no cover element the geometry sits at the card's left padding", () => {
   const g = geometryOf({ w: 446, h: 150 }, { x: 18, y: 44, w: 410, h: 100 }, null, { scale: 1, hasCover: true, marginBelow: 0, gap: 12 });
   assert.deepEqual([g.coverS, g.cx, g.cy, g.hasCover], [0, PAD, 94, false]);

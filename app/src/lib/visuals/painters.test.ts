@@ -11,7 +11,7 @@ import { BANDS, makeLive, pushBeat, stepLive, stillLive } from "./paint.ts";
 const DT = 1 / 60;
 const THEMES = [true, false];
 const colors = (dark) => ({ c1: [139, 92, 246], c2: [34, 211, 238], gray: dark ? [58, 66, 80] : [196, 202, 214], dark });
-const scene = (dark, over = {}) => ({ w: 446, h: 200, pad: 18, hasCover: true, coverX: 26, coverY: 44, coverS: 112, cx: 82, cy: 100, rowY: 44, rowH: 112, limit: 178, colors: colors(dark), ...over });
+const scene = (dark, over = {}) => ({ w: 446, h: 200, view: { x: 0, y: 0, w: over.w ?? 446, h: over.h ?? 200 }, pad: 18, hasCover: true, coverX: 26, coverY: 44, coverS: 112, cx: 82, cy: 100, rowY: 44, rowH: 112, limit: 178, colors: colors(dark), ...over });
 const LOUD = [0.9, 0.8, 0.6, 0.5, 0.4, 0.3, 0.2];
 
 /** A card with a painter on it: `frame` draws one more frame of what the page would feed it. */
@@ -152,6 +152,18 @@ test("nothing but the aurora draws below the row, where the stage bar's line beg
     const limited = clips.filter((r) => r.op === "rect" && r.args[1] === 0 && r.args[3] === 178);
     if (visual === "aurora") assert.equal(clips.length, 0, "the aurora lights the whole card");
     else assert.ok(limited.length >= 1, `${visual} drew with no limit at the stage bar`);
+  }
+});
+
+test("a visual draws on into the gutter around the card, and still stops at the stage bar", () => {
+  const view = { x: -16, y: -16, w: 446 + 32, h: 200 + 32 };
+  for (const visual of VISUALS) {
+    if (visual === "aurora") continue;
+    const c = card(visual, true, { view });
+    c.frame({ bands: LOUD });
+    const clips = c.back.calls.map((x, i) => (x.op === "clip" ? c.back.calls[i - 1] : null)).filter(Boolean);
+    const whole = clips.filter((r) => r.op === "rect" && r.args[0] === -16 && r.args[1] === -16 && r.args[2] === 478 && r.args[1] + r.args[3] === 178);
+    assert.ok(whole.length >= 1, `${visual} clips to ${JSON.stringify(clips.map((r) => r.args))}: the card's box, not the canvas's`);
   }
 });
 

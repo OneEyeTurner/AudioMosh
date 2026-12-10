@@ -75,10 +75,11 @@
   }
   .banner :global(svg) { flex: none; }
   .close { flex: none; margin: -6px 0 -6px auto; color: inherit; }
-  .body { flex: 1; min-height: 0; overflow: auto; padding: 16px; }
+  /* `--gutter` is the free ground around the cards, which the stage visual may draw on. */
+  .body { --gutter: 16px; flex: 1; min-height: 0; overflow: auto; padding: var(--gutter); }
   .page { max-width: 1600px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
   .main { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
   @media (max-width: 719px) {
-    .body { padding: 12px; }
+    .body { --gutter: 12px; }
   }
 </style>

@@ -7,12 +7,14 @@
   import { painterFor } from "./visuals/index.ts";
   import { parseColor, restGray } from "./visuals/color.ts";
   import { clamp, copyRgb, geometryOf, makeLive, paintMask, pushBeat, stepLive, stillLive } from "./visuals/paint.ts";
-  import type { Box, Colors, Live, Painter, Rgb, Scene } from "./visuals/paint.ts";
+  import type { Box, Colors, Live, Open, Painter, Rgb, Scene } from "./visuals/paint.ts";
 
   /** Left, top, right, bottom, in the window's coordinates. */
   type Clip = [number, number, number, number];
 
-  // `back` lies under the card's text and cover, `front` over them. The frame loop runs only while
+  // `back` lies under the card's text and cover, `front` over them. `back` reaches past the card
+  // into the page's gutter, so a picture ends in its own shape and not at the card's box, and the
+  // painters still draw in the card's coordinates. The frame loop runs only while
   // levels flow or a painter is still settling, and not while the window is hidden, Settings covers
   // the room or motion is reduced; reduced motion draws one still frame per change instead.
   let {
@@ -111,24 +113,40 @@
       const q = e.getBoundingClientRect();
       return { x: q.left - ox, y: q.top - oy, w: q.width, h: q.height };
     };
+    const view = box(back!);
     const dpr = window.devicePixelRatio || 1;
-    for (const c of [back!, front!, mask]) {
-      const pw = Math.round(w * dpr);
-      const ph = Math.round(h * dpr);
+    const size = (c: HTMLCanvasElement, cw: number, ch: number) => {
+      const pw = Math.round(cw * dpr);
+      const ph = Math.round(ch * dpr);
       if (c.width !== pw) c.width = pw;
       if (c.height !== ph) c.height = ph;
-    }
+    };
+    size(back!, view.w, view.h);
+    size(mask, view.w, view.h);
+    size(front!, w, h);
     const m = mask.getContext("2d")!;
-    m.setTransform(dpr, 0, 0, dpr, 0, 0);
-    m.clearRect(0, 0, w, h);
-    paintMask(m, w, h, textBoxes(card, ox, oy));
+    m.setTransform(dpr, 0, 0, dpr, -view.x * dpr, -view.y * dpr);
+    m.clearRect(view.x, view.y, view.w, view.h);
+    paintMask(m, view, openSides(card, back!), textBoxes(card, ox, oy));
     const g = geometryOf({ w, h }, box(row!), cover ? box(cover) : null, {
       scale: thump,
       hasCover,
       marginBelow: parseFloat(getComputedStyle(row!).marginBottom) || 0,
       gap: parseFloat(getComputedStyle(card).rowGap) || 0,
+      view,
     });
     scene = { ...g, colors };
+  }
+
+  /** The sides of `canvas` that reach the edge of what scrolls the card, which in the room is the
+   * window's own edge: the nearest element above the card that clips its overflow. */
+  function openSides(card: HTMLElement, canvas: HTMLElement): Open {
+    let e = card.parentElement;
+    while (e && getComputedStyle(e).overflowX === "visible") e = e.parentElement;
+    if (!e) return { left: false, right: false };
+    const left = e.getBoundingClientRect().left + e.clientLeft;
+    const c = canvas.getBoundingClientRect();
+    return { left: c.left <= left + 0.5, right: c.right >= left + e.clientWidth - 0.5 };
   }
 
   /** Each line of text the card shows, from its text nodes, in the card's coordinates: none under
@@ -193,10 +211,10 @@
       measure(back!.parentElement!);
       measureStale = false;
     }
-    bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    fctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const g = scene!;
-    bctx.clearRect(0, 0, g.w, g.h);
+    bctx.setTransform(dpr, 0, 0, dpr, -g.view.x * dpr, -g.view.y * dpr);
+    fctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    bctx.clearRect(g.view.x, g.view.y, g.view.w, g.view.h);
     fctx.clearRect(0, 0, g.w, g.h);
     if (stage === "idle") {
       // Nothing on stage: nothing drawn, and the next song starts a picture of its own.
@@ -293,8 +311,10 @@
 
 <style>
   /* Over the whole card, which `StageCard` makes a stacking context of its own: `back` sits under
-     the card's text and cover, `front` over them. Neither takes a click. */
+     the card's text and cover, `front` over them. Neither takes a click. `back` reaches into the
+     gutter around the card (`--gutter`, the room page's own padding), where there is no control
+     and no text. */
   .fx { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-  .back { z-index: -1; }
+  .back { z-index: -1; inset: calc(-1 * var(--gutter, 0px)); width: calc(100% + 2 * var(--gutter, 0px)); height: calc(100% + 2 * var(--gutter, 0px)); }
   .front { z-index: 2; }
 </style>
