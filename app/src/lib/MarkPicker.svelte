@@ -3,16 +3,21 @@
   // each a card with a live preview of your own alien wearing it. Tab reaches the checked card and
   // the arrow keys move and pick, as in any radio group. A pick saves at once through the settings,
   // which also tells the room, and is said once. Above the group, your pick at the sizes friends
-  // see it: on your row in Ready to play, on the turn line and on the stage card's owner line.
+  // see it: on your row in Ready to play, on the turn line and on the stage card's owner line, and
+  // on your saucer's rider in the sky.
   import { store } from "./store.svelte";
   import { decode } from "./look";
   import { DEFAULT_MARK, GROUPS, KIND_LABEL, MARK, MARKS, markOf, type MarkId } from "./marks";
   import StageMark from "./StageMark.svelte";
+  import SaucerPic from "./SaucerPic.svelte";
+  import { decode as decodeSaucer, safeSaucer, type SaucerLook } from "./saucer";
 
   let { labelledby }: { labelledby: string } = $props();
 
   const alien = $derived(decode(store.settings.look, store.settings.avatar));
   const mine = $derived(markOf(store.settings.stageMark));
+  /** The saucer you fly, as the maker draws it in the sky, with no trail: the strip has no room for one. */
+  const ship = $derived<SaucerLook>({ ...decodeSaucer(store.settings.saucerLook, safeSaucer(store.settings.saucer, store.settings.avatar)), trail: "none" });
   let said = $state("");
   // The alien's size in each place: `SourceRow`, `TurnStatus`, and `StageCard` and `SeatTile`.
   const SEEN = [
@@ -31,6 +36,7 @@
   {#each SEEN as at (at.size)}
     <figure data-size={at.size}><span class="at"><StageMark look={alien} size={at.size} mark={mine} ground="var(--surface-2)" /></span><figcaption>{at.where}</figcaption></figure>
   {/each}
+  <figure data-size="sky"><SaucerPic look={alien} saucer={ship} width={96} seed={3} mark={mine} /><figcaption>In the sky</figcaption></figure>
 </div>
 <div class="picker" role="radiogroup" aria-labelledby={labelledby} data-testid="mark-picker">
   {#each GROUPS as g (g.id)}

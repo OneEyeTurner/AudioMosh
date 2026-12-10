@@ -57,12 +57,14 @@
       " framed=" + framed + " dialogScroll=" + dialog.scrollTop + " errors=" + thrown());
     await sleep(2500); // verify.sh screenshots n-picker
 
-    // The strip above the cards: Party hat at 26, 20 and 16 px, where friends see it.
+    // The strip above the cards: Party hat at 26, 20 and 16 px, where friends see it, then on the
+    // rider of your saucer in the sky, a picture 96 px wide.
     const seen = q("mark-seen");
     seen.scrollIntoView({ block: "center" });
     const seenMarks = [...seen.querySelectorAll("figure")].map((f) => {
       const mark = f.querySelector('[data-testid="stage-mark"]');
-      return f.dataset.size + ":" + mark?.dataset.mark + ":" + Math.round(mark?.querySelector(".alien")?.getBoundingClientRect().width ?? 0);
+      const drawn = f.dataset.size === "sky" ? f.querySelector(".pic") : mark?.querySelector(".alien");
+      return f.dataset.size + ":" + mark?.dataset.mark + ":" + Math.round(drawn?.getBoundingClientRect().width ?? 0);
     });
     await report("SEEN mark=" + seen.dataset.mark + " sizes=" + seenMarks.join(",") + " where=" + [...seen.querySelectorAll("figcaption")].map((c) => c.textContent).join("|") +
       " hidden=" + seen.getAttribute("aria-hidden") + " framed=" + inFrame(seen) + " dialogScroll=" + dialog.scrollTop);
