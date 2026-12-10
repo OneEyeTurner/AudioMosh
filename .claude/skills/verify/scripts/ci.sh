@@ -168,6 +168,7 @@ SHOTS=(
   "C c-youtube the queue bar offering Enable YouTube links while its link box is in use, before any download"
   "C c-youtube-on YouTube links on, installed from a local stand-in for the GitHub releases"
   "C c-search words typed in the link box: three YouTube results with title, channel and length, two with a thumbnail, the first marked by the arrow key, the third live"
+  "C c-paste words pasted in the link box: three pauses later no search ran, and the button reads Search"
   "C c-youtube-settings Settings, Library: YouTube links, showing the installed yt-dlp and Deno"
   "C c-stage-keep the stage card after Keep in its stage bar: the bookmark is filled, the song on stage is in the library"
   "C c-keep the queue after Keep in the stage bar: the song's row says Kept too"
