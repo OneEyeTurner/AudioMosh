@@ -9,6 +9,16 @@ use crate::effects::CEILING;
 /// whose peaks stand up to 17 dB over its loudness reaches it before the ceiling stops the raise.
 pub const TARGET_LUFS: f64 = -18.0;
 
+/// How far over what plays the stage bars and the beat detector read a queued track, in dB. They
+/// read levels on a fixed scale, and levelling turns a track down by up to 12 dB, for a master at
+/// -6 LUFS. 6 dB is the middle of that loss, so a track that was turned down stands within 6 dB of
+/// where it stood unlevelled: 0.15 of a bar's height. Measured on seven files from -8 to -35 LUFS,
+/// levelled: with 6 dB no file loses more than one beat it showed unlevelled, and the bass bar is
+/// at full height under 4 % of the time. With none, a passage 16 dB down loses 8 of its 21 beats.
+/// From 10 dB the bass bar is at full height so often that beats go unseen again: a quiet
+/// recording loses 48 of 420.
+pub const METER_MAKEUP_DB: f32 = 6.0;
+
 /// A block is 400 ms, and a new one starts every 100 ms.
 const STEP: usize = 4_800;
 const STEPS_PER_BLOCK: usize = 4;

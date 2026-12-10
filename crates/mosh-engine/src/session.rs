@@ -1054,7 +1054,8 @@ impl Session {
     /// The first seat's seven band levels, 0 to 1 from bass to treble, and its beat count, as this
     /// member hears it, while [`Session::measure_stage`] or [`Session::hear_stage`] is on: measured
     /// after decode from the seat's stream before its local volume, or for my own live share on
-    /// that seat, from what it sends. The bands fall to 0 within `mosh_audio::levels::DECAY_MS`
+    /// that seat, from what it sends. A queued track is read
+    /// `mosh_audio::loudness::METER_MAKEUP_DB` over what plays. The bands fall to 0 within `mosh_audio::levels::DECAY_MS`
     /// when the seat goes quiet or stops, when this member listens to something else, or when
     /// measuring stops, and read 0 at once when the stage empties. The count goes up by one on each
     /// bass onset and keeps its value as the bands fall. My share's tap and the mixer each count on

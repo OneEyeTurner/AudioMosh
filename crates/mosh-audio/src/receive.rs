@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use mosh_core::ids::StreamKey;
+use mosh_core::ids::{SourceId, StreamKey};
 use mosh_core::playout::{DriftController, JitterBuffer, JitterStats, Next};
 use mosh_core::wire::{
     CHANNELS, FRAME_SAMPLES, MAX_OPUS_PAYLOAD, MAX_STAGE, MAX_SUBSCRIPTIONS, SAMPLE_RATE,
@@ -15,6 +15,7 @@ use thiserror::Error;
 use crate::codec::{FRAME_LEN, OpusDecoder};
 use crate::effects::Limiter;
 use crate::levels::{Analyzer, Levels};
+use crate::loudness::METER_MAKEUP_DB;
 use crate::resample::{RATE_RANGE, SINC};
 
 /// Steady buffer: 200 ms at 48 kHz.
@@ -264,6 +265,16 @@ struct Gauge {
     counted: u8,
 }
 
+/// The gain a gauge reads `stream` at. A queued track plays levelled, and its gauge reads it
+/// [`METER_MAKEUP_DB`] over what plays, so the bars and the beats stay as strong as they were
+/// before tracks were levelled. Every other stream reads as it plays.
+fn gauge_gain(stream: Option<StreamKey>) -> f32 {
+    match stream {
+        Some(k) if k.source == SourceId::QUEUE => 10f32.powf(METER_MAKEUP_DB / 20.0),
+        _ => 1.0,
+    }
+}
+
 /// Mixes every subscribed stream into one output block, and measures the band levels of up to
 /// [`MAX_STAGE`] of them, one per seat, for the stage visualizer.
 pub struct Mixer {
@@ -347,7 +358,8 @@ impl Mixer {
     /// silence for a seat with `None`. A stream that renders nothing, unsubscribed or starved,
     /// measures as silence, so its bands fall. A stream that was measured at another seat takes its
     /// gauge with it, so its bands and beats carry on from where they were; a new stream takes the
-    /// gauge its seat had, whose bands fall to it at their own pace. Allocates nothing.
+    /// gauge its seat had, whose bands fall to it at their own pace. A queued track's gauge reads
+    /// it [`METER_MAKEUP_DB`] over what plays. Allocates nothing.
     pub fn analyze(&mut self, streams: Measured) {
         for (seat, stream) in streams.into_iter().enumerate() {
             if stream.is_some()
@@ -357,6 +369,7 @@ impl Mixer {
                 self.gauges.swap(seat, from);
             }
             self.gauges[seat].stream = stream;
+            self.gauges[seat].analyzer.hear_at(gauge_gain(stream));
         }
     }
 
@@ -401,6 +414,7 @@ mod tests {
     use crate::send::Sender;
     use mosh_core::ids::{MemberIdx, SourceId};
     use mosh_core::playout::TRIM_AFTER;
+    use std::f32::consts::TAU;
 
     /// A mixer subscribed to `KEY`.
     fn keyed_mixer() -> Mixer {
@@ -830,6 +844,88 @@ mod tests {
         render_tones(&mut mixer, &tones, &mut rendered, DECAY_MS as usize / 10);
         assert_eq!(levels[1].load().bands, [0.0; BANDS]);
         assert!(levels[0].load().bands[0] > 0.9, "{:?}", levels[0].load());
+    }
+
+    /// On-time packets of `pcm`, interleaved 48 kHz stereo, cut to whole 20 ms frames.
+    fn stream(pcm: &[f32]) -> Vec<Packet> {
+        let mut sender = Sender::new(7);
+        let mut out = Vec::new();
+        for (k, frame) in pcm.as_chunks::<FRAME_LEN>().0.iter().enumerate() {
+            sender.push(frame, |seq, p| {
+                out.push((k as f64 * 20.0 + 20.0, seq, p.to_vec()))
+            });
+        }
+        out
+    }
+
+    /// A beat as loud as a loud master: a kick every half second over a steady tone, 4 s at full
+    /// strength and then 8 s that play 25 dB down, where the kicks stand 3 dB over the least the
+    /// beat detector sees. Interleaved 48 kHz stereo, both channels alike.
+    fn beat_with_a_hushed_passage() -> Vec<f32> {
+        let rate = SAMPLE_RATE as f32;
+        (0..12 * SAMPLE_RATE as usize)
+            .flat_map(|i| {
+                let t = i as f32 / rate;
+                let kick = 0.8 * (-(t % 0.5) * 30.0).exp() * (TAU * 55.0 * t).sin();
+                let bed = 0.27 * (TAU * 500.0 * t).sin();
+                let strength = if t < 4.0 { 1.0 } else { 0.056 };
+                let s = strength * (kick + bed);
+                [s, s]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_levelled_queued_track_drives_the_bars_and_the_beats_as_it_did_unlevelled() {
+        use crate::loudness::Meter;
+        let track = beat_with_a_hushed_passage();
+        let mut meter = Meter::new();
+        meter.push(&track);
+        let gain = meter.finish(true).gain();
+        assert!(
+            (0.45..0.52).contains(&gain),
+            "turned down by about 6 dB: {gain}"
+        );
+        let levelled: Vec<f32> = track.iter().map(|s| s * gain).collect();
+
+        // A stream that is no queued track reads as it plays, which is how every track read
+        // before tracks were levelled.
+        let (before, queued) = (
+            KEY,
+            StreamKey {
+                source: SourceId::QUEUE,
+                ..member(2)
+            },
+        );
+        let mut mixer = Mixer::new(RATE).unwrap();
+        mixer.subscribe(&[before, queued]);
+        mixer.analyze(seats(&[before, queued]));
+        let levels = mixer.levels();
+        let (unlevelled, levelled) = (stream(&track), stream(&levelled));
+        let streams = [(before, &unlevelled[..]), (queued, &levelled[..])];
+        let mut rendered = 0;
+        let mut apart = 0.0f32;
+        let mut at_hush = [0u8; 2];
+        // The 200 ms prebuffer, then the 12 s track.
+        for block in 0..1_220 {
+            render_tones(&mut mixer, &streams, &mut rendered, 1);
+            let (was, is) = (levels[0].load(), levels[1].load());
+            if block == 440 {
+                at_hush = [was.beats, is.beats];
+            }
+            for (a, b) in was.bands.iter().zip(is.bands) {
+                apart = apart.max((a - b).abs());
+            }
+        }
+        let hushed = |seat: usize| levels[seat].load().beats.wrapping_sub(at_hush[seat]);
+        assert_eq!(
+            hushed(0),
+            15,
+            "the kicks of the hushed passage after its first"
+        );
+        assert_eq!(hushed(1), hushed(0), "beats seen in the hushed passage");
+        // The track lost 6.3 dB and the make-up gives 6 back. 0.1 of a bar is 4 dB.
+        assert!(apart < 0.1, "the bands stand {apart} apart");
     }
 
     /// What measuring the stage adds to the mix thread: one stream decoded, resampled and mixed
