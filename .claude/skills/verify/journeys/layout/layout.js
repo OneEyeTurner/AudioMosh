@@ -75,7 +75,9 @@
   const visual = async (look, where) => {
     await pickLook(look);
     let most = 0, drawn = 0, edge = 0, text = 0, below = 0, out = null;
-    for (const end = Date.now() + 3500; Date.now() < end; await sleep(250)) {
+    // The River flows from the cover at 55 px a second, so it takes about 18 s to pass the card's right edge.
+    const flows = look === "river";
+    for (const start = Date.now(); Date.now() - start < (flows && !most ? 30000 : 3500); await sleep(250)) {
       out = spill() ?? out;
       if (!out) continue;
       most = Math.max(most, past());
