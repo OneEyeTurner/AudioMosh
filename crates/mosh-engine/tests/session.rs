@@ -205,6 +205,27 @@ async fn tone_pair(output: Output) -> (Session, Session, StreamKey) {
     (host, guest, stream)
 }
 
+/// [`tone_pair`] with the 440 Hz tone off stage, where a stream plays at its own gain or the
+/// default. A first share at 880 Hz holds the stage: 880 Hz is 40 cycles of the 20-cycle block of
+/// [`wavcheck::Wav::amplitude_at`], so it reads as nothing at 440 Hz.
+async fn off_stage_pair(output: Output) -> (Session, Session, StreamKey) {
+    let (host_room, ticket) = host().await;
+    let host = Session::start(host_room, Output::None).await.unwrap();
+    let seated = SourceInput::Tone { hz: 880.0 };
+    host.publish(SourceId(1), label("seated"), seated)
+        .await
+        .unwrap();
+    let stream = key(host.room().me(), 2);
+    host.publish(SourceId(2), label("tone"), TONE)
+        .await
+        .unwrap();
+    assert!(!host.room().state().borrow().on_stage(stream));
+    let guest = Session::start(guest(&ticket, "g").await, output)
+        .await
+        .unwrap();
+    (host, guest, stream)
+}
+
 fn wav_path(name: &str) -> wavcheck::TempWav {
     wavcheck::TempWav::new(name)
 }
@@ -512,7 +533,7 @@ async fn output_none_subscribes_to_nothing() {
 #[tokio::test]
 async fn gain_scales_a_stream_and_survives_resubscribing() {
     let path = wav_path("gain");
-    let (host, guest, stream) = tone_pair(Output::Wav(path.to_path_buf())).await;
+    let (host, guest, stream) = off_stage_pair(Output::Wav(path.to_path_buf())).await;
     guest.set_gain(stream, 0.0);
     // Mix subscribes the stream again, and a new subscription starts at gain 1.
     guest.listen(Listen::Solo(key(MemberIdx(9), 9)));
@@ -544,7 +565,7 @@ async fn gain_scales_a_stream_and_survives_resubscribing() {
 /// session closes as soon as the process runs again, before the WAV's writer renders the blocks it
 /// missed (Windows CI, 2026-12-09).
 #[tokio::test]
-async fn in_multi_a_seated_stream_plays_at_its_seat_level_times_the_stage_gain() {
+async fn a_seated_stream_plays_at_its_seat_level_times_the_stage_gain() {
     // The guest's jitter buffer plays on for 200 ms into a freeze.
     const LEAD: Duration = Duration::from_millis(300);
     let mut runs = Vec::new();
@@ -600,8 +621,9 @@ async fn seat_level_and_stage_gain() -> Result<(), Vec<Fault>> {
         .await
         .unwrap();
     let mut heard = Vec::new();
+    // A seated stream plays at the stage gain in every mode, and its own gain waits off stage.
     guest.set_gain(stream, 0.0);
-    guest.set_stage_gain(2.0);
+    guest.set_stage_gain(0.5);
     hold(&mut heard, Instant::now()).await;
     host.room()
         .intent(Intent::SetMode(mosh_core::room::ModeKind::Multi));
@@ -617,8 +639,10 @@ async fn seat_level_and_stage_gain() -> Result<(), Vec<Fault>> {
     hold(&mut heard, Instant::now()).await;
     guest.set_stage_gain(2.0);
     hold(&mut heard, Instant::now()).await;
+    // Out of Multi the seat is at full level again.
     host.room()
         .intent(Intent::SetMode(mosh_core::room::ModeKind::Open));
+    guest.set_stage_gain(0.5);
     hold(&mut heard, Instant::now()).await;
     guest.close().await;
     host.close().await;
@@ -649,10 +673,10 @@ async fn seat_level_and_stage_gain() -> Result<(), Vec<Fault>> {
     // Each check, the step it judges, and any other step whose audio it reads.
     let faults: Vec<Fault> = [
         (
-            open < 0.01,
+            (0.4..0.6).contains(&ratio(open)),
             1,
-            None,
-            format!("own gain 0 outside Multi played: {open}"),
+            Some(2),
+            format!("stage gain 0.5 outside Multi: {}", ratio(open)),
         ),
         (
             full > 0.2,
@@ -679,10 +703,10 @@ async fn seat_level_and_stage_gain() -> Result<(), Vec<Fault>> {
             format!("seat 50% times stage 2: {}", ratio(doubled)),
         ),
         (
-            back < 0.01,
+            (0.4..0.6).contains(&ratio(back)),
             6,
-            None,
-            format!("the stream's own gain is back outside Multi: {back}"),
+            Some(2),
+            format!("a full seat times stage 0.5 back in Open: {}", ratio(back)),
         ),
     ]
     .into_iter()
@@ -725,7 +749,7 @@ async fn the_stage_gain_is_local_and_stays_in_range() {
 #[tokio::test]
 async fn the_default_gain_sets_streams_without_their_own() {
     let path = wav_path("default-gain");
-    let (host, guest, stream) = tone_pair(Output::Wav(path.to_path_buf())).await;
+    let (host, guest, stream) = off_stage_pair(Output::Wav(path.to_path_buf())).await;
     guest.set_default_gain(0.0);
     // A new subscription takes the default.
     guest.listen(Listen::Solo(key(MemberIdx(9), 9)));

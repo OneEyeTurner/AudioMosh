@@ -6,16 +6,17 @@
 
   onMount(() => void store.refreshOutputs());
 
-  // The slider moves freely and saves when it is let go.
-  let volume = $state(store.settings.volume);
+  // My stage level, the one the stage bar's speaker sets. The slider moves freely and saves when
+  // it is let go.
+  let volume = $state(store.settings.stageLevel);
   let sliding = false;
   $effect(() => {
-    const saved = store.settings.volume;
+    const saved = store.settings.stageLevel;
     if (!sliding) volume = saved;
   });
   function saveVolume() {
     sliding = false;
-    if (volume !== store.settings.volume) void store.saveSettings({ volume });
+    if (volume !== store.settings.stageLevel) store.releaseStageLevel(volume);
   }
 </script>
 
@@ -34,7 +35,7 @@
 </div>
 
 <div class="setting">
-  <label class="setting-label" for="settings-volume">Starting volume</label>
+  <label class="setting-label" for="settings-volume">Stage volume</label>
   <div class="row">
     <input
       id="settings-volume"
@@ -53,7 +54,7 @@
     />
     <span class="num muted pct" aria-hidden="true">{volume}%</span>
   </div>
-  <p class="help" id="settings-volume-help">Where each stream's volume starts. A stream you set yourself keeps its own.</p>
+  <p class="help" id="settings-volume-help">How loud the stage plays for you, on this device. The speaker on the stage bar sets the same level.</p>
 </div>
 
 <style>

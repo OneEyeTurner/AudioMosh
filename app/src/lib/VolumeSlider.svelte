@@ -2,8 +2,10 @@
   import { store } from "./store.svelte";
   import { vars } from "./actions";
 
+  // The stage as I hear it: my stage level, saved on this device, whoever holds the stage.
   let { member, source, label, testid }: { member: number; source: number; label: string; testid?: string } = $props();
-  const pct = $derived(Math.round(store.volume(member, source) * 100));
+  let draft = $state<number | null>(null);
+  const pct = $derived(draft ?? store.settings.stageLevel);
 </script>
 
 <label class="vol">
@@ -17,7 +19,14 @@
     data-testid={testid ?? `volume-${member}-${source}`}
     value={pct}
     use:vars={{ "--fill": `${pct / 2}%` }}
-    oninput={(e) => void store.setVolume(member, source, e.currentTarget.valueAsNumber / 100)}
+    oninput={(e) => {
+      draft = e.currentTarget.valueAsNumber;
+      store.dragStageLevel(draft);
+    }}
+    onchange={(e) => {
+      store.releaseStageLevel(e.currentTarget.valueAsNumber);
+      draft = null;
+    }}
   />
   <span class="pct num muted">{pct}%</span>
 </label>

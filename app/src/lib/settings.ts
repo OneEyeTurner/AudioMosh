@@ -38,7 +38,7 @@ export interface Settings {
   name: string;
   /** Null plays to the system default. */
   output: string | null;
-  /** The volume each stream starts at, in percent. */
+  /** The volume each stream off stage starts at, in percent. The app hears only the stage. */
   volume: number;
   hostMode: StartMode;
   /** The length of a time slot. */
@@ -121,7 +121,7 @@ export interface Settings {
    * past the list reads as the first. Bolt and Soot by default. */
   laserType: number;
   laserImpact: number;
-  /** My level for the whole Multi stage, 0 to 200 percent, on this device only. 100 by default. */
+  /** My level for the stage, in every mode, 0 to 200 percent, on this device only. 100 by default. */
   stageLevel: number;
 }
 

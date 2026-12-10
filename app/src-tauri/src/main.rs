@@ -69,7 +69,6 @@ macro_rules! handler {
             commands::share,
             commands::stop_share,
             commands::set_stage_level,
-            commands::set_volume,
             commands::set_output,
             commands::room_intent,
             commands::press,

@@ -143,14 +143,14 @@ impl StreamPlayer {
         self.jitter.push(seq, payload);
     }
 
-    /// Moves to `gain` over [`GAIN_RAMP_MS`].
+    /// Moves to `gain` over [`GAIN_RAMP_MS`] while the stream sounds. A stream that is silent,
+    /// because it has not started or it ran dry, takes `gain` at once, so it never starts above it.
     pub fn set_gain(&mut self, gain: f32) {
-        self.gain.set(gain);
-    }
-
-    /// Starts at `gain`, for a stream that has not played yet.
-    pub fn start_at(&mut self, gain: f32) {
-        self.gain.jump(gain);
+        if self.playing {
+            self.gain.set(gain);
+        } else {
+            self.gain.jump(gain);
+        }
     }
 
     pub fn stats(&self) -> StreamStats {
@@ -310,14 +310,15 @@ impl Mixer {
         }
         let player = self.players.entry(stream).or_insert_with(|| {
             let mut p = StreamPlayer::new(self.device_rate).expect("rate validated by Mixer::new");
-            p.start_at(gain);
+            p.set_gain(gain);
             p
         });
         player.push_packet(seq, payload);
     }
 
-    /// Sets a subscribed stream's gain: it moves there over [`GAIN_RAMP_MS`], or applies at once
-    /// when the stream's first packet has yet to come. Ignored for other streams.
+    /// Sets a subscribed stream's gain: it moves there over [`GAIN_RAMP_MS`] while the stream
+    /// sounds, and applies at once while it does not (its first packet has yet to come, its
+    /// buffer is still filling, or it ran dry). Ignored for other streams.
     pub fn set_gain(&mut self, stream: StreamKey, gain: f32) {
         if let Some(g) = self.subscribed.get_mut(&stream) {
             *g = gain;
@@ -328,7 +329,8 @@ impl Mixer {
     }
 
     /// Plays only `streams`, the first `MAX_SUBSCRIPTIONS` of them. Frees the players and gains of streams left out.
-    /// A newly subscribed stream starts at gain 1.
+    /// A newly subscribed stream is at gain 1 until [`Mixer::set_gain`]. It sounds only once its
+    /// buffer fills, and a gain set before then applies from its first sample.
     pub fn subscribe(&mut self, streams: &[StreamKey]) {
         let keep = &streams[..streams.len().min(MAX_SUBSCRIPTIONS)];
         self.subscribed.retain(|k, _| keep.contains(k));
