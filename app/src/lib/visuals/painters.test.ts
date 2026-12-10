@@ -167,6 +167,19 @@ test("a visual draws on into the gutter around the card, and still stops at the 
   }
 });
 
+test("the ribbons and the river run to the canvas's right edge, past the card's", () => {
+  const view = { x: -16, y: -16, w: 446 + 32, h: 200 + 32 };
+  for (const visual of ["ribbons", "river", "haloRibbons"]) {
+    const reach = (over) => {
+      const c = card(visual, true, over);
+      c.still();
+      return Math.max(...c.back.calls.filter((x) => x.op === "lineTo").map((x) => x.args[0]));
+    };
+    assert.ok(reach({ view }) >= 446 + 16 - 4, `${visual} ends at ${reach({ view })}, short of the canvas's edge at 462`);
+    assert.ok(reach({}) < 446 + 16 - 4, `${visual} on a canvas the card's size ends at ${reach({})}`);
+  }
+});
+
 test("only the moons draw in front of the cover", () => {
   for (const visual of VISUALS) {
     const c = card(visual);

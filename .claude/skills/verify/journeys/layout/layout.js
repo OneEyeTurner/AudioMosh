@@ -61,7 +61,7 @@
   // A visual's back canvas reaches past the card into the gutter, fades out before any edge where
   // the ground goes on and covers no text. Only the Aurora draws under the stage bar's line. `past`
   // counts the back canvas's device pixels with ink outside the card's own box: the Moons' orbit
-  // must have some.
+  // and the River, which flows on past the card's right edge, must have some.
   const past = () => {
     const back = q("stage-visual-back"), front = q("stage-visual-front");
     if (!back?.width) return -1;
@@ -86,7 +86,7 @@
     }
     const clipped = getComputedStyle(card()).overflowX !== "visible";
     await report(`VISUAL where=${where} look=${look} state=${card().dataset.state} width=${innerWidth} gutter=${out?.gutter ?? "none"} open=${out?.open ?? "none"} clipped=${clipped} drawn=${drawn.toFixed(3)} past=${most} edge=${edge} text=${text}` +
-      ` below=${below} ok=${!!out && drawn >= 0.01 && out.gutter >= 8 && !clipped && edge <= 8 && text <= 8 && (look === "aurora" || below === 0) && (look !== "moons" || most > 0)}`);
+      ` below=${below} ok=${!!out && drawn >= 0.01 && out.gutter >= 8 && !clipped && edge <= 8 && text <= 8 && (look === "aurora" || below === 0) && ((look !== "moons" && look !== "river") || most > 0)}`);
     await shot(`${where}-${look}`);
   };
 
@@ -117,7 +117,7 @@
     await part("column", () => everyLook("queue"));
     await report(`PLACES n=${places.size} list=${[...places].join(" ")} ok=${places.size === 1 && !places.has("none")}`);
 
-    for (const look of ["moons", "sparks", "aurora"]) await part("visual", () => visual(look, "wide"));
+    for (const look of ["moons", "sparks", "aurora", "river"]) await part("visual", () => visual(look, "wide"));
     // A zoom narrows the page to 640 px, whatever the window's width.
     const full = innerWidth;
     const zoom = async (value) => { await invoke("plugin:webview|set_webview_zoom", { label: "main", value }); await sleep(700); };

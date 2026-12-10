@@ -38,7 +38,7 @@ run() {
   launch_mosh none "$SECRET/layout.ticket" /dev/null "$OUT/layout-cy.err" \
     join - --name cy --identity "$SECRET/layout-cy.key" --relays disabled --duration 300 --listen solo:0:0 --love --menu library
   local s
-  for s in wide-moons wide-sparks wide-aurora narrow-moons narrow-aurora saucers chat-all chat settings parked; do layout_shot 90 "$s"; done
+  for s in wide-moons wide-sparks wide-aurora wide-river narrow-moons narrow-aurora saucers chat-all chat settings parked; do layout_shot 90 "$s"; done
   wait "$app"; local rc=$?
   rec_stop
   check "layout app exit 0" "$rc" "exit $rc"
@@ -49,7 +49,7 @@ run() {
   grep -q '^E2E STAGE queued=true ' "$log"; check "layout dj's queued track took the stage" $? "$(grep '^E2E STAGE ' "$log")"
   layout_ok "the stage card's column lines up under each of the 11 looks on a queued track" 11 "COLUMN kind=queue "
   layout_ok "the look picker keeps one place under every look and on both kinds of stage" 1 "PLACES "
-  layout_ok "Moons, Sparks and Aurora reach into the gutter, fade before the ground goes on and cover no text" 3 "VISUAL where=wide "
+  layout_ok "Moons, Sparks, Aurora and River reach into the gutter, fade before the ground goes on and cover no text" 4 "VISUAL where=wide "
   layout_ok "Moons and Aurora do the same in a 640 px window" 2 "VISUAL where=narrow "
   layout_ok "every saucer in the window lies under the page and takes no click" 1 "SKY "
   layout_ok "cy's alien, at work in Library, hovers under the page too and takes no click" 1 "WORKER "
