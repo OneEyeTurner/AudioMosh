@@ -288,6 +288,7 @@ WRAPPERS='(([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*|env|timeout|nice|nohup|setsid|e
 PLAYER='(mpv|pw-play|pw-cat|paplay|aplay|ffplay|"?\$\{?(APP|MOSH)\}?"?)'
 WORD_END='([[:space:];&|)>]|$)'
 STARTS=$COMMAND_START$WRAPPERS$PLAYER$WORD_END
+TRAPS=$COMMAND_START'(builtin|command)[[:space:]]+(-[^[:space:]]+[[:space:]]+)*trap'$WORD_END
 LOUDER='"(set_property|set|add|multiply|cycle|cycle-values)"[[:space:]]*,[[:space:]]*"(ao-)?volume"'
 lint_lines() { grep -nE "$2" "$1" | grep -vE '^[0-9]+:[[:space:]]*#' | sed "s|^|$1:|; s|:\([0-9]*\):|:\1: $3: |"; }
 lint_journeys() {
@@ -304,6 +305,7 @@ lint_journeys() {
       [ -f "$f" ] || continue
       lint_lines "$f" "$STARTS" "starts a player, the app or mosh; use launch_player, launch_tone, launch_app or launch_mosh"
       lint_lines "$f" "$LOUDER" "turns mpv up itself; use loud_player and quiet_player"
+      lint_lines "$f" "$TRAPS" "calls builtin or command trap; leave the EXIT trap to verify.sh"
     done
   } | sed "s|$1/|journeys/|g"
 }

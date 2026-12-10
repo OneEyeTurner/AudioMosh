@@ -395,6 +395,22 @@ sleep_until() { sleep "$(awk -v t="$1" -v now="$(now)" 'BEGIN { d = t - now; pri
 JOURNEY= # the folder journey that runs now; empty while a lettered journey runs
 JDIR= # that journey's folder, for its own scripts
 
+exit_trap_ours() { [ "$(builtin trap -p EXIT)" = "trap -- 'cleanup' EXIT" ]; }
+
+# A folder journey's trap on EXIT in the main shell is refused as it is set, so cleanup runs on every exit.
+# A subshell's own trap runs as usual.
+trap() {
+  if [ -z "$JOURNEY" ] || [ "$BASH_SUBSHELL" != 0 ]; then builtin trap "$@"; return; fi
+  local rc=0
+  builtin trap "$@" || rc=$?
+  if ! exit_trap_ours; then
+    builtin trap cleanup EXIT
+    check "$JOURNEY leaves the EXIT trap to verify.sh" 1 "it called trap on EXIT; the trap stays cleanup"
+    return 1
+  fi
+  return "$rc"
+}
+
 # own <name>: true while a lettered journey runs, and in a folder journey when <name> is the journey's
 # own (owns). Otherwise it fails a check that names the journey and the name, and returns 1.
 own() {
@@ -436,9 +452,9 @@ journey() {
   check "$1 loads from journeys/$1" "$rc" "$reason"
   [ "$rc" = 0 ] && run
   rec_stop
-  if [ "$(trap -p EXIT)" != "trap -- 'cleanup' EXIT" ]; then
-    trap cleanup EXIT
-    check "$1 leaves the EXIT trap to verify.sh" 1 "it set its own EXIT trap; verify.sh set cleanup again"
+  if ! exit_trap_ours; then
+    builtin trap cleanup EXIT
+    check "$1 leaves the EXIT trap to verify.sh" 1 "it set an EXIT trap through builtin or command; verify.sh set cleanup again"
   fi
   printf '%s\t%s\n' "$1" "$((FAILS - $2))" >>"$OUT/journeys.tsv"
 }

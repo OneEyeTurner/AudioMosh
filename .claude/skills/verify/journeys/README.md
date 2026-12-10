@@ -89,7 +89,7 @@ The journey's `README.md` says what the journey proves: each step, the checks th
 - **A link.** The folder and every file in it are the journey's own. `verify.sh` sources nothing through a symlink. A linked folder, `run.sh`, `gallery` or `README.md` fails a check. `test_journeys.sh` fails for a symlink anywhere under `journeys/`, so CI runs no linked `test_*.py`.
 - **A player started directly.** `test_journeys.sh` fails for a line of a `journeys/*/*.sh` that starts `mpv`, `pw-play`, `pw-cat`, `paplay`, `aplay`, `ffplay`, `"$APP"` or `"$MOSH"` itself, and names the file and the line.
 - **mpv turned up directly.** `test_journeys.sh` fails for a line of a `journeys/*/*.sh` that sets or adds to mpv's `volume` or `ao-volume` itself, and names the file and the line.
-- **An EXIT trap.** A journey that sets its own EXIT trap fails the check `<name> leaves the EXIT trap to verify.sh`, and `verify.sh` sets its own trap again.
+- **An EXIT trap.** A `trap` on EXIT in the journey's main shell is refused as it runs. It fails the check `<name> leaves the EXIT trap to verify.sh`, and the trap stays `cleanup`. A trap that a subshell sets for itself is fine. `test_journeys.sh` fails for a line of a `journeys/*/*.sh` that calls `builtin trap` or `command trap`, and names the file and the line.
 
 `verify.sh` writes how many checks each folder journey failed to `target/verify/journeys.tsv`, and `ci.sh` takes the journey's `pass` in `proof.json` from that file. So a check counts for its journey whatever the check is called. Still start each check's name with the journey's name, so a reader of the report can tell the journeys apart.
 
