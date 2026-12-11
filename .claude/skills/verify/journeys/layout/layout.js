@@ -142,17 +142,26 @@
       el.style.pointerEvents = "";
       return !!at && !sky.contains(at);
     }).length;
-    // What a member sees of a saucer: its name tag and every shape of its art, less what draws at
-    // an opacity under 0.05. A saucer that is itself that faint shows nothing.
-    const SHAPES = "path, circle, ellipse, rect, polygon, polyline, line";
-    const faint = (e, top) => { for (; e && e !== top.parentElement; e = e.parentElement) if (parseFloat(getComputedStyle(e).opacity) < 0.05) return true; return false; };
-    const drawn = (el) => [el.querySelector(".tag"), ...el.querySelectorAll(`svg :is(${SHAPES})`)]
-      .filter((p) => p && !p.closest("defs, clipPath") && !faint(p, el)).map((p) => p.getBoundingClientRect()).filter((b) => b.width > 0 || b.height > 0);
-    // What the page shows: the rows, the link box, every control, card and bar, and every line of
-    // text. The aliens' own layers and a screen reader's lines are not the page.
+    // What a member sees of a saucer: its name tag and every shape of its art, less what draws
+    // too faint to see and what the saucer's own `clip-path: inset(...)` cuts off.
+    const SHAPES = "path, circle, ellipse, rect, polygon, polyline, line", FAINT = 0.05;
+    const faint = (e, top) => { for (; e && e !== top.parentElement; e = e.parentElement) if (parseFloat(getComputedStyle(e).opacity) < FAINT) return true; return false; };
+    const uncut = (el) => {
+      const b = el.getBoundingClientRect(), inset = /^inset\(([^)]*?)(?: round [^)]*)?\)$/.exec(getComputedStyle(el).clipPath);
+      if (!inset) return b;
+      const [top, right = top, bottom = top, left = right] = inset[1].trim().split(/\s+/).map(parseFloat);
+      return { left: b.left + left, top: b.top + top, right: b.right - right, bottom: b.bottom - bottom };
+    };
+    const drawn = (el) => {
+      const open = uncut(el);
+      return [el.querySelector(".tag"), ...el.querySelectorAll(`svg :is(${SHAPES})`)]
+        .filter((p) => p && !p.closest("defs, clipPath") && !faint(p, el))
+        .map((p) => { const b = p.getBoundingClientRect(); return { left: Math.max(b.left, open.left), top: Math.max(b.top, open.top), right: Math.min(b.right, open.right), bottom: Math.min(b.bottom, open.bottom) }; })
+        .filter((b) => b.right >= b.left && b.bottom >= b.top && (b.right > b.left || b.bottom > b.top));
+    };
     const PAGE = '.source, [data-testid="queue-link"], button, input, select, textarea, .card, .header, [data-testid="status-bar"], .banner';
     const NOT_PAGE = ".sky, .talk, .worker, .lasers, .sr-only";
-    const showing = (e) => { for (; e && e !== document.body; e = e.parentElement) { const s = getComputedStyle(e); if (s.display === "none" || s.visibility !== "visible" || parseFloat(s.opacity) < 0.05) return false; } return true; };
+    const showing = (e) => { for (; e && e !== document.body; e = e.parentElement) { const s = getComputedStyle(e); if (s.display === "none" || s.visibility !== "visible" || parseFloat(s.opacity) < FAINT) return false; } return true; };
     const pageBoxes = () => {
       const room = document.querySelector(".room"), out = [];
       const add = (box, what) => { if (box.width >= 2 && box.height >= 2) out.push({ box, what }); };
@@ -186,8 +195,7 @@
       }
       return { samples, shown, over, on };
     };
-    // The saucer whose middle is on a Ready to play row.
-    const onRow = () => saucers().find((el) => {
+    const saucerOnRow = () => saucers().find((el) => {
       const [x, y] = mid(el);
       return [...document.querySelectorAll(".source")].some((p) => { const r = p.getBoundingClientRect(); return x > r.left && x < r.right && y > r.top && y < r.bottom; });
     });
@@ -218,11 +226,13 @@
       const layer = worker?.closest(".worker");
       await report(`WORKER presence=${!!worker} z=${layer && getComputedStyle(layer).zIndex} pointer=${layer && getComputedStyle(layer).pointerEvents} under=${page} ok=${!!worker && page && getComputedStyle(layer).pointerEvents === "none"}`);
     });
-    // Keep aliens off the controls is on: in the dark theme, as a saucer crosses a Ready to play
-    // row and for 8 s after, no saucer shows over the page.
+    // Keep aliens off the controls is on. In the dark theme the saucers fly the conga, one line
+    // round the room that crosses the Ready to play rows: as a saucer crosses a row and for 8 s
+    // after, no saucer shows over the page. The conga flies on until the saucers park.
     await part("seen", async () => {
       const was = await theme("dark");
-      const at = await until(onRow, 20000);
+      window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: "conga" }));
+      const at = await until(saucerOnRow, 60000);
       await report(`SHOT_saucers row=${!!at} opacity=${at ? getComputedStyle(at).opacity : "none"}`);
       await holdForShot("saucers", 1500);
       const seen = await watch(8000);
@@ -263,8 +273,12 @@
     await part("park", async () => {
       // Folded, the rows leave open sky under the list for the saucers to park in.
       await click("list-fold");
-      await sleep(600);
-      const flying = await drift(4000);
+      await until(() => q("list-fold").getAttribute("aria-expanded") === "false", 5000);
+      const shows = await until(() => saucers().find((el) => drawn(el).length), 60000);
+      await report(`SHOT_aloft shows=${!!shows}`);
+      await holdForShot("aloft", 1500);
+      const [flying, aloft] = await Promise.all([drift(4000), watch(4000)]);
+      window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: null }));
       await click("settings-button");
       await click("settings-tab-appearance");
       const park = await wait("park-aliens", 5000), off = await wait("aliens-off-controls", 5000);
@@ -279,9 +293,9 @@
       await sleep(1200);
       const parked = await drift(4000), dancing = document.getAnimations().filter((a) => a.playState === "running" && sky.contains(a.effect?.target)).length;
       const seen = await watch(2000);
-      await report(`PARK parked=${sky.dataset.parked} still=${sky.dataset.still ?? "none"} motion=${document.documentElement.dataset.motion} flying=${flying} drift=${parked} dancing=${dancing}` +
+      await report(`PARK parked=${sky.dataset.parked} still=${sky.dataset.still ?? "none"} motion=${document.documentElement.dataset.motion} flying=${flying} aloft=${!!shows} aloftOver=${aloft.over} drift=${parked} dancing=${dancing}` +
         ` shown=${seen.shown} over=${seen.over} on=${seen.on} saved=${(await invoke("get_settings")).settings.parkAliens}` +
-        ` ok=${sky.dataset.parked === "true" && sky.dataset.still !== "true" && parked <= 16 && flying > parked && seen.shown > 0 && seen.over === 0}`);
+        ` ok=${sky.dataset.parked === "true" && sky.dataset.still !== "true" && parked <= 16 && flying > parked && !!shows && aloft.over === 0 && seen.shown > 0 && seen.over === 0}`);
       await shot("parked");
     });
 
