@@ -1,0 +1,867 @@
+PASS tool cargo
+PASS tool npm
+PASS tool python3
+PASS tool pw-dump
+PASS tool import
+PASS tool identify
+PASS tool montage
+PASS tool node
+PASS node 22.6 or later, to run the app's .ts modules: v22.23.5
+PASS python numpy
+PASS tool ffmpeg
+PASS tool mpv with mpv-mpris
+PASS tool busctl
+PASS tool pw-play, pw-record and pw-cli
+PASS python PIL
+PASS default sink is the null sink mosh-null
+PASS display :99
+PASS no Discord share live
+PASS prebuilt mosh, app and effects_proof
+--- A: app hosts and shares, mosh joins and records
+PASS screenshot a-lobby: target/verify/a-lobby.png, 5880 colors
+PASS screenshot a-updates-off: target/verify/a-updates-off.png, 2811 colors
+PASS screenshot a-updates-on: target/verify/a-updates-on.png, 2857 colors
+PASS screenshot a-maker: target/verify/a-maker.png, 6928 colors
+PASS screenshot a-picker: target/verify/a-picker.png, 6935 colors
+PASS screenshot a-saved: target/verify/a-saved.png, 5484 colors
+PASS screenshot a-worn: target/verify/a-worn.png, 5955 colors
+PASS screenshot a-aliens: target/verify/a-aliens.png, 7458 colors
+PASS A app hosted (ticket issued)
+PASS screenshot a-friend: target/verify/a-friend.png, 2106 colors
+PASS screenshot a-looks-tab: target/verify/a-looks-tab.png, 16283 colors
+PASS screenshot a-room: target/verify/a-room.png, 25433 colors
+PASS screenshot a-open: target/verify/a-open.png, 25128 colors
+PASS screenshot a-open-2col: target/verify/a-open-2col.png, 26947 colors
+PASS screenshot a-open-2col-audio: target/verify/a-open-2col-audio.png, 28760 colors
+PASS screenshot a-open-1col: target/verify/a-open-1col.png, 28730 colors
+PASS screenshot a-open-1col-audio: target/verify/a-open-1col-audio.png, 28496 colors
+PASS screenshot a-open-1col-room: target/verify/a-open-1col-room.png, 18144 colors
+PASS screenshot a-settings-narrow: target/verify/a-settings-narrow.png, 6273 colors
+PASS screenshot a-elected-other: target/verify/a-elected-other.png, 17642 colors
+PASS screenshot a-elected-me: target/verify/a-elected-me.png, 26909 colors
+PASS screenshot a-queue-other: target/verify/a-queue-other.png, 20066 colors
+PASS A app exit 0: exit 0
+PASS A mosh join exit 0: exit 0
+PASS A Settings opens on Profile, with the focus on its tab: E2E SETTINGS_OPEN tab=settings-tab-profile focus=settings-tab-profile
+PASS A End on the focused tab reaches About: E2E SETTINGS_KEYS tab=settings-tab-about focus=settings-tab-about
+PASS A at 640 px Settings lists its categories as a row of tabs: E2E SETTINGS_NARROW orient=horizontal tab=settings-tab-profile
+PASS A Get dev builds starts off, on the stable channel: E2E UPDATES_OFF dev=false disabled=false saved=stable
+PASS A ticking Get dev builds saves the dev channel and says how to go back: E2E UPDATES_ON dev=true saved=dev help="Dev builds may not join rooms of friends on stable. Turn this off to go back to the latest stable release."
+PASS A unticking it saves the stable channel again: E2E UPDATES_RESET dev=false saved=stable
+PASS A share is live in the UI
+PASS A the guest knocks with a device code, and the host admits it: E2E KNOCK name=guest device=19
+PASS A guest appears in the room
+PASS A the lobby's alien opens the maker, and a head tile and the hue slider save: E2E MAKER tile=true hue=true saved=true
+PASS A the Orchid classic saves, and 0.4.0 sees orchid skin: E2E PICKER classic=true old=orchid checked=true
+PASS A a look saved and renamed with markup keeps it as text, with focus on its place: E2E SAVED kept=true name=true text=true markup=false focus=saved-look-0
+PASS A after eight Randomize presses, the saved look is worn again: E2E WORN look=true preview=true label="Wear saved look 1, <b>Party</b> night, wearing now"
+PASS A eight Randomize presses, and closing Settings returns focus to the lobby's alien: E2E ALIENS 8 focus=lobby-alien
+PASS A the Everyone here list draws the app's whole look, not its nearest 0.4.0 alien: E2E ROOM_ALIENS mine=true old=false guest=#ffc48a/#e1e2ff
+PASS A the room carries the guest's look, and the Everyone here list draws it: E2E FRIEND look=12,1,5,3,7,2,3,5,4,2,3,28,150,60,90,120,170,10,199 default=false
+PASS A mosh join sees the app's nearest 0.4.0 alien: egg/three/dot/zigzag/fins/horn/orchid/nebula
+PASS A mosh join sees the saved look the app wears: 13,2,0,5,5,3,0,0,0,0,0,206,201,200,200,200,200,200,200
+PASS A the temperament sheet's Looks tab wears saved look 2 in a click: E2E LOOKS_TAB worn=true slots=3 label="Wear saved look 2, Look 2, wearing now"
+PASS A closing the sheet gives focus back to the status bar's button: E2E LOOKS_CLOSED focus=temper-open
+PASS A mosh join sees the look worn from the Looks tab: 9,4,11,5,6,0,0,7,0,2,0,50,57,200,176,200,200,111,200
+PASS A app sent packets: E2E STATS {"rx":0,"tx":669,"underruns":0}
+PASS A the zoom draws the room about 860 and 640 px wide: E2E OPEN width=1100 owner=ada (you) E2E OPEN_2COL width=860 E2E OPEN_1COL width=640 
+PASS A the narrow shots draw the audio popover whole, whose Your audio marks the share On stage, and Ready to play, which names the mode: E2E OPEN_2COL_AUDIO seen=true mine=On stage E2E OPEN_1COL_AUDIO seen=true mine=On stage E2E OPEN_1COL_ROOM seen=true room=open 
+PASS A the stage card shows the app's own tone on stage in Open mode: E2E OPEN width=1100 owner=ada (you)
+PASS A in Open mode the guest's queued track waits on its row, with a stage button, and not in the app's queue: E2E QUEUE_CARD row=Queue next=a-track stage=true panel=0 note=Queue songs, then take the stage to play them.
+PASS A in Elected the host's vote moves the stage, and Ready to play names the mode: E2E ELECTED_OTHER owner=guest room=elected bar=true mine=none row=Queue next=a-track stage=false panel=0 note=Queue songs, and they play when your queue wins the vote. vote=Vote for guest's queue tally=0 votes E2E ELECTED_ME owner=ada (you) bar=true barSong=none mine=On stage note=Not played back to you 
+PASS A in Elected the guest's queued track waits on its row with a vote button, Vote for guest's queue, and the app's queue lists only its own tracks: E2E ELECTED_OTHER owner=guest room=elected bar=true mine=none row=Queue next=a-track stage=false panel=0 note=Queue songs, and they play when your queue wins the vote. vote=Vote for guest's queue tally=0 votes
+PASS A Your audio marks the app's share On stage, and the stage bar leaves its label and song to Your audio: E2E ELECTED_ME owner=ada (you) bar=true barSong=none mine=On stage note=Not played back to you
+PASS A in Queue the guest's track takes the stage: E2E QUEUE_OTHER owner=guest room=queue
+PASS A mosh join heard the app: tone 523 Hz within 0.6%: freq=522.99 hz min_rms_1s=0.354 purity=1.00 seconds=70.0
+--- B: mosh hosts and publishes, app joins and records
+PASS B mosh host ready (ticket issued)
+PASS screenshot b-lobby: target/verify/b-lobby.png, 5898 colors
+PASS screenshot b-rule: target/verify/b-rule.png, 16790 colors
+PASS screenshot b-visual: target/verify/b-visual.png, 24604 colors
+PASS screenshot b-bars: target/verify/b-bars.png, 14513 colors
+PASS screenshot b-room: target/verify/b-room.png, 14698 colors
+PASS B app exit 0: exit 0
+PASS B the ticket field masks the pasted ticket
+PASS B app joined the room
+PASS B a guest sees the mode locked, with the reason: E2E MODE locked=true why=The host sets the mode
+PASS B a guest's mode chip opens the room's rule, and says the host sets the mode: E2E RULE expanded=true rule=Anyone puts a share on stage. who=The host sets the mode.
+PASS B the host refuses a guest's mode change: E2E MODE_REFUSED toasts=Only the host can do that. mode=open
+PASS B in Open mode the app's queue lists only its own track, and the host's waits on the host's row: E2E MY_QUEUE failed=0 mine=Your queue|b-my-track host=Queue|b-host-track panel=b-my-track
+PASS B app received packets, no underruns, one stream: E2E STATS {"rx":630,"underruns":0,"streams":1,"lost":[0]}
+PASS B stage shows playing
+PASS B a new install's stage card shows Halo + Ribbons: two canvases with ink on them and no bars: E2E LOOK default=haloRibbons canvases=2 bars=false drawn=true card=16,67,1068,251
+PASS B the stage bars follow the 440 Hz tone, with no animation: E2E BARS h=0.08,0.08,0.91,1.00,0.08,0.08,0.08 animated=false card=16,67,1068,225
+PASS B app left cleanly
+PASS B app heard mosh host: tone 440 Hz within 0.6%: freq=439.81 hz min_rms_1s=0.356 purity=1.00 seconds=21.4
+--- C: app queues a file in Queue mode, mosh joins and records
+PASS C a local server for the library's link
+PASS C stand-in for the yt-dlp and Deno releases
+PASS C a yt-dlp that answers a search, and two thumbnails, with no network
+PASS C app hosted (ticket issued)
+PASS screenshot c-move: target/verify/c-move.png, 28686 colors
+PASS screenshot c-progress: target/verify/c-progress.png, 28761 colors
+PASS screenshot c-laser: target/verify/c-laser.png, 28728 colors
+PASS C the Loop press fires the app's own laser: E2E LASER_SHOWN fired=true type=bolt impact=-
+PASS screenshot c-repeat: target/verify/c-repeat.png, 28147 colors
+PASS screenshot c-again: target/verify/c-again.png, 28594 colors
+PASS screenshot c-queue: target/verify/c-queue.png, 28697 colors
+PASS screenshot c-scrub: target/verify/c-scrub.png, 27175 colors
+PASS screenshot c-effects: target/verify/c-effects.png, 20780 colors
+PASS screenshot c-fx-tip: target/verify/c-fx-tip.png, 26403 colors
+PASS screenshot c-effects-pitch: target/verify/c-effects-pitch.png, 20493 colors
+PASS screenshot c-effects-queue: target/verify/c-effects-queue.png, 24700 colors
+PASS screenshot c-fallback: target/verify/c-fallback.png, 29499 colors
+PASS screenshot c-queue-back: target/verify/c-queue-back.png, 27176 colors
+PASS screenshot c-waiting: target/verify/c-waiting.png, 27926 colors
+PASS screenshot c-menu: target/verify/c-menu.png, 26246 colors
+PASS screenshot c-youtube: target/verify/c-youtube.png, 13166 colors
+PASS screenshot c-youtube-on: target/verify/c-youtube-on.png, 13028 colors
+PASS screenshot c-search: target/verify/c-search.png, 11647 colors
+PASS screenshot c-paste: target/verify/c-paste.png, 12386 colors
+PASS screenshot c-youtube-settings: target/verify/c-youtube-settings.png, 6254 colors
+PASS screenshot c-stage-keep: target/verify/c-stage-keep.png, 23299 colors
+PASS screenshot c-keep: target/verify/c-keep.png, 26224 colors
+PASS screenshot c-library-setting: target/verify/c-library-setting.png, 6742 colors
+PASS screenshot c-library: target/verify/c-library.png, 8976 colors
+PASS screenshot c-library-again: target/verify/c-library-again.png, 24464 colors
+PASS screenshot c-seat: target/verify/c-seat.png, 18578 colors
+PASS screenshot c-favorites: target/verify/c-favorites.png, 7490 colors
+PASS screenshot c-host: target/verify/c-host.png, 20627 colors
+PASS C app exit 0: exit 0
+PASS C mosh join exit 0: exit 0
+PASS C a folder and a missing file are refused
+PASS C the WAV queued
+PASS C the queue panel marks the track on stage
+PASS C Skip is enabled only while a track plays: E2E SKIP outside=true queue=false
+E2E SKIPPED left=2
+PASS C app sent packets: E2E STATS {"tx":939,"underruns":0}
+PASS C stage playing, queue source not under Your audio: E2E UI stage=playing queue-share=hidden
+PASS C the guest's track lands behind the host's next one: E2E ORDER 0,0,1,0
+PASS C the queue dropdown gives the head no grip, and the host's keyboard move puts the guest's entry on its own next entry's place: 0,1,0,0: E2E MOVE head_grip=false pressed=true said=c-track, position 2 of 4. order=0,1,0,0 ids=true
+PASS C a move of the song that plays is refused in words and changes nothing: E2E MOVE_REFUSED toast=The song that plays stays where it is. order=0,1,0,0
+PASS C the guest's entry goes back to where it was: E2E MOVE_BACK order=0,0,1,0 ids=true
+PASS C the host removes the guest's entry: E2E HOST_REMOVED button=true gone=true
+PASS C Loop on the stage bar loops the track on stage: E2E LOOP pressed=true head=loop
+PASS C Play again sets a queued entry to play 3 times: E2E AGAIN chip=×3 fewer=true
+E2E AGAIN_SHOWN
+PASS C two Skip presses on the looping track skip it once: E2E SKIPPED left=2
+PASS C the owner's line runs and its time left counts down, and its slider spans the track's heard length: E2E PROGRESS runs=true counts=true max=40000 heard=40000 seekable=true grew=2035ms/2033ms left=36s,34s
+PASS C the guest's progress line names the same length, 0:40: progress ada/255 0:00 of 0:40 playing
+PASS C ArrowRight on the owner's slider moves the line 5 s on at once: E2E SEEK key=ArrowRight jumped=true jump=5127ms to=11546
+PASS C the guest prints a progress line where the seek landed, within 1 s: seek to 11546 ms; guest: progress ada/255 0:00 of 0:40 playing|progress ada/255 0:11 of 0:40 playing
+PASS C the keyboard on the slider opens the line, and aimed at 61% its bubble names 0:24 and the time left counts from there: E2E SCRUB aiming=true open=6px thumb=1 bubble=0:24 left=Time left −0:16
+PASS C a click on the line seeks the track there: E2E SCRUB_SEEK landed=true to=12000 line=12898 aiming=false
+PASS C Nightcore mid-song keeps the line's place while its length and time left become 100/125: E2E SPEED kept=true length=40000,32000 fits=true played=0.323,0.350 step=0.002 left=28s,21s
+PASS C a click on the effects chip opens its tip: the preset and a row per effect: E2E FX_TIP shown=true preset=Nightcore rows=Speed 125%,Pitch +3.9 st moves with speed card=16,67,1068,251
+PASS C Nightcore from the stage bar shows on the stage card: E2E STAGE_FX chip=Nightcore speed=125 pressed=true open=true
+PASS C the pitch set apart from the speed shows on the stage card: E2E PITCH_FX chip=125% · pitch +2 effects=125,2 follows=false
+PASS C Slowed + reverb on a queued entry shows in its row: E2E QUEUE_FX chip=Slowed + reverb effects=85,0,40
+PASS C the owner removed the 2 entries left after the skip
+PASS C focus stays on the queue heading after a removal: E2E REMOVED focus=queue-title
+PASS C with the queue empty, a live share holds the stage in Queue mode and the card says so: E2E FALLBACK mode=queue stage=0:0 state=playing note=Queue mode: playing your audio until someone queues a song.
+PASS C a queued song takes the stage back from the share, and the share is Next, since that song is the last: E2E QUEUE_BACK failed=0 stage=0:255 note=none share=Next
+PASS C a second queued song means the share no longer plays next, so it waits in the dashed card and has no row of its own: E2E WAITING title=Shares wait while the queue plays items=1 who=ada (you) row=false
+PASS C the open mode chip groups Open, Elected, Round robin and Queue under One at a time and Multi under Everyone at once, and marks Queue: E2E MENU groups=One at a time|Everyone at once one=Open,Elected,Round robin,Queue all=Multi options=5 pressed=Queue
+PASS C the share gets the stage back when the queue empties: E2E SHARE_BACK stage=0:0 note=Queue mode: playing your audio until someone queues a song.
+PASS C with nothing shared, the empty stage says what starts it: E2E SHARE_STOPPED live=false stage=none note=Queue mode: queue a song or share some audio to start the stage.
+PASS C the queue bar offers Enable YouTube links, the notice and closed install commands, while its link box is in use: E2E YT_OFFER notice=true commands=true open=false
+PASS C one click installs yt-dlp and Deno, and focus goes to the paste box: E2E YT_ON offer=false ytdlp=true versions=2026.12.06,2.9.8 focus=queue-link-input
+PASS C words in the link box list three YouTube results after a pause, each with its title, channel and length, two with a thumbnail from a data: URL, none marked yet, in a listbox whose count the screen reader hears: E2E SEARCH count=3 role=combobox expanded=true controls=true list=listbox paused=true thumbs=2 remote=0 button=Search marked=0 said=3 results. Use the up and down arrow keys to choose one. rows=Night Drive (Official Audio) / The Null Sinks / 3:34 | Night Drive (Live at the Sine Wave Festival, full set) / Sine Wave Festival / 1:02:03 | Night Drive Radio 24/7 / Lo-fi Null / Live
+PASS C the search runs AudioMosh's yt-dlp with its Deno, no download, and the words as the last argument after --: --|ytsearch3:night drive
+PASS C the arrow keys walk the results, one marked at a time, and Enter on the live one queues nothing and says why: E2E SEARCH_KEYS walk=0,1,2 marked=2 live=true queued=0 error=Live streams cannot be queued.
+PASS C ArrowDown wraps to the first result, and Enter queues it, clears the box and keeps the focus: E2E SEARCH_PICK wrapped=0 queued=Night Drive (Official Audio) text="" list=false focus=queue-link-input
+PASS C the picked result is fetched by the watch link AudioMosh builds from its id, not the link in yt-dlp's output: --|https://www.youtube.com/watch?v=AudioMosh01
+PASS C pasted words wait in the box: three pauses later nothing is listed and yt-dlp has not run again: E2E SEARCH_PASTE expanded=false list=false busy=false button=Search text=--exec touch pwned runs=1
+PASS C Escape closes the results and keeps the words: E2E SEARCH_ESC expanded=false list=false text=--exec touch pwned queue=0
+PASS C Enter searches the pasted words, which start with -- and stay one search argument, and the two searches ran yt-dlp twice: --|ytsearch3:--exec touch pwned 2 runs
+PASS C Settings shows the installed versions: E2E YT_SETTINGS ytdlp=2026.12.06 deno=2.9.8
+PASS C Update now finds both current: E2E YT_UPDATE yt-dlp 2026.12.06 and Deno 2.9.8 are the latest.
+PASS C Remove deletes AudioMosh's copies: E2E YT_REMOVED installed=false left=null
+PASS C the queue bar offers the button again after Remove
+PASS C no yt-dlp or Deno left in the app's folder
+PASS C Library's Change in Settings link opens Settings on Library, at Save every download: E2E LIB_KEEP_OPEN tab=settings-tab-library focus=library-keep
+PASS C Keep in the stage bar copies the pasted song on stage into the library and says Kept: E2E STAGE_KEEP first=keep state=kept pressed=true disabled=true card=16,67,1068,251
+PASS C the song's queue row offered Keep too, and now says Kept: E2E KEEP_PRESSED first=keep state=kept pressed=true disabled=true
+PASS C the song left the queue and the library lists it with its file: E2E KEEP_LISTED left=0 entries=1 file=true
+PASS C the kept song queues from the Library panel: E2E KEEP_REQUEUED queued=1 stage=0:255
+PASS C the queue and the library are empty again: E2E KEEP_CLEARED queue=0 library=0
+PASS C saving downloads is off until Settings turns it on: E2E LIB_KEEP_OPEN tab=settings-tab-library focus=library-keep
+E2E LIB_KEEP before=false after=true
+PASS C a pasted link queues, and Save every download marks its row Kept: E2E LIB_LINK queued=1 keep=kept
+PASS C the library lists the saved download and the local file, and refuses a folder and a missing file: E2E LIB_ADD failed=2 entries=2 download=true local=c-track.wav
+PASS C the Library panel shows both songs, their sizes and the total: E2E LIB_PANEL rows=2 shown=2 summary=2 songs · 7.3 MB sizes=3.7 MB,3.7 MB
+PASS C Queue in the panel and the same link pasted again both queue: E2E LIB_AGAIN queued=2 pasted=1
+PASS C the link downloaded once: the saved file queued again: GET 1
+PASS C both entries removed from the library: E2E LIB_REMOVED left=0 summary=No songs yet
+PASS C bo leaves its seat: bo's laser lands where the seat was, and the line says so: E2E SEAT_LEFT seats=0 landed=true said="bo left the stage"
+PASS C bo takes a seat again: bo's laser lands on its seat, and the line says so: E2E SEAT_TAKEN aim=seat:1/0 landed=true said="bo put tone 330 Hz on stage"
+PASS C bo's laser starts at bo's saucer, not at bo's row in Ready to play: E2E SEAT_FROM saucer=true at=344,601
+PASS C bo sets its seat's level right after taking it: the line says the level, not a second take: E2E SEAT_LEVEL said="bo set their seat to 40%"
+PASS C the host aims bo's seat changes at bo's seat: shot from "bo": seat:1/0|shot from "bo": seat:1/0|shot from "bo": seat:1/0|shot from "ada": member:1
+PASS C Favorites is a menu with presence: bo hears ada at work in it, ada's alien sits on it, friends see it at Settings: E2E FAVORITES mine=true spot=settings-button | at work: "ada" in favorites
+PASS C Make host now fires the app's laser at bo, who hosts after it: E2E HANDED host=bo landed=true at=248,644
+PASS C with the app's saucer under the open Everyone here panel, its laser starts at its avatar on the panel: E2E HOST_FROM avatar=true covered=true clear=false saucer=false at=109,561 moved=-142,449
+PASS C bo, the new host, hears the shot at itself: shot from "ada": member:1
+PASS C removing the saved download deleted its file
+PASS C removing the local file left it on disk
+PASS C mosh join heard the queued file: tone 660 Hz within 0.6%: freq=659.66 hz min_rms_1s=0.095 purity=1.00 seconds=20.0
+PASS C effects_proof rendered the presets
+PASS C nightcore measured: 440.0 Hz for 4.00 s became 550.0 Hz for 3.20 s
+PASS C slowed measured: 440.0 Hz for 2.00 s became 374.0 Hz for 2.35 s, reverb tail -12 dB at 0.1 to 0.5 s
+PASS C pitch measured: 440.0 Hz for 2.00 s became 880.5 Hz for 2.00 s
+PASS C tempo measured: 440.0 Hz for 4.00 s became 440.0 Hz for 3.20 s
+PASS C bass measured: 60 Hz +8.7 dB, 1 kHz +0.01 dB
+PASS C chart c-fx-nightcore: target/verify/c-fx-nightcore.png
+PASS C chart c-fx-slowed: target/verify/c-fx-slowed.png
+PASS C chart c-fx-pitch: target/verify/c-fx-pitch.png
+PASS C chart c-fx-tempo: target/verify/c-fx-tempo.png
+PASS C chart c-fx-bass: target/verify/c-fx-bass.png
+--- D: app shares mpv with Show what's playing on, mosh joins and hears the songs
+PASS D media fixture
+PASS D mosh-null is a null sink
+PASS screenshot d-lobby: target/verify/d-lobby.png, 5910 colors
+PASS D app hosted (ticket issued)
+PASS screenshot d-share: target/verify/d-share.png, 5444 colors
+PASS screenshot d-saved: target/verify/d-saved.png, 30689 colors
+PASS screenshot d-loved: target/verify/d-loved.png, 31062 colors
+PASS screenshot d-fans-still: target/verify/d-fans-still.png, 34270 colors
+PASS screenshot d-song1: target/verify/d-song1.png, 29087 colors
+PASS D mpv moved to the second track
+PASS screenshot d-song2: target/verify/d-song2.png, 24901 colors
+PASS D mpv paused
+PASS screenshot d-paused: target/verify/d-paused.png, 19934 colors
+PASS D mpv plays again
+PASS D mpv moved to the beat
+PASS D mpv plays the beat at 100, into the null sink, only after a second Discord check
+PASS screenshot d-favorites: target/verify/d-favorites.png, 10528 colors
+PASS screenshot d-search: target/verify/d-search.png, 10637 colors
+PASS screenshot d-appearance: target/verify/d-appearance.png, 10468 colors
+PASS screenshot d-library: target/verify/d-library.png, 12922 colors
+PASS screenshot d-removed: target/verify/d-removed.png, 12088 colors
+PASS screenshot d-hint: target/verify/d-hint.png, 25902 colors
+PASS D app exit 0: exit 0
+PASS D Show what's playing starts off for mpv
+PASS D the share sheet turns it on
+PASS D the share sheet tells the sharer to keep the player at full
+PASS D share is live in the UI
+PASS D the stage shows mpv's song, its artist and its art, and Your audio marks the share On stage: E2E SONG1 title=Night Drive artist=Mosh Test art=128x128 data=true bar=true barSong=none mine=Night Drive · Mosh Test On stage
+PASS D the stage follows the track change: E2E SONG2 title=Second Wind artist=Mosh Test art=128x128 data=true bar=true barSong=none mine=Second Wind · Mosh Test On stage
+PASS D with Album art each cover sets the accent and the mood on the root: E2E THEME1 mood=album accent=#5329bd strong=#4d26b0 mood1=#5329bd mood2=#c32230 ground=#e6d1f3 drift=running text=11.54 contrast=9.46 | E2E THEME2 mood=album accent=#1c7d74 strong=#1d8177 mood1=#1c7d74 mood2=#2267c3 ground=#b3e2ea drift=running text=10.09 contrast=4.71
+PASS D the two covers give different accents and moods: accent #5329bd then #1c7d74, mood #5329bd then #1c7d74
+PASS D each cover sets its own ground, and the backdrop drifts: ground #e6d1f3 then #b3e2ea
+PASS D the text keeps 7:1 on each cover's ground: 11.54 and 10.09
+PASS D white on --accent-strong is at least 4.5:1 for both covers: 9.46 and 4.71
+PASS D a paused song stays on the stage card, dimmed, and on the share row and in Your audio, all marked Paused, with the stage visual at rest on one picture: E2E PAUSED state=Paused title=Second Wind artist=Mosh Test art=128x128 data=true bar=true barSong=none mine=Second Wind · Mosh Test On stage dim=true row=Second Wind · Mosh Test rowPaused=true minePaused=true look=haloRibbons drawn=true frames=1
+PASS D playing again shows the same song live, and the stage visual moves again: E2E RESUMED state=Playing title=Second Wind artist=Mosh Test art=128x128 data=true bar=true barSong=none mine=Second Wind · Mosh Test On stage dim=false rowPaused=false look=haloRibbons drawn=true frames=21
+PASS D with Background reacts to the music on, as a new install has it, a glow rises and falls with the beat at the backdrop's 6 updates a second: E2E GLOW on max=0.88 min=0.02 changes=5.7 drift=running; CPU app 114.4%, X 4.0%
+PASS D the glow falls back once the song pauses: E2E GLOW paused max=0.00 min=0.00 changes=0.0 drift=running
+PASS D with the setting at No the glow rests: E2E GLOW off max=0.00 min=0.00 changes=0.0 drift=running was=little; CPU app 114.3%, X 4.3%, with it on app 114.4%, X 4.0%
+PASS D reduced motion drops a live glow to 0 at once and holds the backdrop still: E2E GLOW still before=0.48 max=0.00 min=0.00 changes=0.0 drift=still
+PASS D turning the switch off clears the song: E2E CLEARED art=false mine=false switch=false
+PASS D the first time the hand-off pauses mpv, Your audio explains it in a note: a bold lead and three points: E2E HINT failed=0 role=note lead=No clashing with the stage items=3 held=mpv paused while your queued track plays card=148,57,346,474
+PASS D Got it closes the hint: E2E HINT_OK gone=true
+PASS D the heart favorites the song on stage: E2E HEART before=off had=1 after=on pressed=true saved=Night Drive · Mosh Test,Moon 🌙 Drive · Mosh Test
+PASS D a toast says the song went to your favorites, with the cover it kept, and the Favorites button bumps: E2E SAVED Saved Night Drive to your favorites, with its cover. thumb=64x64 bump=true
+PASS D the next song's heart is empty: E2E HEART2 state=off
+PASS D the app, the song's owner, shows that guest loved it: E2E LOVED guest loved Night Drive
+PASS D mosh join loved the song on stage
+PASS D the guest that loved hears nothing back
+PASS D the app's alien cheers when its member hearts the song: E2E CHEER me=cheer
+PASS D both aliens cheer or dance while their members love the song on stage: E2E DANCE me=dance guest=dance
+PASS D after the cheer, both dance: E2E DANCING me=dance guest=dance
+PASS D with reduced motion the aliens keep still and show a heart badge: E2E BADGE reduce=grid,grid anim=none
+PASS D with full motion the badge hides: E2E BADGE_OFF full=none
+PASS D the next song clears the app's flag, the guest's comes back for it, and the app's alien bobs along: E2E FANS2 me=bob guest=cheer
+PASS D mosh join sees both members love the song: fans: none
+fans: "guest"
+fans: "ada" "guest"
+PASS D the stage card's Favorites button opens the manager, with the song, its 64 px cover, the dates Today and Yesterday, and the search focused: E2E FAVMGR rows=2 title=Night Drive cover=64x64 data=true focus=favorites-search summary=2 songs dates=Today,Yesterday
+PASS D the search marks Drive in both songs, after the emoji in Moon 🌙 Drive too: E2E FAVMARKS rows=2 marks=Drive,Drive
+PASS D a search with no match says so: E2E FAVNONE true
+PASS D Delete removes the song, and Undo brings it back with its cover: E2E FAVUNDO removed rows=0 toast=Undo back rows=1 title=Night Drive cover=64x64 data=true
+PASS D Esc closes the manager, and focus goes back to the Favorites button: E2E FAVCLOSE presses=3 open=false focus=favorites-button
+PASS D Settings shows the count and a button to the manager: E2E FAVCOUNT 2 songs on this computer. open=true
+PASS D the cover is one 64 px JPEG of at most 4 KiB, named by the favorite's key: 0e8dc5c0b4124bac.jpg 987 64,64
+PASS D Settings shows Album art picked, as a new install has it: E2E APPEARANCE accent=album mood=album
+PASS D a Library entry's heart saves its song, and a toast says so: E2E LIBSAVED pressed=true label=Favorite Second Wind saved=Second Wind,Night Drive,Moon 🌙 Drive toast=Saved Second Wind to your favorites.
+PASS D pressed again, the Library heart removes the song, and a toast says so: E2E LIBREMOVED pressed=false label=Favorite Second Wind saved=Night Drive,Moon 🌙 Drive toast=Removed Second Wind from your favorites.
+PASS D favorites.json keeps the title, artist and date: {
+  "favorites": [
+    {
+      "title": "Night Drive",
+      "artist": "Mosh Test",
+      "atMs": 1796982907815
+    },
+    {
+      "title": "Moon 🌙 Drive",
+      "artist": "Mosh Test",
+      "atMs": 1796896497000
+    }
+  ]
+}
+PASS D mosh join hears the song with its art
+PASS D mosh join hears the track change
+PASS D mosh join hears the song paused
+PASS D mosh join hears it play again
+PASS D mosh join hears the song cleared
+--- E: mosh shares a tone app at app volume 1.0, 0.5, 0.1 and muted, mosh join records it
+PASS E mosh-null is a null sink
+PASS E tone fixture
+PASS E mosh host ready (ticket issued)
+PASS E mosh join joined
+PASS E the tone app plays into mosh-null: node 123
+PASS E pw-cli set all five volume steps, the last one back to full: 5 of 5
+PASS E the friend hears the app at full level at app volume 1.0, 0.5 and 0.1: step=1.0 hz=440 friend=-6.01 app=-6.02 step=0.5 hz=550 friend=-6.01 app=-12.04 step=0.1 hz=660 friend=-6.02 app=-26.02 step=muted hz=770 friend=silent app=silent step=1.0-again hz=880 friend=-6.00 app=-6.02 
+PASS E the friend hears the muted app as silence
+PASS E the app's own output follows its volume, so the volume did change: held=1 silent=1 followed=1
+--- F: mosh shares mpv and lets the room press, mosh join presses Next and mpv skips
+PASS F media fixture and mosh-null
+PASS F mosh host ready (ticket issued)
+PASS F mosh join hears mpv's first song
+PASS F Next moves mpv to its second track: next Done 8 ms playlist-pos=1
+PASS F Previous moves mpv back to its first track: previous Done 8 ms playlist-pos=0
+PASS F Play/Pause pauses mpv: play-pause Done 7 ms pause=true
+PASS F Play/Pause plays mpv again: play-pause Done 7 ms pause=false
+PASS F mosh join hears mpv's second song
+PASS F timeline chart: target/verify/f-timeline.png
+PASS F the answers go to the presser alone
+--- G: mosh hosts a beat from its queue, the app joins and its stage bars and visuals follow it
+PASS G beat fixture
+PASS G mosh host ready (ticket issued)
+PASS screenshot g-room: target/verify/g-room.png, 16652 colors
+PASS screenshot g-late: target/verify/g-late.png, 18034 colors
+PASS screenshot g-quiet: target/verify/g-quiet.png, 26703 colors
+PASS screenshot g-loud: target/verify/g-loud.png, 26928 colors
+PASS G app exit 0: exit 0
+PASS G the ticket field masks the pasted ticket
+PASS G app joined the room
+PASS G a late guest's line shows the beat's length, 3:00, with no slider, which only the owner gets: E2E LATE seek=false seekable=false thumb=false length=3:00 at=8356 left=172s drawn=1796983059323
+PASS G on its first draw a late guest's line stands where the host's queue has reached, within 2 s: at 8356 ms, the host at 8264 ms
+PASS G a late guest's time left counts down as the beat plays: E2E LATE_RUN down=true left=172s,156s after=16637ms
+PASS G the stage plays the beat and the bars are on: E2E PLAYING state=playing on=true
+PASS G the page sampled the bars, with no animation: E2E SAMPLED n=612 animated=false
+PASS G the bass and treble bars follow their bands of the beat, r >= 0.8: r=0.93 bass=0.94 mid=0.94 treble=0.90 samples=612 seconds=10.0 offset_s=7.22
+PASS G the look button names mirror after a press: E2E STYLE_START mirror label=Stage visual: Mirror
+PASS G the mirror style drew itself and moved with the beat: E2E STYLE mirror rendered=true moved=true spread=0.84
+PASS G the look button names peaks after a press: E2E STYLE_START peaks label=Stage visual: Peaks
+PASS G the peaks style drew itself and moved with the beat: E2E STYLE peaks rendered=true moved=true spread=0.72 capSpread=0.80 capsAbove=true rest=1589ms landed=true
+PASS G the look button names wave after a press: E2E STYLE_START wave label=Stage visual: Wave
+PASS G the wave style drew itself and moved with the beat: E2E STYLE wave rendered=true distinct=83 moved=true spread=20.0
+PASS G the peaks caps ride at or above their bars: E2E STYLE peaks rendered=true moved=true spread=0.72 capSpread=0.80 capsAbove=true rest=1589ms landed=true
+PASS G the peaks caps land on their bars in a rest of the beat: rest=1589ms landed=true
+PASS G the haloRibbons visual drew itself, changed picture and followed the beat: E2E LOOK haloRibbons rendered=true moved=true follows=true frames=116 drawn=0.135 swing=0.55 bump=1.018 thump=true ms=0.85/3.00 fps=57 edge=0 text=0 below=0 outside=0
+PASS G the haloRibbons visual draws nothing below the row's bottom margin, and in front of the cover only inside its box: below=0 outside=0
+PASS G the haloRibbons visual fades out before the card's edge: edge=0: the most opaque pixel of the back canvas's outermost ring, of 255
+PASS G the haloRibbons visual leaves the card's text on the bare ground: text=0: the most opaque pixel of the back canvas under any line of text, of 255
+PASS G the haloRibbons visual bumps the cover on a beat: bump=1.018 thump=true
+PASS G the ribbons visual drew itself, changed picture and followed the beat: E2E LOOK ribbons rendered=true moved=true follows=true frames=63 drawn=0.052 swing=0.58 bump=1.000 thump=false ms=0.64/2.00 fps=62 edge=0 text=0 below=0 outside=0
+PASS G the ribbons visual draws nothing below the row's bottom margin, and in front of the cover only inside its box: below=0 outside=0
+PASS G the ribbons visual fades out before the card's edge: edge=0: the most opaque pixel of the back canvas's outermost ring, of 255
+PASS G the ribbons visual leaves the card's text on the bare ground: text=0: the most opaque pixel of the back canvas under any line of text, of 255
+PASS G the ribbons visual leaves the cover still: bump=1.000 thump=false
+PASS G the halo visual drew itself, changed picture and followed the beat: E2E LOOK halo rendered=true moved=true follows=true frames=125 drawn=0.094 swing=0.54 bump=1.018 thump=true ms=0.54/2.00 fps=62 edge=0 text=0 below=0 outside=0
+PASS G the halo visual draws nothing below the row's bottom margin, and in front of the cover only inside its box: below=0 outside=0
+PASS G the halo visual fades out before the card's edge: edge=0: the most opaque pixel of the back canvas's outermost ring, of 255
+PASS G the halo visual leaves the card's text on the bare ground: text=0: the most opaque pixel of the back canvas under any line of text, of 255
+PASS G the halo visual bumps the cover on a beat: bump=1.018 thump=true
+PASS G the moons visual drew itself, changed picture and followed the beat: E2E LOOK moons rendered=true moved=true follows=true frames=63 drawn=0.037 swing=0.77 bump=1.000 thump=false ms=0.52/2.00 fps=62 edge=0 text=0 below=0 outside=0
+PASS G the moons visual draws nothing below the row's bottom margin, and in front of the cover only inside its box: below=0 outside=0
+PASS G the moons visual fades out before the card's edge: edge=0: the most opaque pixel of the back canvas's outermost ring, of 255
+PASS G the moons visual leaves the card's text on the bare ground: text=0: the most opaque pixel of the back canvas under any line of text, of 255
+PASS G the moons visual leaves the cover still: bump=1.000 thump=false
+PASS G the sparks visual drew itself, changed picture and followed the beat: E2E LOOK sparks rendered=true moved=true follows=true frames=63 drawn=0.095 swing=0.46 bump=1.000 thump=false ms=0.42/2.00 fps=62 edge=0 text=0 below=0 outside=0
+PASS G the sparks visual draws nothing below the row's bottom margin, and in front of the cover only inside its box: below=0 outside=0
+PASS G the sparks visual fades out before the card's edge: edge=0: the most opaque pixel of the back canvas's outermost ring, of 255
+PASS G the sparks visual leaves the card's text on the bare ground: text=0: the most opaque pixel of the back canvas under any line of text, of 255
+PASS G the sparks visual leaves the cover still: bump=1.000 thump=false
+PASS G the aurora visual drew itself, changed picture and followed the beat: E2E LOOK aurora rendered=true moved=true follows=true frames=62 drawn=0.369 swing=0.85 bump=1.000 thump=false ms=0.60/2.00 fps=58 edge=0 text=0 below=7616 outside=0
+PASS G the aurora visual draws in front of the cover only inside its box: below=7616 outside=0
+PASS G the aurora visual fades out before the card's edge: edge=0: the most opaque pixel of the back canvas's outermost ring, of 255
+PASS G the aurora visual leaves the card's text on the bare ground: text=0: the most opaque pixel of the back canvas under any line of text, of 255
+PASS G the aurora visual leaves the cover still: bump=1.000 thump=false
+PASS G the river visual drew itself, changed picture and followed the beat: E2E LOOK river rendered=true moved=true follows=true frames=63 drawn=0.043 swing=0.55 bump=1.000 thump=false ms=0.36/2.00 fps=63 edge=0 text=0 below=0 outside=0
+PASS G the river visual draws nothing below the row's bottom margin, and in front of the cover only inside its box: below=0 outside=0
+PASS G the river visual fades out before the card's edge: edge=0: the most opaque pixel of the back canvas's outermost ring, of 255
+PASS G the river visual leaves the card's text on the bare ground: text=0: the most opaque pixel of the back canvas under any line of text, of 255
+PASS G the river visual leaves the cover still: bump=1.000 thump=false
+PASS G with reduced motion every look holds one still picture
+PASS G the haloRibbons visual's frames take at most 8 ms of JavaScript on average: ms=0.85/3.00 fps=57 (mean/95th percentile), CPU 121.8% of a core (the bars 88.6%)
+PASS G the ribbons visual's frames take at most 8 ms of JavaScript on average: ms=0.64/2.00 fps=62 (mean/95th percentile), CPU 120.0% of a core (the bars 88.6%)
+PASS G the halo visual's frames take at most 8 ms of JavaScript on average: ms=0.54/2.00 fps=62 (mean/95th percentile), CPU 115.4% of a core (the bars 88.6%)
+PASS G the moons visual's frames take at most 8 ms of JavaScript on average: ms=0.52/2.00 fps=62 (mean/95th percentile), CPU 116.9% of a core (the bars 88.6%)
+PASS G the sparks visual's frames take at most 8 ms of JavaScript on average: ms=0.42/2.00 fps=62 (mean/95th percentile), CPU 108.9% of a core (the bars 88.6%)
+PASS G the aurora visual's frames take at most 8 ms of JavaScript on average: ms=0.60/2.00 fps=58 (mean/95th percentile), CPU 119.0% of a core (the bars 88.6%)
+PASS G the river visual's frames take at most 8 ms of JavaScript on average: ms=0.36/2.00 fps=63 (mean/95th percentile), CPU 111.5% of a core (the bars 88.6%)
+PASS G a still picture under reduced motion costs no more than the river flowing: reduced 8.5%, the river 111.5%
+PASS G app left cleanly
+PASS G an alien says Quiet while the beat is hushed, 40 to 75 s in: quip quiet from tester at 49.5 s
+PASS G the Quiet came from the app's alien: tester
+PASS G an alien says Loud once the beat comes back, after 75 s: quip loud from bo at 86.7 s
+PASS G the Loud came from bo's alien, not the one that said Quiet: bo
+PASS G the room keeps 30 s between the two lines: Quiet at 49.5 s, Loud at 86.7 s
+PASS G the app's page showed the Quiet bubble, and g-quiet caught it: bubble 0
+PASS G the app's page showed the Loud bubble, and g-loud caught it: bubble 1
+--- H: in Open mode the app puts mosh join's queue on stage, then claims the free stage
+PASS H two test tracks, 440 and 660 Hz
+PASS H app hosted (ticket issued)
+PASS screenshot h-move: target/verify/h-move.png, 28723 colors
+PASS screenshot h-pick: target/verify/h-pick.png, 26824 colors
+PASS screenshot h-turn: target/verify/h-turn.png, 25840 colors
+PASS screenshot h-pucks: target/verify/h-pucks.png, 21596 colors
+PASS screenshot h-focus: target/verify/h-focus.png, 14567 colors
+PASS screenshot h-spotlight: target/verify/h-spotlight.png, 13412 colors
+PASS screenshot h-crew: target/verify/h-crew.png, 14919 colors
+PASS screenshot h-claimed: target/verify/h-claimed.png, 26448 colors
+PASS H app exit 0: exit 0
+PASS H mosh join exit 0: exit 0
+PASS H three of the app's own songs queue, and each shows a grip in its fold: E2E QUEUED failed=0 room=a,b,c grips=3
+PASS H Space picks the third song up and two ArrowUp move it to the top of the fold: the grip is pressed, named for the song and described by the keys, the preview shows it first and the room has not changed: E2E LIFTED pressed=true shown=c,a,b room=a,b,c focus=true label=Move <title> help=Space picks it up, the arrow keys move it, Space puts it down, Escape puts it back said=h-one, position 1 of 3.
+PASS H Space puts it down: the room's queue now runs c, a, b, the grip is released and keeps the focus: E2E KEYS room=c,a,b shown=c,a,b pressed=false focus=true said=h-one moved to position 1 of 3.
+PASS H a pointer drag of b onto a's row previews c, b, a, and on release the room's queue runs c, b, a: E2E DRAG pressed=true over=c,b,a room=c,b,a shown=c,b,a pressed_after=false
+PASS H the removals leave the queue empty, the focus goes to the next song's Remove, and once the fold closes it stays on the row's play button, not the page: E2E MOVED left=0 focus1=fold-remove-b focus2=stage-0-255
+PASS H in Open mode the app's own queue row keeps its name, Put your queue on stage: E2E OWN_PLAY label=Put your queue on stage title=Put on stage
+PASS H a song that plays 3 times shows the ×3 chip in the row's fold, and says so after its title: E2E FOLD_REPEAT chip=×3 sr=, plays 3 times
+PASS H the app's tone share shows no song, and its row says so: E2E NO_SONG sub=No song shown
+PASS H the guest's queue row has a stage button named for the guest: E2E PICK label=Put guest's queue on stage disabled=false
+PASS H the list's chevron folds it to two pucks, the guest's named Show guest's queue, each play button keeping its name: E2E PUCKS expanded=false rows=0 pucks=2 name=Show guest's queue play=Put guest's queue on stage mark=On stage
+PASS H a click on a puck unfolds the list, marks the app's share row and gives it the focus: E2E PUCK_CLICK expanded=true pucks=0 marked=true focus=true
+PASS H once the mark ends, the row still holds the focus and shows a keyboard user's focus ring: E2E PUCK_FOCUS marked=false focus=true keyboard=true ring=solid 2px
+PASS H the app put the guest's queue on stage, and the guest's engine started it: it plays in the app, its track on the guest's row, not in the app's queue: E2E TURN stage=1:255 state=playing card=h-one on=true panel=0 note=Queue songs, then take the stage to play them.
+PASS H the queue ran out: one spotlight toast, a status that takes no focus, its button named: E2E SPOTLIGHT stage=none role=status text=The spotlight's free 🎤 button=Take the stage with Test tone 523 Hz focus=false count=1
+PASS H the app's live share does not take the free stage, and the toast shows once: E2E STILL_FREE stage=none count=1
+PASS H Everyone here gives each member a line: the guest's two queued songs, the app's share: E2E CREW guest=2 queued ada=Sharing Test tone 523 Hz quiet=none
+PASS H once the guest's queue ran out, its line says Not sharing and a note says why it has no row: E2E CREW_QUIET guest=Not sharing quiet=guest has nothing to play, so they have no row in Ready to play.
+PASS H Take the stage puts the app's share on stage, and the focus on the stage heading: E2E CLAIMED stage=0:0 toast=0 focus=stage-title
+PASS H the stage went ada, the guest's queue, free, ada, and the guest heard both tracks in full: timeline=0:0,1:255,none,0:0 held=6.21 free=10.77 heard=523,440,660,523 track1=3.00 track2=3.05 gap=0.00 silent=10.95
+--- I: app hosts two mosh guests, and their aliens quip, answer, talk and react
+PASS screenshot i-lobby: target/verify/i-lobby.png, 6009 colors
+PASS screenshot i-settings: target/verify/i-settings.png, 6087 colors
+PASS I app hosted (ticket issued)
+PASS screenshot i-room: target/verify/i-room.png, 30429 colors
+PASS screenshot i-reply: target/verify/i-reply.png, 29876 colors
+PASS screenshot i-words: target/verify/i-words.png, 29847 colors
+PASS screenshot i-picker: target/verify/i-picker.png, 32302 colors
+PASS screenshot i-beam: target/verify/i-beam.png, 28715 colors
+PASS I app exit 0: exit 0
+PASS I the temperament sheet sets the app's alien to Chatty at Lively, with bubbles on: E2E CHATTER level=lively bubbles=true chatty=4 slider=4
+PASS I both guests joined: E2E MEMBERS 0:ada,1:bo,2:cy
+PASS I the tone queued 16 times
+PASS I words typed in the say box show over the app's alien, in <bdi>: E2E WORDS shown=true cleared=true bdi=true
+PASS I the picker opens on its first reaction, and End then Left reach the tractor beam: E2E PICKER first=react-alien focus=react-tractorBeam expanded=true
+PASS I the app's saucer shines its tractor beam, and focus goes back to the React button: E2E BEAM react=tractorBeam picker=false focus=react-open
+PASS I the guests' reactions show: bo's ufo pops over its alien, and cy's flyby plays on its saucer
+PASS I four reactions at once: three pop, and the host hushes the fourth: bo popped ufo,planet,comet
+PASS I the host hushed the tries it did not show: E2E HUSHED 3
+I timeline: songs=16 automatic=2 words=1 reactions=4 hushed=3
+PASS I a song change brings a quip within 3 s: quip=1 cue_to_quip_ms=-65 cue=songChange
+PASS I another alien answers it once, 7 to 10 s later: answer=1 quip_to_answer_ms=7377 answers=1
+PASS I no two automatic bubbles share the screen, and each alien keeps its 2 minutes: apart=1 min_gap_ms=7377 min_own_ms=None
+PASS I both guests saw the same words, quips and answers as the app: same=1 guest0=3 guest1=3 app=3
+--- J: app shares mpv and presses Next on its stage bar, mosh join presses Previous only after the app lets the room
+PASS J media fixture and mosh-null
+PASS screenshot j-lobby: target/verify/j-lobby.png, 5971 colors
+PASS J app hosted (ticket issued)
+PASS screenshot j-keys: target/verify/j-keys.png, 23733 colors
+PASS J the host refuses a guest's Next while the app does not let the room: answer and playlist-pos before and after: NotAllowed 0 0
+PASS screenshot j-pressed: target/verify/j-pressed.png, 32009 colors
+PASS J the app's Next on its stage bar moves mpv to its second track: playlist-pos 1
+PASS screenshot j-song2: target/verify/j-song2.png, 23803 colors
+PASS screenshot j-settings: target/verify/j-settings.png, 8452 colors
+PASS J after the switch, the guest's Previous moves mpv back to its first track: answer and playlist-pos before and after: Done 1 0; now 0
+PASS screenshot j-back: target/verify/j-back.png, 24609 colors
+PASS J app exit 0: exit 0
+PASS J on mpv's first track the stage bar offers the sharer exactly the keys mpv takes, with the room's control off: bar playPause,next, mpv playPause,next
+PASS J on mpv's second track the stage bar offers Previous, Play/Pause and Next, as mpv takes: bar previous,playPause,next, mpv previous,playPause,next
+PASS J when mpv takes Previous away from under the focus, the focus moves to Play/Pause: E2E FOCUSED stage-previous; gone=true focus=stage-playPause
+PASS J the app's key shows its tick and says it is done: E2E PRESSED tick=true status=Next: done.
+PASS J Settings turns on Let the room control my player: E2E CONSENT before=false E2E CONSENT on=true checked=true 
+PASS J mosh join hears the second song
+--- K: on macOS the Discord reminder is an icon in the top bar with a toast, and the app closes it, which holds across rooms and restarts
+PASS screenshot k-reminder: target/verify/k-reminder.png, 9723 colors
+PASS screenshot k-toast: target/verify/k-toast.png, 12297 colors
+PASS screenshot k-closed: target/verify/k-closed.png, 11385 colors
+PASS screenshot k-settings: target/verify/k-settings.png, 5542 colors
+PASS K app exit 0: exit 0
+PASS K restarted app exit 0: exit 0
+PASS K a room on macOS says the Discord reminder to a screen reader and shows a hazard icon, a button 34 px high, directly left of the audio bar, with its toast closed: E2E REMINDER os=macos role=status text=AudioMosh cannot tell on macOS whether Discord is sharing your screen with audio. If it is, Discord also broadcasts AudioMosh's playback to the call. name=Discord warning says=true tab=0 toast=false icon=34x34 bar=34 gap=10 centers=0
+PASS K in a narrow window the icon is still directly left of the audio bar, and the line a screen reader heard is not said again: E2E NARROW width=640 icon=34x34 bar=34 gap=10 centers=0 said=true
+PASS K the pointer on the icon opens the toast with the same words, and a close button in the tab order: E2E TOAST hover=true text=AudioMosh cannot tell on macOS whether Discord is sharing your screen with audio. If it is, Discord also broadcasts AudioMosh's playback to the call. close=BUTTON type=button label=Close the Discord reminder tab=0 disabled=false
+PASS K the toast stays open while the pointer crosses to it and rests on it, and closes when the pointer leaves: E2E HOVER gap=true toast=true left=false
+PASS K the keyboard focus on the icon opens the toast, and Escape closes it: E2E KEYS focus=true toast=true escape=false
+PASS K a click on the icon opens the toast, the next closes it, and a click elsewhere closes it: E2E CLICKS icon=true,false,true outside=false
+PASS K a click on close takes the icon and the reminder away and saves it off: E2E CLOSED warning=false said=false saved=false focus=BODY
+PASS K Settings offers the reminder again, unticked: E2E SETTINGS checked=false label=Show the Discord screen share reminder in rooms
+PASS K ticking it saves it on, and the room shows the reminder again: E2E TICKED checked=true saved=true E2E BACK warning=true 
+PASS K the focused close button shows its toast, and Enter or Space on it (a click(), as a script cannot send a trusted key) hides the reminder and moves the focus to the stage heading: E2E KEYBOARD focused=true toast=true warning=false saved=false focus=stage-title
+PASS K the closed reminder stays closed in the next room: E2E AGAIN warning=false
+PASS K the closed reminder stays closed after a restart, and Settings still offers it: E2E RESTART warning=false saved=false checked=false
+--- L: a guest shares mpv, the app and mosh join show how far it has played
+PASS L media fixture
+PASS L mosh-null is a null sink
+PASS screenshot l-lobby: target/verify/l-lobby.png, 5949 colors
+PASS L app hosted (ticket issued)
+PASS screenshot l-friend: target/verify/l-friend.png, 17216 colors
+PASS L app exit 0: exit 0
+PASS L both guests joined the app's room
+PASS L dee's share on stage shows the line, with no slider, which only a track's owner gets: E2E FRIEND line=true seek=false thumb=false left=195 length=200 at=5691 card=16,67,1068,251
+PASS L the app's line stands where mpv is, within 2 s: time left 195 s, mpv 200.0 s long at 5.884712 s
+PASS L the app's line has mpv's length, within 1 s: line 200 s, mpv 200.0 s
+PASS L the app's time left counts down as mpv plays: E2E FRIEND_RUN down=true left=195s,191s after=3569ms
+PASS L mosh join's progress line for dee stands where mpv is, within 2 s: line 'progress dee/0 0:03 of 3:20 playing', mpv at 3.96824 s
+PASS L mosh join's progress line has mpv's length, within 1 s: line 200 s, mpv 200.0 s
+--- M: the app hands the room to a mosh peer and stays in it as a guest
+PASS M app hosted (ticket issued)
+PASS screenshot m-latency: target/verify/m-latency.png, 25960 colors
+PASS screenshot m-menu: target/verify/m-menu.png, 28286 colors
+PASS screenshot m-confirm: target/verify/m-confirm.png, 26883 colors
+PASS screenshot m-after: target/verify/m-after.png, 26587 colors
+PASS M app exit 0: exit 0
+PASS M mosh join exit 0: exit 0
+PASS M mosh join bo and cy exit 0: bo exit 0, cy exit 0
+PASS M before the hand-over the app hosts: Copy invite link, the mode chip and the guest's host menu, the guest marked Next host, the guest's tone on stage: E2E BEFORE host=ada me=0:ada share=live copyInvite=true modeChip=true why=none hostMenu=true next=1:"Hosts the room when you leave" stage="guest"
+PASS M Everyone here shows each guest's latency to the host: the guest good with 3 bars lit, bo (held 250 ms) fair with 2, cy (held 600 ms) poor with 1, each with its ms counter, and a name and title that say the figure, the level and its network and buffer parts, and none on the host's own row: E2E LATENCY guest=good:3:"197 ms":"197 ms to hear the host, good: 0 ms on the network and 197 ms in their buffer and speakers" bo=fair:2:"446 ms":"446 ms to hear the host, fair: 0 ms on the network and 446 ms in their buffer and speakers" cy=poor:1:"798 ms":"798 ms to hear the host, poor: 0 ms on the network and 798 ms in their buffer and speakers" host=none card=357,57,326,363
+PASS M the figures follow the real holds: bo hears 250 ms after the guest, and cy 350 ms after bo, each within 50 ms: guest 197 ms, bo 446 ms, cy 798 ms
+PASS M each guest's name shows whole beside its bars, the guest's too with its On stage and Next host chips: a short row drops the counter first: E2E NAMES guest=whole:bars bo=whole:counter cy=whole:counter box=357,161,326,67
+PASS M the guest's host menu offers Make host now, and no Make next host, since the guest is the next host already: E2E MENU expanded=true label="Make host now" sub="guest hosts. You stay in the room." disabled=false next=false
+PASS M Make host now opens the confirm, and the focus moves to Make guest host: E2E CONFIRM lines=["guest gets the host's controls: the mode, Kick, invite links and the next host.","Your invite links stop working. guest makes new ones.","You stay in the room with your shares and songs."] go="Make guest host" focus=transfer-go-1
+PASS M the guest prints that ada handed the room to it: "ada" handed the room to "guest".
+PASS M the new host makes an invite of its own
+PASS M the app's view names the guest as host, itself at index 0 and Next host, its 523 Hz share live, with no Copy invite link, no host menus, and a mode chip that only shows the mode: E2E HANDED host=guest me=0:ada share=live copyInvite=false modeChip=false why="The host sets the mode" hostMenu=false next=0:"You host the room when guest leaves" stage="guest" confirm=false toasts=["
+E2E STILL host=guest me=0:ada share=live copyInvite=false modeChip=false why="The host sets the mode" hostMenu=false next=0:"You host the room when guest leaves" stage="guest" rx=true tx=true
+PASS M the toast reads: guest is the host now. You are still in the room.: toasts=["guest is the host now. You are still in the room."]
+PASS M the app still sent and received packets: rx=true tx=true
+PASS M now a guest, the app reads its own latency to the new host from the mosh host's table, with its own buffer in it: E2E YOU ada=good:3:"200 ms":"200 ms to hear the host, good: 0 ms on the network and 200 ms in your buffer and speakers"
+PASS M the app heard the guest after the hand-over: tone 330 Hz within 0.6%: freq=330.09 hz min_rms_1s=0.354 purity=1.00 seconds=11.9
+PASS M the guest heard the app after the hand-over: tone 523 Hz within 0.6%: freq=523.10 hz min_rms_1s=0.354 purity=1.00 seconds=12.1
+--- O: app's temperament, a guest's feeling bubble, the tint, reduced motion, and a 0.4.0 guest
+PASS screenshot o-settings: target/verify/o-settings.png, 4232 colors
+PASS screenshot o-sheet: target/verify/o-sheet.png, 6280 colors
+PASS O app hosted (ticket issued)
+PASS screenshot o-feeling: target/verify/o-feeling.png, 13325 colors
+PASS screenshot o-tint: target/verify/o-tint.png, 12589 colors
+PASS screenshot o-everyone: target/verify/o-everyone.png, 8160 colors
+PASS screenshot o-mine: target/verify/o-mine.png, 16440 colors
+PASS screenshot o-still: target/verify/o-still.png, 16927 colors
+PASS O app exit 0: exit 0
+PASS O Settings, Profile shows the temperament with its Tweak button: E2E ROW button=true
+PASS O the Hype preset sets the five traits and saves chatter as lively for older builds: E2E PRESET traits=4,4,4,4,2 chatter=lively
+PASS O the Party slider saves its step and names it: E2E SLIDER party=3 text=Dancer, 4 of 5
+PASS O closing the sheet gives focus back to Tweak temperament: E2E FOCUS settings-temper-open
+PASS O both guests joined: E2E MEMBERS 0:ada,1:cy,2:bo
+PASS O bo's words show in the feeling bo gave them: E2E THEIRS feeling=confused kind=words
+PASS O the sheet saves the bubble tint: E2E TINT finish=glow color=pink
+PASS O the Everyone tab lists the three members, and a 0.4.0 one as sharing no temperament: E2E EVERYONE rows=3 shared=2
+PASS O closing the sheet gives focus back to the status bar's button: E2E CLOSED focus=temper-open
+PASS O the say box guesses Excited for the app's words: E2E CHIP excited auto=true
+PASS O the app's words show excited, inside its pink glow: E2E MINE feeling=excited finish=glow tint=pink
+PASS O with reduced motion the bubble holds its still look and runs no animation: E2E STILL feeling=confused motion=reduce animations=0
+PASS O bo, on this build, sees the app's words as excited: bubble 2 from "ada": words (18 graphemes) feeling=excited
+PASS O cy, on 0.4.0, sees bo's and the app's words as plain words: 3 words
+PASS O cy, on 0.4.0, stays in the room to the end: "ada" left. "cy" is hosting now.
+--- N: the app picks Party hat and sees it at three sizes, draws a guest's moon on stage and on the turn line and holds it still under reduced motion, and a 0.4.0 guest wears the ring
+PASS screenshot n-picker: target/verify/n-picker.png, 3972 colors
+PASS screenshot n-seen: target/verify/n-seen.png, 5737 colors
+PASS N settings.json holds the pick: "stageMark": "partyHat"
+PASS N app hosted (ticket issued)
+PASS screenshot n-room: target/verify/n-room.png, 23977 colors
+PASS screenshot n-crew: target/verify/n-crew.png, 24079 colors
+PASS screenshot n-turn: target/verify/n-turn.png, 26271 colors
+PASS screenshot n-turn-line: target/verify/n-turn-line.png, 28146 colors
+PASS screenshot n-still: target/verify/n-still.png, 29260 colors
+PASS screenshot n-old: target/verify/n-old.png, 23969 colors
+PASS N app exit 0: exit 0
+PASS N from the checked ring, card by card as the arrow keys go, Party hat is picked, keeps the focus, is said once and saved, only the pane scrolls, and the page throws nothing: E2E PICKER first=ring cards=15 checked=partyHat focus=mark-partyHat said=Saved: Party hat. saved=partyHat described=93 framed=true dialogScroll=0 errors=0
+PASS N above the cards, Party hat shows at 26, 20 and 16 px, as Ready to play, the turn line and the owner line draw it, and on the rider of your saucer in the sky, hidden from screen readers: E2E SEEN mark=partyHat sizes=26:partyHat:26,20:partyHat:20,16:partyHat:16,sky:partyHat:96 where=Ready to play|Turn line|Owner line|In the sky hidden=true framed=true dialogScroll=0
+PASS N mosh join prints the app's mark, partyHat: marks: "ada"=partyHat "moon"=ring
+PASS N the guest's share on stage, every popover closed: its row in Ready to play and the owner line draw its moon on its orbit, hidden from screen readers, and the beat loop runs: E2E ROOM stage=1:0 state=playing row=moon owner=moon layers=2 moons=2 orbit=0.52 hidden=true still=false loop=true crew=false crewMarks=0
+PASS N Everyone here draws the guest's moon on its card, and nothing on the app's own alien off stage: E2E CREW row=moon orbit=0.52 still=false me=none owner=moon
+PASS N in round robin the turn line's Now pill draws the moon of the guest whose turn is on stage, at 20 px on its orbit, and no Next pill wears a mark: E2E TURN mode=roundRobin stage=1:0 who=moon turn=moon size=20 orbit=0.52 still=false next=none row=moon owner=moon
+E2E TURN_LINE card=28,482,1044,80
+PASS N hides the sky and its bubbles in the room, so no saucer covers a mark its shots prove: E2E SKY hidden=true,true
+PASS N Appearance's Just the ring turns the guest's moon into the ring on the turn line, its row and the owner line, and Each member's pick brings it back: E2E RING turn=ring row=ring owner=ring saved=ring back=moon
+PASS N with Motion set to Reduced the moon holds its still pose on the row, the owner line and the turn line, and runs no animation: E2E STILL motion=reduce row=moon still=true running=0 owner=0 turn=0 turnStill=true mc=0.732 orbit=0.52 held=true
+PASS N the last guest stays in the room, takes the stage and wears the ring, and the page threw nothing all along: E2E OLD stage=2:0 here=true row=ring owner=ring moon=none still=false errors=0
+PASS N the guest on 0.4.0 stays in the room to the end: "ada" left. "moon" is hosting now.
+--- P: in Elected mode mosh join's queue wins the vote, then the stage falls to the next most voted
+PASS P two test tracks, 440 and 660 Hz
+PASS P app hosted (ticket issued)
+PASS screenshot p-tie: target/verify/p-tie.png, 31620 colors
+PASS screenshot p-won: target/verify/p-won.png, 26546 colors
+PASS screenshot p-fell: target/verify/p-fell.png, 25347 colors
+PASS P app exit 0: exit 0
+PASS P mosh join guest exit 0: exit 0
+PASS P mosh join bo exit 0: exit 0
+PASS P the mode chip sets Elected, and ada's share keeps the stage: E2E ELECTED mode=elected stage=0:0 rule=elected
+PASS P one vote each for the guest's queue and ada's share, the app's own: the share on stage keeps it, and three rows show the guest's queue with its vote button: E2E TIE stage=0:0 queue=1 share=1 label=Vote for guest's queue pressed=false tally=1 vote rows=3
+PASS P the guest's queue, tied with the share on stage, is Next: one more vote takes it, its voter's alien named, the share's bar at half the votes: E2E RUNNER_UP next=true hint=One more vote takes it voters=Voted by guest share=50%
+PASS P the app's vote makes the guest's queue the most voted: it takes the stage and plays: E2E WON stage=1:255 state=playing queue=2 pressed=true tally=2 votes
+PASS P each vote pops +1 on its count and drops its voter's alien in; the win flashes the queue's row, flies its cover to the stage, pulses the stage card and says so: E2E WIN share_plus=+1 queue_plus=+1 drop=true flash=true ghost=true landed=true voters=Voted by ada, guest said=guest's queue has the most votes and is on stage.
+PASS P the queue ran out: the stage fell to ada's share, the next most voted, and the app's vote for the empty queue stayed: E2E FELL stage=0:0 myvote=1:255 queued=0 row=false share=1 vote
+PASS P the stage went ada, the guest's queue, ada, and the guest heard both tracks in full, then ada: timeline=0:0,1:255,0:0 held=6.20 heard=523,440,660,523 track1=3.05 track2=3.00 gap=0.00 silent=0.20
+--- Q: app hosts in a look with new parts, and a mosh join from v0.4.0 sees its nearest v0.4.0 alien
+PASS Q the last stable release's mosh is built: target/debug/mosh-last-stable (build log: target/verify/last-stable.log)
+PASS screenshot q-lobby: target/verify/q-lobby.png, 6002 colors
+PASS screenshot q-maker: target/verify/q-maker.png, 5518 colors
+PASS Q app hosted (ticket issued)
+PASS screenshot q-room: target/verify/q-room.png, 11866 colors
+PASS Q app exit 0: exit 0
+PASS Q mosh v0.4.0 exit 0: exit 0
+PASS Q mosh v0.4.0 joins the app's room: joined as member 1: host "ada", members ["ada", "old"], mode Open, stage none
+PASS Q the app wears a head, hat, glasses, neck piece and sky that 0.4.0 lacks: E2E LOOK 9,0,3,5,5,0,0,3,2,1,2,122,206,200,200,200,200,200,200
+PASS Q mosh v0.4.0 sees the app's nearest v0.4.0 alien: bean/one/starry/zigzag/fins/plain/sky/dawn
+PASS Q the app draws its own whole look, and the v0.4.0 guest's alien from its avatar: E2E ROOM mine=true old=false guest=#a3e635/#1e1b4b guestLook=0,1,1,0,1,0,0,0,0,0,0,200,200,200,200,200,200,200,200
+--- R: the app hosts a Multi room, two mosh peers take seats, a seat level moves for everyone and Your level for the app only, a guest sets another member's seat level, a seat leaves, two queues join with hearts and bars on each seat, and Everyone here badges the stage
+PASS screenshot r-mode: target/verify/r-mode.png, 13960 colors
+PASS R app hosted (ticket issued)
+PASS screenshot r-seats: target/verify/r-seats.png, 17750 colors
+PASS screenshot r-level: target/verify/r-level.png, 16656 colors
+PASS screenshot r-yours: target/verify/r-yours.png, 16488 colors
+PASS screenshot r-guest-level: target/verify/r-guest-level.png, 17881 colors
+PASS screenshot r-three: target/verify/r-three.png, 18099 colors
+PASS screenshot r-badges: target/verify/r-badges.png, 19939 colors
+PASS R app exit 0: exit 0
+PASS R the host picks Multi from the mode chip, and the stage card is empty: E2E MODE mode=multi chip=Multi · 0 of 4 empty=Multi: up to 4 play at once. Join with your audio. seats=0
+PASS R bo's share takes the first seat on its own: E2E BO_SEAT chip=Multi · 1 of 4 seats=1 layout=hero free=3 free seats owner=bo
+PASS R two seats play, bo's and cy's, each at 100%, side by side and whole inside the 720 px window: E2E SEATS chip=Multi · 2 of 4 seats=2 layout=c2 free=2 free seats owners=bo,cy levels=100%,100% yours=100% compact=false seatsEnd=396 freeEnd=442 edge=692 whole=true sets=none
+PASS R the host's slider sets bo's seat to 25% for the room, Set by ada, and cy's stays at 100%: E2E LEVEL seats=1:25:0,2:100:null by=Set by ada pct=25% cy=100%
+PASS R Your level at 50% is saved on this device and leaves the room's seat levels alone: E2E YOURS saved=50 shows=50% seats=25,100 by=Set by ada
+PASS R bo, a guest, sets cy's seat to 40% for the room, and the app shows 40% and Set by bo: E2E GUEST_LEVEL seats=1:25:0,2:40:1 by=Set by bo pct=40%
+PASS R the bars move on one seat, then on each of four: E2E CPU_ONE seats=1 on=true|E2E CPU_FOUR seats=4 on=true,true,true,true
+PASS R the app's CPU, percent of one core over 3 s: one seat: 109.7 with bars, 7.3 under reduced motion; four seats: 137.6 with bars, 25.6 under reduced motion
+PASS R the host takes cy off the stage, cy's tile shrinks and fades out before it goes, and a screen reader hears that cy left: E2E LEFT gone=true seats=1 shrank=true outro=true said=cy left the stage. frames=1:1.00:1.000,6:1.00:1.000,39:1.00:1.000,54:1.00:1.000,71:0.99:1.000,88:0.98:0.999,99:0.96:0.998,115:0.92:0.995,131:0.86:0.992,147:0.77:0.986,163:0.66:0.980,182:0.51:0.971,195:0.32:0.959,211:0.09:0.945
+PASS R three seats, bo's tone, dee's queue and the app's queue: each seat's bars stand at its own band, 3, 1 and 5, each seat with a song has a heart, dee's pressed, and a screen reader hears the app join: E2E THREE chip=Multi · 3 of 4 seats=3 layout=c3 free=1 free seat owners=bo,dee,ada (you) on=true,true,true bars=1:0:3:1.00,3:255:1:0.98,0:255:5:0.87 hearts=1:0:none,3:255:true:Favorite Low tide,0:255:false:Favorite High wire said=You joined the stage.
+PASS R dee sees the app love its song on the second seat: fans: none|fans: "ada"|fans: none
+PASS R Everyone here badges ada, bo and dee, on stage, and not cy, whose seat left: E2E BADGES on=0,1,3 read=On stage members=0:ada,1:bo,2:cy,3:dee
+PASS R eve's 1400 Hz takes the last seat, and its bars stand at band 4: E2E FOUR chip=Multi · 4 of 4 seats=4 layout=c4 free=none bars=1:0:3:1.00,3:255:1:0.98,0:255:5:0.87,4:0:4:1.00
+PASS R in the wave look each seat draws with a gradient of its own, and no id shows twice on the page: E2E WAVE look=wave,wave,wave,wave own=true dupIds=
+R level app 440 before=-5.97 seat=-18.00 yours=-24.02
+R level app 660 before=-6.06 seat=-6.03 yours=-12.06
+R level bo 440 before=-109.55 seat=-109.01 yours=-109.31
+R level bo 660 before=-6.04 seat=-6.03 yours=-6.06
+R level cy 440 before=-5.97 seat=-18.01 yours=-18.01
+R level cy 660 before=-97.14 seat=-109.04 yours=-108.90
+PASS R bo hears the other seat's 660 Hz and not its own 440 Hz: 660 Hz -6.04 dB (at least -40), 440 Hz -109.55,-109.01,-109.31 dB (at most -70)
+PASS R cy hears the other seat's 440 Hz and not its own 660 Hz: 440 Hz -5.97 dB (at least -40), 660 Hz -97.14,-109.04,-108.90 dB (at most -70)
+PASS R the app hears both seats at 100%: 440 Hz -5.97 dB, 660 Hz -6.06 dB (at least -40)
+PASS R bo's seat level at 25% takes 440 Hz down 12.0 dB in the app's recording: -12.03 dB, want -12.0 within 1.5
+PASS R bo's seat level at 25% takes 440 Hz down 12.0 dB in cy's recording: -12.04 dB, want -12.0 within 1.5
+PASS R 660 Hz does not change in the app's recording when bo's seat level moves: +0.02 dB, want 0 within 1.5
+PASS R 660 Hz does not change in bo's recording when bo's seat level moves: +0.02 dB, want 0 within 1.5
+PASS R Your level at 50% takes 440 Hz down 6.0 dB in the app's recording: -6.02 dB, want -6.0 within 1.5
+PASS R Your level at 50% takes 660 Hz down 6.0 dB in the app's recording: -6.02 dB, want -6.0 within 1.5
+PASS R Your level does not change what bo hears: 660 Hz -0.03 dB, want 0 within 1.5
+PASS R Your level does not change what cy hears: 440 Hz -0.00 dB, want 0 within 1.5
+--- S: round robin follows the song: a custom sequence, a skip and a pass, a member who joins and leaves, a sequence that empties
+PASS S app hosted (ticket issued)
+PASS screenshot s-sequence: target/verify/s-sequence.png, 7536 colors
+PASS screenshot s-ready: target/verify/s-ready.png, 19687 colors
+PASS screenshot s-marks: target/verify/s-marks.png, 18171 colors
+PASS screenshot s-join: target/verify/s-join.png, 17533 colors
+PASS screenshot s-leave: target/verify/s-leave.png, 18529 colors
+PASS screenshot s-reset: target/verify/s-reset.png, 26484 colors
+PASS screenshot s-share: target/verify/s-share.png, 16881 colors
+PASS screenshot s-away: target/verify/s-away.png, 10871 colors
+PASS S app exit 0: exit 0
+PASS S mosh join dee left cleanly: exit 0
+PASS S mosh join cy left cleanly: exit 0
+PASS S ada, bo and cy joined with their queues: E2E MEMBERS 0:ada,1:bo,2:cy queues=5,3,2
+PASS S Round robin starts in turn: three slots, the chip reads ABAB, and each row shows its turn: E2E ROUND1 round=1 slots=ada:now bo:plan cy:plan chip=Round robin · ABAB · 1 song status=Round 1. ada's turn, song 1 of 1. Next: bo. turns=0=Turn 1 1=Turn 2 2=Turn 3 3=-
+PASS S the sequencer adds a block, the keyboard moves it, + raises bo's, and the letters read A A BBB C, 6 of 64 slots, Custom: E2E SEQ_BUILT added=A B C A moved=A A B C letters=A A BBB C kind=Custom count=6 of 64 slots save=true
+PASS S the sequencer's body keeps its height at the 720 px window, so the letters, tray and row all show: E2E SEQ_BOX body=568 dialog=688 row=true window=720
+PASS S each step of the sequencer is announced: add, pick up, move, drop and +: E2E SEQ_HEARD Added ada, 1 song, place 4 of 4. | Picked up ada, 1 song, place 4 of 4. | ada, place 3 of 4. | ada, place 2 of 4. | Dropped ada at place 2 of 4. | bo, 2 songs. | bo, 3 songs.
+PASS S Save keeps round 1 as it was, the chip reads the saved sequence, and the status line says it plays from the next round: E2E SAVED round=1 chip=Round robin · A A BBB C · 1 song note=The saved sequence plays from the next round. status=Round 1. ada's turn, song 1 of 1. Next: bo. The saved sequence plays from the next round. slots=ada:now bo:plan cy:plan focus=seq-open stage=0:255 before=1
+PASS S closing the sequencer gives focus back to Sequence: focus=seq-open
+PASS S bo sees ada at work in the Sequencer while it is open: at work: "ada" in sequencer|at work: nobody|at work: "ada" in sequencer|at work: nobody
+PASS S Save shoots ada's laser at the turns on bo's screen: shot from "ada": queue-row:4|shot from "bo": queue-row:7|shot from "cy": source:2/0|shot from "cy": queue-row:9|shot from "ada": mode|shot from "ada": turns:sequence|shot from "ada": skip|shot from "ada": turns:pass|shot from "dee": queue-row:10|shot from "ada": turns:sequence
+PASS S round 2 plays the saved sequence: six slots, and the rows show Turns 1, 2 for ada, 3 for bo and 4 for cy: E2E ROUND2 slots=ada:now ada:plan bo:plan bo:plan bo:plan cy:plan chip=Round robin · A A BBB C · 1 song note=none turns=0=Turns 1, 2 1=Turn 3 2=Turn 4 3=- Round 2, 6 slots, slot 1 of 6, ada now, ada next.
+PASS S a song that ends takes the check, and Skip on the next takes the skip mark: E2E SKIPPED slots=ada:ended ada:skipped bo:now bo:plan bo:plan cy:plan skip=true
+PASS S Pass on bo's second song gives its slot and the rest of its block the pass mark, and cy's turn starts: E2E PASSED slots=ada:ended ada:skipped bo:ended bo:passed bo:passed cy:now status=Round 2. cy's turn, song 1 of 1. Next: ada. turns=0=Turns 1, 2 1=Turn 3 2=Turn 4 3=- notes=after this song|-|song 1 of 1
+PASS S Pass shoots ada's laser at the turns: shot from "ada": queue-row:4|shot from "bo": queue-row:7|shot from "cy": source:2/0|shot from "cy": queue-row:9|shot from "ada": mode|shot from "ada": turns:sequence|shot from "ada": skip|shot from "ada": turns:pass|shot from "dee": queue-row:10|shot from "ada": turns:sequence
+PASS S dee joins mid-round: a block at the end of the round, and its row reads Turn 5: E2E JOINED slots=ada:ended ada:skipped bo:ended bo:passed bo:passed cy:now dee:plan turns=0=Turns 1, 2 1=Turn 3 2=Turn 4 3=Turn 5 summary=Round 2, 7 slots, slot 6 of 7, cy now, dee next. stage=2:255
+PASS S dee leaves before its block: its slot goes grey with the eject mark, its row is gone, cy's turn goes on, and cy's share plays after its queue: E2E LEFT slots=ada:ended ada:skipped bo:ended bo:passed bo:passed cy:now gone:left turns=0=Turns 1, 2 1=Turn 3 2=Turn 4 3=- cy=cy:now stage=2:255 round=2 cyShare=After their queue
+PASS S while cy's song plays the round's last turn, the host removes every block but cy's and saves C for the next round: E2E ALONE letters=C chip=Round robin · C · 1 song resets=0 round=2 stage=2:255
+PASS S cy leaves mid-song, so the saved sequence empties and the round rolls in one step: it goes back to In turn, and the host gets one toast that says so: E2E RESET toast=info:Everyone in the sequence left, so it is In turn again. chip=Round robin · ABAB · 1 song round=3
+PASS S once bo's queue is empty its share plays its turn, and the stage card says a share with no song counts one every 4 min: E2E SHARE stage=1:0 counts=No song shown: counts a song every 4 min line=bo's turn · song 1 of 1
+PASS S bo's connection drops: its row says Away, and with nobody ready the stage card says who starts a turn: E2E AWAY tag=Away idle=The first member in the sequence to share or queue starts a turn. chip=Round robin · ABAB · 1 song
+PASS S the stage went ada, bo, cy, ada, bo, cy, each turn as long as its songs: ada's 10 s song held it for 10 s, bo's and cy's 3 s songs for 3 s each: [[19,"0:255"],[9545,"1:255"],[12828,"2:255"],[16051,"0:255"],[20024,"1:255"],[23908,"2:255"],[34974,"0:255"],[38225,"1:255"],[41485,"0:255"],[44736,"1:0"],[55337,"none"]]
+PASS S the guests saw the same order in their logs: ada:255,bo:255,cy:255,ada:255,bo:255,cy:255
+S ran in 68 s
+--- T: the app picks its saucer, then, with Keep aliens off the controls off, 16 different saucers swarm over the whole room to a beat, drawn from their looks and as dev.124 draws them, with a guest's headbang, the mosh pit, a showpiece, reduced motion and a 0.4.0 guest
+PASS T beat fixture
+PASS T the guests' saucer looks are valid, all different and wear every option: 14 looks
+PASS screenshot t-maker: target/verify/t-maker.png, 7000 colors
+PASS T settings.json holds the saucer and the saucer look: "saucer":{"hull":"ringed","paint":"cherry","lights":"rainbow","dome":"mint","trim":"stripe"} "saucerLook":[2,0,0,0,0,1,0,206,201,205,200,200,200]
+PASS T app hosted (ticket issued)
+PASS screenshot t-react: target/verify/t-react.png, 49785 colors
+PASS screenshot t-swarm: target/verify/t-swarm.png, 48869 colors
+PASS screenshot t-room-16: target/verify/t-room-16.png, 46607 colors
+PASS screenshot t-marked: target/verify/t-marked.png, 48264 colors
+PASS screenshot t-old-view: target/verify/t-old-view.png, 43842 colors
+PASS screenshot t-mosh: target/verify/t-mosh.png, 43914 colors
+PASS screenshot t-seat-flight: target/verify/t-seat-flight.png, 48958 colors
+PASS screenshot t-seat-out: target/verify/t-seat-out.png, 45774 colors
+PASS screenshot t-move: target/verify/t-move.png, 48666 colors
+PASS screenshot t-seat-move: target/verify/t-seat-move.png, 47739 colors
+PASS screenshot t-still: target/verify/t-still.png, 46612 colors
+PASS screenshot t-still-focus: target/verify/t-still-focus.png, 45697 colors
+PASS screenshot t-seat-rest: target/verify/t-seat-rest.png, 45820 colors
+PASS T app exit 0: exit 0
+PASS T the maker's Saucer tab saves each pick at once, keeps the focus on it and says it, the preview and Randomize follow, and the page throws nothing: E2E MAKER saved=ringed/cherry/rainbow bytes=2,0,0,0,0,1,0,206,201,205,200,200,200 focus=true said=Ringed+Rainbow preview=true randomize=true errors=0
+PASS T 15 saucers fly, the guests' aliens dance, the sky takes no pointer and is hidden from screen readers: E2E SWARM saucers=15 dancing=14 pattern=fans hidden=true pointer=none mine=true errors=0
+PASS T the app holds every look byte for byte: the 14 guests' saucer looks and nearest #153 saucers, ada's as the maker saved them, old's plain, 16 different: E2E LOOKS members=16 guests=14 exact=14 nearest=14 ada=true old=true distinct=16 errors=0
+PASS T a guest's saucers: line shows ada's bytes as the maker saved them and each other guest's as it sent them:  (16 members)
+PASS T each of the 16 saucers draws the hull its look names (all 10 hulls), and a trail where its look has one: E2E DRAWN saucers=16 hulls=16 distinct=10 trails=16 worn=13 errors=0
+PASS T a trail is not crowding: each saucer's art is its 120 by 100 box, and the trails lie outside it and run: E2E TRAILS worn=13 svgIsArt=true size=120x100 outside=13 crowded=0.0% withTrails=31.3% running=25 errors=0
+PASS T dj, on stage in a jelly saucer with the cage dome, a pattern, a decal and a trail, wears its party hat on its rider: E2E MARKED member=dj mark=partyHat seen=true hull=jelly trail=true dx=-0.00 dy=0.35 errors=0
+T note: dj's marked rider: box at dx=-0.00 dy=0.35 of the saucer's art; where it is painted is in t-marked.png
+PASS T the 16 different saucers fly in the wave, each with its name tag: E2E ROOM16 saucers=16 tags=16 pattern=wave
+PASS T with mosh-e2e:old-saucers on, every saucer draws from bytes 1 to 5 as dev.124 does: no trail and one of #153's four hulls, and the trails and hulls come back when it is off: E2E OLDVIEW saucers=16 trails=0 hulls=16 four=true errors=0|E2E OLDVIEW_OFF trails=13 hulls=16 errors=0
+PASS T mo, at work in Settings, flies out: its saucer's dome is empty and its alien hovers by Settings: E2E MENU member=14 out=true opacity=0 presence=true others-out=0
+PASS T rex, the 16th, pops a headbang and its saucer plays it: E2E REACT member=rex react=headbang seen=true saucers=16 errors=0
+PASS T with 16 saucers settled in the wave in 10 s of the sky's own time, no pair covers another's art by a tenth for 2 s of it in a row, and at most one pair does for 0.2 s in a row: E2E CROWD saucers=16 pattern=wave settled=true sky=5.3s real=5.3s fps=31.3 pairs=0 brushes=0 longest=0.0s samples=25
+PASS T in the mosh pit saucers rush: E2E MOSH pattern=mosh rushed=16 crashed=12 errors=0
+PASS T dj's saucer plays Cow Lift: E2E MOVE member=dj move=cow seen=true errors=0
+PASS T with Motion set to Reduced all 16 saucers park apart, their trails stay and run no animation, and at least 12 with no showpiece or reaction hold still: E2E STILL motion=reduce still=true saucers=16 steady=15 held=true running=0 trails=13 trailRunning=0 crowded=0.0% errors=0
+PASS T parked under reduced motion, a saucer dims to 0.12 while a focused control lies under its name tag alone, and clears once it goes: E2E FOCUS member=10 focused=true clear=true opacity=0.12 middle=false errors=0 E2E UNFOCUS member=10 clear=false 
+PASS T dj's alien, in its party hat, is drawn in its dome, within 3 px, tilted in flight, during Cow Lift and parked, and hides when it is out at work in a menu: flight: marked=true move=- react=- tilt=11 rider=1 alien=752.8,238.9 seat=753.0,239.1 ref=none off=0.3 out: marked=true move=- react=- tilt=12 rider=0 alien=none seat=none ref=409.2,263.2 off=none move: marked=true move=cow react=- tilt=0 rider=1 alien=374.8,279.5 seat=375.0,279.1 ref=none off=0.5 rest: marked=true move=- react=- tilt=0 rider=1 alien=148.5,597.0 seat=148.7,597.1 ref=none off=0.2
+PASS T old is still in the room, in a saucer drawn from its alien: E2E OLD here=true saucer=true hull=classic errors=0
+PASS T the guest on 0.4.0 stays in the room through the headbang it is never sent: "ada" left. "dj" is hosting now.
+--- U: the app makes a saucer on the maker's Saucer tab, keeps a part on Randomize, saves the look and wears it back, and a guest sees it fly
+PASS screenshot u-saucer-tab: target/verify/u-saucer-tab.png, 7591 colors
+PASS screenshot u-part-hull: target/verify/u-part-hull.png, 8397 colors
+PASS screenshot u-part-dome: target/verify/u-part-dome.png, 7081 colors
+PASS screenshot u-part-rim: target/verify/u-part-rim.png, 4538 colors
+PASS screenshot u-part-lights: target/verify/u-part-lights.png, 6831 colors
+PASS screenshot u-part-trail: target/verify/u-part-trail.png, 6318 colors
+PASS screenshot u-part-pattern: target/verify/u-part-pattern.png, 6130 colors
+PASS screenshot u-part-decal: target/verify/u-part-decal.png, 6368 colors
+PASS U the wall of parts: seven parts' tiles stitched into u-parts: 2304x1092 14136 colors
+PASS U app hosted (ticket issued)
+PASS U beat fixture
+PASS screenshot u-room: target/verify/u-room.png, 16002 colors
+PASS screenshot u-marked: target/verify/u-marked.png, 17970 colors
+PASS screenshot u-saved-look: target/verify/u-saved-look.png, 13675 colors
+PASS U app exit 0: exit 0
+PASS U the maker has an Alien tab and a Saucer tab, the Saucer tab open with its seven parts, the preview's 13 bytes and Randomize saucer: E2E TAB selected=true parts=7 preview=13 randomize="Randomize saucer" alien-tab=true errors=0
+PASS U each part shows a tile for every option (10, 6, 6, 6, 10, 7 and 8) and its colors' classics and greys: 7 parts
+PASS U an option on every part, a hue and a tone on the hull's paint and a classic on the lights: each saves at once and keeps the focus, a tile or swatch is announced, and a slider step speaks only through its value text: E2E PICKS parts=7 saved=7 focus=true said=true hue=true hueQuiet=true tintName="Chartreuse, soft" swatch=true bytes=7,2,5,4,6,5,7,44,200,203,200,200,200 errors=0
+PASS U with the hull kept, six Randomizes keep its shape and paint, change other parts, leave the alien alone and say the new saucer: E2E KEEP pressed=true said=true tab=true unlock="Unlock all (1)" randomized=6 held=6 changed=6 alien=6 announced=6 errors=0
+PASS U Unlock all frees the hull and says so: E2E UNLOCK pressed=false button=false tab=false said="Every saucer part changes on Randomize again" errors=0
+PASS U the paint picker shows its two contrast badges, each with a check or a cross and a ratio, and the maker has no <output> element: E2E BADGES n=2 marked=true ratioed=true list=["check Saucer, dark room 4.0:1","check Saucer, light room 8.7:1"] output=0 settingsOutput=0 errors=0
+PASS U the help line says a change reaches the room within a few seconds and that only 32 bytes travel: E2E HELP seconds=true bytes=true errors=0
+PASS U the look in use is saved to saved look 1 with its saucer's 13 bytes: E2E SAVE name="Look 1" same=true bytes=7,4,0,3,6,0,7,44,179,130,200,194,194 said="Saved as Look 1" label="Wear saved look 1, Look 1, wearing now" errors=0
+PASS U after a Randomize, wearing saved look 1 brings the saucer's bytes back: E2E WEAR randomized=true bytes=7,4,0,3,6,0,7,44,179,130,200,194,194 same=true saucer=pod,gold,cyan,rose,stars said="Wearing Look 1" wearing=true errors=0
+PASS U saved look 1 renamed to 13 emoji keeps all 13 (26 UTF-16 units), and a longer name stops at 24: E2E RENAME same=true graphemes=13 points=13 units=26 capped=24 said="Renamed to 🛸👽🚀🌙🪐🌟🔥💫🎧🎵🌈🍕🐙" focus=true errors=0
+PASS U hosted, the room holds both saucer looks and the sky draws the app's worn teacup and dj's jelly: E2E ROOM saucers=2 ada=true dj=true adaHull=teacup/teacup djHull=jelly/jelly errors=0
+PASS U dj, on stage in its jelly saucer, wears its moon on its rider: E2E MARKED member=dj mark=moon seen=true hull=jelly trail=true dx=0.01 dy=0.37 errors=0
+U note: dj's marked rider: box at dx=0.01 dy=0.37 of the saucer's art; where it is painted is in u-marked.png
+PASS U back in Settings, a Randomize and then wearing saved look 1 again show the saucer worn in the preview: E2E TRAVEL bytes=0,2,2,1,6,0,2,67,135,203,6,146,173 errors=0|E2E WORN bytes=7,4,0,3,6,0,7,44,179,130,200,194,194 preview=true wearing=true errors=0
+PASS U settings.json keeps saved look 1's 13 emoji and its saucer, the saucer look worn, and its nearest #153 saucer: pod,gold,cyan,rose,stars (worn 7,4,0,3,6,0,7,44,179,130,200,194,194)
+PASS U the guest's saucers: lines show ada's worn saucer at join, the randomized one, then the worn one again: lines 5, 19, 20
+PASS layout loads from journeys/layout
+--- layout: the bars' controls share a height, the stage card's column lines up under every look, a visual reaches past the card, the saucers fly under the page in its open space alone, show over none of it and park, the chat window hides the aliens' own lines, and the line under the link box goes by itself
+PASS layout beat fixture
+PASS layout a local server for the pasted link
+PASS screenshot layout-column-bars: target/verify/layout-column-bars.png, 16240 colors
+PASS screenshot layout-column-moons: target/verify/layout-column-moons.png, 21079 colors
+PASS screenshot layout-room: target/verify/layout-room.png, 20787 colors
+PASS layout app hosted (ticket issued)
+PASS screenshot layout-wide-moons: target/verify/layout-wide-moons.png, 23007 colors
+PASS screenshot layout-wide-sparks: target/verify/layout-wide-sparks.png, 19188 colors
+PASS screenshot layout-wide-aurora: target/verify/layout-wide-aurora.png, 19767 colors
+PASS screenshot layout-wide-river: target/verify/layout-wide-river.png, 23012 colors
+PASS screenshot layout-narrow-moons: target/verify/layout-narrow-moons.png, 19403 colors
+PASS screenshot layout-narrow-aurora: target/verify/layout-narrow-aurora.png, 18544 colors
+PASS screenshot layout-saucers: target/verify/layout-saucers.png, 35277 colors
+PASS screenshot layout-open-wave: target/verify/layout-open-wave.png, 35570 colors
+PASS screenshot layout-open-mosh: target/verify/layout-open-mosh.png, 37948 colors
+PASS screenshot layout-open-conga: target/verify/layout-open-conga.png, 37453 colors
+PASS screenshot layout-chat-all: target/verify/layout-chat-all.png, 36609 colors
+PASS screenshot layout-chat: target/verify/layout-chat.png, 34777 colors
+PASS screenshot layout-aloft: target/verify/layout-aloft.png, 29639 colors
+PASS screenshot layout-settings: target/verify/layout-settings.png, 9227 colors
+PASS screenshot layout-parked: target/verify/layout-parked.png, 26636 colors
+PASS screenshot layout-added: target/verify/layout-added.png, 29260 colors
+PASS screenshot layout-added-gone: target/verify/layout-added-gone.png, 28184 colors
+PASS layout app exit 0: exit 0
+PASS layout no part of the page's script failed
+PASS layout the top bar's and the chat bar's controls share one height and one center line, sharing or not, and one height in a narrow window: 6 lines: E2E BARS chat narrow n=6 heights=28,28,28,28,28,28 spread=0 centers=wrapped ok=true
+PASS layout the stage card's column lines up under each of the 11 looks on a live share: 11 lines: E2E COLUMN kind=live look=wave buttons=2 heart=false edge=0 center=0 size=0 gap=0 place=18,70 ok=true
+PASS layout dj's queued track took the stage: E2E STAGE queued=true members=4 heart=true
+PASS layout the stage card's column lines up under each of the 11 looks on a queued track: 11 lines: E2E COLUMN kind=queue look=halo buttons=3 heart=true edge=0 center=0 size=0 gap=0 place=18,70 ok=true
+PASS layout the look picker keeps one place under every look and on both kinds of stage: 1 lines: E2E PLACES n=1 list=18,70 ok=true
+PASS layout Moons, Sparks, Aurora and River reach into the gutter, fade before the ground goes on and cover no text: 4 lines: E2E VISUAL where=wide look=river state=playing width=1100 gutter=16 open=lr clipped=false drawn=0.083 past=10 edge=0 text=0 below=0 ok=true
+PASS layout Moons and Aurora do the same in a 640 px window: 2 lines: E2E VISUAL where=narrow look=aurora state=playing width=640 gutter=12 open=lr clipped=false drawn=0.481 past=8706 edge=0 text=0 below=72954 ok=true
+PASS layout every saucer in the window lies under the page and takes no click: 1 lines: E2E SKY saucers=4 inView=3 under=3 z=-1 pointer=none talk=31 setting=true ok=true
+PASS layout cy's alien, at work in Library, hovers under the page too and takes no click: 1 lines: E2E WORKER presence=true z=-1 pointer=none under=true ok=true
+PASS layout in the dark theme with two rows the 1100 x 720 page has no open space a saucer fits, so no saucer shows, and none shows over the page: 1 lines: E2E CROWDED rows=2 window=1100x720 open=none samples=159 shown=0 over=0 on=none ok=true
+PASS layout with one row every pattern flies in the open space under the list: saucers show, none over a row, a control, a card, a bar or a line of text, and none hides while it flies: 1 lines: E2E SEEN theme=dark rows=1 open=0,548,1100,131 home=true patterns=7 samples=1000 shown=1000 hid=0 over=0 on=none ok=true
+PASS layout the chat window lists typed words, a reaction and an alien's own line, with the switch off: 1 lines: E2E CHAT_ALL lines=4 auto=1 switch=switch checked=false name=Hide automated messages ok=true
+PASS layout the switch hides the lines no member typed, takes the focus and is saved: 1 lines: E2E CHAT_HAND lines=3 auto=0 hidden=1 checked=true focus=true saved=true open=true ok=true
+PASS layout Settings shows both alien settings at their defaults: E2E SETTINGS park=false off=true labels=Park the aliens|Keep aliens off the controls
+PASS layout a flying saucer shows in open sky, parked saucers hold their place while the beat plays and show there too, none shows over the page, and Motion is left alone: 1 lines: E2E PARK parked=true still=none motion=full flying=188 aloft=true aloftOver=0 drift=0 dancing=35 shown=72 over=0 on=none saved=true ok=true
+PASS layout the line under the link box says Added, a screen reader hears it, and it goes by itself after about 6 s: 1 lines: E2E ADDED shown=true said=true gone=true after=5974ms ok=true
+PASS signin loads from journeys/signin
+--- signin: a video that asks for a sign-in says so with the switch off, and downloads through the browser's sign-in with it on
+PASS signin song fixture
+PASS signin stand-in for the yt-dlp and Deno releases
+PASS signin a yt-dlp that asks for a sign-in, with no network
+PASS screenshot signin-off: target/verify/signin-off.png, 11416 colors
+PASS screenshot signin-unread: target/verify/signin-unread.png, 11923 colors
+PASS screenshot signin-setting: target/verify/signin-setting.png, 6112 colors
+PASS screenshot signin-room: target/verify/signin-room.png, 10364 colors
+PASS signin app exit 0: exit 0
+PASS signin the page's script ran to its end
+PASS signin with the switch off the box names the cause and the setting, and none of yt-dlp's advice: E2E OFF queued=false leaks=false error=YouTube asks for a sign-in for this video. Turn on Use my browser's YouTube sign-in in Settings, Library, YouTube links.
+PASS signin Settings shows the switch off, by its name, and no browser list yet: E2E SETTING checked=false browser=false name=Use my browser's YouTube sign-in
+PASS signin turned on, it saves and lists the eight browsers yt-dlp reads on Linux, Firefox first, in a select: E2E ON checked=true saved=true,firefox list=select shown=firefox options=firefox,brave,chrome,chromium,edge,opera,vivaldi,whale
+PASS signin a cookie store yt-dlp cannot read says so in plain words, with no path and none of yt-dlp's text: E2E UNREAD queued=false leaks=false error=yt-dlp could not read Chrome's cookies. A browser can lock or encrypt them, as Chrome often does on Windows. Pick Firefox in Settings, Library, YouTube links, and sign in to YouTube there.
+PASS signin the browser picked is saved: E2E PICKED checked=true shown=firefox saved=firefox
+PASS signin with Firefox picked the song downloads and queues: E2E SIGNED_IN queued=true title=Night Shift (Uncut) error=none
+PASS signin yt-dlp ran five times: once with the switch off, twice for each browser: 5 runs
+PASS signin every first run carries no cookies argument: 3 of 3
+PASS signin the second run for Chrome carries --cookies-from-browser chrome, once: --cookies-from-browser chrome
+PASS signin the second run for Firefox carries --cookies-from-browser firefox, once: --cookies-from-browser firefox
+PASS signin settings.json keeps the switch and the browser's name, and nothing else of the browser: "youtubeSignIn": true "youtubeBrowser": "firefox"
+PASS signin the app's own output holds none of yt-dlp's words
+PASS stagesound loads from journeys/stagesound
+--- stagesound: a guest sets the stage to 30% and hears a quiet and a loud song as loud as each other, at that level, through a restart, and changes the effects of another member's song
+PASS stagesound writes its four songs: stagesound-quiet.wav 12 s -34.0 LUFS peak 0.065|stagesound-loud.wav 12 s -16.0 LUFS peak 0.407|stagesound-fx.wav 24 s -26.0 LUFS peak 0.186|stagesound-after.wav 12 s -26.0 LUFS peak 0.170
+PASS stagesound host ready (ticket issued)
+PASS screenshot stagesound-effects: target/verify/stagesound-effects.png, 11752 colors
+PASS screenshot stagesound-level: target/verify/stagesound-level.png, 18054 colors
+PASS stagesound first launch exit 0: exit 0
+PASS stagesound second launch exit 0: exit 0
+stagesound source quiet -34.0 LUFS peak -23.8 dBFS crest 10.2 dB
+stagesound source loud -16.0 LUFS peak -7.8 dBFS crest 8.2 dB
+stagesound source fx -26.0 LUFS peak -14.6 dBFS crest 11.4 dB
+stagesound source after -26.0 LUFS peak -15.4 dBFS crest 10.6 dB
+stagesound found ref 4.5-16.5s 16.8-28.8s 29.0-48.4s 54.3-66.3s
+stagesound found app1 2.8-14.8s 15.0-27.0s 27.3-46.6s
+stagesound found app2 2.5-14.5s
+stagesound heard quiet in the reference -18.0 LUFS, 12.0 s
+stagesound heard loud in the reference -18.0 LUFS, 12.0 s
+stagesound heard fx in the reference -17.8 LUFS, 19.3 s
+stagesound heard after in the reference -18.0 LUFS, 12.0 s
+stagesound level quiet app 0.0302 reference 0.1007 ratio 0.300
+stagesound first quiet app 0.1256 reference track peak 0.4242 reference first 100 ms 0.4189
+stagesound level loud app 0.0294 reference 0.0981 ratio 0.300
+stagesound first loud app 0.0996 reference track peak 0.3319 reference first 100 ms 0.3319
+stagesound level after app 0.0306 reference 0.1020 ratio 0.300
+stagesound first after app 0.1331 reference track peak 0.4435 reference first 100 ms 0.4435
+stagesound level fx app 0.0304 reference 0.1012 ratio 0.300
+PASS stagesound the stage bar's slider reads 30 on every song, whoever holds the stage: stagesound-quiet by ann slider=30 30% saved=30 | stagesound-loud by bo slider=30 30% saved=30 | stagesound-fx by cy slider=30 30% saved=30 | stagesound-after by dee slider=30 30% saved=30
+PASS stagesound the level is 30 after the app quits and starts again: first launch: LEVEL_SET via=settings saved=30 slider=30; second launch: RESTART saved=30 settings=30; song after it: 30 30%
+PASS stagesound effects: a guest sets the effects of a song that another member plays, and the room shows them: EFFECTS button=true mine=false chip=Nightcore speed=125 entry=125 pressed=true open=true
+PASS stagesound the two measured songs start far apart and the quiet one can reach the target: quiet -34.0 LUFS, loud -16.0 LUFS, 18.0 dB apart (at least 15); quiet's peak is 10.2 dB over its loudness (under 17)
+PASS stagesound each recording holds one stretch of sound per song: found ref/app1/app2 4/3/1 stretches, want 4/3/1
+PASS stagesound the quiet and the loud song are heard within 2.0 LU of each other: quiet -18.0 LUFS, loud -18.0 LUFS, 0.00 LU apart (source 18.0 LU); each file's target is -18
+PASS stagesound level: the app plays quiet at 30% of the stage: app RMS 0.0302 over reference RMS 0.1007 is 0.300 (want 0.3 +- 0.03)
+PASS stagesound first frame: quiet opens at 30% and no louder: app's first 100 ms peaks at 0.1256, at most 0.1400 (0.3 x 1.1 x the reference track's peak 0.4242); the reference's own first 100 ms peaks at 0.4189, so 0.30 of it
+PASS stagesound level: the app plays loud at 30% of the stage: app RMS 0.0294 over reference RMS 0.0981 is 0.300 (want 0.3 +- 0.03)
+PASS stagesound first frame: loud opens at 30% and no louder: app's first 100 ms peaks at 0.0996, at most 0.1095 (0.3 x 1.1 x the reference track's peak 0.3319); the reference's own first 100 ms peaks at 0.3319, so 0.30 of it
+PASS stagesound level: the app plays after at 30% of the stage: app RMS 0.0306 over reference RMS 0.1020 is 0.300 (want 0.3 +- 0.03)
+PASS stagesound first frame: after opens at 30% and no louder: app's first 100 ms peaks at 0.1331, at most 0.1464 (0.3 x 1.1 x the reference track's peak 0.4435); the reference's own first 100 ms peaks at 0.4435, so 0.30 of it
+PASS stagesound effects reach what the room hears: the song plays faster: the reference plays the 24 s song for 19.3 s (at most 22.1 s)
+PASS no ticket in outputs
+RESULT OK
