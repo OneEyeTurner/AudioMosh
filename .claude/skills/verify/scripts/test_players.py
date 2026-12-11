@@ -145,6 +145,8 @@ discord_live() { [ -e "$T/share" ]; }
 mpv_ipc() { [ -e "$T/deaf" ] && return 1; echo "$2" >>"$T/ipc.log"; }
 sleep 30 & m=$!
 gone() { for _ in $(seq 60); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.1; done; return 1; }
+# The guard sets its EXIT trap first, so once it sleeps in its loop, the trap is set.
+in_loop() { for _ in $(seq 50); do pgrep -P "$1" -x sleep >/dev/null && return 0; sleep 0.1; done; return 1; }
 """
 
     def loud(self, body):
@@ -183,23 +185,32 @@ gone "$LOUD_GUARD" && echo "guard ended"
     def test_a_guard_killed_from_outside_turns_mpv_down(self):
         out, ipc, _ = self.loud("""
 loud_player "$m" "$T/ipc" "$T/why"
-sleep 0.5  # the guard has set its EXIT trap
+in_loop "$LOUD_GUARD"
 kill "$LOUD_GUARD"; gone "$LOUD_GUARD"
 kill -0 "$m" 2>/dev/null && echo "mpv plays"
 """)
         self.assertEqual(ipc, ['["set_property", "volume", 100]', '["set_property", "volume", 0]'])
         self.assertIn("mpv plays", out)
 
+    def test_quiet_player_turns_mpv_down_and_ends_the_guard(self):
+        out, ipc, _ = self.loud("""
+loud_player "$m" "$T/ipc" "$T/why"
+guard=$LOUD_GUARD
+quiet_player "$m" "$T/ipc"
+gone "$guard" && echo "guard ended"
+kill -0 "$m" 2>/dev/null && echo "mpv plays"
+""")
+        self.assertEqual(ipc[:2], ['["set_property", "volume", 100]', '["set_property", "volume", 0]'])
+        self.assertIn("guard ended", out)
+        self.assertIn("mpv plays", out)
+
     def test_quiet_player_stops_an_mpv_that_does_not_answer(self):
         out, _, _ = self.loud("""
-loud_player "$m" "$T/ipc" "$T/why"
 touch "$T/deaf"
 quiet_player "$m" "$T/ipc"
 gone "$m" && echo "mpv stopped"
-gone "$LOUD_GUARD" && echo "guard ended"
 """)
         self.assertIn("mpv stopped", out)
-        self.assertIn("guard ended", out)
 
 
 class LaunchTone(Shell):
@@ -239,6 +250,16 @@ launch_tone mosh-verify-null "$T/tone.wav" "$T/tone.log"
 wait "$LAUNCHED"; echo "rc=$?"
 """)
         self.assertIn(f"rc={128 + signal.SIGTERM}", r.stdout)
+        self.assertLess(time.monotonic() - start, 15)
+
+    def test_kills_a_tone_that_ignores_sigterm_at_the_limit(self):
+        start = time.monotonic()
+        r = self.launch('trap "" TERM\necho $$ >"$T/tone.pid"\nexec sleep 30\n', """
+sleep() { command sleep 0.01; }
+launch_tone mosh-verify-null "$T/tone.wav" "$T/tone.log"
+wait "$LAUNCHED"; echo "rc=$?"
+""")
+        self.assertIn(f"rc={128 + signal.SIGKILL}", r.stdout)
         self.assertLess(time.monotonic() - start, 15)
 
     def test_the_40_s_limit_ends_once_the_tone_has_exited(self):
