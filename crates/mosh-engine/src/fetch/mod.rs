@@ -17,12 +17,14 @@ use url::Url;
 
 use crate::tools::Tools;
 
+mod browser;
 pub(crate) mod http;
 pub mod search;
 mod tree;
 pub(crate) mod ytdlp;
 
-pub use ytdlp::find_ytdlp;
+pub use browser::Browser;
+pub use ytdlp::{SignInFailure, find_ytdlp};
 
 /// Longer URLs are not links a person pastes.
 pub const MAX_URL_CHARS: usize = 4096;
@@ -178,9 +180,14 @@ impl MediaUrl {
         }
     }
 
+    /// The link is a YouTube video, in any of the forms [`youtube_id`] reads.
+    pub(crate) fn is_youtube(&self) -> bool {
+        youtube_id(&self.url).is_some()
+    }
+
     /// Where the link's audio comes from, for a person to read: "YouTube" or the host.
     pub fn source_name(&self) -> String {
-        if youtube_id(&self.url).is_some() {
+        if self.is_youtube() {
             "YouTube".into()
         } else {
             self.host().trim_start_matches("www.").to_owned()
@@ -279,6 +286,12 @@ pub enum FetchError {
     Undecodable,
     #[error("yt-dlp: {0}")]
     YtDlp(String),
+    #[error(
+        "YouTube asks for a sign-in for this video. Turn on Use my browser's YouTube sign-in in Settings, Library, YouTube links."
+    )]
+    NeedSignIn,
+    #[error("{}", .0.text(*.1))]
+    SignIn(SignInFailure, Browser),
     #[error("Cannot write the download: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -553,6 +566,9 @@ pub struct FetchOptions {
     pub proxy: bool,
     pub max_bytes: u64,
     pub total_timeout: Duration,
+    /// The browser whose cookies yt-dlp may read for a YouTube video that asks for a sign-in.
+    /// `None` never reads any.
+    pub sign_in: Option<Browser>,
 }
 
 impl Default for FetchOptions {
@@ -563,6 +579,7 @@ impl Default for FetchOptions {
             proxy: true,
             max_bytes: MAX_BYTES,
             total_timeout: TOTAL_TIMEOUT,
+            sign_in: None,
         }
     }
 }

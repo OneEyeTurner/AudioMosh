@@ -15,8 +15,8 @@ use tokio::sync::mpsc;
 
 use super::tree::Tree;
 use super::{
-    FetchError, FetchOptions, Fetched, MediaUrl, Progress, TempDownload, UNDECODABLE, YtDlp,
-    redact_urls, temp_file,
+    Browser, FetchError, FetchOptions, Fetched, MediaUrl, Progress, TempDownload, UNDECODABLE,
+    YtDlp, redact_urls, temp_file,
 };
 use crate::tools::Managed;
 
@@ -34,6 +34,8 @@ const FORMAT: &str = concat!(
 /// A line longer than this is cut; yt-dlp's own lines are far shorter.
 pub(super) const MAX_LINE: u64 = 16 * 1024;
 const MAX_MESSAGE_CHARS: usize = 300;
+/// What yt-dlp says when no format AudioMosh plays is offered. AudioMosh words this one itself.
+const NO_FORMAT: &str = "Requested format is not available";
 
 #[cfg(windows)]
 const PROGRAM: &str = "yt-dlp.exe";
@@ -103,12 +105,19 @@ pub(super) fn runtime_args(deno: Option<&Path>) -> Vec<OsString> {
 
 /// The fixed arguments, then `--` and the URL. With `deno`, yt-dlp runs YouTube's scripts on
 /// that Deno and no other runtime, so it needs no Deno on `PATH`. A yt-dlp the user installed
-/// gets no runtime option, because one older than 2025.11 would refuse it.
-pub(super) fn args(url: &str, deno: Option<&Path>) -> Vec<OsString> {
+/// gets no runtime option, because one older than 2025.11 would refuse it. With `cookies`,
+/// yt-dlp reads that browser's cookies: its name is the only value it gets.
+pub(super) fn args(url: &str, deno: Option<&Path>, cookies: Option<Browser>) -> Vec<OsString> {
     let meta = format!(
         "video:{META}%(.{{title,artist,duration,is_live,playlist_index,filesize,filesize_approx,ext}})j"
     );
     let runtime = runtime_args(deno);
+    let cookies = cookies.into_iter().flat_map(|b| {
+        [
+            OsString::from("--cookies-from-browser"),
+            OsString::from(b.arg()),
+        ]
+    });
     let fixed = [
         // The user's config could add post-processing or another output and break stdout.
         "--ignore-config",
@@ -131,6 +140,7 @@ pub(super) fn args(url: &str, deno: Option<&Path>) -> Vec<OsString> {
     fixed
         .into_iter()
         .chain(runtime)
+        .chain(cookies)
         .chain(["--".into(), url.into()])
         .collect()
 }
@@ -269,7 +279,7 @@ pub(super) fn message(
             None => "it was stopped".into(),
         };
     };
-    if line.contains("Requested format is not available") {
+    if line.contains(NO_FORMAT) {
         let plays = "the site offers no format AudioMosh plays (M4A, MP3, Ogg Vorbis, FLAC or WAV)";
         return if with_deno {
             format!("{plays}.")
@@ -284,23 +294,46 @@ pub(super) fn message(
     clean_text(&redact_urls(line), MAX_MESSAGE_CHARS)
 }
 
+/// What yt-dlp wrote on stderr, as far as a failure needs it.
+#[derive(Debug, Default)]
+pub(super) struct Said {
+    /// The last `ERROR:` line.
+    pub error: Option<String>,
+    /// The last `WARNING:` line.
+    pub warning: Option<String>,
+    /// A line said a cookie could not be decrypted.
+    pub undecrypted: bool,
+}
+
 /// Reads stderr to its end: sends the metadata line on, keeps the last error and warning.
-pub(super) async fn read_stderr(
-    stderr: impl AsyncRead + Unpin,
-    meta: mpsc::Sender<Meta>,
-) -> (Option<String>, Option<String>) {
+pub(super) async fn read_stderr(stderr: impl AsyncRead + Unpin, meta: mpsc::Sender<Meta>) -> Said {
     let mut reader = BufReader::new(stderr);
-    let (mut error, mut warning) = (None, None);
+    let mut said = Said::default();
     while let Some(line) = next_line(&mut reader).await {
         if let Some(m) = parse_meta(&line) {
             let _ = meta.try_send(m);
-        } else if line.starts_with("ERROR:") {
-            error = Some(line);
-        } else if line.starts_with("WARNING:") {
-            warning = Some(line);
+            continue;
+        }
+        let Some((level, rest)) = line
+            .strip_prefix("ERROR:")
+            .map(|r| (true, r))
+            .or_else(|| line.strip_prefix("WARNING:").map(|r| (false, r)))
+        else {
+            continue;
+        };
+        // A `[youtube]` line is about the video. Any other line can come from the cookie store.
+        if !rest.trim_start().starts_with("[youtube")
+            && rest.to_ascii_lowercase().contains("decrypt")
+        {
+            said.undecrypted = true;
+        }
+        if level {
+            said.error = Some(line);
+        } else {
+            said.warning = Some(line);
         }
     }
-    (error, warning)
+    said
 }
 
 /// The next line, cut at [`MAX_LINE`] bytes. A line longer than that is cut: its rest is dropped,
@@ -371,13 +404,31 @@ pub(super) fn command(program: &Program, args: Vec<OsString>) -> tokio::process:
     cmd
 }
 
+/// Downloads `url`. A YouTube video that asks for a sign-in is tried again with the browser the
+/// member picked, once, if they picked one. Cookies are never read on the first run.
 pub(super) async fn download(
     program: &Program,
     url: &MediaUrl,
     opts: &FetchOptions,
     progress: &mut (impl FnMut(&Progress) + Send),
 ) -> Result<Fetched, FetchError> {
-    let mut cmd = command(program, args(url.as_str(), program.deno()));
+    match run(program, url, opts, None, progress).await {
+        Err(FetchError::NeedSignIn) => match opts.sign_in {
+            Some(browser) => run(program, url, opts, Some(browser), progress).await,
+            None => Err(FetchError::NeedSignIn),
+        },
+        r => r,
+    }
+}
+
+async fn run(
+    program: &Program,
+    url: &MediaUrl,
+    opts: &FetchOptions,
+    cookies: Option<Browser>,
+    progress: &mut (impl FnMut(&Progress) + Send),
+) -> Result<Fetched, FetchError> {
+    let mut cmd = command(program, args(url.as_str(), program.deno(), cookies));
     let mut child = spawn(&mut cmd)
         .await
         .map_err(|e| FetchError::YtDlp(format!("cannot start it: {e}")))?;
@@ -422,7 +473,7 @@ pub(super) async fn download(
     drop(out);
     let status = child.wait().await?;
     tree.exited();
-    let (error, warning) = stderr_task.await.unwrap_or_default();
+    let said = stderr_task.await.unwrap_or_default();
     // A short download can end before its metadata line was read. Its title still reaches the
     // progress callback, as it would have during the download.
     if let Ok(m) = meta_rx.try_recv() {
@@ -434,15 +485,16 @@ pub(super) async fn download(
         meta = Some(m);
     }
     if !status.success() || bytes == 0 {
-        if status.success() && error.is_none() {
+        if status.success() && said.error.is_none() {
             return Err(FetchError::Empty);
         }
-        return Err(FetchError::YtDlp(message(
-            error,
-            warning,
+        return Err(failure(
+            said,
             status.code(),
             program.deno().is_some(),
-        )));
+            url.is_youtube(),
+            cookies,
+        ));
     }
     let meta = meta.unwrap_or_default();
     Ok(Fetched {
@@ -456,6 +508,72 @@ pub(super) async fn download(
     })
 }
 
+/// Why a download with the browser's sign-in failed. The member reads only these words: on
+/// such a run yt-dlp's own text can name the account or the path of the cookie store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignInFailure {
+    CookiesUnread,
+    NotSignedIn,
+    Refused,
+}
+
+impl SignInFailure {
+    pub fn text(self, browser: Browser) -> String {
+        let b = browser.label();
+        match self {
+            SignInFailure::CookiesUnread if browser == Browser::Firefox => format!(
+                "yt-dlp could not read {b}'s cookies. Check that {b} is installed and has been opened on this computer, or pick another browser in Settings, Library, YouTube links."
+            ),
+            SignInFailure::CookiesUnread => format!(
+                "yt-dlp could not read {b}'s cookies. A browser can lock or encrypt them, as Chrome often does on Windows. Pick Firefox in Settings, Library, YouTube links, and sign in to YouTube there."
+            ),
+            SignInFailure::NotSignedIn => format!(
+                "YouTube still asks for a sign-in. Sign in to YouTube in {b}, then add the link again."
+            ),
+            SignInFailure::Refused => format!(
+                "YouTube did not play this video for your account in {b}. The account may not be allowed to watch it."
+            ),
+        }
+    }
+}
+
+/// The error for a run that failed, from what yt-dlp wrote.
+fn failure(
+    said: Said,
+    code: Option<i32>,
+    with_deno: bool,
+    youtube: bool,
+    cookies: Option<Browser>,
+) -> FetchError {
+    let error = said
+        .error
+        .as_deref()
+        .map(|e| e.trim_start_matches("ERROR:").trim());
+    let plain = |said: Said| FetchError::YtDlp(message(said.error, said.warning, code, with_deno));
+    if error.is_some_and(|e| e.contains(NO_FORMAT)) {
+        return plain(said);
+    }
+    let asks = error.is_some_and(|e| {
+        let e = e.to_ascii_lowercase();
+        e.contains("sign in") || e.contains("--cookies")
+    });
+    let Some(browser) = cookies else {
+        return if youtube && asks {
+            FetchError::NeedSignIn
+        } else {
+            plain(said)
+        };
+    };
+    let why = if error.is_none_or(|e| !e.starts_with("[youtube")) || (asks && said.undecrypted) {
+        SignInFailure::CookiesUnread
+    } else if asks {
+        SignInFailure::NotSignedIn
+    } else {
+        SignInFailure::Refused
+    };
+    FetchError::SignIn(why, browser)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -467,7 +585,7 @@ mod tests {
     #[test]
     fn the_url_is_one_argument_after_the_fixed_ones() {
         let url = "https://www.youtube.com/watch?v=a&list=b;rm -rf ~";
-        let a = strings(args(url, None));
+        let a = strings(args(url, None, None));
         assert_eq!(a[a.len() - 2..], ["--".to_string(), url.to_string()]);
         assert_eq!(a.iter().filter(|s| *s == "--").count(), 1);
         for flag in ["--ignore-config", "--no-playlist", "--no-simulate"] {
@@ -499,8 +617,8 @@ mod tests {
         let url = "https://youtu.be/abc";
         let deno =
             Path::new(r"C:\Users\Ada Lovelace\AppData\Local\dev.audiomosh.desktop\tools\deno.exe");
-        let a = strings(args(url, Some(deno)));
-        let without = strings(args(url, None));
+        let a = strings(args(url, Some(deno), None));
+        let without = strings(args(url, None, None));
         assert_eq!(a.len(), without.len() + 3);
         let r = a.iter().position(|s| s == "--no-js-runtimes").unwrap();
         assert_eq!(a[r + 1], "--js-runtimes");
@@ -589,9 +707,9 @@ mod tests {
         input.extend_from_slice(META.as_bytes());
         input.extend_from_slice(b"{\"title\": \"T\"}\n");
         let (tx, mut rx) = mpsc::channel(1);
-        let (error, warning) = read_stderr(&input[..], tx).await;
-        assert_eq!(error, None);
-        assert_eq!(warning.as_deref(), Some("WARNING: a real one"));
+        let said = read_stderr(&input[..], tx).await;
+        assert_eq!(said.error, None);
+        assert_eq!(said.warning.as_deref(), Some("WARNING: a real one"));
         assert_eq!(rx.recv().await.unwrap().title.as_deref(), Some("T"));
     }
 
@@ -600,8 +718,8 @@ mod tests {
         let mut input = b"ERROR: ".to_vec();
         input.resize(MAX_LINE as usize + 100, b'x');
         let (tx, _rx) = mpsc::channel(1);
-        let (error, _) = read_stderr(&input[..], tx).await;
-        assert!(error.is_some_and(|e| e.starts_with("ERROR: xxx")));
+        let said = read_stderr(&input[..], tx).await;
+        assert!(said.error.is_some_and(|e| e.starts_with("ERROR: xxx")));
     }
 
     #[test]
@@ -630,6 +748,158 @@ mod tests {
             message(None, Some("WARNING: slow".into()), Some(1), false),
             "slow"
         );
+    }
+
+    const ASKS_AGE: &str = "ERROR: [youtube] dQw4w9WgXcQ: Sign in to confirm your age. This video may be inappropriate for some users. Use --cookies-from-browser or --cookies for the authentication. See  https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp  for how to manually pass cookies.";
+    const ASKS_BOT: &str = "ERROR: [youtube] dQw4w9WgXcQ: Sign in to confirm you\u{2019}re not a bot. Use --cookies-from-browser or --cookies for the authentication.";
+    const NO_DB: &str =
+        "ERROR: could not find firefox cookies database in /home/alice/.mozilla/firefox";
+    const PRIVATE: &str = "ERROR: [youtube] dQw4w9WgXcQ: Video unavailable. This video is private";
+
+    fn said(error: Option<&str>, warning: Option<&str>, undecrypted: bool) -> Said {
+        Said {
+            error: error.map(String::from),
+            warning: warning.map(String::from),
+            undecrypted,
+        }
+    }
+
+    fn failed(s: Said, youtube: bool, cookies: Option<Browser>) -> FetchError {
+        failure(s, Some(1), false, youtube, cookies)
+    }
+
+    #[test]
+    fn the_browser_is_two_adjacent_arguments_before_the_url() {
+        let url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+        let without = strings(args(url, None, None));
+        assert!(!without.iter().any(|s| s.contains("cookies")));
+        for b in Browser::ALL {
+            let a = strings(args(url, None, Some(b)));
+            assert_eq!(a.len(), without.len() + 2);
+            assert_eq!(
+                a.iter().filter(|s| *s == "--cookies-from-browser").count(),
+                1
+            );
+            let c = a
+                .iter()
+                .position(|s| s == "--cookies-from-browser")
+                .unwrap();
+            assert_eq!(a[c + 1], b.arg());
+            assert_eq!(a.iter().filter(|s| *s == "--").count(), 1);
+            assert_eq!(a[a.len() - 2..], ["--".to_string(), url.to_string()]);
+            assert!(c + 1 < a.len() - 2, "before the --");
+        }
+    }
+
+    #[test]
+    fn a_failure_is_told_from_yt_dlps_own_lines() {
+        let ff = Some(Browser::Firefox);
+        // No browser: a YouTube sign-in line asks for the switch, any other line is yt-dlp's.
+        for line in [ASKS_AGE, ASKS_BOT] {
+            assert!(matches!(
+                failed(said(Some(line), None, false), true, None),
+                FetchError::NeedSignIn
+            ));
+        }
+        assert!(matches!(
+            failed(said(Some(ASKS_AGE), None, false), false, None),
+            FetchError::YtDlp(_)
+        ));
+        assert!(matches!(
+            failed(said(Some(PRIVATE), None, false), true, None),
+            FetchError::YtDlp(_)
+        ));
+        assert!(matches!(
+            failed(said(None, None, false), true, None),
+            FetchError::YtDlp(_)
+        ));
+        let format =
+            "ERROR: [youtube] a: Requested format is not available. Use --list-formats. Sign in";
+        for c in [None, ff] {
+            let FetchError::YtDlp(m) = failed(said(Some(format), None, false), true, c) else {
+                panic!("expected yt-dlp's own text");
+            };
+            assert!(m.starts_with("the site offers no format"), "{m}");
+        }
+        // With a browser: never yt-dlp's text.
+        let got = |s| failed(s, true, ff);
+        for line in [
+            NO_DB,
+            "ERROR: could not find chrome cookies database in \"/home/alice/.config/google-chrome\"",
+            "ERROR: Could not copy Chrome cookie database. See  https://github.com/yt-dlp/yt-dlp/issues/7271  for more info",
+            "ERROR: Failed to decrypt with DPAPI. See  https://github.com/yt-dlp/yt-dlp/issues/10927  for more info",
+            "ERROR: [Errno 1] Operation not permitted: '/Users/alice/Library/Containers/com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies'",
+        ] {
+            assert!(
+                matches!(
+                    got(said(Some(line), None, false)),
+                    FetchError::SignIn(SignInFailure::CookiesUnread, Browser::Firefox)
+                ),
+                "{line}"
+            );
+        }
+        assert!(matches!(
+            got(said(None, None, false)),
+            FetchError::SignIn(SignInFailure::CookiesUnread, _)
+        ));
+        let warn = "WARNING: cannot decrypt v10 cookies: no key found";
+        assert!(matches!(
+            got(said(Some(ASKS_AGE), Some(warn), true)),
+            FetchError::SignIn(SignInFailure::CookiesUnread, _)
+        ));
+        assert!(matches!(
+            got(said(Some(ASKS_AGE), None, false)),
+            FetchError::SignIn(SignInFailure::NotSignedIn, _)
+        ));
+        assert!(matches!(
+            got(said(Some(PRIVATE), None, false)),
+            FetchError::SignIn(SignInFailure::Refused, _)
+        ));
+        assert!(matches!(
+            failed(said(Some(PRIVATE), None, true), true, Some(Browser::Chrome)),
+            FetchError::SignIn(SignInFailure::Refused, Browser::Chrome)
+        ));
+    }
+
+    #[test]
+    fn a_sign_in_text_names_the_browser_and_holds_no_path_or_link() {
+        for b in Browser::ALL {
+            for why in [
+                SignInFailure::CookiesUnread,
+                SignInFailure::NotSignedIn,
+                SignInFailure::Refused,
+            ] {
+                let t = why.text(b);
+                for bad in ["/", "\\", "--", "http"] {
+                    assert!(!t.contains(bad), "{t}");
+                }
+                assert!(t.contains(b.label()), "{t}");
+                assert_eq!(FetchError::SignIn(why, b).to_string(), t);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_line_about_the_cookie_store_marks_cookies_undecrypted() {
+        let read = |text: &'static str| async move {
+            let (tx, _rx) = mpsc::channel(1);
+            read_stderr(text.as_bytes(), tx).await
+        };
+        for line in [
+            "WARNING: cannot decrypt v10 cookies: no key found\n",
+            "WARNING: cannot decrypt v11 cookies: no key found\n",
+            "WARNING: failed to decrypt cookie (AES-GCM) because the MAC check failed. Possibly the key is wrong?\n",
+            "ERROR: Failed to decrypt with DPAPI. See  https://github.com/yt-dlp/yt-dlp/issues/10927\n",
+        ] {
+            assert!(read(line).await.undecrypted, "{line}");
+        }
+        for line in [
+            "WARNING: [youtube] x: Some formats are hidden. Cannot decrypt the signature\n",
+            "ERROR: [youtube] x: decrypt failed\n",
+            "WARNING: slow\n",
+        ] {
+            assert!(!read(line).await.undecrypted, "{line}");
+        }
     }
 
     #[test]
