@@ -42,7 +42,7 @@ The app is silenced while the stage is `Other`, and comes back when it is `Mine`
 
 - **Open.** `TakeStage` from anyone. The reducer also moves an empty or stale stage to the lowest published stream, so a member who shares into an empty room is on stage at once, and one who shares while someone else is on is silenced.
 - **Elected.** A vote can move the stage on every change. The debounce below absorbs a tie that flips.
-- **Round robin.** `tick` moves the stage every `turn_ms`, 10 s at the least. Each member's player pauses for the others' turns and resumes, in place, for its own.
+- **Round robin.** The stage moves when a turn ends: after its songs with song slots, after its time with time slots (`docs/design/round-robin-turns.md`). Each member's player pauses for the others' turns and resumes, in place, for its own. When a live share's song ends and the turn passes on, the pause comes at the player's own change of song, not a second after the stage has left (Between two songs, below).
 - **Queue.** The stage follows the head's queue source. Between two tracks, or while the next owner publishes its queue source, the stage is empty for a moment. A live share on stage keeps it until the first queued track publishes, so it goes straight from `Mine` to `Other`. When the queue runs out, the share the queue took the stage from gets it back (`Mine`): a pause the hand-off holds resumes, and a player the user paused plays, since the return is a pick. With no such share, the lowest live share gets the stage. Other shares stay `Other`. A share never gets the stage back between two tracks, so the gap cannot resume its player for a moment (`crates/mosh-core/tests/queue_handoff.rs`).
 - **Mode changes, leaves and kicks** recompute the stage in `repair`, and arrive as one more snapshot.
 - **The host leaving** ends the room (there is no host hand-off yet). A room that ends restores every share, as below.
@@ -60,12 +60,14 @@ The listen mode does not matter: the stage decides, not what this member chose t
 | `RETRY_MS` | 2000 | A failed resume or unmute is tried again after this long. |
 | `RESUME_TRIES` | 3 | A resume gets this many tries. An unmute gets as many as it takes. |
 | `PICK_MS` | 1000 | A move onto the stage is a pick only after the share was off the stage this long, and it plays the share's paused player only once the share has held the stage this long. |
+| `TAIL_MS` | 150 | A pause between two songs comes this long after the player names its next song, so the last of the old song has left the player. |
+| `BOUNDARY_HOLD_MS` | 5000 | A pause between two songs, made while the share still holds the stage, is undone when the stage has not left the share this long after it. |
 
 A stage that flips every half second never touches the player (`a_stage_that_flips_every_half_second_never_touches_the_player`), and a share back on stage after a blip plays nothing (`a_share_back_on_stage_after_a_blip_plays_nothing`).
 
 ## The decision logic: `mosh_core::handoff`
 
-One `Handoff` per share. It follows the `mosh-core` rules: no I/O, no clocks, time is `now_ms`. Inputs: `stage(Stage, now)`, `set_policy(Policy)`, `end()`, and `outcome(Outcome, now)` for each action it asked for. `next(now)` returns `Act(Action)`, `Wait(until_ms)`, `Idle` or `Finished`. Actions are `Pause`, `Mute`, `Resume`, `Unmute`, `Check` and `Play`. One action runs at a time.
+One `Handoff` per share. It follows the `mosh-core` rules: no I/O, no clocks, time is `now_ms`. Inputs: `stage(Stage, now)`, `set_policy(Policy)`, `end()`, `song_changed(passes, now)`, and `outcome(Outcome, now)` for each action it asked for. `next(now)` returns `Act(Action)`, `Wait(until_ms)`, `Idle` or `Finished`. Actions are `Pause`, `Mute`, `Resume`, `Unmute`, `Check`, `Play` and `PauseAtStart`. One action runs at a time.
 
 Rules, each with a unit test:
 
@@ -73,6 +75,7 @@ Rules, each with a unit test:
 - **Pause, then mute.** A pause that fails (no player of the app, or one that cannot pause) falls back to a mute when the policy is *Pause* and the OS can mute. A pause that finds the app's player not playing does nothing and holds nothing: the app is silent already.
 - **Undo only what is held.** `Resume` follows only a pause that succeeded, `Unmute` only a mute. The platform also checks, before it resumes, that the player is still paused and is still the same process.
 - **Picked, play.** When the share is picked under *Pause*, on a system that can pause, `Play` plays the share's paused players, whoever paused them, unless one of them plays already. A pick is a move onto the stage after the share was off it for 1 s, and `Play` runs once the share has held the stage for 1 s. A pick that loses the stage before it plays, within its time, keeps when the share left, so a flip that ends back on the share still plays. A restore, or a pause or mute still running, that holds the play up for more than one retry (2 s) past its time drops it. The stage a share starts on is not a pick: the first snapshot has no move in it. `Play` runs once per pick and holds nothing, so a pause the user presses while on stage stays until the share is picked again. A resume that played what the share paused, or gave up after three tries, takes the place of the play. One that found nothing left to resume, because the user took the player over, lets it run. A new setting or the end drops a play not yet run, and so does a Play/Pause the room presses (`ARCHITECTURE.md`, Room control): the room's word stands. A failed play is not tried again.
+- **Between two songs.** `song_changed(passes, now)` says that the share's player moved to its next song, and whether the end of the song it played passes the stage on. When it does, under *Pause*, on a system that can pause, with nothing held and the share on stage, `PauseAtStart` runs 150 ms later: it pauses the player and puts the new song at its start. The pause is held like any other. While the share still holds the stage it is not resumed after 250 ms, but after 5 s if the stage has not left by then. Once the stage leaves, it is that off-stage period's one pause. A pause that finds nothing to pause, or fails, holds nothing, and the usual pause follows 1 s after the stage has left. The section Between two songs has the reasons.
 - **The user wins.** While something is held, `Check` runs every 2 s. A player the user resumed, stopped or quit is forgotten: nothing is resumed later, and it is not paused again in this period, short gaps in the stage included. A mute the user undid on one stream undoes the rest.
 - **Restore.** Back on stage after 250 ms, an empty stage after 3 s, at once on *Do nothing* or `end()`. A failed resume is tried again 2 s later, three tries in all. Then the player stays paused, which is safe, rather than start much later and surprise the user. A failed unmute is tried every 2 s for as long as it takes, because a muted app is the unsafe state.
 - **Changing the setting** applies at once while off stage and nothing is held, even after the user undid the last silence by hand: they just asked for it. A setting changed while a pause or mute runs applies if that action changes nothing. A pause already held stays when the user switches to *Mute*: it silences the app too and keeps the song's place.
@@ -89,7 +92,34 @@ A property test drives random stages, settings, outcomes and ends against a mode
 - **Resume, unmute and check time out after 5 s** and count as failed. Each is safe to run again. A resume reports the players that are still paused but would not play or did not answer, and only those are tried again.
 - **An unmute that finds no stream** of the app keeps its journal entry for repair, because WirePlumber may give the app's next stream the mute (below).
 
+- **A song's start is watched per share.** Where the OS tells it (`Control::watch_songs`, Linux for now), the task keeps one watch for its life and gets each start over a channel. It feeds the machine the latest stage, then `song_changed`. `PauseAtStart` runs `Control::pause_at_start` to its end, as a pause does, and keeps the `Paused` it returns, so the resume and the check work on it as on any pause.
+
 `untrack` and `close` end the tasks and wait up to 2 s for the restores. A task that still holds a mute 10 s after it ended leaves it to repair. Events (`HandoffEvent { source, held }`) feed the UI note. A task sends them only while it owns its source: once the share is untracked or tracked again, the UI has let go of it.
+
+## Between two songs
+
+In a round robin on song slots the stage moves when a song ends. The owner, hosting with Cider shared live, on 2026-12-10: "when the round robin switches tracks the previously playing track that is going to be my next track is already 2s into the song, so when it picks up again, it cuts off stuff. I would like it if when the song finishes the signal to pause lands between the songs and so we don't miss anything of either track."
+
+**Measured on main.** The verify skill's journey `songgap`: mpv, an MPRIS player, plays two 10 s songs in a loop into a null sink. A `mosh` peer shares it with `--handoff pause` in a round robin of one song a turn, a second peer plays the other turns from its queue, and a third records the stage. Each song carries a tone that rises 300 Hz a second, so the recording tells how far into a song each moment is. Seven runs, 21 boundaries between two songs:
+
+- The pause reaches the player 1.2 s after the stage moves: `SILENCE_AFTER_MS`, 1 s, then the call. The stage itself moves 0.25 to 0.5 s after the song's end, on the host's 250 ms tick.
+- So the member's next turn starts 1.34 to 1.58 s into the song, and the room hears 0.11 to 0.35 s of that song before the other member's.
+- One boundary in three went another way. The member's 2 s read of its player fell on the change of song, the host took the new title for the old song's end and moved the stage at once, and the room lost the last 0.35 to 0.39 s of the song that ended: that sound was still in the player's output (0.11 to 0.19 s in mpv) and on its way to the room (0.2 s). The next turn then started 0.81 to 0.89 s in.
+
+**The rule.** The member's own engine acts at its player's change of song. A round trip to the host cannot do it: by the time the host has seen the song end and its snapshot has arrived, the next song plays. When the player says it moved to its next song, and the end of the song it played passes the stage to a stream this member hears, the hand-off pauses the player 150 ms later and puts the new song back at its start (`Action::PauseAtStart`). The 150 ms lets the last of the old song leave the player: mpv names its next song 0.09 to 0.19 s before the room hears it. Paused with no wait, mpv lost the old song's last 0.11 s. What plays of the new song in that time, 0.03 s in mpv, is undone by the seek.
+
+It is the second way the hand-off acts on a player it did not pause, after the pick, and it is as narrow:
+
+- Only under *Pause*, while the share holds the stage, or lost it within the last second with the usual pause still to come.
+- Only when the turn passes (`handoff::passes_on`). It runs the host's own reducer, `room::song_over` with `Over::Ended`, on a copy of the room state, and says yes when another stream this member hears then holds the stage. A block with slots left, a room where nobody else is ready, a turn on time slots and every other mode say no, and the player plays on.
+- Only when the room shows a song for the share (`Me::shows`). Without one the host counts a song every 4 minutes, so the player's change of song ends no turn.
+- Only the player that sent the event, only while it still plays the song the event named, and only within that song's first 3 s (`songwatch::START_MS`, `handoff::at_start`). The seek needs a player that can seek and that names its track. Any other player is paused where it stands.
+- The pause is held like any other, so the rules above apply: the check every 2 s, the user's own resume wins, the restore points. The one difference is on stage. A share that still holds the stage keeps the pause for up to 5 s (`BOUNDARY_HOLD_MS`: one read of the player, 2 s, one gap of the host's board, 2 s, the host's grace and tick, 0.5 s). After that the host did not end the turn, for example because the room's rule changed in between, and the player is resumed.
+- A pause that finds the player not playing, or fails, holds nothing. The usual pause follows 1 s after the stage has left.
+
+**The host's count.** The paused player still shows its new song, so the host's song watch sees the change and counts the old song once, as ended: a song that moves on within 1.5 s of its end (`DRIFT_MS`) ended. The 30 s rule for a paused player cannot fire, since the turn ends, or the hold gives up, within 5 s. The host now also waits 250 ms (`END_GRACE_MS`) from the tick it first sees a live song moved on at its end, as it does when a song's progress reaches the end, so the room hears the last of it. A change of song that is a skip still ends the song at once.
+
+**Where it does not apply.** A player that sends no event when its song changes, or sends it late, gets the usual pause. So do Windows and macOS for now: SMTC has the event (`MediaPropertiesChanged`) and a seek (`TryChangePlaybackPositionAsync`), but nothing here could build or run them, and a wrong seek on a friend's player is worse than today's delay. AppleScript has no event for a change of song. Measured with mpv only. Cider, Spotify and the browsers send the same signal, but how early each sends it is not measured.
 
 ## Matching the shared source
 
@@ -142,6 +172,8 @@ The Linux column is built and tested with fakes and a private D-Bus daemon, not 
 ## Linux
 
 **Pause: MPRIS through `zbus` 5 (blocking API).** Only the user's session bus, no permission. A player is paused only when its `PlaybackStatus` is `Playing` and `CanPause` is true. AudioMosh records the well-known name and its owner's unique name. It resumes only when the same owner still holds the name, the status is `Paused` and `CanPlay` is true. On a pick, `control::play` calls `Play` on each of the share's players whose status is `Paused` and `CanPlay` is true, and on none while one of them is `Playing`. A `Stopped` player is left alone. The players are those `control::players` matches, except that a browser-style player (`.instance` in its bus name) counts only by pid (`players::to_play`): every Chromium and Electron app goes by `chromium`, so a name match could start another app's media. Every call has a 1 s timeout.
+
+**A song's start: `PropertiesChanged`.** `control::linux::songs` runs a thread with its own session-bus connection and a match rule for `org.freedesktop.DBus.Properties.PropertiesChanged` on `/org/mpris/MediaPlayer2`. A signal whose `Metadata` names another song than the sender's last one, by a real `mpris:trackid` or by title and artist, is a start, when the sender is one of the share's players as a pause matches them. `control::pause_at_start` reads that player's `PlaybackStatus`, track, `Position` and `CanSeek`: a player past 3 s into the song, or on another song by now, is left alone. Else it pauses the share's players as `pause` does, and `SetPosition(trackid, 0)` puts the song at its start where the player can seek and names a real track.
 
 **Mute: the stream node's `Props` `mute`.** `pw_node_set_param(Props, { mute: true })` on each of the app's stream nodes, the same call as `wpctl set-mute`. Streams the user had muted already are noted and left muted on unmute, within a run: node ids do not survive a restart. A stream the app opens while muted is muted at the next check.
 
@@ -198,6 +230,7 @@ None of this can run on CI against a real player. On Linux with WirePlumber:
 6. Cider and Firefox: pause and resume as in 1. Firefox paused by hand and picked at once plays; once Firefox has closed its idle stream, a pick leaves it paused (the browser limit above).
 7. Round robin with two sharers, 10 s turns: each player resumes in place on its turn.
 8. Firefox with two tabs playing, *Pause*: one tab pauses and the other plays on, the known limit above. *Mute this app* silences both.
+9. Round robin on song slots with a friend, Cider or Spotify shared with *Pause*, playing an album: when your song ends the friend's starts, and on your next turn your next song plays from its first note. With two songs a turn, the player plays on from the first song into the second.
 
 On Windows and macOS: Spotify, as in 1 to 3, plus a crash test for the mute. On macOS the mute should lift at once when AudioMosh is killed, and Music should pause and play as Spotify does. The live tests come first. Each plays out loud, so the tester first stops any screen share with audio:
 
