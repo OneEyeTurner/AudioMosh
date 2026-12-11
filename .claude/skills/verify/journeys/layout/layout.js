@@ -1,6 +1,7 @@
 // layout: the app hosts as ada and shares a tone, then dj's queued beat takes the stage. The page
 // measures what a member looks at: the heights in the two bars, the stage card's right column under
-// every look, each stage visual's canvas, the saucers' layer, a parked sky and the chat window.
+// every look, each stage visual's canvas, the saucers' layer and what shows of each saucer, a parked
+// sky, the chat window and the line under the link box.
 // Each part reports a line that ends in ok=true or ok=false. A part that throws reports PARTFAIL and
 // the script goes on, so every shot is taken whatever fails.
 (async () => {
@@ -141,10 +142,65 @@
       el.style.pointerEvents = "";
       return !!at && !sky.contains(at);
     }).length;
-    const overCard = () => saucers().some((el) => {
+    // What a member sees of a saucer: its name tag and every shape of its art, less what draws at
+    // an opacity under 0.05. A saucer that is itself that faint shows nothing.
+    const SHAPES = "path, circle, ellipse, rect, polygon, polyline, line";
+    const faint = (e, top) => { for (; e && e !== top.parentElement; e = e.parentElement) if (parseFloat(getComputedStyle(e).opacity) < 0.05) return true; return false; };
+    const drawn = (el) => [el.querySelector(".tag"), ...el.querySelectorAll(`svg :is(${SHAPES})`)]
+      .filter((p) => p && !p.closest("defs, clipPath") && !faint(p, el)).map((p) => p.getBoundingClientRect()).filter((b) => b.width > 0 || b.height > 0);
+    // What the page shows: the rows, the link box, every control, card and bar, and every line of
+    // text. The aliens' own layers and a screen reader's lines are not the page.
+    const PAGE = '.source, [data-testid="queue-link"], button, input, select, textarea, .card, .header, [data-testid="status-bar"], .banner';
+    const NOT_PAGE = ".sky, .talk, .worker, .lasers, .sr-only";
+    const showing = (e) => { for (; e && e !== document.body; e = e.parentElement) { const s = getComputedStyle(e); if (s.display === "none" || s.visibility !== "visible" || parseFloat(s.opacity) < 0.05) return false; } return true; };
+    const pageBoxes = () => {
+      const room = document.querySelector(".room"), out = [];
+      const add = (box, what) => { if (box.width >= 2 && box.height >= 2) out.push({ box, what }); };
+      for (const e of room.querySelectorAll(PAGE)) if (!e.closest(NOT_PAGE) && showing(e)) add(e.getBoundingClientRect(), e.dataset.testid ?? e.tagName.toLowerCase());
+      const walk = document.createTreeWalker(room, NodeFilter.SHOW_TEXT), range = document.createRange();
+      for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+        if (!n.nodeValue.trim() || n.parentElement.closest(NOT_PAGE) || !showing(n.parentElement)) continue;
+        range.selectNodeContents(n);
+        for (const box of range.getClientRects()) add(box, "text:" + n.nodeValue.trim().slice(0, 12).replace(/\s+/g, "_"));
+      }
+      return out;
+    };
+    const lap = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
+    // Watches the sky for `ms`, ten times a second. `samples` counts each saucer in the window each
+    // time, `shown` those that showed, and `over` those that showed over the page: `on` names what
+    // the last of them lay on.
+    const watch = async (ms) => {
+      let samples = 0, shown = 0, over = 0, on = "none";
+      for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
+        const boxes = pageBoxes();
+        for (const el of saucers()) {
+          const [x, y] = mid(el);
+          if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
+          samples++;
+          const parts = drawn(el);
+          if (!parts.length) continue;
+          shown++;
+          const hit = boxes.find((p) => parts.some((s) => lap(s, p.box)));
+          if (hit) { over++; on = hit.what; }
+        }
+      }
+      return { samples, shown, over, on };
+    };
+    // The saucer whose middle is on a Ready to play row.
+    const onRow = () => saucers().find((el) => {
       const [x, y] = mid(el);
-      return [...document.querySelectorAll(".source, .pane .input, .header .btn")].some((p) => { const r = p.getBoundingClientRect(); return x > r.left && x < r.right && y > r.top && y < r.bottom; });
+      return [...document.querySelectorAll(".source")].some((p) => { const r = p.getBoundingClientRect(); return x > r.left && x < r.right && y > r.top && y < r.bottom; });
     });
+    const theme = async (value) => {
+      const checked = () => document.querySelector("input[name='settings-theme']:checked")?.value;
+      await click("settings-button");
+      await click("settings-tab-appearance");
+      const radio = await wait(`settings-theme-${value}`, 5000), was = checked();
+      radio.click();
+      await until(() => checked() === value, 5000);
+      await click("settings-close");
+      return was;
+    };
     await part("sky", async () => {
       const inView = saucers().filter((el) => { const [x, y] = mid(el); return x >= 0 && y >= 0 && x < innerWidth && y < innerHeight; }).length;
       const under = covered();
@@ -161,9 +217,17 @@
       }
       const layer = worker?.closest(".worker");
       await report(`WORKER presence=${!!worker} z=${layer && getComputedStyle(layer).zIndex} pointer=${layer && getComputedStyle(layer).pointerEvents} under=${page} ok=${!!worker && page && getComputedStyle(layer).pointerEvents === "none"}`);
-      await until(overCard, 20000);
-      await report(`SHOT_saucers over=${overCard()}`);
+    });
+    // Keep aliens off the controls is on: in the dark theme, as a saucer crosses a Ready to play
+    // row and for 8 s after, no saucer shows over the page.
+    await part("seen", async () => {
+      const was = await theme("dark");
+      const at = await until(onRow, 20000);
+      await report(`SHOT_saucers row=${!!at} opacity=${at ? getComputedStyle(at).opacity : "none"}`);
       await holdForShot("saucers", 1500);
+      const seen = await watch(8000);
+      await report(`SEEN theme=${document.documentElement.dataset.theme} row=${!!at} samples=${seen.samples} shown=${seen.shown} over=${seen.over} on=${seen.on} ok=${!!at && seen.samples > 0 && seen.over === 0}`);
+      await theme(was);
     });
 
     // The chat window lists dj's words and reaction and the aliens' own lines. The switch
@@ -197,6 +261,9 @@
       return Math.round(far);
     };
     await part("park", async () => {
+      // Folded, the rows leave open sky under the list for the saucers to park in.
+      await click("list-fold");
+      await sleep(600);
       const flying = await drift(4000);
       await click("settings-button");
       await click("settings-tab-appearance");
@@ -211,9 +278,27 @@
       await until(() => sky.dataset.parked === "true", 5000);
       await sleep(1200);
       const parked = await drift(4000), dancing = document.getAnimations().filter((a) => a.playState === "running" && sky.contains(a.effect?.target)).length;
+      const seen = await watch(2000);
       await report(`PARK parked=${sky.dataset.parked} still=${sky.dataset.still ?? "none"} motion=${document.documentElement.dataset.motion} flying=${flying} drift=${parked} dancing=${dancing}` +
-        ` saved=${(await invoke("get_settings")).settings.parkAliens} ok=${sky.dataset.parked === "true" && sky.dataset.still !== "true" && parked <= 16 && flying > parked}`);
+        ` shown=${seen.shown} over=${seen.over} on=${seen.on} saved=${(await invoke("get_settings")).settings.parkAliens}` +
+        ` ok=${sky.dataset.parked === "true" && sky.dataset.still !== "true" && parked <= 16 && flying > parked && seen.shown > 0 && seen.over === 0}`);
       await shot("parked");
+    });
+
+    // A pasted link: "Added … to the queue." shows under the link box, is said to a screen reader,
+    // and goes by itself about 6 s later.
+    await part("added", async () => {
+      const line = () => q("queue-link-status")?.textContent.replace(/\s+/g, " ").trim() ?? "";
+      const said = () => document.getElementById("queue-link-status").textContent.replace(/\s+/g, " ").trim();
+      await type("queue-link-input", "__LINK__");
+      await click("queue-link-add");
+      const shown = await until(() => line().startsWith("Added"), 20000), at = Date.now(), heard = /^Added .+ to the queue\.$/.test(said());
+      await report(`SHOT_added said=${said().replace(/ /g, "_") || "none"}`);
+      await holdForShot("added", 1500);
+      const gone = await until(() => !line(), 10000), after = Date.now() - at;
+      await report(`ADDED shown=${!!shown} said=${heard} gone=${!!gone} after=${after}ms ok=${!!shown && heard && !!gone && after >= 5000 && after <= 8000}`);
+      await report(`SHOT_added-gone line=${line() ? "shown" : "none"}`);
+      await holdForShot("added-gone", 1500);
     });
 
     await report("EXIT 0");
