@@ -113,6 +113,7 @@ It is the second way the hand-off acts on a player it did not pause, after the p
 - Only under *Pause*, while the share holds the stage, or lost it within the last second with the usual pause still to come.
 - Only when the turn passes (`handoff::passes_on`). It runs the host's own reducer, `room::song_over` with `Over::Ended`, on a copy of the room state, and says yes when another stream this member hears then holds the stage. A block with slots left, a room where nobody else is ready, a turn on time slots and every other mode say no, and the player plays on.
 - Only when the room shows a song for the share (`Me::shows`). Without one the host counts a song every 4 minutes, so the player's change of song ends no turn.
+- Only for an app share, as the pick. A share of everything shows the room no paused song, so the host would not see the new song of a paused player, and one player's next song would pause every player on the machine.
 - Only the player that sent the event, only while it still plays the song the event named, and only within that song's first 3 s (`songwatch::START_MS`, `handoff::at_start`). The seek needs a player that can seek and that names its track. Any other player is paused where it stands.
 - The pause is held like any other, so the rules above apply: the check every 2 s, the user's own resume wins, the restore points. The one difference is on stage. A share that still holds the stage keeps the pause for up to 5 s (`BOUNDARY_HOLD_MS`: one read of the player, 2 s, one gap of the host's board, 2 s, the host's grace and tick, 0.5 s). After that the host did not end the turn, for example because the room's rule changed in between, and the player is resumed.
 - A pause that finds the player not playing, or fails, holds nothing. The usual pause follows 1 s after the stage has left.
@@ -194,7 +195,7 @@ The Linux column is built and tested with fakes and a private D-Bus daemon, not 
 
 ## Share everything
 
-AudioMosh cannot mute the whole system without muting itself and Discord, and muting every other app one by one would multiply the persistence problem above. So *Everything* offers *Pause my players* or *Do nothing*, no mute. Pause applies to every playing player except AudioMosh's and those of the excluded apps (Discord, Vesktop). Only the players it paused are resumed. A pick plays nothing for *Everything*: it would start every paused player on the machine at once.
+AudioMosh cannot mute the whole system without muting itself and Discord, and muting every other app one by one would multiply the persistence problem above. So *Everything* offers *Pause my players* or *Do nothing*, no mute. Pause applies to every playing player except AudioMosh's and those of the excluded apps (Discord, Vesktop). Only the players it paused are resumed. A pick plays nothing for *Everything*: it would start every paused player on the machine at once. Nor is there a pause between two songs for *Everything*: the pause comes 1 s after the stage has left.
 
 ## Never leave an app muted or paused by surprise
 

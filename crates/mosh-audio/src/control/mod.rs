@@ -246,11 +246,17 @@ impl SongWatch {
 }
 
 /// Calls `on_start` each time a player of `target` moves to its next song, from a thread of the
-/// watch. `Unsupported` where the system tells no such event: Windows and macOS for now.
+/// watch. `Unsupported` where the system tells no such event: Windows and macOS for now. Also for
+/// a share of everything: it shows the room no paused song (`playing::shows_paused`), so the host
+/// would not see the song a pause at its start holds, and one player's next song would pause
+/// every player on the machine.
 pub fn watch_songs(
     target: &Target,
     on_start: Box<dyn Fn(SongStart) + Send>,
 ) -> Result<SongWatch, ControlError> {
+    if !matches!(target, Target::Apps(_)) {
+        return Err(ControlError::Unsupported);
+    }
     #[cfg(target_os = "linux")]
     {
         linux::watch_songs(target, on_start)
@@ -275,5 +281,19 @@ pub fn pause_at_start(target: &Target, start: &SongStart) -> Result<PauseResult,
     {
         let _ = (target, start);
         Err(ControlError::Unsupported)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_share_of_everything_has_no_song_watch() {
+        let everything = Target::Everything { except: vec![] };
+        assert!(matches!(
+            watch_songs(&everything, Box::new(|_| {})),
+            Err(ControlError::Unsupported)
+        ));
     }
 }
