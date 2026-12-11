@@ -170,5 +170,7 @@
   "stageLevel": 150,
   "parkAliens": true,
   "aliensOffControls": false,
-  "chatHandOnly": true
+  "chatHandOnly": true,
+  "youtubeSignIn": true,
+  "youtubeBrowser": "chrome"
 }

@@ -229,6 +229,7 @@ async fn without_ytdlp_a_page_link_asks_for_it_and_typed_audio_still_plays() {
 #[cfg(unix)]
 mod stub {
     use super::*;
+    use mosh_engine::fetch::Browser;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
@@ -432,5 +433,158 @@ sleep 30"#,
         let stub = Stub::new("exit 0");
         let err = get_with(&stub, "https://example.com/x").await.unwrap_err();
         assert!(matches!(err, FetchError::Empty), "{err:?}");
+    }
+
+    const YT: &str = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    const ASKS: &str = "ERROR: [youtube] dQw4w9WgXcQ: Sign in to confirm your age. This video may be inappropriate for some users. Use --cookies-from-browser or --cookies for the authentication. See  https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp  for how to manually pass cookies.";
+
+    fn stub_by_cookie_flag(without: &str, with_cookies: &str) -> Stub {
+        let n = r#"n=$(ls "$D" | grep -c '^run-'); n=$((n+1)); printf '%s\n' "$@" > "$D/run-$n""#;
+        Stub::new(&format!(
+            "{n}\ncase \"$*\" in\n*--cookies-from-browser*)\n{with_cookies}\n;;\n*)\n{without}\n;;\nesac"
+        ))
+    }
+
+    fn say(line: &str) -> String {
+        format!("echo '{line}' >&2\nexit 1")
+    }
+
+    fn runs(stub: &Stub) -> Vec<Vec<String>> {
+        let mut n = 1;
+        let mut all = Vec::new();
+        while let Ok(t) = std::fs::read_to_string(stub.path().join(format!("run-{n}"))) {
+            all.push(t.lines().map(String::from).collect());
+            n += 1;
+        }
+        all
+    }
+
+    fn cookies_of(run: &[String]) -> Vec<&str> {
+        run.iter()
+            .enumerate()
+            .filter(|(_, a)| *a == "--cookies-from-browser")
+            .map(|(i, _)| run[i + 1].as_str())
+            .collect()
+    }
+
+    fn signing_in(stub: &Stub, browser: Option<Browser>) -> FetchOptions {
+        FetchOptions {
+            sign_in: browser,
+            ..stub.opts()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_error_with_the_switch_off_asks_for_the_switch() {
+        let stub = stub_by_cookie_flag(&say(ASKS), "cat \"$D/tone.wav\"");
+        let err = get_with(&stub, YT).await.unwrap_err();
+        assert!(matches!(err, FetchError::NeedSignIn), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            "YouTube asks for a sign-in for this video. Turn on Use my browser's YouTube sign-in in Settings, Library, YouTube links."
+        );
+        assert!(!err.to_string().contains("--cookies") && !err.to_string().contains("http"));
+        assert_eq!(runs(&stub).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn with_the_switch_on_the_browser_is_used_on_a_second_run_only() {
+        for (browser, name) in [(Browser::Firefox, "firefox"), (Browser::Chrome, "chrome")] {
+            let ok = format!("{META_OK}\ncat \"$D/tone.wav\"");
+            let stub = stub_by_cookie_flag(&say(ASKS), &ok);
+            let opts = signing_in(&stub, Some(browser));
+            let f = fetch(&MediaUrl::parse(YT).unwrap(), &opts, |_| {})
+                .await
+                .unwrap();
+            assert_eq!(std::fs::read(f.path()).unwrap(), wav(4800));
+            assert_eq!(f.title(), Some("Stub Song"));
+            let runs = runs(&stub);
+            assert_eq!(runs.len(), 2);
+            assert!(cookies_of(&runs[0]).is_empty());
+            assert_eq!(cookies_of(&runs[1]), [name]);
+            assert_eq!(runs[1].last().map(String::as_str), Some(YT));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_sign_in_run_gives_plain_words_and_leaks_nothing() {
+        let cases = [
+            (
+                "ERROR: could not find firefox cookies database in /home/alice/.mozilla/firefox",
+                "yt-dlp could not read Firefox's cookies.",
+            ),
+            (
+                ASKS,
+                "YouTube still asks for a sign-in. Sign in to YouTube in Firefox",
+            ),
+            (
+                "ERROR: [youtube] dQw4w9WgXcQ: Video unavailable. This video is private",
+                "YouTube did not play this video for your account in Firefox.",
+            ),
+        ];
+        for (line, start) in cases {
+            let stub = stub_by_cookie_flag(&say(ASKS), &say(line));
+            let opts = signing_in(&stub, Some(Browser::Firefox));
+            let err = fetch(&MediaUrl::parse(YT).unwrap(), &opts, |_| {})
+                .await
+                .unwrap_err();
+            let text = err.to_string();
+            assert!(matches!(err, FetchError::SignIn(..)), "{err:?}");
+            assert!(text.starts_with(start), "{text}");
+            assert!(
+                !text.contains("alice") && !text.contains("--cookies"),
+                "{text}"
+            );
+            assert_eq!(runs(&stub).len(), 2, "{line}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_download_that_fails_after_the_sign_in_worked_does_not_blame_the_cookies() {
+        let cut = format!(
+            "{META_OK}\nhead -c 100 \"$D/tone.wav\"\n{}",
+            say("ERROR: unable to download video data: HTTP Error 403: Forbidden")
+        );
+        let stub = stub_by_cookie_flag(&say(ASKS), &cut);
+        let opts = signing_in(&stub, Some(Browser::Firefox));
+        let err = fetch(&MediaUrl::parse(YT).unwrap(), &opts, |_| {})
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Firefox's sign-in worked, but the download did not finish. Add the link again."
+        );
+        assert_eq!(runs(&stub).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn cookies_are_not_tried_for_a_link_that_is_not_youtube() {
+        let stub = stub_by_cookie_flag(&say(ASKS), "cat \"$D/tone.wav\"");
+        let opts = signing_in(&stub, Some(Browser::Firefox));
+        let err = fetch(
+            &MediaUrl::parse("https://example.com/watch").unwrap(),
+            &opts,
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, FetchError::YtDlp(_)), "{err:?}");
+        let runs = runs(&stub);
+        assert_eq!(runs.len(), 1);
+        assert!(cookies_of(&runs[0]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn cookies_are_not_tried_when_youtube_asks_for_no_sign_in() {
+        let stub = stub_by_cookie_flag(
+            &say("ERROR: [youtube] dQw4w9WgXcQ: Video unavailable. This video is private"),
+            "cat \"$D/tone.wav\"",
+        );
+        let opts = signing_in(&stub, Some(Browser::Firefox));
+        let err = fetch(&MediaUrl::parse(YT).unwrap(), &opts, |_| {})
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FetchError::YtDlp(_)), "{err:?}");
+        assert_eq!(runs(&stub).len(), 1);
     }
 }

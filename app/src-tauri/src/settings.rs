@@ -16,6 +16,7 @@ use mosh_core::saucer::{Saucer, SaucerLook};
 use mosh_core::temper::{Finish, Step, Temperament, Tint, TintColor};
 use mosh_core::turns::MAX_BLOCK_SLOTS;
 use mosh_core::wire::{MAX_TURN_MS, MIN_TURN_MS, valid_name};
+use mosh_engine::fetch::Browser;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -279,6 +280,14 @@ pub struct Settings {
     /// a member sent, and hides quips and replies. This device's choice only, never on the wire.
     /// A field of its own, so older builds ignore it. Off by default.
     pub chat_hand_only: bool,
+    pub youtube_sign_in: bool,
+    pub youtube_browser: Browser,
+}
+
+impl Settings {
+    pub fn sign_in(&self) -> Option<Browser> {
+        self.youtube_sign_in.then_some(self.youtube_browser)
+    }
 }
 
 impl Default for Settings {
@@ -329,6 +338,8 @@ impl Default for Settings {
             park_aliens: false,
             aliens_off_controls: true,
             chat_hand_only: false,
+            youtube_sign_in: false,
+            youtube_browser: Browser::Firefox,
         }
     }
 }
@@ -453,6 +464,9 @@ impl Settings {
         }
         if !cap_ok(&self.library_cap_gb) {
             return Err("The library limit must be 1, 2, 5 or 10 GB, or none.".into());
+        }
+        if !self.youtube_browser.here() {
+            return Err("Pick a browser yt-dlp can read on this computer.".into());
         }
         if !self.remember_share {
             self.last_apps.clear();
@@ -585,6 +599,7 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         _ => d.last_apps,
     };
     let accent = field(&obj, "accent", |_: &Accent| true).unwrap_or(d.accent);
+    let saved_browser = field(&obj, "youtubeBrowser", |b: &Browser| b.here());
     let avatar_now = avatar.unwrap_or(fallback);
     // A missing or bad look is the avatar's. A valid array reads over it, as a peer's look does.
     // A drawn alien replaces the look too: the app saves the two together, so a look kept beside a
@@ -680,6 +695,9 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         aliens_off_controls: field(&obj, "aliensOffControls", |_: &bool| true)
             .unwrap_or(d.aliens_off_controls),
         chat_hand_only: field(&obj, "chatHandOnly", |_: &bool| true).unwrap_or(d.chat_hand_only),
+        youtube_sign_in: saved_browser.is_some()
+            && field(&obj, "youtubeSignIn", |_: &bool| true).unwrap_or(d.youtube_sign_in),
+        youtube_browser: saved_browser.unwrap_or(d.youtube_browser),
     };
     Some(Loaded {
         settings,
@@ -1012,6 +1030,8 @@ mod tests {
             park_aliens: true,
             aliens_off_controls: false,
             chat_hand_only: true,
+            youtube_sign_in: true,
+            youtube_browser: Browser::Chrome,
         }
     }
 
@@ -1047,6 +1067,85 @@ mod tests {
         let path = d.0.join(FILE);
         write(&path, &full()).unwrap();
         crate::files::downgrade_fixture(FILE, &std::fs::read(&path).unwrap());
+    }
+
+    #[test]
+    fn the_youtube_sign_in_is_off_with_firefox_until_a_browser_is_picked() {
+        let d = Settings::default();
+        assert_eq!(
+            (d.youtube_sign_in, d.youtube_browser),
+            (false, Browser::Firefox)
+        );
+        assert_eq!(d.sign_in(), None);
+        let on = parse(r#"{"youtubeSignIn":true,"youtubeBrowser":"chrome"}"#).unwrap();
+        assert_eq!(
+            (on.youtube_sign_in, on.youtube_browser),
+            (true, Browser::Chrome)
+        );
+        assert_eq!(on.sign_in(), Some(Browser::Chrome));
+        let off = parse(r#"{"youtubeSignIn":false,"youtubeBrowser":"chrome"}"#).unwrap();
+        assert_eq!(
+            (off.sign_in(), off.youtube_browser),
+            (None, Browser::Chrome)
+        );
+        for bad in [
+            r#""netscape""#,
+            r#""firefox:/tmp/x""#,
+            r#""chrome+kwallet""#,
+            "7",
+            "null",
+            r#""Chrome""#,
+        ] {
+            let s = parse(&format!(
+                r#"{{"youtubeSignIn":true,"youtubeBrowser":{bad}}}"#
+            ))
+            .unwrap();
+            assert_eq!(
+                (s.youtube_sign_in, s.youtube_browser),
+                (false, Browser::Firefox),
+                "{bad}"
+            );
+        }
+        let s = parse(r#"{"youtubeSignIn":true}"#).unwrap();
+        assert_eq!(
+            (s.youtube_sign_in, s.youtube_browser),
+            (false, Browser::Firefox)
+        );
+        let s = parse(r#"{"youtubeSignIn":"yes","youtubeBrowser":"edge"}"#).unwrap();
+        assert_eq!(
+            (s.youtube_sign_in, s.youtube_browser),
+            (false, Browser::Edge)
+        );
+    }
+
+    #[test]
+    fn a_browser_outside_the_list_is_refused_when_the_ui_saves_it() {
+        let mut v = serde_json::to_value(full()).unwrap();
+        v["youtubeBrowser"] = "netscape".into();
+        assert!(serde_json::from_value::<Settings>(v).is_err());
+        let ok = Settings {
+            youtube_browser: Browser::Edge,
+            ..full()
+        };
+        assert_eq!(ok.clone().checked().unwrap(), ok);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn safari_is_refused_and_read_as_off_where_yt_dlp_cannot_read_it() {
+        let s = Settings {
+            youtube_browser: Browser::Safari,
+            ..full()
+        };
+        assert_eq!(
+            s.checked().unwrap_err(),
+            "Pick a browser yt-dlp can read on this computer."
+        );
+        let r = parse(r#"{"youtubeSignIn":true,"youtubeBrowser":"safari"}"#).unwrap();
+        assert_eq!(
+            (r.youtube_sign_in, r.youtube_browser),
+            (false, Browser::Firefox)
+        );
     }
 
     #[test]

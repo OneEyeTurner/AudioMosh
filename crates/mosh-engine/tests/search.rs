@@ -101,6 +101,23 @@ async fn words_that_look_like_options_stay_inside_the_search() {
 }
 
 #[tokio::test]
+async fn a_search_never_reads_a_browsers_cookies() {
+    let stub = Stub::new(&hit(1));
+    let opts = FetchOptions {
+        sign_in: Some(mosh_engine::fetch::Browser::Firefox),
+        ..stub.opts()
+    };
+    search(
+        &SearchQuery::parse("songs").unwrap(),
+        &opts,
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    assert!(!stub.args().iter().any(|a| a.contains("cookies")));
+}
+
+#[tokio::test]
 async fn a_fourth_and_fifth_hit_are_not_returned() {
     let stub = Stub::new(&hits(1..=5));
     let found = stub.search("songs").await.unwrap();

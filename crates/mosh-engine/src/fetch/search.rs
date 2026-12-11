@@ -216,10 +216,10 @@ async fn run(query: &SearchQuery, opts: &FetchOptions) -> Result<Vec<Hit>, Searc
         .await
         .map_err(|e| SearchError::YtDlp(e.to_string()))?;
     tree.exited();
-    let (error, warning) = stderr_task.await.unwrap_or_default();
+    let said = stderr_task.await.unwrap_or_default();
     if hits.is_empty() && !status.success() {
         let with_deno = program.deno().is_some();
-        let why = message(error, warning, status.code(), with_deno);
+        let why = message(said.error, said.warning, status.code(), with_deno);
         return Err(SearchError::YtDlp(why));
     }
     Ok(hits)

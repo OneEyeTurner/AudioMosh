@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Settings } from "./settings";
+import type { BrowserId, Settings } from "./settings";
 import type { Avatar } from "./avatar";
 import type { MarkId } from "./marks";
 import type { Saucer } from "./saucer.ts";
@@ -180,6 +180,7 @@ export interface AppInfo {
   discordPresence: boolean;
   /** True only in a debug build an end-to-end script runs. Absent or false otherwise. */
   e2e?: boolean;
+  youtubeBrowsers: { id: BrowserId; label: string }[];
 }
 /** `knownPlayer`: a music player, whose share shows its song by default. */
 export interface AppEntry { name: string; binary: string | null; knownPlayer: boolean }

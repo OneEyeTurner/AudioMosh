@@ -21,7 +21,7 @@ use mosh_core::turns::TurnRule;
 use mosh_core::wire::{
     MAX_NAME_CHARS, MAX_QUEUE, MAX_SEAT_LEVEL, MAX_SOURCES_PER_MEMBER, valid_label, valid_name,
 };
-use mosh_engine::fetch::{FetchOptions, MediaUrl, Progress, Route, fetch};
+use mosh_engine::fetch::{Browser, FetchOptions, MediaUrl, Progress, Route, fetch};
 use mosh_engine::handoff::Handoff;
 use mosh_engine::playing::{Watcher, known_player};
 use mosh_engine::{
@@ -363,6 +363,25 @@ pub struct AppInfoView {
     discord_presence: bool,
     /// A debug build that an e2e script drives: the sky then takes the journey's events.
     e2e: bool,
+    youtube_browsers: Vec<BrowserView>,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserView {
+    id: Browser,
+    label: &'static str,
+}
+
+fn youtube_browsers() -> Vec<BrowserView> {
+    Browser::ALL
+        .into_iter()
+        .filter(|b| b.here())
+        .map(|b| BrowserView {
+            id: b,
+            label: b.label(),
+        })
+        .collect()
 }
 
 /// The OS the UI shows. A debug build takes another from `MOSH_E2E_OS`.
@@ -392,6 +411,7 @@ pub async fn app_info() -> Res<AppInfoView> {
         discord_presence: crate::presence::available(),
         e2e: cfg!(debug_assertions)
             && std::env::var_os("MOSH_E2E_SCRIPT").is_some_and(|s| !s.is_empty()),
+        youtube_browsers: youtube_browsers(),
     })
 }
 
@@ -1677,15 +1697,16 @@ pub(crate) async fn queue_link(
     let report = move |p: FetchProgressView| {
         let _ = emitter.emit("queue://fetch", p);
     };
-    let keep = app
-        .state::<crate::settings::SettingsStore>()
-        .get()
-        .keep_downloads;
+    let settings = app.state::<crate::settings::SettingsStore>().get();
     let links = Links {
         library: Some(library),
-        keep,
+        keep: settings.keep_downloads,
     };
-    let queued = enqueue_link(state, url, &tools.fetch_options(), links, report).await;
+    let opts = FetchOptions {
+        sign_in: settings.sign_in(),
+        ..tools.fetch_options()
+    };
+    let queued = enqueue_link(state, url, &opts, links, report).await;
     if queued.is_ok() {
         // The room view that listed the entry went out before the queue mapped it: send its key.
         if let Ok(session) = current_session(state).await {
@@ -2050,6 +2071,26 @@ pub async fn stats(state: State<'_, AppState>) -> Res<StatsView> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_is_offered_only_browsers_yt_dlp_reads_here() {
+        let list = youtube_browsers();
+        assert_eq!(
+            list[0],
+            BrowserView {
+                id: Browser::Firefox,
+                label: "Firefox"
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(&list[0]).unwrap(),
+            serde_json::json!({ "id": "firefox", "label": "Firefox" })
+        );
+        assert_eq!(
+            list.iter().any(|b| b.id == Browser::Safari),
+            cfg!(target_os = "macos")
+        );
+    }
 
     async fn ask_host() -> (Room, mosh_engine::RoomTicket) {
         let host = Room::host(ep().await.unwrap(), "host".into())
