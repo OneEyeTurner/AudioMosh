@@ -71,7 +71,7 @@
   }
 </script>
 
-<section class="qwrap" data-aim={AIM.queue} aria-label={label} use:pop.box={"queue"} onfocusout={pop.onfocusout}>
+<section class="qwrap pane" data-aim={AIM.queue} aria-label={label} use:pop.box={"queue"} onfocusout={pop.onfocusout}>
   <div class="qbar">
     <LinkBox />
     <button class="btn qadd" data-testid="queue-add" disabled={store.adding} onclick={() => void store.addFiles()}>

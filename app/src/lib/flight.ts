@@ -80,6 +80,27 @@ export const inRect = (x: number, y: number, k: Rect, px: number, py: number): b
 /** Whether a saucer's art or name tag lies on the control kept clear in `k`: the room fades such a saucer. */
 export const covers = (c: Craft, k: Rect): boolean => inRect(c.x, c.y + c.foot.dy, k, c.foot.hw - PAD, c.foot.hh - PAD);
 
+/** The sides of a box in the sky, in px. */
+export interface Sides { left: number; top: number; right: number; bottom: number }
+/** A side that no panel bounds lies this far off. */
+export const FAR = 1e4;
+
+/** The box round a saucer's art and name tag that holds no panel: what the saucer draws past them is
+ * cut at the nearest panel's edge. Null when a panel lies on the art or the tag. */
+export function openRound(c: Craft, panels: readonly Rect[]): Sides | null {
+  const hw = c.foot.hw - PAD, l = c.x - hw, r = c.x + hw, t = c.y + c.foot.top, b = c.y + c.foot.bottom;
+  const open = { left: -FAR, top: -FAR, right: FAR, bottom: FAR };
+  for (const p of panels) {
+    const left = l - p.x - p.w, above = t - p.y - p.h, right = p.x - r, below = p.y - b, gap = Math.max(left, above, right, below);
+    if (gap < 0) return null;
+    if (gap === above) open.top = Math.max(open.top, p.y + p.h);
+    else if (gap === below) open.bottom = Math.min(open.bottom, p.y);
+    else if (gap === left) open.left = Math.max(open.left, p.x + p.w);
+    else open.right = Math.min(open.right, p.x);
+  }
+  return open;
+}
+
 /** The swarm's middle, which the drifting patterns circle: it moves from gap to gap. */
 export interface Swarm { x: number; y: number; tx: number; ty: number; until: number; n: number }
 

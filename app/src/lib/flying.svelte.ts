@@ -9,8 +9,8 @@ import {
   scheduleKey, sectionAt, seedFor, slotAt, songMood, timed, type Dancer, type Plan, type PlayRef, type Timed,
 } from "./dance";
 import {
-  PATTERNS, advance, covers, newCraft, newWorld, openSky, park, patternById, scaleFor, sizeWorld, inRect,
-  type Craft, type Mood, type Rect, type SkyMotion, type World,
+  PATTERNS, advance, covers, newCraft, newWorld, openRound, openSky, park, patternById, scaleFor, sizeWorld, inRect,
+  type Craft, type Mood, type Rect, type Sides, type SkyMotion, type World,
 } from "./flight";
 import { beamAt, kindOf, react, trailAt } from "./reactions";
 import { beatsFor, moveById } from "./moves";
@@ -82,6 +82,8 @@ interface Rig {
   dir: number;
   data: Record<string, string | null>;
   classes: Record<string, boolean>;
+  /** The `clip-path` on its element now. */
+  cut: string;
 }
 
 export class Flight {
@@ -220,7 +222,7 @@ export class Flight {
       c.away = m.away;
       next.set(m.idx, prev
         ? Object.assign(prev, { view: m, el, ship, tag, cryEl })
-        : { c, view: m, el, ship, tag, cryEl, plan: IDLE_PLAN, cry: null, shown: "", show: null, prevDock: null, act: null, react: null, beamUntil: 0, trailUntil: 0, flipAt: 0, dir: 1, data: {}, classes: {} });
+        : { c, view: m, el, ship, tag, cryEl, plan: IDLE_PLAN, cry: null, shown: "", show: null, prevDock: null, act: null, react: null, beamUntil: 0, trailUntil: 0, flipAt: 0, dir: 1, data: {}, classes: {}, cut: "" });
     }
     for (const idx of old.keys()) if (!next.has(idx)) boxes.delete(idx);
     this.#rigs = next;
@@ -457,7 +459,7 @@ export class Flight {
     }
   }
 
-  /** What a saucer must not sit on: the focused control, the one under the pointer, open popups. */
+  /** What a saucer must not sit on, read every 80 ms: the focused control, the one under the pointer, open popups, and the panels as the page moves them. */
   #keepOut(now: number): void {
     if (now - this.#keepAt < 80) return;
     this.#keepAt = now;
@@ -471,7 +473,21 @@ export class Flight {
       const b = el.getBoundingClientRect();
       return { x: b.left - r.left - 8, y: b.top - r.top - 8, w: b.width + 16, h: b.height + 16 };
     });
+    this.#followPanels(room);
   }
+
+  /** Kept off the controls, a saucer hides over a panel, so a panel the page moved (a new row, a folded list, a card that opens) measures the room again. */
+  #followPanels(room: Element): void {
+    if (!store.settings.aliensOffControls) return;
+    const at = [...room.querySelectorAll(PANELS)].map((el) => {
+      const b = el.getBoundingClientRect();
+      return `${b.x},${b.y},${b.width},${b.height}`;
+    }).join(" ");
+    if (at === this.#panelsAt) return;
+    this.#panelsAt = at;
+    this.measure();
+  }
+  #panelsAt = "";
 
   /** A reaction on the board that this loop has not seen yet starts acting on its sender's saucer. */
   #reactions(now: number): void {
@@ -516,11 +532,21 @@ export class Flight {
     r.el.classList.toggle(key, on);
   }
 
+  /** Kept off the controls, a saucer draws only in `open`: its 120 x 100 px box sits at `x`, `y`. */
+  #cut(r: Rig, open: Sides | null, x: number, y: number): void {
+    const cut = open
+      ? `inset(${Math.ceil(open.top - y)}px ${Math.ceil(x + 120 - open.right)}px ${Math.ceil(y + 100 - open.bottom)}px ${Math.ceil(open.left - x)}px)`
+      : "";
+    if (cut === r.cut) return;
+    r.cut = cut;
+    r.el.style.clipPath = cut;
+  }
+
   /** Draws every saucer for this frame: its pose from the dance, the showpiece, the rush or crash and the reaction, then where its words and badges float. */
   #draw(now: number, bt: number, moving: boolean): void {
     const w = this.#world, k = scaleFor(this.#crafts.length), energy = w.form.energy, bass = this.#bass();
     const badges = this.#badges();
-    const scene = this.#origin;
+    const scene = this.#origin, off = store.settings.aliensOffControls;
     for (const r of this.#rigs.values()) {
       const c = r.c, P = freshPose(), sh = r.show, playing = !!sh && bt >= sh.start;
       r.dir = c.x < w.bounds.w / 2 ? 1 : -1;
@@ -562,6 +588,9 @@ export class Flight {
       this.#flag(r, "show", !!sh);
       this.#flag(r, "perf", playing);
       this.#flag(r, "clear", clear);
+      const open = off ? openRound(c, w.panels) : null;
+      this.#flag(r, "behind", off && !open);
+      this.#cut(r, open, c.x - 60, c.y - 70 + 20 * k);
       this.#data(r, "move", playing && sh ? sh.move.id : null);
       this.#data(r, "react", r.react && r.react.until > now ? r.react.name : null);
       this.#data(r, "dancing", moving && r.plan.dancing && !sh ? "true" : null);

@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  CALM_OF, PAD, PATTERNS, RUSH, advance, assign, covers, crashes, footprint, newCraft, newWorld, openSky, orderFor, park, parking, part,
+  CALM_OF, FAR, PAD, PATTERNS, RUSH, advance, assign, covers, crashes, footprint, newCraft, newWorld, openRound, openSky, orderFor, park, parking, part,
   patternById, rushes, scaleFor, sizeWorld, skyMotion, step, touching,
 } from "./flight.ts";
 import { makeRoll } from "./roll.ts";
@@ -318,6 +318,25 @@ test("a saucer fades when its name tag alone lies on a control, and not once the
   assert.ok(covers(c, { x: 640 + 50, y: tag + 3, w: 30, h: 10 }));
   assert.ok(!covers(c, { x: 600, y: 400 + c.foot.bottom + 1, w: 80, h: 10 }));
   assert.ok(!covers(c, { x: 640 + 61, y: tag + 3, w: 30, h: 10 }));
+});
+
+test("a saucer shows only clear of every panel, in a box cut at the nearest panels' edges", () => {
+  const c = newCraft(0, 640, 400);
+  sizeWorld(newWorld(roll, { x: 0, y: 0, w: 1280, h: 860 }), [c], () => 160);
+  const top = 400 + c.foot.top, bottom = 400 + c.foot.bottom;
+  const header = { x: 0, y: 0, w: 1280, h: 60 }, status = { x: 0, y: bottom, w: 1280, h: 40 };
+
+  assert.deepEqual(openRound(c, []), { left: -FAR, top: -FAR, right: FAR, bottom: FAR });
+  assert.deepEqual(openRound(c, [header, status]), { left: -FAR, top: 60, right: FAR, bottom }, "a bar the name tag touches cuts there and hides nothing");
+
+  assert.equal(openRound(c, [header, { x: 0, y: bottom - 1, w: 1280, h: 40 }]), null, "a bar on the name tag");
+  assert.equal(openRound(c, [{ x: 0, y: top - 39, w: 1280, h: 40 }]), null, "a card on the dome");
+  assert.equal(openRound(c, [{ x: 640 + 70, y: bottom - 10, w: 60, h: 30 }]), null, "a card on the wide tag's end, beside the art");
+
+  const beside = { x: 640 + 80 + 30, y: 300, w: 200, h: 200 };
+  assert.deepEqual(openRound(c, [header, beside]), { left: -FAR, top: 60, right: 750, bottom: FAR });
+  const corner = { x: 0, y: 0, w: 640 - 80 - 100, h: top - 20 };
+  assert.deepEqual(openRound(c, [corner]), { left: 460, top: -FAR, right: FAR, bottom: FAR }, "a panel up and to the left cuts on the side it lies further off");
 });
 
 test("reduced motion stills the sky whatever Park says; Park alone parks it and keeps the dance", () => {
