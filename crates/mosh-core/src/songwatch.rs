@@ -101,7 +101,7 @@ struct Song {
     since_ms: u64,
     counted: bool,
     limited: bool,
-    moved_at: Option<u64>,
+    end_held_since_ms: Option<u64>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -238,14 +238,14 @@ impl Song {
             since_ms: now_ms,
             counted: false,
             limited: false,
-            moved_at: None,
+            end_held_since_ms: None,
         }
     }
 
     /// A new turn or song slot gives the song on stage a fresh limit. A song that ended stays
     /// counted, and one that hit the limit may hit it again.
     fn restart(&mut self, seen: &Seen<'_>, now_ms: u64) {
-        if self.moved_at.is_some() {
+        if self.end_held_since_ms.is_some() {
             *self = Song::begin(seen, now_ms);
             return;
         }
@@ -309,7 +309,7 @@ impl Song {
         match self.moved(seen) {
             Move::Same => self.follow(seen),
             Move::Fresh => {
-                let held = self.moved_at.is_some();
+                let held = self.end_held_since_ms.is_some();
                 *self = Song::begin(seen, now_ms);
                 if held {
                     return Some(Over::Ended);
@@ -318,8 +318,8 @@ impl Song {
             Move::Next => {
                 let over = self.ended_as(now_ms);
                 if live && over == Some(Over::Ended) {
-                    let moved_at = *self.moved_at.get_or_insert(now_ms);
-                    if now_ms < moved_at.saturating_add(END_GRACE_MS) {
+                    let held_since = *self.end_held_since_ms.get_or_insert(now_ms);
+                    if now_ms < held_since.saturating_add(END_GRACE_MS) {
                         return None;
                     }
                 }
@@ -345,7 +345,7 @@ impl Song {
     }
 
     fn follow(&mut self, seen: &Seen<'_>) {
-        self.moved_at = None;
+        self.end_held_since_ms = None;
         if self.named.is_none() {
             self.named = seen.playing.map(Named::of);
         }

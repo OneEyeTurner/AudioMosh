@@ -55,6 +55,9 @@ pub const TAIL_MS: u64 = 150;
 /// A pause at a song's boundary, made while the share still holds the stage, is undone when the
 /// stage has not left the share this long after it.
 pub const BOUNDARY_HOLD_MS: u64 = 5_000;
+/// A pause at a song's boundary that could not run this long after its time is dropped: the new
+/// song has played on, and a pause would stop it where it stands.
+const BOUNDARY_LATE_MS: u64 = RETRY_MS;
 
 /// What the user picked for one share: "When someone else takes the stage".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,7 +246,7 @@ pub struct Handoff {
     /// the stage, a new setting or the end drops it.
     play_due: bool,
     boundary_at_ms: Option<u64>,
-    early_until_ms: Option<u64>,
+    held_on_stage_until_ms: Option<u64>,
     /// The action running, and the setting it started under.
     pending: Option<(Action, Policy)>,
     check_at_ms: u64,
@@ -269,7 +272,7 @@ impl Handoff {
             off_since_ms: None,
             play_due: false,
             boundary_at_ms: None,
-            early_until_ms: None,
+            held_on_stage_until_ms: None,
             pending: None,
             check_at_ms: 0,
             retry_at_ms: 0,
@@ -307,7 +310,7 @@ impl Handoff {
             self.pause_failed = false;
             self.period_over = false;
         }
-        if self.early_until_ms.take().is_some() && stage == Stage::Other {
+        if self.held_on_stage_until_ms.take().is_some() && stage == Stage::Other {
             self.tried = true;
         }
         // Picked: the share moved onto the stage after it was off it for a second. Not the stage
@@ -412,7 +415,7 @@ impl Handoff {
         };
         if now_ms >= at {
             self.boundary_at_ms = None;
-            return if now_ms <= at.saturating_add(RETRY_MS) {
+            return if now_ms <= at.saturating_add(BOUNDARY_LATE_MS) {
                 self.act(Action::PauseAtStart)
             } else {
                 self.next_usual(now_ms)
@@ -436,11 +439,11 @@ impl Handoff {
             } else {
                 self.restore_at()
             };
-            let checked = self.early_until_ms.is_some();
+            let held_on_stage = self.held_on_stage_until_ms.is_some();
             return match restore_at.map(|at| at.max(self.retry_at_ms)) {
                 Some(at) if now_ms >= at => self.act(restore),
-                Some(_) if checked && now_ms >= self.check_at_ms => self.act(Action::Check),
-                Some(at) if checked => Step::Wait(at.min(self.check_at_ms)),
+                Some(_) if held_on_stage && now_ms >= self.check_at_ms => self.act(Action::Check),
+                Some(at) if held_on_stage => Step::Wait(at.min(self.check_at_ms)),
                 Some(at) => Step::Wait(at),
                 None if now_ms >= self.check_at_ms => self.act(Action::Check),
                 None => Step::Wait(self.check_at_ms),
@@ -488,7 +491,7 @@ impl Handoff {
                 self.hold(Held::Paused, now_ms);
                 self.play_due = false;
                 if self.stage == Stage::Mine {
-                    self.early_until_ms = Some(now_ms.saturating_add(BOUNDARY_HOLD_MS));
+                    self.held_on_stage_until_ms = Some(now_ms.saturating_add(BOUNDARY_HOLD_MS));
                 }
             }
             (Action::PauseAtStart, _) => {}
@@ -544,14 +547,14 @@ impl Handoff {
         self.held = Held::Nothing;
         self.released = false;
         self.boundary_at_ms = None;
-        self.early_until_ms = None;
+        self.held_on_stage_until_ms = None;
     }
 
     fn hold(&mut self, held: Held, now_ms: u64) {
         self.held = held;
         self.tried = true;
         self.boundary_at_ms = None;
-        self.early_until_ms = None;
+        self.held_on_stage_until_ms = None;
         self.check_at_ms = now_ms.saturating_add(CHECK_EVERY_MS);
         self.retry_at_ms = 0;
         self.resume_failures = 0;
@@ -562,7 +565,7 @@ impl Handoff {
         match self.stage {
             Stage::Other => None,
             Stage::Mine => Some(
-                self.early_until_ms
+                self.held_on_stage_until_ms
                     .unwrap_or_else(|| self.since_ms.saturating_add(RESTORE_ON_STAGE_MS)),
             ),
             Stage::Empty => Some(self.since_ms.saturating_add(RESTORE_EMPTY_MS)),

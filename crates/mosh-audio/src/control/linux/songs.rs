@@ -20,7 +20,6 @@ const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 /// MPRIS names the empty slot of a player with no song this id.
 const NO_TRACK: &str = "/org/mpris/MediaPlayer2/TrackList/NoTrack";
 const RECHECK: Duration = Duration::from_secs(5);
-const MAX_BAD: u32 = 8;
 
 pub(super) type Resolve = Box<dyn Fn(&[PlayerInfo]) -> Result<Vec<PlayerRef>, ControlError> + Send>;
 
@@ -162,19 +161,12 @@ impl Tracker {
     }
 
     fn run(mut self, messages: MessageIterator, stop: &AtomicBool, on_start: &dyn Fn(SongStart)) {
-        let mut bad = 0;
         for msg in messages {
             if stop.load(Ordering::Acquire) {
                 return;
             }
-            let Ok(msg) = msg else {
-                bad += 1;
-                if bad >= MAX_BAD {
-                    return;
-                }
-                continue;
-            };
-            bad = 0;
+            // zbus ends the stream after the one error that ends its read of the bus.
+            let Ok(msg) = msg else { return };
             if let Some(start) = self.start_of(&msg, stop)
                 && !stop.load(Ordering::Acquire)
             {
