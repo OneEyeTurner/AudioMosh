@@ -3,6 +3,7 @@
 
 pub(crate) mod mpris;
 mod mute;
+mod songs;
 #[cfg(test)]
 pub(crate) mod testbus;
 #[cfg(test)]
@@ -17,7 +18,7 @@ use super::mixer;
 use super::players::{self, PlayerInfo, Procs};
 use super::{
     Can, ControlError, MediaAction, Muted, PauseResult, Paused, PlayResult, PlayerRef, PressResult,
-    ResumeResult, Support, Target, Unmuted,
+    ResumeResult, SongStart, SongWatch, Support, Target, Unmuted,
 };
 use mpris::{Bus, ZBus};
 use mute::Pw;
@@ -98,6 +99,25 @@ pub fn pause(target: &Target) -> Result<PauseResult, ControlError> {
     let bus = ZBus::session()?;
     let all = bus.players()?;
     Ok(media::pause(&bus, &refs(&all, target)?))
+}
+
+pub fn watch_songs(
+    target: &Target,
+    on_start: Box<dyn Fn(SongStart) + Send>,
+) -> Result<SongWatch, ControlError> {
+    let target = target.clone();
+    let watching = songs::watch(
+        ZBus::session,
+        Box::new(move |all| refs(all, &target)),
+        on_start,
+    )?;
+    Ok(SongWatch::new(Box::new(watching)))
+}
+
+pub fn pause_at_start(target: &Target, start: &SongStart) -> Result<PauseResult, ControlError> {
+    let bus = ZBus::session()?;
+    let all = bus.players()?;
+    songs::pause_at_start_on(&bus, &refs(&all, target)?, start)
 }
 
 pub fn play(target: &Target) -> Result<PlayResult, ControlError> {

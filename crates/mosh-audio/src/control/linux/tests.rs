@@ -162,7 +162,7 @@ impl Driver {
                     Ok(PressResult::Refused) | Err(_) => Outcome::Failed,
                 }
             }
-            Action::Mute | Action::Unmute => Outcome::Failed,
+            Action::Mute | Action::Unmute | Action::PauseAtStart => Outcome::Failed,
         }
     }
 }

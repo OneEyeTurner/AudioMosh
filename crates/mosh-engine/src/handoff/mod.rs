@@ -9,6 +9,9 @@
 //! of it on stop, leave and exit. A share the room stops listing and this member no longer
 //! publishes, such as one whose capture stopped, ends on its own. A mute it cannot undo goes to
 //! the [`Journal`] for [`repair`].
+//!
+//! Where the system tells a player's move to its next song, each task also keeps a watch for it
+//! and pauses the player between the two songs when the turn passes on.
 //! See `docs/design/stage-handoff.md`.
 //!
 //! The same task runs the room's presses on the share's player ([`Handoff::press`], fed by
@@ -24,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use mosh_audio::control::{
     self, Can, ControlError, MediaAction, Muted, PauseResult, Paused, PlayResult, PressResult,
-    ResumeResult, Target, Unmuted,
+    ResumeResult, SongStart, SongWatch, Target, Unmuted,
 };
 use mosh_core::handoff::{self as core, Action, Outcome, Stage, Step};
 use mosh_core::ids::{PeerId, SourceId, StreamKey};
@@ -69,16 +72,25 @@ pub struct Me {
     /// Whether the member still publishes a source. A share it still publishes lives on while the
     /// room does not list it yet.
     pub publishes: Arc<dyn Fn(SourceId) -> bool + Send + Sync>,
+    /// Whether the room shows a song for the share's stream.
+    pub shows: Arc<dyn Fn(StreamKey) -> bool + Send + Sync>,
 }
 
 impl Me {
     /// This member of `room`, which it holds weakly.
     pub fn of(room: &Arc<Room>) -> Me {
-        let weak = Arc::downgrade(room);
+        let (publishing, showing) = (Arc::downgrade(room), Arc::downgrade(room));
         Me {
             peer: room.peer(),
             publishes: Arc::new(move |source| {
-                weak.upgrade().is_some_and(|r| r.remote(source).is_some())
+                publishing
+                    .upgrade()
+                    .is_some_and(|r| r.remote(source).is_some())
+            }),
+            shows: Arc::new(move |key| {
+                showing
+                    .upgrade()
+                    .is_some_and(|r| r.playing().borrow().contains_key(&key))
             }),
         }
     }
@@ -109,6 +121,25 @@ pub trait Control: Send + Sync + 'static {
     fn can(&self, target: &Target) -> Result<Can, ControlError>;
     /// Presses a media key on the share's player, and on no other.
     fn press(&self, target: &Target, action: MediaAction) -> Result<PressResult, ControlError>;
+    /// Calls `on_start` each time the share's player moves to its next song, until the watch
+    /// drops. `None` where the system tells no such event: the pause then comes after the stage
+    /// left. A control that does not say defaults to none.
+    fn watch_songs(
+        &self,
+        _target: &Target,
+        _on_start: Box<dyn Fn(SongStart) + Send>,
+    ) -> Option<SongWatch> {
+        None
+    }
+    /// The pause at a song's boundary: pauses the share's players, and puts the song `start` names
+    /// back at its start where the player can seek.
+    fn pause_at_start(
+        &self,
+        _target: &Target,
+        _start: &SongStart,
+    ) -> Result<PauseResult, ControlError> {
+        Err(ControlError::Unsupported)
+    }
 }
 
 /// This system, through `mosh_audio::control`.
@@ -148,6 +179,20 @@ impl Control for System {
     }
     fn press(&self, target: &Target, action: MediaAction) -> Result<PressResult, ControlError> {
         control::press(target, action)
+    }
+    fn watch_songs(
+        &self,
+        target: &Target,
+        on_start: Box<dyn Fn(SongStart) + Send>,
+    ) -> Option<SongWatch> {
+        control::watch_songs(target, on_start).ok()
+    }
+    fn pause_at_start(
+        &self,
+        target: &Target,
+        start: &SongStart,
+    ) -> Result<PauseResult, ControlError> {
+        control::pause_at_start(target, start)
     }
 }
 
@@ -486,6 +531,43 @@ struct Holding {
     paused: Option<Paused>,
     /// The mute and its journal entry.
     muted: Option<(Muted, u64)>,
+    start: Option<SongStart>,
+}
+
+/// Ending a watch closes its bus connection, which can block, so it ends on a blocking thread.
+#[derive(Default)]
+struct Watch(Option<SongWatch>);
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let Some(watch) = self.0.take() else { return };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn_blocking(move || drop(watch));
+            }
+            Err(_) => drop(watch),
+        }
+    }
+}
+
+fn watch_songs(
+    r: &Run,
+) -> (
+    mpsc::UnboundedReceiver<SongStart>,
+    oneshot::Receiver<SongWatch>,
+) {
+    let (starts, starts_rx) = mpsc::unbounded_channel();
+    let (watch, watch_rx) = oneshot::channel();
+    let (c, target) = (r.control.clone(), r.target.clone());
+    tokio::task::spawn_blocking(move || {
+        let on_start = Box::new(move |start| {
+            let _ = starts.send(start);
+        });
+        if let Some(started) = c.watch_songs(&target, on_start) {
+            let _ = watch.send(started);
+        }
+    });
+    (starts_rx, watch_rx)
 }
 
 async fn run(mut r: Run) {
@@ -497,6 +579,9 @@ async fn run(mut r: Run) {
     let (mut room_open, mut ctl_open, mut listed) = (true, true, true);
     let mut ended_at: Option<Instant> = None;
     let mut pressed: Option<PressJob> = None;
+    let (mut starts, mut watch_rx) = watch_songs(&r);
+    let (mut watch_pending, mut _watch) = (true, Watch::default());
+    let mut started: Option<SongStart> = None;
     loop {
         let t = now(r.clock);
         let ctl = *r.ctl.borrow_and_update();
@@ -517,6 +602,15 @@ async fn run(mut r: Run) {
                 }
                 break;
             }
+        }
+        if let Some(start) = started.take() {
+            let passes = {
+                let state = r.state.borrow();
+                key_in(&state, r.me.peer, r.source)
+                    .is_some_and(|k| (r.me.shows)(k) && core::passes_on(&state, k))
+            };
+            h.song_changed(passes, now(r.clock));
+            holding.start = Some(start);
         }
         // A press goes first: the machine knows the stage as of now, and runs it only on stage.
         if let Some((action, received, reply)) = pressed.take() {
@@ -566,6 +660,11 @@ async fn run(mut r: Run) {
             res = r.state.changed(), if room_open => room_open = res.is_ok(),
             res = r.ctl.changed(), if ctl_open => ctl_open = res.is_ok(),
             Some(job) = r.press.recv() => pressed = Some(job),
+            Some(start) = starts.recv() => started = Some(start),
+            res = &mut watch_rx, if watch_pending => {
+                watch_pending = false;
+                _watch = Watch(res.ok());
+            }
         }
     }
     let mut shares = r.shares();
@@ -672,14 +771,17 @@ async fn act(action: Action, r: &Run, holding: &mut Holding) -> Outcome {
     match action {
         Action::Pause => {
             let target = r.target.clone();
-            match to_the_end(move || c.pause(&target)).await {
-                Some(Ok(PauseResult::Paused(p))) => {
-                    holding.paused = Some(p);
-                    Outcome::Done
-                }
-                Some(Ok(PauseResult::NotPlaying)) => Outcome::Nothing,
-                _ => Outcome::Failed,
-            }
+            paused(to_the_end(move || c.pause(&target)).await, holding)
+        }
+        Action::PauseAtStart => {
+            let Some(start) = holding.start.clone() else {
+                return Outcome::Nothing;
+            };
+            let target = r.target.clone();
+            paused(
+                to_the_end(move || c.pause_at_start(&target, &start)).await,
+                holding,
+            )
         }
         Action::Play => {
             let target = r.target.clone();
@@ -778,6 +880,17 @@ async fn act(action: Action, r: &Run, holding: &mut Holding) -> Outcome {
         }
         Action::Check => check(c, r, holding).await,
         Action::Press(key) => press_key(key, r).await.0,
+    }
+}
+
+fn paused(result: Option<Result<PauseResult, ControlError>>, holding: &mut Holding) -> Outcome {
+    match result {
+        Some(Ok(PauseResult::Paused(p))) => {
+            holding.paused = Some(p);
+            Outcome::Done
+        }
+        Some(Ok(PauseResult::NotPlaying)) => Outcome::Nothing,
+        _ => Outcome::Failed,
     }
 }
 

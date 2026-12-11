@@ -10,6 +10,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use mosh_audio::capture::{AppMatch, CaptureTarget, default_exclusions};
 use mosh_core::busy::Menu;
 use mosh_core::chatter::{Chatter, Feeling, Reaction, Words};
+use mosh_core::handoff::Policy;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::look::Look;
 use mosh_core::looks::Laser;
@@ -106,6 +107,12 @@ pub struct Common {
     /// `everything` share. The host and this member always can. Off by default.
     #[arg(long)]
     pub let_room_press: bool,
+    /// What happens to the player of each `app:` and `everything` share while someone else holds
+    /// the stage: `off` leaves it alone, `pause` pauses it and plays it again when the share is
+    /// back, as the app's "Pause my player" does. There is no `mute`: the CLI keeps no journal to
+    /// repair a mute after a crash.
+    #[arg(long, value_parser = parse_handoff, default_value = "off")]
+    pub handoff: Policy,
     /// Read commands from stdin, one per line. `next`, `previous` and `play-pause` press that key
     /// on the share on stage, and the room's answer goes to stderr. In a Multi room:
     /// `join-stage [<source>|queue]` takes a seat with this member's own share or queue (by
@@ -294,6 +301,14 @@ pub fn parse_chatter(s: &str) -> Result<Chatter> {
         "rare" => Chatter::Rare,
         "lively" => Chatter::Lively,
         _ => bail!("expected off, rare or lively"),
+    })
+}
+
+pub fn parse_handoff(s: &str) -> Result<Policy> {
+    Ok(match s {
+        "off" => Policy::Off,
+        "pause" => Policy::Pause,
+        _ => bail!("expected off or pause"),
     })
 }
 
@@ -837,6 +852,9 @@ mod tests {
     fn chatter_words_and_reactions() {
         assert_eq!(parse_chatter("lively").unwrap(), Chatter::Lively);
         assert!(parse_chatter("Lively").is_err());
+        assert_eq!(parse_handoff("off").unwrap(), Policy::Off);
+        assert_eq!(parse_handoff("pause").unwrap(), Policy::Pause);
+        assert!(parse_handoff("mute").is_err());
         assert_eq!(parse_words("  hi\nthere ").unwrap().as_str(), "hi there");
         assert!(parse_words(&"x".repeat(41)).is_err());
         assert!(parse_words("\u{202E}").is_err());

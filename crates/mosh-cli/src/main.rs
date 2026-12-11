@@ -29,7 +29,7 @@ use mosh_core::saucer::{Saucer, SaucerLook};
 use mosh_core::shot::Shot;
 use mosh_core::temper::{Temperament, Tint};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, fetch};
-use mosh_engine::handoff::{self, Handoff, Journal, Policy};
+use mosh_engine::handoff::{self, Handoff, Journal};
 use mosh_engine::playing::{self, Watcher};
 use mosh_engine::{
     Handover, LooksTable, Room, RoomEvent, Session, SourceInput, bind, load_or_create_identity,
@@ -412,8 +412,6 @@ async fn run(room: Room, c: Common, says: Vec<Words>, hold: Duration) -> Result<
             watcher.track(*source, target.clone(), true);
         }
     }
-    // The room's presses on each share's player. The CLI leaves the player alone when the stage
-    // moves on, so the hand-off runs only for the keys.
     let (keys, _) = Handoff::start(
         session.handoff_me(),
         session.room().state(),
@@ -422,7 +420,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>, hold: Duration) -> Result<
     );
     let keys = Arc::new(keys.with_announce(session.announce_can()));
     for (source, target) in targets {
-        keys.track(source, target, Policy::Off);
+        keys.track(source, target, c.handoff);
     }
     if let Some(presses) = session.take_presses() {
         tokio::spawn(handoff::serve(presses, keys.clone()));

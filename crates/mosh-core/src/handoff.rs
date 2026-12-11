@@ -7,8 +7,10 @@
 //! to do now, or when to ask again. It only undoes what it holds, and the platform checks before
 //! it resumes that the player is still paused. One rule acts on a player it did not pause: when
 //! the share is picked for the stage under *Pause*, it plays the share's paused player once, so
-//! the room hears music at once. No I/O: time enters as `now_ms`. See
-//! `docs/design/stage-handoff.md`.
+//! the room hears music at once. A second does too: when the share's playing player moves to its
+//! next song as the turn passes on ([`Handoff::song_changed`]), it pauses that player once, between
+//! the two songs, so the room hears the end of the one and the start of the next whole. No I/O:
+//! time enters as `now_ms`. See `docs/design/stage-handoff.md`.
 //!
 //! The room's presses on the share's player (see `remote`) run through the same machine, with
 //! [`Handoff::press`], so a press and a pause, resume or play never run at once or undo each
@@ -22,7 +24,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::StreamKey;
 use crate::remote::{MediaAction, MediaResult};
-use crate::room::Seat;
+use crate::room::{RoomState, Seat, song_over};
+use crate::songwatch::START_MS;
+use crate::turns::Over;
 
 /// The stage must stay elsewhere this long before the app is silenced, so a stage that flips back
 /// within a second never touches the player.
@@ -45,6 +49,15 @@ pub const PICK_MS: u64 = 1_000;
 /// share came back would surprise. An unmute is tried until it works: a muted app is the unsafe
 /// state.
 pub const RESUME_TRIES: u8 = 3;
+/// A player names its next song before the last of the old one has left it: mpv by 0.11 to 0.19 s.
+/// The pause at a song's boundary waits this long after the player's event.
+pub const TAIL_MS: u64 = 150;
+/// A pause at a song's boundary, made while the share still holds the stage, is undone when the
+/// stage has not left the share this long after it.
+pub const BOUNDARY_HOLD_MS: u64 = 5_000;
+/// A pause at a song's boundary that could not run this long after its time is dropped: the new
+/// song has played on, and a pause would stop it where it stands.
+const BOUNDARY_LATE_MS: u64 = RETRY_MS;
 
 /// What the user picked for one share: "When someone else takes the stage".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +118,47 @@ impl Stage {
     }
 }
 
+/// Whether another stream holds the stage once the song `share` plays now is over. Only in a room
+/// that takes turns (`state.turns`): true when `share` holds the stage and the song's end passes
+/// the turn to a stream this member hears, and when such a stream holds the stage already.
+pub fn passes_on(state: &RoomState, share: StreamKey) -> bool {
+    if state.turns.is_none() {
+        return false;
+    }
+    match Stage::of(&state.stage, share) {
+        Stage::Other => true,
+        Stage::Empty => false,
+        Stage::Mine => {
+            let mut after = state.clone();
+            song_over(&mut after, share, Over::Ended, state.clock.0);
+            Stage::of(&after.stage, share) == Stage::Other
+        }
+    }
+}
+
+/// What the pause at a song's boundary does to the player that just moved to its next song.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtStart {
+    /// The song is past its start: leave the player alone.
+    Leave,
+    /// Pause the player where it stands.
+    Pause,
+    /// Pause the player and put the song back at its start.
+    Rewind,
+}
+
+/// Decides [`AtStart`] for a player whose new song stands at `position_ms`, `None` when the
+/// player does not say. A song more than [`START_MS`] in did not just start. A player that counts
+/// down to the song, as mpv does while the last of the old one still sounds, is at its start. Only
+/// a song whose position is known, in a player that can seek, is put back.
+pub fn at_start(position_ms: Option<i64>, can_seek: bool) -> AtStart {
+    match position_ms {
+        Some(at) if at > i64::from(START_MS) => AtStart::Leave,
+        Some(_) if can_seek => AtStart::Rewind,
+        _ => AtStart::Pause,
+    }
+}
+
 /// What AudioMosh changed for a share and still has to undo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Held {
@@ -128,24 +182,29 @@ pub enum Action {
     /// The share was picked for the stage: play its players that are paused, whoever paused them,
     /// unless one of them plays already. Holds nothing, and runs once per move onto the stage.
     Play,
+    /// The share's player moved to its next song as the turn passes: pause it now, and put the
+    /// new song back at its start where the player can seek. Holds the pause as `Pause` does.
+    PauseAtStart,
     /// A member pressed a media key on the share's player. Only from [`Handoff::press`].
     Press(MediaAction),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// Pause: a playing player was paused. Mute: the app is muted. Resume, unmute: done. Check:
-    /// what is held is still in place. Play: a paused player plays now.
+    /// Pause, pause at start: a playing player was paused. Mute: the app is muted. Resume, unmute:
+    /// done. Check: what is held is still in place. Play: a paused player plays now.
     Done,
-    /// Nothing to change or undo. Pause: a player matched but none was playing. Play: one plays
-    /// already, or none is paused. Resume and unmute:
+    /// Nothing to change or undo. Pause: a player matched but none was playing. Pause at start:
+    /// the player does not play, or its song is past its start. Play: one plays already, or none
+    /// is paused. Resume and unmute:
     /// nothing was left to undo, such as an app with no stream left to unmute: the engine keeps
     /// the mute in its journal for repair. Check: the user undid the change, or the player or app
     /// is gone.
     Nothing,
     /// The platform could not do it. After a failed pause, a mute may follow. A pause or mute
     /// reports this only when it changed nothing, or when the engine's journal covers what it
-    /// changed: the engine waits for a slow pause or mute to finish rather than give up on it.
+    /// changed: the engine waits for a slow pause or mute to finish rather than give up on it. A
+    /// failed pause at start changes nothing in the machine.
     Failed,
 }
 
@@ -186,6 +245,8 @@ pub struct Handoff {
     /// The share was picked under *Pause*, and its paused player is still to be played. Leaving
     /// the stage, a new setting or the end drops it.
     play_due: bool,
+    boundary_at_ms: Option<u64>,
+    held_on_stage_until_ms: Option<u64>,
     /// The action running, and the setting it started under.
     pending: Option<(Action, Policy)>,
     check_at_ms: u64,
@@ -210,6 +271,8 @@ impl Handoff {
             known: false,
             off_since_ms: None,
             play_due: false,
+            boundary_at_ms: None,
+            held_on_stage_until_ms: None,
             pending: None,
             check_at_ms: 0,
             retry_at_ms: 0,
@@ -247,6 +310,9 @@ impl Handoff {
             self.pause_failed = false;
             self.period_over = false;
         }
+        if self.held_on_stage_until_ms.take().is_some() && stage == Stage::Other {
+            self.tried = true;
+        }
         // Picked: the share moved onto the stage after it was off it for a second. Not the stage
         // it started on, nor a blip. The play runs once, on the move, so a pause the user presses
         // while on stage stays. A pick that loses the stage before it plays, while still within
@@ -269,6 +335,18 @@ impl Handoff {
         self.stage = stage;
         self.since_ms = now_ms;
         self.resume_failures = 0;
+        self.drop_stale_boundary();
+    }
+
+    /// The share's player moved to its next song. `passes` is [`passes_on`] for the room as it is
+    /// now, false when the room shows no song for the share. Feed it the latest stage first. When
+    /// the turn passes on, under *Pause*, with nothing held, and while the share holds the stage
+    /// or the stage is elsewhere and this period's silencing has not run, a pause is due
+    /// [`TAIL_MS`] later ([`Action::PauseAtStart`]). Otherwise this changes nothing.
+    pub fn song_changed(&mut self, passes: bool, now_ms: u64) {
+        if passes && self.boundary_allowed() {
+            self.boundary_at_ms = Some(now_ms.saturating_add(TAIL_MS));
+        }
     }
 
     /// The user changed the setting. `Off` undoes what is held at once. Any other choice applies
@@ -282,6 +360,7 @@ impl Handoff {
         }
         self.policy = policy;
         self.play_due = false;
+        self.boundary_at_ms = None;
         if self.held == Held::Nothing {
             self.tried = false;
             self.pause_failed = false;
@@ -292,6 +371,7 @@ impl Handoff {
     pub fn end(&mut self) {
         self.ended = true;
         self.play_due = false;
+        self.boundary_at_ms = None;
     }
 
     /// A member pressed `action` on the share's player. Gives the action to run now, then report
@@ -329,6 +409,26 @@ impl Handoff {
         if self.pending.is_some() {
             return Step::Idle;
         }
+        self.drop_stale_boundary();
+        let Some(at) = self.boundary_at_ms else {
+            return self.next_usual(now_ms);
+        };
+        if now_ms >= at {
+            self.boundary_at_ms = None;
+            return if now_ms <= at.saturating_add(BOUNDARY_LATE_MS) {
+                self.act(Action::PauseAtStart)
+            } else {
+                self.next_usual(now_ms)
+            };
+        }
+        match self.next_usual(now_ms) {
+            Step::Wait(until) => Step::Wait(until.min(at)),
+            Step::Idle => Step::Wait(at),
+            step => step,
+        }
+    }
+
+    fn next_usual(&mut self, now_ms: u64) -> Step {
         if self.held != Held::Nothing {
             let restore = match self.held {
                 Held::Paused => Action::Resume,
@@ -339,8 +439,11 @@ impl Handoff {
             } else {
                 self.restore_at()
             };
+            let held_on_stage = self.held_on_stage_until_ms.is_some();
             return match restore_at.map(|at| at.max(self.retry_at_ms)) {
                 Some(at) if now_ms >= at => self.act(restore),
+                Some(_) if held_on_stage && now_ms >= self.check_at_ms => self.act(Action::Check),
+                Some(at) if held_on_stage => Step::Wait(at.min(self.check_at_ms)),
                 Some(at) => Step::Wait(at),
                 None if now_ms >= self.check_at_ms => self.act(Action::Check),
                 None => Step::Wait(self.check_at_ms),
@@ -384,6 +487,14 @@ impl Handoff {
         match (action, outcome) {
             (Action::Pause, Outcome::Done) => self.hold(Held::Paused, now_ms),
             (Action::Mute, Outcome::Done) => self.hold(Held::Muted, now_ms),
+            (Action::PauseAtStart, Outcome::Done) => {
+                self.hold(Held::Paused, now_ms);
+                self.play_due = false;
+                if self.stage == Stage::Mine {
+                    self.held_on_stage_until_ms = Some(now_ms.saturating_add(BOUNDARY_HOLD_MS));
+                }
+            }
+            (Action::PauseAtStart, _) => {}
             // The user changed the setting while it ran: the new one applies now.
             (Action::Pause | Action::Mute, _) if self.policy != started_under => {}
             (Action::Pause, Outcome::Failed)
@@ -410,7 +521,7 @@ impl Handoff {
             (Action::Unmute, Outcome::Failed) => self.retry_at_ms = now_ms.saturating_add(RETRY_MS),
             (Action::Check, Outcome::Nothing) => match self.held {
                 Held::Muted => self.released = true,
-                _ => self.held = Held::Nothing,
+                _ => self.let_go(),
             },
             (Action::Check, _) => self.check_at_ms = now_ms.saturating_add(CHECK_EVERY_MS),
             // Holds nothing and is not tried again: a player started late would surprise.
@@ -418,6 +529,7 @@ impl Handoff {
             // A press holds nothing for the hand-off to undo.
             (Action::Press(_), _) => {}
         }
+        self.drop_stale_boundary();
     }
 
     fn act(&mut self, action: Action) -> Step {
@@ -434,11 +546,15 @@ impl Handoff {
     fn let_go(&mut self) {
         self.held = Held::Nothing;
         self.released = false;
+        self.boundary_at_ms = None;
+        self.held_on_stage_until_ms = None;
     }
 
     fn hold(&mut self, held: Held, now_ms: u64) {
         self.held = held;
         self.tried = true;
+        self.boundary_at_ms = None;
+        self.held_on_stage_until_ms = None;
         self.check_at_ms = now_ms.saturating_add(CHECK_EVERY_MS);
         self.retry_at_ms = 0;
         self.resume_failures = 0;
@@ -448,8 +564,29 @@ impl Handoff {
     fn restore_at(&self) -> Option<u64> {
         match self.stage {
             Stage::Other => None,
-            Stage::Mine => Some(self.since_ms.saturating_add(RESTORE_ON_STAGE_MS)),
+            Stage::Mine => Some(
+                self.held_on_stage_until_ms
+                    .unwrap_or_else(|| self.since_ms.saturating_add(RESTORE_ON_STAGE_MS)),
+            ),
             Stage::Empty => Some(self.since_ms.saturating_add(RESTORE_EMPTY_MS)),
+        }
+    }
+
+    fn boundary_allowed(&self) -> bool {
+        self.policy == Policy::Pause
+            && self.support.pause
+            && self.held == Held::Nothing
+            && !self.ended
+            && match self.stage {
+                Stage::Mine => true,
+                Stage::Other => !self.tried,
+                Stage::Empty => false,
+            }
+    }
+
+    fn drop_stale_boundary(&mut self) {
+        if !self.boundary_allowed() {
+            self.boundary_at_ms = None;
         }
     }
 
@@ -471,7 +608,9 @@ impl Handoff {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ids::{MemberIdx, SourceId};
+    use crate::ids::{MemberIdx, PeerAddr, PeerId, SourceId};
+    use crate::room::{Intent, SourceInfo, SourceKind, apply, join, tick};
+    use crate::turns::{Block, DEFAULT_LONG_SONG_MS, Phase, Sequence, Slot, TurnRule};
     use proptest::prelude::*;
 
     const BOTH: Support = Support {
@@ -514,6 +653,33 @@ mod tests {
             "my other share never plays to me"
         );
         assert_eq!(Stage::of(&[], mine), Stage::Empty);
+    }
+
+    #[test]
+    fn the_boundary_pause_rewinds_only_a_song_at_its_start_in_a_player_that_seeks() {
+        assert_eq!(at_start(Some(40), true), AtStart::Rewind);
+        assert_eq!(
+            at_start(Some(-190), true),
+            AtStart::Rewind,
+            "mpv counts down to the song"
+        );
+        assert_eq!(
+            at_start(Some(40), false),
+            AtStart::Pause,
+            "a player that cannot seek"
+        );
+        assert_eq!(
+            at_start(None, true),
+            AtStart::Pause,
+            "a player that tells no position"
+        );
+        assert_eq!(at_start(Some(3_000), true), AtStart::Rewind);
+        assert_eq!(
+            at_start(Some(3_001), true),
+            AtStart::Leave,
+            "past the start"
+        );
+        assert_eq!(at_start(Some(3_001), false), AtStart::Leave);
     }
 
     #[test]
@@ -1230,12 +1396,595 @@ mod tests {
         assert_eq!(h.next(60_000), Step::Idle);
     }
 
+    fn at_a_boundary() -> Handoff {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Mine, 0);
+        h.song_changed(true, 100_000);
+        h
+    }
+
+    #[test]
+    fn a_turn_that_passes_pauses_the_player_between_the_two_songs() {
+        let mut h = at_a_boundary();
+        assert_eq!(h.next(100_000), Step::Wait(100_000 + TAIL_MS));
+        assert_eq!(h.next(100_149), Step::Wait(100_150));
+        assert_eq!(
+            run(&mut h, 100_150, Outcome::Done),
+            Some(Action::PauseAtStart)
+        );
+        assert_eq!(h.held(), Held::Paused);
+        h.stage(Stage::Other, 101_000);
+        assert_eq!(h.next(101_000), Step::Wait(100_150 + CHECK_EVERY_MS));
+        assert_eq!(run(&mut h, 102_150, Outcome::Done), Some(Action::Check));
+        assert_eq!(
+            h.next(130_000),
+            Step::Act(Action::Check),
+            "held while the stage is elsewhere, and never paused a second time"
+        );
+        h.outcome(Outcome::Done, 130_000);
+        h.stage(Stage::Mine, 200_000);
+        assert_eq!(h.next(200_000), Step::Wait(200_000 + RESTORE_ON_STAGE_MS));
+        assert_eq!(run(&mut h, 200_250, Outcome::Done), Some(Action::Resume));
+        assert_eq!(h.held(), Held::Nothing);
+        assert_eq!(h.next(300_000), Step::Idle);
+    }
+
+    #[test]
+    fn a_player_the_user_resumes_after_the_boundary_pause_stays_resumed() {
+        let mut h = at_a_boundary();
+        run(&mut h, 100_150, Outcome::Done);
+        h.stage(Stage::Other, 101_000);
+        assert_eq!(run(&mut h, 102_150, Outcome::Nothing), Some(Action::Check));
+        assert_eq!(h.held(), Held::Nothing);
+        assert_eq!(
+            h.next(120_000),
+            Step::Idle,
+            "not paused again in this period"
+        );
+        h.song_changed(true, 121_000);
+        assert_eq!(
+            h.next(130_000),
+            Step::Idle,
+            "this period's silencing has run"
+        );
+    }
+
+    #[test]
+    fn a_player_the_user_resumes_on_stage_during_the_hold_is_forgotten() {
+        let mut h = at_a_boundary();
+        run(&mut h, 100_150, Outcome::Done);
+        assert_eq!(
+            h.next(101_000),
+            Step::Wait(100_150 + CHECK_EVERY_MS),
+            "a pause held on stage is checked too"
+        );
+        assert_eq!(run(&mut h, 102_150, Outcome::Nothing), Some(Action::Check));
+        assert_eq!(h.held(), Held::Nothing);
+        assert_eq!(h.next(105_150), Step::Idle, "nothing comes back later");
+        h.stage(Stage::Other, 110_000);
+        assert_eq!(h.next(111_000), Step::Act(Action::Pause));
+    }
+
+    #[test]
+    fn a_boundary_pause_waits_out_the_hold_on_stage_and_then_resumes() {
+        let mut h = at_a_boundary();
+        run(&mut h, 100_150, Outcome::Done);
+        let back = 100_150 + BOUNDARY_HOLD_MS;
+        assert_eq!(
+            h.next(100_150 + RESTORE_ON_STAGE_MS),
+            Step::Wait(100_150 + CHECK_EVERY_MS),
+            "not the usual restore delay"
+        );
+        assert_eq!(run(&mut h, 102_150, Outcome::Done), Some(Action::Check));
+        assert_eq!(run(&mut h, 104_150, Outcome::Done), Some(Action::Check));
+        assert_eq!(h.next(104_151), Step::Wait(back));
+        assert_eq!(run(&mut h, back, Outcome::Done), Some(Action::Resume));
+        assert_eq!(h.held(), Held::Nothing);
+        assert_eq!(h.next(back + 60_000), Step::Idle);
+    }
+
+    #[test]
+    fn a_boundary_pause_that_fails_to_resume_on_stage_is_tried_again() {
+        let mut h = at_a_boundary();
+        run(&mut h, 100_150, Outcome::Done);
+        let back = 100_150 + BOUNDARY_HOLD_MS;
+        run(&mut h, 102_150, Outcome::Done);
+        run(&mut h, 104_150, Outcome::Done);
+        assert_eq!(run(&mut h, back, Outcome::Failed), Some(Action::Resume));
+        assert_eq!(h.held(), Held::Paused);
+        assert_eq!(h.next(back + 1), Step::Wait(back + 1_000), "the check");
+        assert_eq!(
+            run(&mut h, back + 1_000, Outcome::Done),
+            Some(Action::Check)
+        );
+        assert_eq!(h.next(back + 1_001), Step::Wait(back + RETRY_MS));
+        assert_eq!(
+            run(&mut h, back + RETRY_MS, Outcome::Done),
+            Some(Action::Resume)
+        );
+        assert_eq!(h.held(), Held::Nothing);
+    }
+
+    #[test]
+    fn the_next_turn_resumes_a_boundary_pause_as_always() {
+        let mut h = at_a_boundary();
+        run(&mut h, 100_150, Outcome::Done);
+        h.stage(Stage::Other, 100_900);
+        h.stage(Stage::Mine, 160_000);
+        assert_eq!(h.next(160_000), Step::Wait(160_250));
+        h.stage(Stage::Other, 160_100);
+        h.stage(Stage::Mine, 160_200);
+        assert_eq!(
+            run(&mut h, 160_450, Outcome::Done),
+            Some(Action::Resume),
+            "250 ms after the share is back, not after the boundary hold"
+        );
+    }
+
+    #[test]
+    fn a_boundary_pause_that_finds_nothing_leaves_the_usual_rule() {
+        for outcome in [Outcome::Nothing, Outcome::Failed] {
+            let mut h = at_a_boundary();
+            assert_eq!(
+                run(&mut h, 100_150, outcome),
+                Some(Action::PauseAtStart),
+                "{outcome:?}"
+            );
+            assert_eq!(h.held(), Held::Nothing, "{outcome:?}");
+            assert_eq!(h.next(100_160), Step::Idle, "{outcome:?}");
+            h.stage(Stage::Other, 101_000);
+            assert_eq!(h.next(101_000), Step::Wait(102_000), "{outcome:?}");
+            assert_eq!(
+                run(&mut h, 102_000, Outcome::Done),
+                Some(Action::Pause),
+                "the pause comes a second after the stage left: {outcome:?}"
+            );
+            assert_eq!(h.held(), Held::Paused);
+        }
+    }
+
+    #[test]
+    fn a_stage_elsewhere_with_the_debounce_pending_pauses_at_the_boundary() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Mine, 0);
+        h.stage(Stage::Other, 100_000);
+        h.song_changed(true, 100_300);
+        assert_eq!(
+            h.next(100_300),
+            Step::Wait(100_300 + TAIL_MS),
+            "before the debounce at 101,000"
+        );
+        assert_eq!(
+            run(&mut h, 100_450, Outcome::Done),
+            Some(Action::PauseAtStart)
+        );
+        assert_eq!(h.held(), Held::Paused);
+        assert_eq!(h.next(101_000), Step::Wait(100_450 + CHECK_EVERY_MS));
+        assert_eq!(h.next(110_000), Step::Act(Action::Check));
+        h.outcome(Outcome::Done, 110_000);
+        h.stage(Stage::Mine, 120_000);
+        assert_eq!(run(&mut h, 120_250, Outcome::Done), Some(Action::Resume));
+    }
+
+    #[test]
+    fn a_stage_elsewhere_whose_silencing_ran_arms_no_boundary_pause() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Other, 0);
+        assert_eq!(run(&mut h, 1_000, Outcome::Nothing), Some(Action::Pause));
+        h.song_changed(true, 5_000);
+        assert_eq!(h.next(5_150), Step::Idle);
+        h.stage(Stage::Empty, 6_000);
+        h.song_changed(true, 6_100);
+        assert_eq!(h.next(6_250), Step::Idle, "an empty stage plays no turn");
+    }
+
+    #[test]
+    fn a_song_that_does_not_pass_the_turn_changes_nothing() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Mine, 0);
+        h.song_changed(false, 100_000);
+        assert_eq!(h.next(100_000), Step::Idle);
+        assert_eq!(h.next(200_000), Step::Idle);
+        h.stage(Stage::Other, 300_000);
+        h.song_changed(false, 300_100);
+        assert_eq!(h.next(300_100), Step::Wait(301_000), "only the usual pause");
+    }
+
+    #[test]
+    fn mute_off_and_a_platform_that_cannot_pause_take_no_boundary_pause() {
+        let mute_only = Support {
+            pause: false,
+            mute: true,
+        };
+        for (policy, support) in [
+            (Policy::Mute, BOTH),
+            (Policy::Off, BOTH),
+            (Policy::Pause, mute_only),
+            (Policy::Pause, Support::default()),
+        ] {
+            let mut h = Handoff::new(policy, support, 0);
+            h.stage(Stage::Mine, 0);
+            h.song_changed(true, 100_000);
+            assert_eq!(h.next(100_150), Step::Idle, "{policy:?} {support:?}");
+            h.stage(Stage::Other, 100_200);
+            h.song_changed(true, 100_300);
+            assert!(
+                !matches!(h.next(100_450), Step::Act(Action::PauseAtStart)),
+                "{policy:?} {support:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_song_change_after_the_end_or_with_something_held_changes_nothing() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Mine, 0);
+        h.end();
+        h.song_changed(true, 100_000);
+        assert_eq!(h.next(100_150), Step::Finished);
+
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Other, 0);
+        run(&mut h, 1_000, Outcome::Done);
+        h.stage(Stage::Mine, 5_000);
+        h.song_changed(true, 5_100);
+        assert_eq!(
+            h.next(5_250),
+            Step::Act(Action::Resume),
+            "a pause is held already: its resume comes"
+        );
+    }
+
+    #[test]
+    fn a_second_song_change_moves_the_pause_to_its_own_boundary() {
+        let mut h = at_a_boundary();
+        h.song_changed(true, 100_100);
+        assert_eq!(h.next(100_150), Step::Wait(100_250));
+        h.song_changed(false, 100_200);
+        assert_eq!(
+            h.next(100_200),
+            Step::Wait(100_250),
+            "a change that passes nothing leaves the pause due"
+        );
+        assert_eq!(
+            run(&mut h, 100_250, Outcome::Done),
+            Some(Action::PauseAtStart)
+        );
+        assert_eq!(h.next(100_260), Step::Wait(102_250));
+    }
+
+    #[test]
+    fn a_new_setting_the_end_or_a_stage_that_left_drop_the_boundary_pause() {
+        let mut h = at_a_boundary();
+        h.set_policy(Policy::Mute);
+        h.set_policy(Policy::Pause);
+        assert_eq!(h.next(100_150), Step::Idle, "a new setting");
+
+        let mut h = at_a_boundary();
+        h.end();
+        assert_eq!(h.next(100_150), Step::Finished, "the end");
+
+        let mut h = at_a_boundary();
+        h.stage(Stage::Empty, 100_050);
+        h.stage(Stage::Mine, 100_100);
+        assert_eq!(h.next(100_150), Step::Idle, "an empty stage");
+
+        let mut h = at_a_boundary();
+        h.stage(Stage::Other, 100_050);
+        assert_eq!(
+            h.next(100_050),
+            Step::Wait(100_150),
+            "the stage left, and the silencing is still to come"
+        );
+        h.stage(Stage::Mine, 100_100);
+        h.stage(Stage::Other, 100_120);
+        h.outcome(Outcome::Done, 100_120);
+        assert_eq!(
+            run(&mut h, 100_150, Outcome::Nothing),
+            Some(Action::PauseAtStart)
+        );
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Other, 0);
+        assert_eq!(h.next(1_000), Step::Act(Action::Pause));
+        h.song_changed(true, 1_050);
+        h.outcome(Outcome::Nothing, 1_100);
+        assert_eq!(h.next(1_200), Step::Idle);
+    }
+
+    #[test]
+    fn a_boundary_pause_that_a_slow_action_held_up_for_a_retry_is_dropped() {
+        let mut h = at_a_boundary();
+        assert_eq!(h.next(100_150 + RETRY_MS), Step::Act(Action::PauseAtStart));
+        h.outcome(Outcome::Nothing, 100_150 + RETRY_MS);
+
+        let mut h = at_a_boundary();
+        assert_eq!(h.next(100_150 + RETRY_MS + 1), Step::Idle);
+        assert_eq!(h.next(101_000), Step::Idle, "and not armed again");
+    }
+
+    #[test]
+    fn a_pause_that_lands_after_a_boundary_was_armed_leaves_nothing_armed() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Other, 0);
+        assert_eq!(h.next(1_000), Step::Act(Action::Pause));
+        h.song_changed(true, 1_100);
+        h.outcome(Outcome::Done, 1_300);
+        h.stage(Stage::Mine, 1_310);
+        assert_eq!(run(&mut h, 1_560, Outcome::Done), Some(Action::Resume));
+        assert_eq!(
+            h.next(1_600),
+            Step::Idle,
+            "the pause was held and let go: the boundary it covered is past"
+        );
+    }
+
+    #[test]
+    fn a_boundary_pause_takes_the_place_of_a_pick_that_would_play_the_player() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Empty, 0);
+        h.stage(Stage::Mine, 5_000);
+        h.song_changed(true, 5_200);
+        assert_eq!(
+            run(&mut h, 5_350, Outcome::Done),
+            Some(Action::PauseAtStart)
+        );
+        assert_eq!(h.next(6_000), Step::Wait(7_350), "no play is left to run");
+        assert_eq!(
+            run(&mut h, 5_350 + BOUNDARY_HOLD_MS, Outcome::Done),
+            Some(Action::Resume)
+        );
+        assert_eq!(h.next(60_000), Step::Idle);
+
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Empty, 0);
+        h.stage(Stage::Mine, 5_000);
+        h.song_changed(true, 5_200);
+        run(&mut h, 5_350, Outcome::Done);
+        assert_eq!(run(&mut h, 7_350, Outcome::Nothing), Some(Action::Check));
+        assert_eq!(h.next(7_400), Step::Idle);
+    }
+
+    #[test]
+    fn a_boundary_pause_after_a_press_is_still_the_pause_of_its_period() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Mine, 0);
+        assert_eq!(
+            h.press(MediaAction::Next),
+            Ok(Action::Press(MediaAction::Next))
+        );
+        h.outcome(Outcome::Done, 99_000);
+        h.song_changed(true, 100_000);
+        run(&mut h, 100_150, Outcome::Done);
+        h.stage(Stage::Other, 101_000);
+        assert_eq!(run(&mut h, 102_150, Outcome::Nothing), Some(Action::Check));
+        assert_eq!(
+            h.next(102_150),
+            Step::Idle,
+            "a player the user resumed is not paused again in this period"
+        );
+    }
+
+    #[test]
+    fn a_boundary_pause_that_finds_nothing_leaves_the_pick_to_play() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Empty, 0);
+        h.stage(Stage::Mine, 5_000);
+        h.song_changed(true, 5_200);
+        assert_eq!(
+            run(&mut h, 5_350, Outcome::Nothing),
+            Some(Action::PauseAtStart)
+        );
+        assert_eq!(run(&mut h, 6_000, Outcome::Done), Some(Action::Play));
+    }
+
+    #[test]
+    fn a_play_pause_press_during_the_boundary_hold_is_the_resume() {
+        let mut h = at_a_boundary();
+        run(&mut h, 100_150, Outcome::Done);
+        assert_eq!(h.press(MediaAction::PlayPause), Ok(Action::Resume));
+        h.outcome(Outcome::Done, 101_000);
+        assert_eq!(h.held(), Held::Nothing);
+        assert_eq!(h.next(101_000), Step::Idle, "no second resume");
+
+        let mut h = at_a_boundary();
+        run(&mut h, 100_150, Outcome::Done);
+        assert_eq!(
+            h.press(MediaAction::Next),
+            Ok(Action::Press(MediaAction::Next))
+        );
+        h.outcome(Outcome::Done, 100_500);
+        assert_eq!(h.held(), Held::Paused, "a skip leaves the hold in place");
+        assert_eq!(h.next(100_500), Step::Wait(102_150));
+    }
+
+    #[test]
+    fn nothing_else_runs_while_the_boundary_pause_does() {
+        let mut h = at_a_boundary();
+        assert_eq!(h.next(100_150), Step::Act(Action::PauseAtStart));
+        assert_eq!(h.next(100_150), Step::Idle);
+        for a in MediaAction::ALL {
+            assert_eq!(h.press(a), Err(MediaResult::TooFast));
+        }
+        h.outcome(Outcome::Done, 100_200);
+        assert_eq!(h.held(), Held::Paused);
+    }
+
+    #[test]
+    fn turning_it_off_or_ending_during_a_boundary_hold_restores_at_once() {
+        let mut h = at_a_boundary();
+        run(&mut h, 100_150, Outcome::Done);
+        h.set_policy(Policy::Off);
+        assert_eq!(run(&mut h, 100_300, Outcome::Done), Some(Action::Resume));
+        assert_eq!(h.held(), Held::Nothing);
+
+        let mut h = at_a_boundary();
+        run(&mut h, 100_150, Outcome::Done);
+        h.end();
+        assert_eq!(run(&mut h, 100_300, Outcome::Done), Some(Action::Resume));
+        assert_eq!(h.next(100_300), Step::Finished);
+    }
+
+    #[test]
+    fn an_empty_stage_after_a_boundary_pause_restores_after_three_seconds() {
+        let mut h = at_a_boundary();
+        run(&mut h, 100_150, Outcome::Done);
+        h.stage(Stage::Empty, 101_000);
+        assert_eq!(h.next(101_000), Step::Wait(101_000 + RESTORE_EMPTY_MS));
+        assert_eq!(
+            run(&mut h, 101_000 + RESTORE_EMPTY_MS, Outcome::Done),
+            Some(Action::Resume)
+        );
+    }
+
+    #[test]
+    fn a_stage_that_leaves_and_returns_during_the_boundary_hold_is_the_usual_restore() {
+        let mut h = at_a_boundary();
+        run(&mut h, 100_150, Outcome::Done);
+        h.stage(Stage::Other, 100_500);
+        h.stage(Stage::Mine, 100_800);
+        assert_eq!(h.next(100_800), Step::Wait(100_800 + RESTORE_ON_STAGE_MS));
+    }
+
+    fn the_room(n: u8) -> RoomState {
+        let mut s = RoomState::default();
+        for i in 0..n {
+            let name = format!("m{i}");
+            join(&mut s, PeerId([i; 32]), name.into(), PeerAddr::default()).unwrap();
+        }
+        s
+    }
+
+    fn share_for(s: &mut RoomState, who: u8) {
+        let info = SourceInfo {
+            label: "x".into(),
+            kind: SourceKind::Apps,
+            remote: Default::default(),
+        };
+        apply(s, MemberIdx(who), Intent::Publish(SourceId(0), info), 0).unwrap();
+    }
+
+    fn take_turns(s: &mut RoomState, blocks: &[(u8, u8)], slot: Slot) {
+        let blocks = blocks
+            .iter()
+            .map(|&(member, slots)| Block {
+                member: MemberIdx(member),
+                slots,
+            })
+            .collect();
+        let rule = TurnRule {
+            sequence: Sequence {
+                blocks,
+                follows: None,
+                each: 1,
+                shuffle: false,
+            },
+            slot,
+            long_song_ms: DEFAULT_LONG_SONG_MS,
+        };
+        apply(s, MemberIdx(0), Intent::SetTurns { rule, seed: 7 }, 0).unwrap();
+    }
+
+    #[test]
+    fn the_turn_passes_when_the_next_member_is_ready_and_the_song_fills_the_block() {
+        let mut s = the_room(2);
+        share_for(&mut s, 0);
+        share_for(&mut s, 1);
+        take_turns(&mut s, &[(0, 1), (1, 1)], Slot::Song);
+        assert_eq!(s.first_seat(), Some(key(0, 0)));
+        assert!(passes_on(&s, key(0, 0)));
+        assert_eq!(s.first_seat(), Some(key(0, 0)), "the room is left alone");
+        assert!(
+            passes_on(&s, key(1, 0)),
+            "another member's stream holds the stage already"
+        );
+    }
+
+    #[test]
+    fn the_turn_stays_while_the_block_has_slots_left() {
+        let mut s = the_room(2);
+        share_for(&mut s, 0);
+        share_for(&mut s, 1);
+        take_turns(&mut s, &[(0, 2), (1, 1)], Slot::Song);
+        assert!(!passes_on(&s, key(0, 0)));
+    }
+
+    #[test]
+    fn the_turn_stays_when_nobody_else_is_ready() {
+        let mut s = the_room(2);
+        share_for(&mut s, 0);
+        take_turns(&mut s, &[(0, 1), (1, 1)], Slot::Song);
+        assert_eq!(s.first_seat(), Some(key(0, 0)));
+        assert!(
+            !passes_on(&s, key(0, 0)),
+            "the next song is the share's own again"
+        );
+
+        let mut s = the_room(2);
+        share_for(&mut s, 1);
+        take_turns(&mut s, &[(0, 1), (1, 1)], Slot::Song);
+        assert_eq!(s.first_seat(), Some(key(1, 0)));
+        assert!(!passes_on(&s, key(1, 0)), "member 0 has nothing to play");
+    }
+
+    #[test]
+    fn a_time_slot_turn_passes_only_once_it_waits_for_the_song() {
+        let mut s = the_room(2);
+        share_for(&mut s, 0);
+        share_for(&mut s, 1);
+        let slot = Slot::Time {
+            ms: crate::wire::MIN_TURN_MS,
+            cut: false,
+        };
+        take_turns(&mut s, &[(0, 1), (1, 1)], slot);
+        tick(&mut s, 5_000);
+        assert!(
+            !passes_on(&s, key(0, 0)),
+            "the time is not up: the song's end moves nothing"
+        );
+        tick(&mut s, crate::wire::MIN_TURN_MS);
+        assert!(matches!(
+            s.turns.as_ref().map(|t| t.phase),
+            Some(Phase::Finishing { .. })
+        ));
+        assert_eq!(s.first_seat(), Some(key(0, 0)), "it waits for the song");
+        assert!(passes_on(&s, key(0, 0)), "and the song's end passes it on");
+    }
+
+    #[test]
+    fn a_room_that_takes_no_turns_passes_nothing() {
+        let mut s = the_room(2);
+        share_for(&mut s, 0);
+        share_for(&mut s, 1);
+        assert!(s.turns.is_none());
+        assert_eq!(s.first_seat(), Some(key(0, 0)));
+        assert!(!passes_on(&s, key(0, 0)));
+        assert!(
+            !passes_on(&s, key(1, 0)),
+            "another stream holds the stage, but nobody moves it at a song's end"
+        );
+    }
+
+    #[test]
+    fn a_share_off_the_stage_hears_the_turn_pass_already_or_not_at_all() {
+        let mut s = the_room(2);
+        share_for(&mut s, 0);
+        share_for(&mut s, 1);
+        take_turns(&mut s, &[(0, 1), (1, 1)], Slot::Song);
+        assert!(passes_on(&s, key(1, 0)), "member 0's stream plays to it");
+
+        let mut s = the_room(2);
+        take_turns(&mut s, &[(0, 1), (1, 1)], Slot::Song);
+        assert_eq!(s.first_seat(), None, "nobody is ready");
+        assert!(!passes_on(&s, key(0, 0)));
+    }
+
     #[derive(Debug, Clone)]
     enum Input {
         Stage(u8),
         Policy(u8),
         Advance(u16),
         Outcome(u8),
+        Song(bool),
         End,
     }
 
@@ -1247,6 +1996,7 @@ mod tests {
             2 => (0u8..3).prop_map(Input::Policy),
             6 => prop_oneof![0u16..400, 0u16..4_000, any::<u16>()].prop_map(Input::Advance),
             6 => (0u8..3).prop_map(Input::Outcome),
+            4 => any::<bool>().prop_map(Input::Song),
             1 => Just(Input::End),
         ]
     }
@@ -1271,6 +2021,8 @@ mod tests {
         /// The share moved onto the stage under Pause after a second off it, and nothing played
         /// since: one play is allowed.
         armed: bool,
+        changed: Option<u64>,
+        early: Option<u64>,
     }
 
     impl Seen {
@@ -1283,6 +2035,8 @@ mod tests {
                 known: false,
                 off_since: None,
                 armed: false,
+                changed: None,
+                early: None,
             }
         }
 
@@ -1307,8 +2061,27 @@ mod tests {
                 }
                 self.stage = stage;
                 self.since = now;
+                self.early = None;
             }
             h.stage(stage, now);
+        }
+
+        fn song(&mut self, h: &mut Handoff, passes: bool, now: u64) {
+            if passes {
+                self.changed = Some(now);
+            }
+            h.song_changed(passes, now);
+        }
+
+        fn outcome(&mut self, h: &mut Handoff, outcome: Outcome, now: u64) {
+            if self.pending == Some(Action::PauseAtStart) && outcome == Outcome::Done {
+                self.armed = false;
+                if self.stage == Stage::Mine {
+                    self.early = Some(now);
+                }
+            }
+            self.pending = None;
+            h.outcome(outcome, now);
         }
 
         fn policy(&mut self, h: &mut Handoff, policy: Policy) {
@@ -1326,7 +2099,7 @@ mod tests {
         /// Asks `h` for its next step and checks it against the rules.
         fn next(&mut self, h: &mut Handoff, now: u64) -> Result<Step, TestCaseError> {
             let held = h.held();
-            let early = h.ended || h.policy == Policy::Off || h.released;
+            let at_once = h.ended || h.policy == Policy::Off || h.released;
             let step = h.next(now);
             match step {
                 Step::Act(a) => {
@@ -1360,21 +2133,41 @@ mod tests {
                                 Held::Muted
                             };
                             prop_assert_eq!(held, undoes);
-                            let delay = match self.stage {
-                                _ if early => 0,
-                                Stage::Mine => RESTORE_ON_STAGE_MS,
-                                Stage::Empty => RESTORE_EMPTY_MS,
-                                Stage::Other => {
+                            let (from, delay) = match (self.stage, self.early) {
+                                _ if at_once => (self.since, 0),
+                                (Stage::Mine, Some(paused)) => (paused, BOUNDARY_HOLD_MS),
+                                (Stage::Mine, None) => (self.since, RESTORE_ON_STAGE_MS),
+                                (Stage::Empty, _) => (self.since, RESTORE_EMPTY_MS),
+                                (Stage::Other, _) => {
                                     return Err(TestCaseError::fail(format!(
                                         "{a:?} while the stage is elsewhere"
                                     )));
                                 }
                             };
                             prop_assert!(
-                                now >= self.since + delay,
+                                now >= from + delay,
                                 "{a:?} {} ms after {:?}",
-                                now - self.since,
+                                now - from,
                                 self.stage
+                            );
+                        }
+                        Action::PauseAtStart => {
+                            prop_assert_eq!(held, Held::Nothing);
+                            prop_assert_eq!(h.policy, Policy::Pause);
+                            prop_assert!(self.support.pause);
+                            prop_assert!(!h.ended);
+                            prop_assert!(
+                                self.stage == Stage::Mine
+                                    || (self.stage == Stage::Other && !h.tried),
+                                "a pause at a boundary with the stage {:?}",
+                                self.stage
+                            );
+                            let changed =
+                                self.changed.expect("a boundary pause with no song change");
+                            prop_assert!(
+                                now >= changed + TAIL_MS && now <= changed + TAIL_MS + RETRY_MS,
+                                "a boundary pause {} ms after the song changed",
+                                now - changed
                             );
                         }
                         Action::Check => prop_assert!(held != Held::Nothing),
@@ -1433,10 +2226,8 @@ mod tests {
                     Input::Stage(n) => seen.stage(&mut h, STAGES[usize::from(n)], now),
                     Input::Policy(n) => seen.policy(&mut h, POLICIES[usize::from(n)]),
                     Input::Advance(ms) => now += u64::from(ms),
-                    Input::Outcome(n) => {
-                        h.outcome(outcome_of(n), now);
-                        seen.pending = None;
-                    }
+                    Input::Outcome(n) => seen.outcome(&mut h, outcome_of(n), now),
+                    Input::Song(passes) => seen.song(&mut h, passes, now),
                     Input::End => {
                         seen.end(&mut h);
                         ended = true;
@@ -1454,19 +2245,15 @@ mod tests {
                 }
             }
             let mut failures = failures;
-            let mut report = |h: &mut Handoff, now| {
-                let outcome = if failures > 0 { failures -= 1; Outcome::Failed } else { Outcome::Done };
-                h.outcome(outcome, now);
+            let mut report = || {
+                if failures > 0 { failures -= 1; Outcome::Failed } else { Outcome::Done }
             };
-            if seen.pending.take().is_some() {
-                report(&mut h, now);
+            if seen.pending.is_some() {
+                seen.outcome(&mut h, report(), now);
             }
-            for _ in 0..20 {
+            for _ in 0..30 {
                 match seen.next(&mut h, now)? {
-                    Step::Act(_) => {
-                        seen.pending = None;
-                        report(&mut h, now);
-                    }
+                    Step::Act(_) => seen.outcome(&mut h, report(), now),
                     Step::Wait(at) => now = at,
                     Step::Idle | Step::Finished => break,
                 }
@@ -1490,12 +2277,12 @@ mod tests {
         /// Runs `a` as the platform would, with no failures, and says how it went.
         fn run(&mut self, a: Action) -> Outcome {
             match a {
-                Action::Pause if self.playing => {
+                Action::Pause | Action::PauseAtStart if self.playing => {
                     self.playing = false;
                     self.held_pause = true;
                     Outcome::Done
                 }
-                Action::Pause => Outcome::Nothing,
+                Action::Pause | Action::PauseAtStart => Outcome::Nothing,
                 Action::Resume => {
                     let ours = std::mem::take(&mut self.held_pause);
                     if ours && !self.playing {
@@ -1538,6 +2325,7 @@ mod tests {
         Policy(bool),
         Advance(u16),
         Press(u8),
+        Song(bool),
     }
 
     fn room_input() -> impl Strategy<Value = Room> {
@@ -1546,6 +2334,7 @@ mod tests {
             1 => any::<bool>().prop_map(Room::Policy),
             6 => prop_oneof![0u16..300, 0u16..4_000].prop_map(Room::Advance),
             5 => (0u8..3).prop_map(Room::Press),
+            3 => any::<bool>().prop_map(Room::Song),
         ]
     }
 
@@ -1555,8 +2344,10 @@ mod tests {
         /// the restore delay, the player plays exactly when the room last left it playing, or a
         /// pick played it since: a pause the room pressed is never resumed by the hand-off, a
         /// hand-off pause is always resumed, a Play/Pause pressed while that resume was due plays
-        /// it once, and a pick's play never runs after a Play/Pause until the next pick. Once the
-        /// stage has been elsewhere past the debounce under Pause, the player is paused.
+        /// it once, and a pick's play never runs after a Play/Pause until the next pick. A pause at
+        /// a song's boundary is the exception for BOUNDARY_HOLD_MS after it, while the share holds
+        /// the stage. Once the stage has been elsewhere past the debounce under Pause, the player
+        /// is paused.
         #[test]
         fn presses_and_the_hand_off_leave_the_player_as_the_room_left_it(
             inputs in prop::collection::vec(room_input(), 0..200),
@@ -1570,6 +2361,7 @@ mod tests {
             // When the share last left the stage, and whether the room pressed Play/Pause since
             // the last pick: a move onto the stage after a second off it.
             let (mut left, mut room_said) = (Some(0u64), false);
+            let mut early: Option<u64> = None;
             h.stage(stage, now);
             for i in inputs {
                 match i {
@@ -1584,9 +2376,11 @@ mod tests {
                             }
                             stage = next;
                             since = now;
+                            early = None;
                         }
                         h.stage(stage, now);
                     }
+                    Room::Song(passes) => h.song_changed(passes, now),
                     Room::Policy(on) => {
                         policy = if on { Policy::Pause } else { Policy::Off };
                         h.set_policy(policy);
@@ -1621,13 +2415,22 @@ mod tests {
                             }
                             let outcome = player.run(a);
                             h.outcome(outcome, now);
+                            if a == Action::PauseAtStart && outcome == Outcome::Done && stage == Stage::Mine {
+                                early = Some(now);
+                            }
                         }
                         Step::Wait(_) | Step::Idle | Step::Finished => break,
                     }
                 }
+                let at_a_boundary = early.is_some_and(|t| now < t + BOUNDARY_HOLD_MS)
+                    && h.held() == Held::Paused;
                 if stage == Stage::Mine && now >= since + RESTORE_ON_STAGE_MS {
-                    prop_assert_eq!(player.playing, wanted, "on stage, the room's word stands");
-                    prop_assert_eq!(h.held(), Held::Nothing);
+                    if at_a_boundary {
+                        prop_assert!(!player.playing, "a pause at a boundary, and it plays");
+                    } else {
+                        prop_assert_eq!(player.playing, wanted, "on stage, the room's word stands");
+                        prop_assert_eq!(h.held(), Held::Nothing);
+                    }
                 }
                 if stage == Stage::Other && policy == Policy::Pause && now >= since + SILENCE_AFTER_MS {
                     prop_assert!(!player.playing, "off stage under Pause, still playing");

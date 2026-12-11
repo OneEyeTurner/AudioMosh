@@ -19,7 +19,8 @@ use crate::progress::{DRIFT_MS, Stamped, jumped};
 use crate::turns::{Over, Phase, STALL_MS, Slot, Turns};
 
 /// How long after a progress reaches its end the song counts as ended: the audio is still on its
-/// way to the listeners.
+/// way to the listeners. A live song that moved on and would end counts this long after the watch
+/// first saw it move, for the same reason.
 pub const END_GRACE_MS: u64 = 250;
 /// How long a share that names no song plays for one song to count.
 pub const SILENT_SONG_MS: u64 = 4 * 60_000;
@@ -100,6 +101,7 @@ struct Song {
     since_ms: u64,
     counted: bool,
     limited: bool,
+    end_held_since_ms: Option<u64>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -144,7 +146,11 @@ impl SongWatch {
     ///   hits the long-song limit and stalls.
     /// - A song with progress ends [`END_GRACE_MS`] after its progress reaches the end. A change
     ///   of song before that is a skip.
-    /// - A song with only a title ends when its title or artist changes.
+    /// - A live song that moves on when it would end as [`Over::Ended`] ends [`END_GRACE_MS`]
+    ///   after the tick that first saw it move. It counts once, however many ticks the hold spans,
+    ///   and a song seen to be back before the hold is over is not held. A skip, and a queued
+    ///   track, are not held.
+    /// - A song with only a title ends when its title or artist changes, and is held so.
     /// - A share with no song counts one every [`SILENT_SONG_MS`] with song slots, and ends at
     ///   once while a time-slot turn waits for the song ([`Phase::Finishing`]).
     /// - A song that has played `long_song_ms` gets [`Over::Limit`], in song slots and in time
@@ -167,7 +173,7 @@ impl SongWatch {
         if stage.slot != turn.slot_on_stage() {
             stage.slot = turn.slot_on_stage();
             stage.pause = Pause::Running;
-            stage.song.restart(now_ms);
+            stage.song.restart(&seen, now_ms);
         }
         stage.pause.track(paused(&seen), now_ms);
         let live = seen.key.source != SourceId::QUEUE;
@@ -232,12 +238,17 @@ impl Song {
             since_ms: now_ms,
             counted: false,
             limited: false,
+            end_held_since_ms: None,
         }
     }
 
     /// A new turn or song slot gives the song on stage a fresh limit. A song that ended stays
     /// counted, and one that hit the limit may hit it again.
-    fn restart(&mut self, now_ms: u64) {
+    fn restart(&mut self, seen: &Seen<'_>, now_ms: u64) {
+        if self.end_held_since_ms.is_some() {
+            *self = Song::begin(seen, now_ms);
+            return;
+        }
         self.since_ms = now_ms;
         if self.limited {
             self.limited = false;
@@ -297,9 +308,21 @@ impl Song {
     ) -> Option<Over> {
         match self.moved(seen) {
             Move::Same => self.follow(seen),
-            Move::Fresh => *self = Song::begin(seen, now_ms),
+            Move::Fresh => {
+                let held = self.end_held_since_ms.is_some();
+                *self = Song::begin(seen, now_ms);
+                if held {
+                    return Some(Over::Ended);
+                }
+            }
             Move::Next => {
                 let over = self.ended_as(now_ms);
+                if live && over == Some(Over::Ended) {
+                    let held_since = *self.end_held_since_ms.get_or_insert(now_ms);
+                    if now_ms < held_since.saturating_add(END_GRACE_MS) {
+                        return None;
+                    }
+                }
                 *self = Song::begin(seen, now_ms);
                 return over.filter(|_| live);
             }
@@ -322,6 +345,7 @@ impl Song {
     }
 
     fn follow(&mut self, seen: &Seen<'_>) {
+        self.end_held_since_ms = None;
         if self.named.is_none() {
             self.named = seen.playing.map(Named::of);
         }
@@ -651,8 +675,13 @@ mod tests {
         assert_eq!(songs(&mut w, seen(share(), Some(&a), pa), 0), None);
         assert_eq!(
             songs(&mut w, seen(share(), Some(&b), pb), 98_500),
-            over(Over::Ended),
-            "within the drift of the end"
+            None,
+            "within the drift of the end: held"
+        );
+        assert_eq!(songs(&mut w, seen(share(), Some(&b), pb), 98_749), None);
+        assert_eq!(
+            songs(&mut w, seen(share(), Some(&b), pb), 98_750),
+            over(Over::Ended)
         );
         let mut w = SongWatch::new();
         assert_eq!(songs(&mut w, seen(share(), Some(&a), pa), 0), None);
@@ -708,8 +737,9 @@ mod tests {
         let first = prog(0, 100_000, 0);
         assert_eq!(songs(&mut w, seen(share(), Some(&a), first), 0), None);
         let again = prog(0, 100_000, 100_100);
+        assert_eq!(songs(&mut w, seen(share(), Some(&a), again), 100_100), None);
         assert_eq!(
-            songs(&mut w, seen(share(), Some(&a), again), 100_100),
+            songs(&mut w, seen(share(), Some(&a), again), 100_350),
             over(Over::Ended)
         );
         assert_eq!(songs(&mut w, seen(share(), Some(&a), again), 200_099), None);
@@ -734,12 +764,18 @@ mod tests {
         let b = song("B", "x", false);
         assert_eq!(
             songs(&mut w, seen(share(), Some(&b), None), 92_000),
+            None,
+            "held"
+        );
+        assert_eq!(
+            songs(&mut w, seen(share(), Some(&b), None), 92_250),
             over(Over::Ended)
         );
         assert_eq!(songs(&mut w, seen(share(), Some(&b), None), 93_000), None);
         let b2 = song("B", "y", false);
+        assert_eq!(songs(&mut w, seen(share(), Some(&b2), None), 94_000), None);
         assert_eq!(
-            songs(&mut w, seen(share(), Some(&b2), None), 94_000),
+            songs(&mut w, seen(share(), Some(&b2), None), 94_250),
             over(Over::Ended)
         );
     }
@@ -754,11 +790,188 @@ mod tests {
         assert_eq!(songs(&mut w, seen(share(), None, p), 2_000), None);
         assert_eq!(songs(&mut w, seen(share(), Some(&a), None), 3_000), None);
         let b = song("B", "x", false);
+        assert_eq!(songs(&mut w, seen(share(), Some(&b), None), 4_000), None);
         assert_eq!(
-            songs(&mut w, seen(share(), Some(&b), None), 4_000),
+            songs(&mut w, seen(share(), Some(&b), None), 4_250),
             over(Over::Ended),
             "without progress a title change ends the song"
         );
+    }
+
+    #[test]
+    fn a_song_that_moves_on_at_its_end_is_held_one_grace_and_then_counts_once() {
+        let a = song("A", "x", false);
+        let b = song("B", "x", false);
+        let pa = prog(0, 100_000, 0);
+        let pb = prog(0, 80_000, 99_900);
+        let mut w = SongWatch::new();
+        assert_eq!(songs(&mut w, seen(share(), Some(&a), pa), 0), None);
+        assert_eq!(
+            songs(&mut w, seen(share(), Some(&b), pb), 99_900),
+            None,
+            "first seen to move on, within the drift of its end"
+        );
+        assert_eq!(songs(&mut w, seen(share(), Some(&b), pb), 100_149), None);
+        assert_eq!(
+            songs(&mut w, seen(share(), Some(&b), pb), 100_150),
+            over(Over::Ended)
+        );
+        assert_eq!(songs(&mut w, seen(share(), Some(&b), pb), 100_151), None);
+        assert_eq!(songs(&mut w, seen(share(), Some(&b), pb), 150_000), None);
+        assert_eq!(songs(&mut w, seen(share(), Some(&b), pb), 180_149), None);
+        assert_eq!(
+            songs(&mut w, seen(share(), Some(&b), pb), 180_150),
+            over(Over::Ended),
+            "the next song counts on its own"
+        );
+    }
+
+    #[test]
+    fn a_held_song_whose_own_end_comes_during_the_hold_still_counts_once() {
+        let a = song("A", "x", false);
+        let b = song("B", "x", false);
+        let pa = prog(0, 100_000, 0);
+        let pb = prog(0, 80_000, 99_800);
+        let mut w = SongWatch::new();
+        assert_eq!(songs(&mut w, seen(share(), Some(&a), pa), 0), None);
+        assert_eq!(songs(&mut w, seen(share(), Some(&b), pb), 99_800), None);
+        assert_eq!(
+            songs(&mut w, seen(share(), Some(&b), pb), 100_000),
+            None,
+            "the old song's end, in the hold"
+        );
+        assert_eq!(songs(&mut w, seen(share(), Some(&b), pb), 100_049), None);
+        assert_eq!(
+            songs(&mut w, seen(share(), Some(&b), pb), 100_050),
+            over(Over::Ended)
+        );
+        for t in [100_250, 100_300, 101_000] {
+            assert_eq!(songs(&mut w, seen(share(), Some(&b), pb), t), None, "{t}");
+        }
+    }
+
+    #[test]
+    fn a_hold_runs_from_the_first_tick_that_saw_the_move_whatever_the_ticks_after() {
+        let a = song("A", "x", false);
+        let b = song("B", "x", false);
+        let c = song("C", "x", false);
+        let pa = prog(0, 100_000, 0);
+        let mut w = SongWatch::new();
+        assert_eq!(songs(&mut w, seen(share(), Some(&a), pa), 0), None);
+        assert_eq!(songs(&mut w, seen(share(), Some(&b), None), 99_900), None);
+        assert_eq!(
+            songs(&mut w, seen(share(), Some(&c), None), 100_100),
+            None,
+            "another move does not start another hold"
+        );
+        assert_eq!(
+            songs(&mut w, seen(share(), Some(&c), None), 100_150),
+            over(Over::Ended),
+            "one end for the song that moved on, told by the grace after the first move"
+        );
+        assert_eq!(songs(&mut w, seen(share(), Some(&c), None), 100_400), None);
+    }
+
+    #[test]
+    fn a_song_seen_back_before_the_hold_is_over_is_not_held_again() {
+        let a = song("A", "x", false);
+        let b = song("B", "x", false);
+        let mut w = SongWatch::new();
+        assert_eq!(songs(&mut w, seen(share(), Some(&a), None), 0), None);
+        assert_eq!(songs(&mut w, seen(share(), Some(&b), None), 1_000), None);
+        assert_eq!(songs(&mut w, seen(share(), Some(&a), None), 1_100), None);
+        assert_eq!(songs(&mut w, seen(share(), Some(&a), None), 5_000), None);
+        assert_eq!(songs(&mut w, seen(share(), Some(&b), None), 6_000), None);
+        assert_eq!(
+            songs(&mut w, seen(share(), Some(&b), None), 6_249),
+            None,
+            "a new hold, from this move"
+        );
+        assert_eq!(
+            songs(&mut w, seen(share(), Some(&b), None), 6_250),
+            over(Over::Ended)
+        );
+    }
+
+    #[test]
+    fn a_title_only_song_that_changes_title_is_held_one_grace() {
+        let a = song("A", "x", false);
+        let b = song("B", "x", false);
+        let mut w = SongWatch::new();
+        assert_eq!(songs(&mut w, seen(share(), Some(&a), None), 0), None);
+        assert_eq!(songs(&mut w, seen(share(), Some(&b), None), 10_000), None);
+        assert_eq!(songs(&mut w, seen(share(), Some(&b), None), 10_249), None);
+        assert_eq!(
+            songs(&mut w, seen(share(), Some(&b), None), 10_250),
+            over(Over::Ended)
+        );
+        assert_eq!(songs(&mut w, seen(share(), Some(&b), None), 10_500), None);
+    }
+
+    #[test]
+    fn a_skip_is_told_at_once_and_a_queued_track_is_as_before() {
+        let a = song("A", "x", false);
+        let b = song("B", "x", false);
+        let pa = prog(0, 100_000, 0);
+        let pb = prog(0, 80_000, 40_000);
+        let mut w = SongWatch::new();
+        assert_eq!(songs(&mut w, seen(share(), Some(&a), pa), 0), None);
+        assert_eq!(
+            songs(&mut w, seen(share(), Some(&b), pb), 40_000),
+            over(Over::Skipped),
+            "a song that moves on mid-song is not held"
+        );
+
+        let first = prog(0, 100_000, 0);
+        let next = prog(0, 80_000, 99_900);
+        let mut w = SongWatch::new();
+        assert_eq!(songs(&mut w, seen(queue(), None, first), 0), None);
+        for t in [99_900, 100_150, 100_400, 180_000] {
+            assert_eq!(
+                songs(&mut w, seen(queue(), None, next), t),
+                None,
+                "the room counts the queue, held or not: {t}"
+            );
+        }
+        let mut w = SongWatch::new();
+        assert_eq!(songs(&mut w, seen(queue(), None, first), 0), None);
+        assert_eq!(songs(&mut w, seen(queue(), None, next), 99_900), None);
+        assert_eq!(songs(&mut w, seen(queue(), None, None), 100_000), None);
+    }
+
+    #[test]
+    fn a_held_song_is_counted_when_what_the_stage_shows_goes_away() {
+        let a = song("A", "x", false);
+        let b = song("B", "x", false);
+        let mut w = SongWatch::new();
+        assert_eq!(songs(&mut w, seen(share(), Some(&a), None), 0), None);
+        assert_eq!(songs(&mut w, seen(share(), Some(&b), None), 10_000), None);
+        assert_eq!(
+            songs(&mut w, seen(share(), None, None), 10_100),
+            over(Over::Ended),
+            "it moved on at its end, and is not lost in the gap between songs"
+        );
+        assert_eq!(songs(&mut w, seen(share(), None, None), 10_400), None);
+    }
+
+    #[test]
+    fn a_held_song_goes_with_the_turn_that_ends_while_it_is_held() {
+        let a = song("A", "x", false);
+        let b = song("B", "x", false);
+        let mut w = SongWatch::new();
+        assert_eq!(turn(&mut w, seen(share(), Some(&a), None), 0, 0), None);
+        assert_eq!(turn(&mut w, seen(share(), Some(&b), None), 0, 10_000), None);
+        assert_eq!(
+            turn(&mut w, seen(share(), Some(&b), None), 10_100, 10_100),
+            None
+        );
+        for t in [10_250, 10_400, 20_000] {
+            assert_eq!(
+                turn(&mut w, seen(share(), Some(&b), None), 10_100, t),
+                None,
+                "the new turn's song is not over: {t}"
+            );
+        }
     }
 
     #[test]
@@ -1181,18 +1394,18 @@ mod tests {
     }
 
     #[test]
-    fn a_song_over_comes_before_a_stall_and_the_stall_follows() {
+    fn a_stall_is_said_while_a_song_that_moved_on_is_held_and_its_end_follows() {
         let held_b = song("B", "x", true);
         let mut w = SongWatch::new();
         assert_eq!(songs(&mut w, seen(share(), Some(&held_b), None), 0), None);
         let c = song("C", "x", true);
         assert_eq!(
             songs(&mut w, seen(share(), Some(&c), None), 30_000),
-            over(Over::Ended)
+            Some(Verdict::Stalled)
         );
         assert_eq!(
             songs(&mut w, seen(share(), Some(&c), None), 30_250),
-            Some(Verdict::Stalled)
+            over(Over::Ended)
         );
     }
 
@@ -1431,8 +1644,16 @@ mod tests {
                 }
                 if changed { stamp = Some(restamp(now, origin, held, length)); }
                 let v = step(&mut w, now, title, stamp, held.is_some(), phases(now));
+                if new_song && !on_queue && mode != Mode::Silent {
+                    prop_assert!(v != over(Over::Ended), "a song that moved on at its end was not held");
+                }
                 record(v, now, epoch, &mut stalls)?;
-                if new_song { epoch += 1; }
+                if new_song {
+                    now += END_GRACE_MS;
+                    let v = step(&mut w, now, title, stamp, held.is_some(), phases(now));
+                    record(v, now, epoch, &mut stalls)?;
+                    epoch += 1;
+                }
             }
         }
 
