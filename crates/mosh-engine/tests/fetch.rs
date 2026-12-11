@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mosh_engine::fetch::{Browser, FetchError, FetchOptions, MediaUrl, YtDlp, fetch};
+use mosh_engine::fetch::{FetchError, FetchOptions, MediaUrl, YtDlp, fetch};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -229,6 +229,7 @@ async fn without_ytdlp_a_page_link_asks_for_it_and_typed_audio_still_plays() {
 #[cfg(unix)]
 mod stub {
     use super::*;
+    use mosh_engine::fetch::Browser;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
