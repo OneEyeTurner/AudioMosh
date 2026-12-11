@@ -2251,8 +2251,9 @@ run_app_meets_old() {
 # 440 Hz and cy sharing 660 Hz, join after that, each holds a seat and records the stage. The app, as
 # host, drags bo's seat level to 25%, then drags Your level to 50%, each held for 5 s or more.
 # multi.py cuts the three recordings at the times the app reports and checks each tone's level.
+# After that bo, a guest, sets cy's seat level from its keys.
 run_multi_stage() {
-  say "--- R: the app hosts a Multi room, two mosh peers take seats, a seat level moves for everyone and Your level for the app only, a seat leaves, two queues join with hearts and bars on each seat, and Everyone here badges the stage"
+  say "--- R: the app hosts a Multi room, two mosh peers take seats, a seat level moves for everyone and Your level for the app only, a guest sets another member's seat level, a seat leaves, two queues join with hearts and bars on each seat, and Everyone here badges the stage"
   local log=$OUT/r-app.log; : >"$log"
   mkdir -p "$OUT/r-songs"
   python3 - "$OUT/r-songs" <<'PY'
@@ -2271,9 +2272,14 @@ PY
   wait_for 90 has_line "$log" MODE && shot r-mode
   wait_for 60 has_file "$SECRET/r.ticket"; check "R app hosted (ticket issued)" $?
   [ -s "$SECRET/r.ticket" ] || { kill "$app" 2>/dev/null; return; }
-  launch_mosh "wav:$OUT/r-bo.wav" "$SECRET/r.ticket" /dev/null "$OUT/r-bo.err" \
-    join - --name bo --identity "$SECRET/r-bo.key" --publish tone:440 --listen stage --relays disabled --duration 220
+  # Opened read-write, so neither side waits.
+  local keys
+  mkfifo "$SECRET/r-bo-keys"
+  exec {keys}<>"$SECRET/r-bo-keys"
+  launch_mosh "wav:$OUT/r-bo.wav" "$SECRET/r-bo-keys" /dev/null "$OUT/r-bo.err" \
+    join - --name bo --identity "$SECRET/r-bo.key" --publish tone:440 --listen stage --keys-from-stdin --relays disabled --duration 220
   local bo=$LAUNCHED cy= dee= eve= clipping=
+  printf '%s\n' "$(<"$SECRET/r.ticket")" >&"$keys"
   local -A cpu=()
   wait_for 90 has_line "$log" "CPU_ONE " && cpu[one]=$(python3 "$HERE/cpu.py" "$app" "$cpu_s")
   wait_for 30 has_line "$log" "CPU_ONE_STILL " && cpu[one_still]=$(python3 "$HERE/cpu.py" "$app" "$cpu_s")
@@ -2284,6 +2290,8 @@ PY
   wait_for 60 has_line "$log" "SEATS " && shot r-seats
   wait_for 30 has_line "$log" "LEVEL " && shot r-level
   wait_for 30 has_line "$log" "YOURS " && shot r-yours
+  wait_for 30 has_line "$log" "BO seat-level" && sed -n 's/^E2E BO \(seat-level .*\)$/\1/p' "$log" >&"$keys"
+  wait_for 30 has_line "$log" "GUEST_LEVEL " && shot r-guest-level
   if wait_for 30 has_line "$log" LEAVE_START; then clip r-leave 4 & clipping=$!; fi
   wait_for 30 has_line "$log" "LEFT "
   launch_mosh none "$SECRET/r.ticket" /dev/null "$OUT/r-dee.err" \
@@ -2305,6 +2313,7 @@ PY
   rec_stop
   [ -n "$clipping" ] && wait "$clipping" 2>/dev/null
   kill -INT "$bo" "$cy" "$dee" "$eve" 2>/dev/null; wait "$bo" "$cy" "$dee" "$eve" 2>/dev/null
+  exec {keys}>&-
   sleep 0.5
   check "R app exit 0" "$rc" "exit $rc"
   grep -q '^E2E MODE mode=multi chip=Multi · 0 of 4 empty=Multi: up to 4 play at once\. Join with your audio\. seats=0$' "$log"
@@ -2313,10 +2322,12 @@ PY
   check "R bo's share takes the first seat on its own" $? "$(grep '^E2E BO_SEAT' "$log")"
   grep -q '^E2E SEATS chip=Multi · 2 of 4 seats=2 layout=c2 .* owners=bo,cy levels=100%,100% yours=100% compact=false seatsEnd=[0-9][0-9]* freeEnd=[0-9][0-9]* edge=[0-9][0-9]* whole=true sets=none$' "$log"
   check "R two seats play, bo's and cy's, each at 100%, side by side and whole inside the 720 px window" $? "$(grep '^E2E SEATS' "$log")"
-  grep -q '^E2E LEVEL seats=1:25:0:true,2:100:null:true by=Set by ada pct=25% cy=100%$' "$log"
+  grep -q '^E2E LEVEL seats=1:25:0,2:100:null by=Set by ada pct=25% cy=100%$' "$log"
   check "R the host's slider sets bo's seat to 25% for the room, Set by ada, and cy's stays at 100%" $? "$(grep '^E2E LEVEL' "$log")"
   grep -q '^E2E YOURS saved=50 shows=50% seats=25,100 by=Set by ada$' "$log"
   check "R Your level at 50% is saved on this device and leaves the room's seat levels alone" $? "$(grep '^E2E YOURS' "$log")"
+  grep -q '^E2E GUEST_LEVEL seats=1:25:0,2:40:1 by=Set by bo pct=40%$' "$log"
+  check "R bo, a guest, sets cy's seat to 40% for the room, and the app shows 40% and Set by bo" $? "$(grep '^E2E GUEST_LEVEL' "$log")"
   grep -q '^E2E CPU_ONE seats=1 on=true$' "$log" && grep -q '^E2E CPU_FOUR seats=4 on=true,true,true,true$' "$log"
   check "R the bars move on one seat, then on each of four" $? "$(grep -E '^E2E CPU_(ONE|FOUR) ' "$log" | paste -sd '|' -)"
   local c; for c in one one_still four four_still; do [[ ${cpu[$c]:-} =~ ^[0-9.]+$ ]] || cpu[$c]=; done

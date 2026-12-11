@@ -2,7 +2,7 @@
 // syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MAX_STAGE, freeSeatsText, holdsStage, levelOnOwnRow, seatLayout, seatLevelNote, seatLevelWhy, setByText, stageChip } from "./seats.ts";
+import { MAX_STAGE, freeSeatsText, holdsStage, levelOnOwnRow, seatLayout, seatLevelNote, setByText, stageChip } from "./seats.ts";
 
 test("one seat keeps today's card at any width", () => {
   assert.deepEqual(seatLayout(1, 1000), { hero: true, columns: 1, cover: 112, compact: false });
@@ -47,10 +47,9 @@ test("the chip and the free-seat strip count the seats", () => {
   assert.equal(freeSeatsText(4), null, "no strip when the stage is full");
 });
 
-test("a seat level says who hears it, and who sets it", () => {
+test("a seat level says who hears it, and who set it", () => {
   assert.equal(seatLevelNote(false), "everyone hears this");
   assert.equal(seatLevelNote(true), "everyone else hears this");
-  assert.equal(seatLevelWhy("Bo"), "Bo or the host sets this level");
   assert.equal(setByText("Ada"), "Set by Ada");
 });
 

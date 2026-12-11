@@ -110,8 +110,8 @@ pub struct Common {
     /// on the share on stage, and the room's answer goes to stderr. In a Multi room:
     /// `join-stage [<source>|queue]` takes a seat with this member's own share or queue (by
     /// default its first share, else its queue), `leave-stage [<source>|queue]` frees it
-    /// (by default this member's own seat), `seat-level <member> <source> <0-100>` sets a seat's
-    /// level for the whole room (its member or the host only). In any mode, `stage-level <0-200>`
+    /// (by default this member's own seat), `seat-level <member> <source> <0-100>` sets any seat's
+    /// level for the whole room. In any mode, `stage-level <0-200>`
     /// sets this member's own level for the stage, which no one else hears. With `join -`, the
     /// ticket's line comes first.
     #[arg(long)]

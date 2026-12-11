@@ -247,6 +247,7 @@ SHOTS=(
   "R r-seats two seats on stage, bo's 440 Hz and cy's 660 Hz, each seat level at 100%"
   "R r-level bo's seat at 25% and Set by ada, the host's slider: everyone but bo hears 440 Hz 12 dB lower"
   "R r-yours Your level at 50% in the app, and the seat levels as they were: only the app hears 6 dB less"
+  "R r-guest-level cy's seat at 40% and Set by bo: bo, a guest, set the level of cy's seat"
   "R r-chart each recording's two tone levels over time in dBFS, with the host's two steps marked"
   "R r-three three seats, bo's 440 Hz, dee's Low tide and the app's High wire: each seat's own bars, and a heart on each seat with a song, dee's pressed"
   "R r-badges Everyone here: the eq badge on ada, bo and dee, on stage, and none on cy, whose seat left"

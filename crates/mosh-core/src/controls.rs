@@ -62,7 +62,7 @@ pub struct StageControls {
     pub previous: bool,
     pub play_pause: bool,
     /// The host accepts `Intent::LeaveStage` for this seat from this member: in Multi, the seat's
-    /// member or the host. The same members may set the seat's level (`Intent::SetSeatLevel`).
+    /// member or the host.
     pub leave: bool,
 }
 

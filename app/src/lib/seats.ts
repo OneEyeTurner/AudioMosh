@@ -47,10 +47,7 @@ export function freeSeatsText(taken: number): string | null {
 /** Who hears a seat's level. On your own live share it sets what the others hear. */
 export const seatLevelNote = (ownLive: boolean) => (ownLive ? "everyone else hears this" : "everyone hears this");
 
-/** The tooltip of a seat level the viewer may not set. The name is a peer's: the caller isolates it. */
-export const seatLevelWhy = (name: string) => `${name} or the host sets this level`;
-
-/** The note under a seat level the host set. */
+/** The note under a seat level that someone other than the seat's member set. */
 export const setByText = (name: string) => `Set by ${name}`;
 
 /** A seat level or Your level as the slider shows it. */

@@ -121,11 +121,9 @@ export interface TurnsView {
 export interface SeatView extends NowPlayingView {
   /** The share of the stream's own volume everyone hears, 0 to 100. Always 100 outside Multi. */
   level: number;
-  /** The host's member index, when it set the level of another member's seat. */
+  /** The member who set the level of another member's seat, by index. */
   setBy: number | null;
-  /** I may set the seat's level: its member, or the host, in Multi. */
-  canLevel: boolean;
-  /** I may take the seat off stage: the same members. */
+  /** I may take the seat off stage: its member, or the host, in Multi. */
   canLeave: boolean;
 }
 export interface RoomView {

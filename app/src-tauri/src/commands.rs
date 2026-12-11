@@ -1873,7 +1873,7 @@ pub enum IntentSpec {
         member: u8,
         source: u8,
     },
-    /// Multi: the seat's member or the host sets the level everyone hears, 0 to 100.
+    /// Multi: any member sets a seat's level, which everyone hears, 0 to 100.
     SetSeatLevel {
         member: u8,
         source: u8,

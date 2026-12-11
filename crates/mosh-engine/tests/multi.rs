@@ -57,7 +57,7 @@ fn rejects(read: &[HostMsg]) -> Vec<&Reject> {
 }
 
 #[tokio::test]
-async fn a_guest_that_sets_another_members_seat_level_gets_not_yours() {
+async fn a_guest_with_no_seat_sets_any_seat_level_under_its_own_name() {
     let (host, ticket) = multi_host().await;
     let a = seated(&host, &ticket, "ann").await;
     let b = seated(&host, &ticket, "bo").await;
@@ -70,15 +70,12 @@ async fn a_guest_that_sets_another_members_seat_level_gets_not_yours() {
         raw.send_raw_audio(member, 1, 0, &[0u8; 4]);
     }
     let read = drain(&mut raw).await;
-    let got = rejects(&read);
-    assert_eq!(
-        got,
-        [&Reject::NotYours, &Reject::NotYours, &Reject::NotSeated]
-    );
-    let s = host.state().borrow().clone();
-    assert_eq!(s.seat(ka).unwrap().level, 100);
-    assert_eq!(s.seat(kb).unwrap().level, 100);
-    assert!(s.stage.iter().all(|seat| seat.set_by.is_none()));
+    assert_eq!(rejects(&read), [&Reject::NotSeated], "the host has no seat");
+    let s = wait_state(&b, |s| {
+        s.seat(ka).is_some_and(|x| x.level == 5) && s.seat(kb).is_some_and(|x| x.level == 5)
+    })
+    .await;
+    assert!(s.stage.iter().all(|seat| seat.set_by == Some(raw.me)));
     a.intent(Intent::SetSeatLevel { key: ka, level: 40 });
     host.intent(Intent::SetSeatLevel { key: kb, level: 20 });
     let s = wait_state(&b, |s| {

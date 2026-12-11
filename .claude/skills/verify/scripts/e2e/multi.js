@@ -2,16 +2,17 @@
 // Two `mosh join` peers, bo sharing 440 Hz and cy sharing 660 Hz, join after that, and each share
 // takes a free seat on its own. The app, as host, drags bo's seat level to 25%, then drags Your level
 // to 50%, as a person does: input events a drag sends, then the change when the slider is let go.
+// bo, a guest, then sets cy's seat level to 40% from its own keys, and the app shows it.
 // Then the host takes cy off the stage and cy's tile shrinks out. dee joins with a queue of a 150 Hz
 // song, which takes a seat, and the app joins with its own queue of a 3 kHz song: three seats, each
 // with its own bars, and a heart on each seat with a song. The app hearts dee's song and opens
 // Everyone here, where each member on stage wears the eq badge. eve joins with 1400 Hz for a full
 // stage. With one seat and with four, verify.sh reads the app's CPU while the bars move, then under
 // reduced motion, when the page asks for no levels.
-// verify.sh shots the window after each line it names and starts a peer after TICKET, BO_SEAT, LEFT
-// and BADGES. Every step reports the time its drag began in epoch ms, which `multi.py` reads from
-// STEPS to cut the recordings. The TICKET line carries the room secret. verify.sh strips it from
-// stdout before anything is stored.
+// verify.sh shots the window after each line it names, starts a peer after TICKET, BO_SEAT, LEFT
+// and BADGES, and sends bo the command on the BO line. Every step reports the time its drag began
+// in epoch ms, which `multi.py` reads from STEPS to cut the recordings. The TICKET line carries the
+// room secret. verify.sh strips it from stdout before anything is stored.
 const MODE_SHOT_MS = 2500;
 const STEP_SHOT_MS = 5500;
 const CPU_HOLD_MS = __CPU_WINDOW_S__ * 1000 + 800;
@@ -97,7 +98,8 @@ const CPU_HOLD_MS = __CPU_WINDOW_S__ * 1000 + 800;
     let seats = [];
     for (let i = 0; i < 50; i++) { seats = (await room()).seats; if (seats[0]?.level === 25) break; await sleep(100); }
     await sleep(500);
-    await report("LEVEL seats=" + seats.map((s) => `${s.key.member}:${s.level}:${s.setBy}:${s.canLevel}`).join(",") +
+    const levelsSet = () => seats.map((s) => `${s.key.member}:${s.level}:${s.setBy}`).join(",");
+    await report("LEVEL seats=" + levelsSet() +
       " by=" + text("seat-set-by-" + bo) + " pct=" + text("seat-level-" + bo + "-pct") + " cy=" + text("seat-level-" + cy + "-pct"));
     await sleep(STEP_SHOT_MS);
 
@@ -112,6 +114,12 @@ const CPU_HOLD_MS = __CPU_WINDOW_S__ * 1000 + 800;
     const end = Date.now();
     await report("STEPS seated=" + seated + " level=" + level + " yours=" + yours + " end=" + end);
     await sleep(1000);
+
+    await report("BO seat-level " + cy.replace(":", " ") + " 40");
+    for (let i = 0; i < 100; i++) { seats = (await room()).seats; if (seats[1]?.level === 40) break; await sleep(100); }
+    await sleep(500);
+    await report("GUEST_LEVEL seats=" + levelsSet() + " by=" + text("seat-set-by-" + cy) + " pct=" + text("seat-level-" + cy + "-pct"));
+    await sleep(MODE_SHOT_MS);
 
     await report("LEAVE_START");
     await sleep(1500);

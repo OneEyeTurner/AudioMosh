@@ -332,7 +332,7 @@ async fn a_queue_the_stage_falls_to_tells_nobody_when_it_does_not_start() {
 }
 
 #[tokio::test]
-async fn in_multi_a_guest_sets_its_own_seat_level_and_not_another_members() {
+async fn in_multi_a_guest_sets_its_own_seat_level_and_another_members() {
     let (host, ticket) = host().await;
     let g = guest(&ticket, "ann").await;
     host.intent(Intent::SetMode(ModeKind::Multi));
@@ -350,21 +350,18 @@ async fn in_multi_a_guest_sets_its_own_seat_level_and_not_another_members() {
         key: theirs,
         level: 5,
     });
-    let ev = tokio::time::timeout(WAIT, g.next_event())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(ev, RoomEvent::Rejected(Reject::NotYours));
+    let s = wait_state(&host, |s| s.seat(theirs).is_some_and(|t| t.level == 5)).await;
+    assert_eq!(
+        s.seat(theirs).unwrap().set_by,
+        Some(g.me()),
+        "the host's seat names the guest who set it"
+    );
     g.intent(Intent::SetSeatLevel {
         key: mine,
         level: 30,
     });
     let s = wait_state(&g, |s| s.seat(mine).is_some_and(|t| t.level == 30)).await;
-    assert_eq!(
-        s.seat(theirs).unwrap().level,
-        100,
-        "the host's seat is untouched"
-    );
+    assert_eq!(s.seat(theirs).unwrap().level, 5);
     assert_eq!(s.seat(mine).unwrap().set_by, None);
 
     host.intent(Intent::SetSeatLevel {
