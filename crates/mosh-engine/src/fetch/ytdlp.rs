@@ -303,6 +303,8 @@ pub(super) struct Said {
     pub warning: Option<String>,
     /// A line said a cookie could not be decrypted.
     pub undecrypted: bool,
+    /// The metadata line came: yt-dlp found the video and went on to download it.
+    pub found: bool,
 }
 
 /// Reads stderr to its end: sends the metadata line on, keeps the last error and warning.
@@ -312,6 +314,7 @@ pub(super) async fn read_stderr(stderr: impl AsyncRead + Unpin, meta: mpsc::Send
     while let Some(line) = next_line(&mut reader).await {
         if let Some(m) = parse_meta(&line) {
             let _ = meta.try_send(m);
+            said.found = true;
             continue;
         }
         let Some((level, rest)) = line
@@ -515,6 +518,8 @@ pub enum SignInFailure {
     CookiesUnread,
     NotSignedIn,
     Refused,
+    /// The sign-in worked and the download then failed.
+    Download,
 }
 
 impl SignInFailure {
@@ -528,10 +533,13 @@ impl SignInFailure {
                 "yt-dlp could not read {b}'s cookies. A browser can lock or encrypt them, as Chrome often does on Windows. Pick Firefox in Settings, Library, YouTube links, and sign in to YouTube there."
             ),
             SignInFailure::NotSignedIn => format!(
-                "YouTube still asks for a sign-in. Sign in to YouTube in {b}, then add the link again."
+                "YouTube still asks for a sign-in. Sign in to YouTube in {b} with an account that may watch this video, then add the link again."
             ),
             SignInFailure::Refused => format!(
                 "YouTube did not play this video for your account in {b}. The account may not be allowed to watch it."
+            ),
+            SignInFailure::Download => format!(
+                "{b}'s sign-in worked, but the download did not finish. Add the link again."
             ),
         }
     }
@@ -564,7 +572,9 @@ fn failure(
             plain(said)
         };
     };
-    let why = if error.is_none_or(|e| !e.starts_with("[youtube")) || (asks && said.undecrypted) {
+    let why = if said.found {
+        SignInFailure::Download
+    } else if error.is_none_or(|e| !e.starts_with("[youtube")) || (asks && said.undecrypted) {
         SignInFailure::CookiesUnread
     } else if asks {
         SignInFailure::NotSignedIn
@@ -761,6 +771,7 @@ mod tests {
             error: error.map(String::from),
             warning: warning.map(String::from),
             undecrypted,
+            found: false,
         }
     }
 
@@ -859,6 +870,26 @@ mod tests {
             failed(said(Some(PRIVATE), None, true), true, Some(Browser::Chrome)),
             FetchError::SignIn(SignInFailure::Refused, Browser::Chrome)
         ));
+        // Once yt-dlp found the video, the cookies were read: the download is what failed.
+        let cut = "ERROR: unable to download video data: HTTP Error 403: Forbidden";
+        for line in [Some(cut), Some(ASKS_AGE), None] {
+            let found = Said {
+                found: true,
+                ..said(line, None, true)
+            };
+            assert!(
+                matches!(
+                    got(found),
+                    FetchError::SignIn(SignInFailure::Download, Browser::Firefox)
+                ),
+                "{line:?}"
+            );
+        }
+        let found = Said {
+            found: true,
+            ..said(Some(cut), None, false)
+        };
+        assert!(matches!(failed(found, true, None), FetchError::YtDlp(_)));
     }
 
     #[test]
@@ -868,6 +899,7 @@ mod tests {
                 SignInFailure::CookiesUnread,
                 SignInFailure::NotSignedIn,
                 SignInFailure::Refused,
+                SignInFailure::Download,
             ] {
                 let t = why.text(b);
                 for bad in ["/", "\\", "--", "http"] {
@@ -898,8 +930,10 @@ mod tests {
             "ERROR: [youtube] x: decrypt failed\n",
             "WARNING: slow\n",
         ] {
-            assert!(!read(line).await.undecrypted, "{line}");
+            let said = read(line).await;
+            assert!(!said.undecrypted && !said.found, "{line}");
         }
+        assert!(read("audiomosh-meta {\"title\": \"T\"}\n").await.found);
     }
 
     #[test]

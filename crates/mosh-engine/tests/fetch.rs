@@ -541,6 +541,24 @@ sleep 30"#,
     }
 
     #[tokio::test]
+    async fn a_download_that_fails_after_the_sign_in_worked_does_not_blame_the_cookies() {
+        let cut = format!(
+            "{META_OK}\nhead -c 100 \"$D/tone.wav\"\n{}",
+            say("ERROR: unable to download video data: HTTP Error 403: Forbidden")
+        );
+        let stub = counting(&say(ASKS), &cut);
+        let opts = signing_in(&stub, Some(Browser::Firefox));
+        let err = fetch(&MediaUrl::parse(YT).unwrap(), &opts, |_| {})
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Firefox's sign-in worked, but the download did not finish. Add the link again."
+        );
+        assert_eq!(runs(&stub).len(), 2);
+    }
+
+    #[tokio::test]
     async fn cookies_are_not_tried_for_a_link_that_is_not_youtube() {
         let stub = counting(&say(ASKS), "cat \"$D/tone.wav\"");
         let opts = signing_in(&stub, Some(Browser::Firefox));
