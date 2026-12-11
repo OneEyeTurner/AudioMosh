@@ -10,4 +10,6 @@ run() {
   quiet_player "$LAUNCHED" "$MPV_DIR/starts-ipc"
   mpv_ipc "$MPV_DIR/starts-ipc" '["get_property", "volume"]'
   # mpv_ipc "$ipc" '["set_property", "volume", 100]'
+  trap 'echo x' INT
+  # builtin trap 'echo x' EXIT
 }
