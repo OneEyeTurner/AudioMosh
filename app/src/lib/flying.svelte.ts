@@ -267,8 +267,6 @@ export class Flight {
     this.#place();
   }
 
-  /** Parked or still, every saucer goes to its parking spot; flying, kept off the controls, the
-   * saucers the open space has no room for hide. */
   #place(): void {
     if (this.#motion !== "fly") park(this.#crafts, this.#world);
     else stow(this.#crafts, this.#world);

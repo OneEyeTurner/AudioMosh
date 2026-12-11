@@ -415,7 +415,6 @@ function page({ n, rows = 1, pattern = "drift", lovers = [] }) {
   return { world, crafts };
 }
 
-/** Whether a saucer's art or name tag lies on a panel: the room would hide it. */
 const onPanel = (c, panels) => openRound(c, panels) === null;
 
 test("the open space is the box clear of every panel that holds the most saucers, and none when no saucer fits", () => {
@@ -423,7 +422,6 @@ test("the open space is the box clear of every panel that holds the most saucers
   assert.deepEqual(one.world.open, { x: 0, y: 520, w: 1100, h: 164 }, "the strip between one row and the status bar");
   assert.equal(two.world.open, null, "two rows leave 94 px, and a saucer takes " + two.world.gy.toFixed(0));
   assert.ok(two.crafts.every((c) => c.hid), "with no open space every saucer hides");
-  // A tall column holds fewer saucers than a short strip of a larger area: the strip wins.
   const b = { x: 0, y: 0, w: 1200, h: 820 }, gx = 100, gy = 110;
   const panels = [{ x: 0, y: 0, w: 1010, h: 700 }, { x: 0, y: 813, w: 1200, h: 7 }];
   assert.deepEqual(openBox(b, panels, gx, gy), { x: 0, y: 700, w: 1200, h: 113 });
@@ -442,12 +440,13 @@ test("kept off the controls, as many saucers fly as the open space holds, by mem
   assert.ok(crafts.every((c) => !c.hid));
 });
 
+const SETTLE_S = 12;
+
 test("kept off the controls, every pattern flies, rushes, dashes and docks in the open space, and no saucer that shows lies on a panel", () => {
   for (const { id } of PATTERNS) {
     const r = page({ n: 6, rows: 1, pattern: id, lovers: [0, 2] }), { world, crafts } = r;
     let frames = 0, onIt = 0, out = 0;
-    // From above the window, a mosh pit's rushes and crashes keep the last saucer out for up to 10 s.
-    fly(r, 12, null);
+    fly(r, SETTLE_S, null);
     fly(r, 40, (now) => {
       const f = Math.round(now / (1000 / 60));
       if (f % 90 === 0) crafts[(f / 90) % 6].dash = { dir: f % 180 ? 1 : -1, until: now + 1100 };
@@ -468,7 +467,6 @@ test("kept off the controls, every pattern flies, rushes, dashes and docks in th
   }
 });
 
-/** Whether the saucer's art and name tag lie inside `r`. */
 const inside = (c, r) => c.x - c.foot.hw + PAD >= r.x - 0.5 && c.x + c.foot.hw - PAD <= r.x + r.w + 0.5 && c.y + c.foot.top >= r.y - 0.5 && c.y + c.foot.bottom <= r.y + r.h + 0.5;
 
 test("kept off the controls, a saucer the page left outside the open space flies into it and stays", () => {

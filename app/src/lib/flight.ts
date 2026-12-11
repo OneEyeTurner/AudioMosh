@@ -142,8 +142,7 @@ export function stow(crafts: readonly Craft[], w: World): void {
   }
 }
 
-/** Puts `c` back inside `r` when it has left it, and turns it round, as the room's edge does. */
-function hold(c: Craft, r: Rect): void {
+function bounceIn(c: Craft, r: Rect): void {
   const turn = () => { if (c.dash) c.dash.dir *= -1; };
   if (c.x < r.x) { c.x = r.x; c.vx = Math.abs(c.vx) * 0.9 + 8; turn(); }
   if (c.x > r.x + r.w) { c.x = r.x + r.w; c.vx = -Math.abs(c.vx) * 0.9 - 8; turn(); }
@@ -242,7 +241,6 @@ export function sizeWorld(w: World, crafts: Craft[], tagWidth: (c: Craft) => num
   w.gy = 2 * foot.hh;
 }
 
-/** The box the patterns lay the saucers out in: the open space while kept off the controls, else the room. */
 const arena = (w: World): Rect => (w.offControls && w.open ? w.open : w.bounds);
 
 function pickCenter(w: World, now: number): void {
@@ -418,11 +416,12 @@ export function step(crafts: Craft[], dt: number, now: number, w: World): void {
   if (now > sw.until) pickCenter(w, now);
   sw.x += (sw.tx - sw.x) * f; sw.y += (sw.ty - sw.y) * f;
   const to = slots(crafts, w, now), flying = crafts.filter((c) => !c.hid), lanes = new Map<Craft, Rect>(), home = new Map<Craft, Rect>();
-  for (const c of flying) {
-    const r = w.offControls && w.open ? within(c.foot, w.open) : null;
-    if (r) lanes.set(c, r);
-    // A saucer comes home once its footprint reaches the open space, and stays there.
-    if (r && inRect(c.x, c.y, r, c.foot.hw, c.foot.hh)) home.set(c, r);
+  const open = w.offControls ? w.open : null;
+  if (open) for (const c of flying) {
+    const r = within(c.foot, open);
+    if (!r) continue;
+    lanes.set(c, r);
+    if (inRect(c.x, c.y + c.foot.dy, open, 0, 0)) home.set(c, r);
   }
   for (const c of flying) {
     if (c.dockTo) {
@@ -463,15 +462,11 @@ export function step(crafts: Craft[], dt: number, now: number, w: World): void {
     c.vx = (c.vx + ax * dt) * (1 - 0.4 * dt);
     c.vy = (c.vy + ay * dt) * (1 - 0.4 * dt);
     c.x += c.vx * dt; c.y += c.vy * dt;
-    const turn = () => { if (c.dash) c.dash.dir *= -1; };
     const xin = c.foot.hw - PAD;
-    if (c.x < b.x + xin) { c.x = b.x + xin; c.vx = Math.abs(c.vx) * 0.9 + 8; turn(); }
-    if (c.x > b.x + b.w - xin) { c.x = b.x + b.w - xin; c.vx = -Math.abs(c.vx) * 0.9 - 8; turn(); }
-    if (c.y < b.y - c.foot.top) { c.y = b.y - c.foot.top; c.vy = Math.abs(c.vy) * 0.9 + 6; }
-    if (c.y > b.y + b.h - c.foot.bottom) { c.y = b.y + b.h - c.foot.bottom; c.vy = -Math.abs(c.vy) * 0.9 - 6; }
+    bounceIn(c, { x: b.x + xin, y: b.y - c.foot.top, w: b.w - 2 * xin, h: b.h + c.foot.top - c.foot.bottom });
   }
   part(flying, dt, now, lanes);
-  for (const [c, r] of home) hold(c, r);
+  for (const [c, r] of home) bounceIn(c, r);
 }
 
 export const CRASH_TOUCH_MS = 300;

@@ -175,9 +175,6 @@
       return out;
     };
     const lap = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
-    // Watches the sky for `ms`, ten times a second. `samples` counts each saucer in the window each
-    // time, `shown` those that showed, `hid` those that did not, and `over` those that showed over
-    // the page: `on` names what the last of them lay on.
     const watch = async (ms) => {
       let samples = 0, shown = 0, over = 0, on = "none";
       for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
@@ -222,11 +219,6 @@
       const layer = worker?.closest(".worker");
       await report(`WORKER presence=${!!worker} z=${layer && getComputedStyle(layer).zIndex} pointer=${layer && getComputedStyle(layer).pointerEvents} under=${page} ok=${!!worker && page && getComputedStyle(layer).pointerEvents === "none"}`);
     });
-    // Keep aliens off the controls is on: the saucers fly only in the open space between the panels,
-    // and hide where it has no room for them. In the dark theme with two rows, the share's and dj's,
-    // the page leaves no strip as tall as a saucer, so none shows. With the share stopped, one row
-    // leaves a strip under the list, as in the owner's window: once every saucer is there, each
-    // pattern flies in it in turn, and no saucer shows over the page or hides while it flies.
     const swarm = (id) => window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: id }));
     await part("seen", async () => {
       const was = await theme("dark");

@@ -2496,7 +2496,7 @@ PY
 # pit and a showpiece through its debug-only e2e events, and parks the saucers under Motion: Reduced.
 # In flight, during the showpiece and parked, seat.py finds where dj's alien is drawn and its seat.
 run_app_flies_saucers() {
-  say "--- T: the app picks its saucer, then 16 different saucers swarm over the room to a beat, drawn from their looks and as dev.124 draws them, with a guest's headbang, the mosh pit, a showpiece, reduced motion and a 0.4.0 guest"
+  say "--- T: the app picks its saucer, then, with Keep aliens off the controls off, 16 different saucers swarm over the whole room to a beat, drawn from their looks and as dev.124 draws them, with a guest's headbang, the mosh pit, a showpiece, reduced motion and a 0.4.0 guest"
   local log=$OUT/t-app.log; : >"$log"
   local old_built=1; build_last_stable && old_built=0
   if [ -z "$CI_MODE" ]; then
@@ -2510,8 +2510,6 @@ run_app_flies_saucers() {
   local looks; looks=$(node --experimental-strip-types "$HERE/saucer-looks.mjs" lines); check "T the guests' saucer looks are valid, all different and wear every option" $? "$(wc -l <<<"$looks") looks"
   local js; js=$(cat "$E2E/lib.js" "$E2E/saucers.js"); js=${js//__LOOKS__/$(node --experimental-strip-types "$HERE/saucer-looks.mjs" json)}
   printf '%s' "$js" >"$OUT/t-script.js"
-  # The swarm flies the whole window, as it does with "Keep aliens off the controls" off. With it on,
-  # the saucers keep to the open space under the list and hide when it has no room: layout checks that.
   printf '{"aliensOffControls":false}\n' >"$SECRET/t-app.key.settings.json"
   rec_start t
   APP_TIMEOUT=240 launch_app "wav:$OUT/t-app.wav" "$OUT/t-script.js" "$SECRET/t-app.key" "$OUT/t-app.fifo" "$OUT/t-app.err"
