@@ -34,7 +34,6 @@ const FORMAT: &str = concat!(
 /// A line longer than this is cut; yt-dlp's own lines are far shorter.
 pub(super) const MAX_LINE: u64 = 16 * 1024;
 const MAX_MESSAGE_CHARS: usize = 300;
-/// What yt-dlp says when no format AudioMosh plays is offered. AudioMosh words this one itself.
 const NO_FORMAT: &str = "Requested format is not available";
 
 #[cfg(windows)]
@@ -105,8 +104,7 @@ pub(super) fn runtime_args(deno: Option<&Path>) -> Vec<OsString> {
 
 /// The fixed arguments, then `--` and the URL. With `deno`, yt-dlp runs YouTube's scripts on
 /// that Deno and no other runtime, so it needs no Deno on `PATH`. A yt-dlp the user installed
-/// gets no runtime option, because one older than 2025.11 would refuse it. With `cookies`,
-/// yt-dlp reads that browser's cookies: its name is the only value it gets.
+/// gets no runtime option, because one older than 2025.11 would refuse it.
 pub(super) fn args(url: &str, deno: Option<&Path>, cookies: Option<Browser>) -> Vec<OsString> {
     let meta = format!(
         "video:{META}%(.{{title,artist,duration,is_live,playlist_index,filesize,filesize_approx,ext}})j"
@@ -294,20 +292,16 @@ pub(super) fn message(
     clean_text(&redact_urls(line), MAX_MESSAGE_CHARS)
 }
 
-/// What yt-dlp wrote on stderr, as far as a failure needs it.
 #[derive(Debug, Default)]
 pub(super) struct Said {
-    /// The last `ERROR:` line.
     pub error: Option<String>,
-    /// The last `WARNING:` line.
     pub warning: Option<String>,
-    /// A line said a cookie could not be decrypted.
     pub undecrypted: bool,
     /// The metadata line came: yt-dlp found the video and went on to download it.
     pub found: bool,
 }
 
-/// Reads stderr to its end: sends the metadata line on, keeps the last error and warning.
+/// Reads stderr to its end: sends the metadata line on, keeps what a failure needs.
 pub(super) async fn read_stderr(stderr: impl AsyncRead + Unpin, meta: mpsc::Sender<Meta>) -> Said {
     let mut reader = BufReader::new(stderr);
     let mut said = Said::default();
@@ -407,8 +401,6 @@ pub(super) fn command(program: &Program, args: Vec<OsString>) -> tokio::process:
     cmd
 }
 
-/// Downloads `url`. A YouTube video that asks for a sign-in is tried again with the browser the
-/// member picked, once, if they picked one. Cookies are never read on the first run.
 pub(super) async fn download(
     program: &Program,
     url: &MediaUrl,
@@ -510,8 +502,7 @@ async fn run(
     })
 }
 
-/// Why a download with the browser's sign-in failed. The member reads only these words: on
-/// such a run yt-dlp's own text can name the account or the path of the cookie store.
+/// Why a download with the browser's sign-in failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignInFailure {
     CookiesUnread,
@@ -544,7 +535,6 @@ impl SignInFailure {
     }
 }
 
-/// The error for a run that failed, from what yt-dlp wrote.
 fn failure(
     said: Said,
     code: Option<i32>,
@@ -804,7 +794,6 @@ mod tests {
     #[test]
     fn a_failure_is_told_from_yt_dlps_own_lines() {
         let ff = Some(Browser::Firefox);
-        // No browser: a YouTube sign-in line asks for the switch, any other line is yt-dlp's.
         for line in [ASKS_AGE, ASKS_BOT] {
             assert!(matches!(
                 failed(said(Some(line), None, false), true, None),
@@ -831,7 +820,6 @@ mod tests {
             };
             assert!(m.starts_with("the site offers no format"), "{m}");
         }
-        // With a browser: never yt-dlp's text.
         let got = |s| failed(s, true, ff);
         for line in [
             NO_DB,
@@ -869,7 +857,6 @@ mod tests {
             failed(said(Some(PRIVATE), None, true), true, Some(Browser::Chrome)),
             FetchError::SignIn(SignInFailure::Refused, Browser::Chrome)
         ));
-        // Once yt-dlp found the video, the cookies were read: the download is what failed.
         let cut = "ERROR: unable to download video data: HTTP Error 403: Forbidden";
         for line in [Some(cut), Some(ASKS_AGE), None] {
             let found = Said {

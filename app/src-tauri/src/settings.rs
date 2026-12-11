@@ -280,17 +280,11 @@ pub struct Settings {
     /// a member sent, and hides quips and replies. This device's choice only, never on the wire.
     /// A field of its own, so older builds ignore it. Off by default.
     pub chat_hand_only: bool,
-    /// "Use my browser's YouTube sign-in": a video that asks for a sign-in is tried again with
-    /// the cookies of `youtube_browser`, read by yt-dlp, never by AudioMosh. This device's choice
-    /// only, never on the wire. A field of its own, so older builds ignore it. Off by default.
     pub youtube_sign_in: bool,
-    /// The browser whose sign-in yt-dlp uses. Only a name from the fixed list, one that yt-dlp
-    /// reads on this OS.
     pub youtube_browser: Browser,
 }
 
 impl Settings {
-    /// The browser a fetch may read a sign-in from, if the member turned that on.
     pub fn sign_in(&self) -> Option<Browser> {
         self.youtube_sign_in.then_some(self.youtube_browser)
     }
@@ -605,7 +599,7 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         _ => d.last_apps,
     };
     let accent = field(&obj, "accent", |_: &Accent| true).unwrap_or(d.accent);
-    let youtube_browser = field(&obj, "youtubeBrowser", |b: &Browser| b.here());
+    let saved_browser = field(&obj, "youtubeBrowser", |b: &Browser| b.here());
     let avatar_now = avatar.unwrap_or(fallback);
     // A missing or bad look is the avatar's. A valid array reads over it, as a peer's look does.
     // A drawn alien replaces the look too: the app saves the two together, so a look kept beside a
@@ -701,10 +695,9 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         aliens_off_controls: field(&obj, "aliensOffControls", |_: &bool| true)
             .unwrap_or(d.aliens_off_controls),
         chat_hand_only: field(&obj, "chatHandOnly", |_: &bool| true).unwrap_or(d.chat_hand_only),
-        // A browser nobody picked, or one yt-dlp cannot read here, leaves the switch off.
-        youtube_sign_in: youtube_browser.is_some()
+        youtube_sign_in: saved_browser.is_some()
             && field(&obj, "youtubeSignIn", |_: &bool| true).unwrap_or(d.youtube_sign_in),
-        youtube_browser: youtube_browser.unwrap_or(d.youtube_browser),
+        youtube_browser: saved_browser.unwrap_or(d.youtube_browser),
     };
     Some(Loaded {
         settings,

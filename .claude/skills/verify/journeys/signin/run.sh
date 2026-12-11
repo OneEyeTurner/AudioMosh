@@ -1,12 +1,3 @@
-# signin: a YouTube video that asks for a sign-in. The app hosts, turns on YouTube links from a folder
-# that stands in for the releases (tools_fixture), and pastes the video's link with "Use my browser's
-# YouTube sign-in" off, on with Chrome and on with Firefox (signin.js). No browser and no account is
-# read: the fake yt-dlp answers by its arguments alone.
-
-# signin_ytdlp <out>: writes <out>/signin-ytdlp.sh, the script MOSH_FAKE_YTDLP names. It keeps each
-# run's arguments in <out>/signin-run-<n>.args. Without --cookies-from-browser it answers as yt-dlp
-# answers an age-restricted video. With chrome it finds no cookie store, and names a path as yt-dlp
-# does. With any other browser it downloads <out>/signin-song.wav.
 signin_ytdlp() {
   local d=$1
   cat >"$d/signin-ytdlp.sh" <<EOF || return 1
@@ -37,7 +28,6 @@ EOF
   chmod +x "$d/signin-ytdlp.sh"
 }
 
-# signin_args <n>: run <n>'s arguments on one line, joined by blanks.
 signin_args() { paste -sd' ' "$OUT/signin-run-$1.args" 2>/dev/null; }
 
 run() {
@@ -81,7 +71,6 @@ PY
   grep -qx 'E2E SIGNED_IN queued=true title=Night Shift (Uncut) error=none' "$log"
   check "signin with Firefox picked the song downloads and queues" $? "$(grep '^E2E SIGNED_IN ' "$log")"
 
-  # Five runs: one with the switch off, then a plain run and a run with cookies for each browser.
   local n; n=$(find "$OUT" -maxdepth 1 -name 'signin-run-*.args' | wc -l)
   [ "$n" = 5 ]; check "signin yt-dlp ran five times: once with the switch off, twice for each browser" $? "$n runs"
   local plain=0 r

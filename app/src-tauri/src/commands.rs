@@ -363,15 +363,13 @@ pub struct AppInfoView {
     discord_presence: bool,
     /// A debug build that an e2e script drives: the sky then takes the journey's events.
     e2e: bool,
-    /// The browsers yt-dlp can read a YouTube sign-in from on this system. Rust owns the list.
     youtube_browsers: Vec<BrowserView>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserView {
-    /// What `youtubeBrowser` in the settings holds.
-    id: &'static str,
+    id: Browser,
     label: &'static str,
 }
 
@@ -380,7 +378,7 @@ fn youtube_browsers() -> Vec<BrowserView> {
         .into_iter()
         .filter(|b| b.here())
         .map(|b| BrowserView {
-            id: b.arg(),
+            id: b,
             label: b.label(),
         })
         .collect()
@@ -2080,16 +2078,16 @@ mod tests {
         assert_eq!(
             list[0],
             BrowserView {
-                id: "firefox",
+                id: Browser::Firefox,
                 label: "Firefox"
             }
         );
-        assert!(
-            list.iter()
-                .all(|b| b.id.bytes().all(|c| c.is_ascii_lowercase()))
+        assert_eq!(
+            serde_json::to_value(&list[0]).unwrap(),
+            serde_json::json!({ "id": "firefox", "label": "Firefox" })
         );
         assert_eq!(
-            list.iter().any(|b| b.id == "safari"),
+            list.iter().any(|b| b.id == Browser::Safari),
             cfg!(target_os = "macos")
         );
     }

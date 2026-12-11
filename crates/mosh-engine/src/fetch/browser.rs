@@ -1,5 +1,3 @@
-//! The browsers yt-dlp can read a YouTube sign-in from.
-
 use serde::{Deserialize, Serialize};
 
 /// A browser yt-dlp reads cookies from. Its name is the whole value of

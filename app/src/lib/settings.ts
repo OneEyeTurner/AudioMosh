@@ -17,6 +17,7 @@ export type Motion = "system" | "reduce" | "full";
 export type TextSize = "normal" | "large";
 /** Which builds the updater follows: published releases, or the dev builds of `main`. */
 export type UpdateChannel = "stable" | "dev";
+export type BrowserId = string;
 /** How often your alien speaks on its own. `off` also hides the other aliens' quips and answers. */
 export type Chatter = "off" | "rare" | "lively";
 /** Whether a round robin slot is one song or a stretch of `turnSec`. */
@@ -133,12 +134,8 @@ export interface Settings {
    * sent, and hides quips and replies. On this device only, never sent to the room. Off by
    * default. */
   chatHandOnly: boolean;
-  /** "Use my browser's YouTube sign-in": a YouTube video that asks for a sign-in is tried again
-   * with the cookies of `youtubeBrowser`, read by yt-dlp. On this device only, never sent to the
-   * room. Off by default. */
   youtubeSignIn: boolean;
-  /** The browser's id, one `appInfo.youtubeBrowsers` lists. Firefox by default. */
-  youtubeBrowser: string;
+  youtubeBrowser: BrowserId;
 }
 
 export const DEFAULT_SETTINGS: Settings = {

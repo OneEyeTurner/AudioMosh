@@ -437,9 +437,7 @@ sleep 30"#,
     const YT: &str = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
     const ASKS: &str = "ERROR: [youtube] dQw4w9WgXcQ: Sign in to confirm your age. This video may be inappropriate for some users. Use --cookies-from-browser or --cookies for the authentication. See  https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp  for how to manually pass cookies.";
 
-    /// A stub for the sign-in tests. Each run writes its arguments to `run-<n>`. A run with
-    /// `--cookies-from-browser` ends as `with_cookies` says, any other run as `without`.
-    fn counting(without: &str, with_cookies: &str) -> Stub {
+    fn stub_by_cookie_flag(without: &str, with_cookies: &str) -> Stub {
         let n = r#"n=$(ls "$D" | grep -c '^run-'); n=$((n+1)); printf '%s\n' "$@" > "$D/run-$n""#;
         Stub::new(&format!(
             "{n}\ncase \"$*\" in\n*--cookies-from-browser*)\n{with_cookies}\n;;\n*)\n{without}\n;;\nesac"
@@ -477,7 +475,7 @@ sleep 30"#,
 
     #[tokio::test]
     async fn a_sign_in_error_with_the_switch_off_asks_for_the_switch() {
-        let stub = counting(&say(ASKS), "cat \"$D/tone.wav\"");
+        let stub = stub_by_cookie_flag(&say(ASKS), "cat \"$D/tone.wav\"");
         let err = get_with(&stub, YT).await.unwrap_err();
         assert!(matches!(err, FetchError::NeedSignIn), "{err:?}");
         assert_eq!(
@@ -492,7 +490,7 @@ sleep 30"#,
     async fn with_the_switch_on_the_browser_is_used_on_a_second_run_only() {
         for (browser, name) in [(Browser::Firefox, "firefox"), (Browser::Chrome, "chrome")] {
             let ok = format!("{META_OK}\ncat \"$D/tone.wav\"");
-            let stub = counting(&say(ASKS), &ok);
+            let stub = stub_by_cookie_flag(&say(ASKS), &ok);
             let opts = signing_in(&stub, Some(browser));
             let f = fetch(&MediaUrl::parse(YT).unwrap(), &opts, |_| {})
                 .await
@@ -524,7 +522,7 @@ sleep 30"#,
             ),
         ];
         for (line, start) in cases {
-            let stub = counting(&say(ASKS), &say(line));
+            let stub = stub_by_cookie_flag(&say(ASKS), &say(line));
             let opts = signing_in(&stub, Some(Browser::Firefox));
             let err = fetch(&MediaUrl::parse(YT).unwrap(), &opts, |_| {})
                 .await
@@ -546,7 +544,7 @@ sleep 30"#,
             "{META_OK}\nhead -c 100 \"$D/tone.wav\"\n{}",
             say("ERROR: unable to download video data: HTTP Error 403: Forbidden")
         );
-        let stub = counting(&say(ASKS), &cut);
+        let stub = stub_by_cookie_flag(&say(ASKS), &cut);
         let opts = signing_in(&stub, Some(Browser::Firefox));
         let err = fetch(&MediaUrl::parse(YT).unwrap(), &opts, |_| {})
             .await
@@ -560,7 +558,7 @@ sleep 30"#,
 
     #[tokio::test]
     async fn cookies_are_not_tried_for_a_link_that_is_not_youtube() {
-        let stub = counting(&say(ASKS), "cat \"$D/tone.wav\"");
+        let stub = stub_by_cookie_flag(&say(ASKS), "cat \"$D/tone.wav\"");
         let opts = signing_in(&stub, Some(Browser::Firefox));
         let err = fetch(
             &MediaUrl::parse("https://example.com/watch").unwrap(),
@@ -577,7 +575,7 @@ sleep 30"#,
 
     #[tokio::test]
     async fn cookies_are_not_tried_when_youtube_asks_for_no_sign_in() {
-        let stub = counting(
+        let stub = stub_by_cookie_flag(
             &say("ERROR: [youtube] dQw4w9WgXcQ: Video unavailable. This video is private"),
             "cat \"$D/tone.wav\"",
         );

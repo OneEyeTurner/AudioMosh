@@ -180,7 +180,6 @@ impl MediaUrl {
         }
     }
 
-    /// The link is a YouTube video, in any of the forms [`youtube_id`] reads.
     pub(crate) fn is_youtube(&self) -> bool {
         youtube_id(&self.url).is_some()
     }
