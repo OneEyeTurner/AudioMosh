@@ -317,7 +317,7 @@ pub(super) async fn read_stderr(stderr: impl AsyncRead + Unpin, meta: mpsc::Send
             said.found = true;
             continue;
         }
-        let Some((level, rest)) = line
+        let Some((is_error, rest)) = line
             .strip_prefix("ERROR:")
             .map(|r| (true, r))
             .or_else(|| line.strip_prefix("WARNING:").map(|r| (false, r)))
@@ -330,7 +330,7 @@ pub(super) async fn read_stderr(stderr: impl AsyncRead + Unpin, meta: mpsc::Send
         {
             said.undecrypted = true;
         }
-        if level {
+        if is_error {
             said.error = Some(line);
         } else {
             said.warning = Some(line);
@@ -415,12 +415,11 @@ pub(super) async fn download(
     opts: &FetchOptions,
     progress: &mut (impl FnMut(&Progress) + Send),
 ) -> Result<Fetched, FetchError> {
-    match run(program, url, opts, None, progress).await {
-        Err(FetchError::NeedSignIn) => match opts.sign_in {
-            Some(browser) => run(program, url, opts, Some(browser), progress).await,
-            None => Err(FetchError::NeedSignIn),
-        },
-        r => r,
+    match (run(program, url, opts, None, progress).await, opts.sign_in) {
+        (Err(FetchError::NeedSignIn), Some(browser)) => {
+            run(program, url, opts, Some(browser), progress).await
+        }
+        (r, _) => r,
     }
 }
 
