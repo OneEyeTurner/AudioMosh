@@ -133,6 +133,12 @@ export interface Settings {
    * sent, and hides quips and replies. On this device only, never sent to the room. Off by
    * default. */
   chatHandOnly: boolean;
+  /** "Use my browser's YouTube sign-in": a YouTube video that asks for a sign-in is tried again
+   * with the cookies of `youtubeBrowser`, read by yt-dlp. On this device only, never sent to the
+   * room. Off by default. */
+  youtubeSignIn: boolean;
+  /** The browser's id, one `appInfo.youtubeBrowsers` lists. Firefox by default. */
+  youtubeBrowser: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -184,6 +190,8 @@ export const DEFAULT_SETTINGS: Settings = {
   parkAliens: false,
   aliensOffControls: true,
   chatHandOnly: false,
+  youtubeSignIn: false,
+  youtubeBrowser: "firefox",
 };
 
 export const MAX_VOLUME = 200;

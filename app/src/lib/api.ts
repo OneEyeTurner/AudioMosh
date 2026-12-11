@@ -180,6 +180,8 @@ export interface AppInfo {
   discordPresence: boolean;
   /** True only in a debug build an end-to-end script runs. Absent or false otherwise. */
   e2e?: boolean;
+  /** The browsers yt-dlp can read a YouTube sign-in from on this system. Rust owns the list. */
+  youtubeBrowsers: { id: string; label: string }[];
 }
 /** `knownPlayer`: a music player, whose share shows its song by default. */
 export interface AppEntry { name: string; binary: string | null; knownPlayer: boolean }

@@ -124,5 +124,7 @@ test("the defaults match the Rust defaults", () => {
     parkAliens: false,
     aliensOffControls: true,
     chatHandOnly: false,
+    youtubeSignIn: false,
+    youtubeBrowser: "firefox",
   });
 });

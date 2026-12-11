@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
+  import { store } from "./store.svelte";
   import { youtube } from "./youtube.svelte";
   import { removeQuestion, statusText, UPDATE_RULE } from "./youtube";
   import { ago } from "./update";
@@ -7,6 +8,8 @@
   import InstallYourself from "./InstallYourself.svelte";
 
   const v = $derived(youtube.view);
+  const signIn = $derived(store.settings.youtubeSignIn);
+  const browsers = $derived(store.appInfo?.youtubeBrowsers ?? []);
   const busy = $derived(youtube.installing || youtube.updating || youtube.removing);
 
   // "Last checked" counts up while Settings is open.
@@ -98,6 +101,37 @@
   {:else if v && !v.system && !v.supported}
     <InstallYourself summary="Install it yourself" />
   {/if}
+
+  <label class="check">
+    <input
+      type="checkbox"
+      data-testid="youtube-signin"
+      checked={signIn}
+      aria-describedby="youtube-signin-help"
+      onchange={(e) => void store.saveSettings({ youtubeSignIn: e.currentTarget.checked })}
+    />
+    <span>
+      <span class="setting-label">Use my browser's YouTube sign-in</span>
+      <span class="help" id="youtube-signin-help">For videos YouTube shows only to a signed-in account, such as age-restricted ones. When a video asks for a sign-in, yt-dlp reads the cookies of the browser you pick, on this computer, and downloads as your YouTube account. AudioMosh never reads or keeps the cookies, and nothing is sent to the room. YouTube may limit an account that is used this way.</span>
+    </span>
+  </label>
+
+  {#if signIn}
+    <div class="setting">
+      <label class="setting-label" for="settings-youtube-browser">Browser</label>
+      <select
+        class="input"
+        id="settings-youtube-browser"
+        data-testid="youtube-browser"
+        value={store.settings.youtubeBrowser}
+        aria-describedby="youtube-browser-help"
+        onchange={(e) => void store.saveSettings({ youtubeBrowser: e.currentTarget.value })}
+      >
+        {#each browsers as b (b.id)}<option value={b.id}>{b.label}</option>{/each}
+      </select>
+      <span class="help" id="youtube-browser-help">Pick a browser that is signed in to YouTube. Firefox is the most reliable. Chrome and Edge on Windows lock their cookies, so yt-dlp often cannot read them.</span>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -110,6 +144,10 @@
   .result.ok { color: var(--green-text); }
   .result.error { color: var(--red-text); }
   .small { font-size: 12px; }
+  .check { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+  .check input { accent-color: var(--accent-strong); width: 16px; height: 16px; margin: 2px 0 0; flex: none; }
+  .check > span { display: flex; flex-direction: column; gap: 2px; }
+  select { max-width: 200px; }
   dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; }
   dt { color: var(--muted); }
   dd { margin: 0; overflow-wrap: anywhere; }
