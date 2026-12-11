@@ -1,11 +1,14 @@
 //! The hand-off driver against a fake control and a room state the test moves by hand. Real
-//! time: each test waits out the 1 s debounce once or twice.
+//! time: each test waits out the 1 s debounce once or twice, and the song tests wait out
+//! `TAIL_MS` and `BOUNDARY_HOLD_MS`.
 
 use super::*;
 use mosh_audio::capture::AppMatch;
 use mosh_audio::control::PlayerRef;
+use mosh_core::handoff::{BOUNDARY_HOLD_MS, SILENCE_AFTER_MS, TAIL_MS};
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId};
-use mosh_core::room::{Intent, SourceInfo, SourceKind, apply, away, join, tick};
+use mosh_core::room::{Intent, SourceInfo, SourceKind, apply, away, join, song_over, tick};
+use mosh_core::turns::{Block, DEFAULT_LONG_SONG_MS, Over, Sequence, Slot, TurnRule};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// Records every call. The counters and `unmuted` steer the answers.
@@ -23,6 +26,34 @@ struct Fake {
     can: Mutex<Option<Can>>,
     /// How long a resume takes.
     resume_takes: Mutex<Duration>,
+    /// Whether this system tells a player's move to its next song, and how long the watch takes
+    /// to start.
+    watches: Mutex<bool>,
+    watch_takes: Mutex<Duration>,
+    /// What the running watch calls on a start, and whether the watch has dropped.
+    on_start: Mutex<Option<OnStart>>,
+    watch_dropped: Arc<AtomicBool>,
+    /// How the pause at a song's start goes, and the starts it was asked for.
+    at_start: Mutex<AtStartAnswer>,
+    starts_paused: Mutex<Vec<SongStart>>,
+}
+
+type OnStart = Box<dyn Fn(SongStart) + Send>;
+
+#[derive(Clone, Copy)]
+enum AtStartAnswer {
+    Pauses,
+    NotPlaying,
+    Fails,
+}
+
+/// A watch that tells the fake when it drops.
+struct Dropping(Arc<AtomicBool>);
+
+impl Drop for Dropping {
+    fn drop(&mut self) {
+        self.0.store(true, Relaxed);
+    }
 }
 
 impl Fake {
@@ -42,7 +73,28 @@ impl Fake {
                 play_pause: true,
             })),
             resume_takes: Mutex::new(Duration::ZERO),
+            watches: Mutex::new(true),
+            watch_takes: Mutex::new(Duration::ZERO),
+            on_start: Mutex::new(None),
+            watch_dropped: Arc::default(),
+            at_start: Mutex::new(AtStartAnswer::Pauses),
+            starts_paused: Mutex::default(),
         })
+    }
+    /// The player moves to its next song, `track`.
+    async fn song_starts(&self, track: &str) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.on_start.lock().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "the song watch never started");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        (self.on_start.lock().unwrap().as_ref().unwrap())(SongStart {
+            player: PlayerRef {
+                name: "org.mpris.MediaPlayer2.fake".into(),
+                owner: ":1.1".into(),
+            },
+            track: Some(track.into()),
+        });
     }
     fn calls(&self) -> Vec<&'static str> {
         self.calls.lock().unwrap().clone()
@@ -160,6 +212,38 @@ impl Control for Fake {
         }
         Ok(PressResult::Done)
     }
+    fn watch_songs(
+        &self,
+        _: &Target,
+        on_start: Box<dyn Fn(SongStart) + Send>,
+    ) -> Option<SongWatch> {
+        std::thread::sleep(*self.watch_takes.lock().unwrap());
+        if !*self.watches.lock().unwrap() {
+            return None;
+        }
+        *self.on_start.lock().unwrap() = Some(on_start);
+        Some(SongWatch::new(Box::new(Dropping(
+            self.watch_dropped.clone(),
+        ))))
+    }
+    fn pause_at_start(&self, _: &Target, start: &SongStart) -> Result<PauseResult, ControlError> {
+        self.log("pause_at_start");
+        self.starts_paused.lock().unwrap().push(start.clone());
+        match *self.at_start.lock().unwrap() {
+            AtStartAnswer::Pauses => {
+                let mut playing = self.playing.lock().unwrap();
+                if !*playing {
+                    return Ok(PauseResult::NotPlaying);
+                }
+                *playing = false;
+                Ok(PauseResult::Paused(Paused {
+                    players: vec![start.player.clone()],
+                }))
+            }
+            AtStartAnswer::NotPlaying => Ok(PauseResult::NotPlaying),
+            AtStartAnswer::Fails => Err(ControlError::Backend("busy".into())),
+        }
+    }
 }
 
 const BOTH: Support = Support {
@@ -177,6 +261,15 @@ fn me_publishing(mine: Arc<AtomicBool>) -> Me {
     Me {
         peer: PeerId([ME.0; 32]),
         publishes: Arc::new(move |s| s == MINE && mine.load(Relaxed)),
+        shows: Arc::new(|_| true),
+    }
+}
+
+/// Me, with the room showing a song for my share only while `shown` is true.
+fn me_shown(shown: Arc<AtomicBool>) -> Me {
+    Me {
+        shows: Arc::new(move |_| shown.load(Relaxed)),
+        ..me()
     }
 }
 const MINE: SourceId = SourceId(0);
@@ -822,4 +915,251 @@ async fn a_share_whose_member_is_not_listed_is_off_stage() {
     );
     assert!(!fake.calls().contains(&"next"), "{:?}", fake.calls());
     h.close().await;
+}
+
+fn key(member: MemberIdx) -> StreamKey {
+    StreamKey {
+        member,
+        source: MINE,
+    }
+}
+
+/// A round robin from the host, a block of `slots` songs for each `(member, slots)`. My share, 1,
+/// holds the stage first. With `others`, the host's share is ready too.
+fn turns_room(blocks: &[(MemberIdx, u8)], others: bool) -> RoomState {
+    let mut s = room();
+    if !others {
+        apply(&mut s, MemberIdx(0), Intent::Unpublish(MINE), 0).unwrap();
+    }
+    let rule = TurnRule {
+        sequence: Sequence {
+            blocks: blocks
+                .iter()
+                .map(|&(member, slots)| Block { member, slots })
+                .collect(),
+            follows: None,
+            each: 1,
+            shuffle: false,
+        },
+        slot: Slot::Song,
+        long_song_ms: DEFAULT_LONG_SONG_MS,
+    };
+    apply(&mut s, MemberIdx(0), Intent::SetTurns { rule, seed: 7 }, 0).unwrap();
+    assert_eq!(s.first_seat(), Some(key(ME)), "my share's turn");
+    s
+}
+
+/// The host counts the song on stage as ended, as its song watch does.
+fn song_ends(tx: &watch::Sender<RoomState>, on_stage: MemberIdx) {
+    tx.send_modify(|s| {
+        assert!(song_over(s, key(on_stage), Over::Ended, s.clock.0));
+    });
+}
+
+/// My turn alone, then the host's: the turn passes at the end of my song.
+fn passing() -> RoomState {
+    turns_room(&[(ME, 1), (MemberIdx(0), 1)], true)
+}
+
+async fn event_within(rx: &mut mpsc::UnboundedReceiver<HandoffEvent>, ms: u64) -> HandoffEvent {
+    tokio::time::timeout(Duration::from_millis(ms), rx.recv())
+        .await
+        .expect("no hand-off event")
+        .expect("events closed")
+}
+
+/// Long enough for a pause at a boundary to have run, if one was due.
+const AFTER_TAIL: Duration = Duration::from_millis(TAIL_MS + 250);
+
+#[tokio::test]
+async fn a_turn_that_passes_pauses_the_player_at_the_songs_start_before_the_stage_moves() {
+    let (tx, state) = watch::channel(passing());
+    let fake = Fake::new(BOTH);
+    let (h, mut events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
+    h.track(MINE, spotify(), Policy::Pause);
+    fake.song_starts("/track/2").await;
+    let started = Instant::now();
+    assert_eq!(next_event(&mut events).await.held, Held::Paused);
+    let after = started.elapsed();
+    assert!(
+        after >= Duration::from_millis(TAIL_MS - 10)
+            && after < Duration::from_millis(TAIL_MS + 400),
+        "paused {after:?} after the start"
+    );
+    assert_eq!(fake.calls(), ["pause_at_start"], "the stage has not moved");
+    assert_eq!(
+        fake.starts_paused.lock().unwrap()[0].track.as_deref(),
+        Some("/track/2")
+    );
+    assert!(!*fake.playing.lock().unwrap());
+
+    // The host counts the song's end and moves the stage: the pause stays, and no second one runs.
+    song_ends(&tx, ME);
+    tokio::time::sleep(Duration::from_millis(SILENCE_AFTER_MS + 300)).await;
+    assert!(!fake.calls().contains(&"pause"), "{:?}", fake.calls());
+    assert!(!fake.calls().contains(&"resume"), "{:?}", fake.calls());
+    assert!(events.try_recv().is_err());
+
+    // The host's song ends, and the turn comes back to my share.
+    song_ends(&tx, MemberIdx(0));
+    assert_eq!(next_event(&mut events).await.held, Held::Nothing);
+    assert!(*fake.playing.lock().unwrap());
+    assert_eq!(fake.calls().last(), Some(&"resume"));
+    assert!(!fake.calls().contains(&"pause"), "{:?}", fake.calls());
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_block_with_slots_left_or_nobody_else_ready_leaves_the_player_playing() {
+    let rooms = [
+        turns_room(&[(ME, 2), (MemberIdx(0), 1)], true),
+        turns_room(&[(ME, 1), (MemberIdx(0), 1)], false),
+    ];
+    for room in rooms {
+        let (_tx, state) = watch::channel(room);
+        let fake = Fake::new(BOTH);
+        let (h, mut events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
+        h.track(MINE, spotify(), Policy::Pause);
+        fake.song_starts("/track/2").await;
+        tokio::time::sleep(AFTER_TAIL).await;
+        assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+        assert!(*fake.playing.lock().unwrap());
+        assert!(events.try_recv().is_err());
+        h.close().await;
+    }
+}
+
+#[tokio::test]
+async fn a_room_that_shows_no_song_for_the_share_leaves_the_player_playing() {
+    let (_tx, state) = watch::channel(passing());
+    let fake = Fake::new(BOTH);
+    let shown = Arc::new(AtomicBool::new(false));
+    let (h, mut events) =
+        Handoff::start(me_shown(shown), state, fake.clone(), Journal::in_memory());
+    h.track(MINE, spotify(), Policy::Pause);
+    fake.song_starts("/track/2").await;
+    tokio::time::sleep(AFTER_TAIL).await;
+    assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+    assert!(events.try_recv().is_err());
+    h.close().await;
+}
+
+#[tokio::test]
+async fn muting_or_doing_nothing_leaves_the_player_playing_at_a_change_of_song() {
+    for policy in [Policy::Mute, Policy::Off] {
+        let (_tx, state) = watch::channel(passing());
+        let fake = Fake::new(BOTH);
+        let (h, mut events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
+        h.track(MINE, spotify(), policy);
+        fake.song_starts("/track/2").await;
+        tokio::time::sleep(AFTER_TAIL).await;
+        assert!(fake.calls().is_empty(), "{policy:?} {:?}", fake.calls());
+        assert!(events.try_recv().is_err());
+        h.close().await;
+    }
+}
+
+#[tokio::test]
+async fn a_stage_that_does_not_move_after_the_pause_gets_the_player_back() {
+    let (_tx, state) = watch::channel(passing());
+    let fake = Fake::new(BOTH);
+    let (h, mut events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
+    h.track(MINE, spotify(), Policy::Pause);
+    fake.song_starts("/track/2").await;
+    assert_eq!(next_event(&mut events).await.held, Held::Paused);
+    let paused_at = Instant::now();
+    assert_eq!(
+        event_within(&mut events, BOUNDARY_HOLD_MS + 2_000)
+            .await
+            .held,
+        Held::Nothing
+    );
+    let held_for = paused_at.elapsed();
+    assert!(
+        held_for >= Duration::from_millis(BOUNDARY_HOLD_MS - 100)
+            && held_for < Duration::from_millis(BOUNDARY_HOLD_MS + 1_000),
+        "resumed {held_for:?} after the pause"
+    );
+    assert!(*fake.playing.lock().unwrap());
+    assert_eq!(fake.calls().last(), Some(&"resume"));
+    assert!(!fake.calls().contains(&"pause"), "{:?}", fake.calls());
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_system_with_no_song_watch_pauses_after_the_stage_left() {
+    let (tx, state) = watch::channel(passing());
+    let fake = Fake::new(BOTH);
+    *fake.watches.lock().unwrap() = false;
+    let (h, mut events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
+    h.track(MINE, spotify(), Policy::Pause);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(fake.on_start.lock().unwrap().is_none());
+    song_ends(&tx, ME);
+    let moved = Instant::now();
+    assert_eq!(next_event(&mut events).await.held, Held::Paused);
+    assert!(moved.elapsed() >= Duration::from_millis(SILENCE_AFTER_MS - 20));
+    assert_eq!(fake.calls(), ["pause"]);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_pause_at_the_start_that_finds_nothing_or_fails_holds_nothing_and_the_usual_pause_follows()
+ {
+    for answer in [AtStartAnswer::NotPlaying, AtStartAnswer::Fails] {
+        let (tx, state) = watch::channel(passing());
+        let fake = Fake::new(BOTH);
+        *fake.at_start.lock().unwrap() = answer;
+        let (h, mut events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
+        h.track(MINE, spotify(), Policy::Pause);
+        fake.song_starts("/track/2").await;
+        wait_for_call(&fake, "pause_at_start").await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(events.try_recv().is_err(), "nothing is held");
+        assert_eq!(h.status()[0].3, Held::Nothing);
+        assert!(*fake.playing.lock().unwrap());
+
+        song_ends(&tx, ME);
+        let moved = Instant::now();
+        assert_eq!(next_event(&mut events).await.held, Held::Paused);
+        assert!(moved.elapsed() >= Duration::from_millis(SILENCE_AFTER_MS - 20));
+        assert_eq!(fake.calls(), ["pause_at_start", "pause"]);
+        h.close().await;
+    }
+}
+
+#[tokio::test]
+async fn the_song_watch_ends_with_the_share_and_with_a_task_that_ended_before_it_started() {
+    let (_tx, state) = watch::channel(passing());
+    let fake = Fake::new(BOTH);
+    let (h, _events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
+    h.track(MINE, spotify(), Policy::Pause);
+    fake.song_starts("/track/2").await;
+    assert!(
+        !fake.watch_dropped.load(Relaxed),
+        "kept while the share runs"
+    );
+    h.untrack(MINE).await;
+    wait_dropped(&fake).await;
+
+    // Connecting takes longer than the share lives.
+    let fake = Fake::new(BOTH);
+    *fake.watch_takes.lock().unwrap() = Duration::from_millis(400);
+    let (_tx, state) = watch::channel(passing());
+    let (h, _events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
+    h.track(MINE, spotify(), Policy::Pause);
+    h.untrack(MINE).await;
+    wait_dropped(&fake).await;
+    assert!(fake.on_start.lock().unwrap().is_some(), "it did start");
+}
+
+async fn wait_dropped(fake: &Fake) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !fake.watch_dropped.load(Relaxed) {
+        assert!(
+            Instant::now() < deadline,
+            "the song watch was never dropped"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
