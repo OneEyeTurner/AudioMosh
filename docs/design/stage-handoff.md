@@ -120,6 +120,12 @@ It is the second way the hand-off acts on a player it did not pause, after the p
 
 **The host's count.** The paused player still shows its new song, so the host's song watch sees the change and counts the old song once, as ended: a song that moves on within 1.5 s of its end (`DRIFT_MS`) ended. The 30 s rule for a paused player cannot fire, since the turn ends, or the hold gives up, within 5 s. The host now also waits 250 ms (`END_GRACE_MS`) from the tick it first sees a live song moved on at its end, as it does when a song's progress reaches the end, so the room hears the last of it. A change of song that is a skip still ends the song at once.
 
+**Measured after.** The same journey, 7 runs and 21 boundaries: the next turn starts within 0.03 s of the song's first sample, the room hears at most 0.04 s of that song before the stage moves, and at most 0.06 s of the song that ended is missing, all near the 0.02 s a reading of the recording can tell. With the host sharing the player instead, 2 runs and 8 boundaries, the next turn starts within 0.02 s of the start (1.21 to 1.35 s in before). Each run passes the journey's checks, which allow 0.3 s.
+
+| Before: the next turn starts 1.35 to 1.58 s in, and one boundary loses the last 0.39 s | After: each song plays whole and the next starts at 0.00 to 0.01 s |
+|---|---|
+| ![Spectrogram of what a listener heard on main](stage-handoff/before.webp) | ![Spectrogram of what a listener heard with the pause between two songs](stage-handoff/after.webp) |
+
 **Where it does not apply.** A player that sends no event when its song changes, or sends it late, gets the usual pause. So do Windows and macOS for now: SMTC has the event (`MediaPropertiesChanged`) and a seek (`TryChangePlaybackPositionAsync`), but nothing here could build or run them, and a wrong seek on a friend's player is worse than today's delay. AppleScript has no event for a change of song. Measured with mpv only. Cider, Spotify and the browsers send the same signal, but how early each sends it is not measured.
 
 ## Matching the shared source
