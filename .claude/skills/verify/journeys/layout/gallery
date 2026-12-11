@@ -1,4 +1,4 @@
-what  the room page lines up: one height in each bar, one column on the stage card, visuals that reach past the card, saucers under the page, and a chat window that hides the aliens' own lines
+what  the room page lines up: one height in each bar, one column on the stage card, visuals that reach past the card, saucers that fly only in the page's open space, a chat window that hides the aliens' own lines, and an Added line that goes by itself
 shot  layout-column-bars the stage card on a live share with the Bars look: the state, the look picker and the favorites in one column
 shot  layout-column-moons the same card with the Moons look: the column has not moved
 shot  layout-wide-moons Moons on dj's beat: the orbits run past the card's left edge
@@ -6,8 +6,14 @@ shot  layout-wide-sparks Sparks on dj's beat
 shot  layout-wide-aurora Aurora on dj's beat: the light ends in its own curve
 shot  layout-narrow-moons Moons in a 640 px window
 shot  layout-narrow-aurora Aurora in a 640 px window
-shot  layout-saucers saucers flying under the page: no card, button or text is covered
+shot  layout-saucers the dark theme with two rows: the page leaves no open space a saucer fits, so none shows over a row or anywhere
+shot  layout-open-wave one row, as in the owner's window: the stadium wave flies in the open space under the list
+shot  layout-open-mosh the mosh pit in the same space: rushes and crashes stay clear of the page
+shot  layout-open-conga the conga in the same space: one line along the strip
 shot  layout-chat-all the chat window with the switch off: every line
 shot  layout-chat the chat window with Hide automated messages on: typed words and reactions only
+shot  layout-aloft the rows folded: a flying saucer shows in the open sky under the list, clear of the page
 shot  layout-settings Settings, Appearance: Park the aliens and Keep aliens off the controls
-shot  layout-parked the room with the aliens parked while the beat plays
+shot  layout-parked the rows folded and the aliens parked while the beat plays: each shows in open sky, clear of the page
+shot  layout-added a pasted link: the line under the link box says Added
+shot  layout-added-gone about 6 s later: the line is gone

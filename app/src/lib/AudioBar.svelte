@@ -68,7 +68,7 @@
 {#if store.shareSheet}<ShareSheet onclose={() => (store.shareSheet = false)} />{/if}
 
 <style>
-  .myaudio { position: relative; display: flex; flex: 1 1 200px; max-width: 380px; min-width: 0; margin-left: auto; }
+  .myaudio { position: relative; display: flex; flex: 1; min-width: 0; }
   .aubar {
     display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0; min-height: var(--control-h); padding: 0 2px;
     border-radius: 12px; border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--hairline)); background: var(--live-soft);
@@ -95,7 +95,6 @@
   .aujoin { flex: none; display: inline-flex; }
   .austop { color: var(--red-text); }
   @media (max-width: 719px) {
-    .myaudio { flex: 1 1 100%; max-width: none; margin-left: 0; }
     .idle .t { display: none; }
     .idle { justify-content: flex-end; }
   }

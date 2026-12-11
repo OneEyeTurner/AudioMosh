@@ -234,8 +234,8 @@ pub struct Seat {
     /// The share of the stream's own volume everyone hears, in percent, 0 to
     /// [`MAX_SEAT_LEVEL`]. Always [`MAX_SEAT_LEVEL`] outside Multi.
     pub level: u8,
-    /// The host, when the host set `level` on another member's seat. `None` when the seat's own
-    /// member set it last, or nobody did. Always `None` outside Multi.
+    /// The member who set `level` on another member's seat. `None` when the seat's own member
+    /// set it last, or nobody did. Always `None` outside Multi.
     pub set_by: Option<MemberIdx>,
 }
 
@@ -434,8 +434,8 @@ pub enum Intent {
     SetAvatar(Avatar),
     /// Multi only: the stream's member or the host takes its seat off stage.
     LeaveStage(StreamKey),
-    /// Multi only: the stream's member or the host sets its seat's level, in percent. A level
-    /// over [`MAX_SEAT_LEVEL`] is cut to it.
+    /// Multi only: any member sets the level of any seat, in percent. A level over
+    /// [`MAX_SEAT_LEVEL`] is cut to it.
     SetSeatLevel {
         key: StreamKey,
         level: u8,
@@ -856,11 +856,14 @@ pub fn apply(
                 }
             }
             Intent::LeaveStage(key) => {
-                seat_may_change(s, from, key)?;
+                multi_seat(s, key)?;
+                if from != key.member && from != s.host {
+                    return Err(Reject::NotYours);
+                }
                 s.stage.retain(|t| t.key != key);
             }
             Intent::SetSeatLevel { key, level } => {
-                seat_may_change(s, from, key)?;
+                multi_seat(s, key)?;
                 if let Some(seat) = s.stage.iter_mut().find(|t| t.key == key) {
                     seat.level = level.min(MAX_SEAT_LEVEL);
                     seat.set_by = (from != key.member).then_some(from);
@@ -1035,15 +1038,12 @@ fn move_among_owners_places(queue: &mut [QueueEntry], at: usize, dest: usize) {
     }
 }
 
-fn seat_may_change(s: &RoomState, from: MemberIdx, key: StreamKey) -> Result<(), Reject> {
+fn multi_seat(s: &RoomState, key: StreamKey) -> Result<(), Reject> {
     if s.mode != Mode::Multi {
         return Err(Reject::WrongMode);
     }
     if !s.on_stage(key) {
         return Err(Reject::NotSeated);
-    }
-    if from != key.member && from != s.host {
-        return Err(Reject::NotYours);
     }
     Ok(())
 }
@@ -4046,11 +4046,52 @@ mod tests {
     }
 
     #[test]
-    fn multi_nobody_else_sets_a_level_and_only_a_seat_has_one() {
+    fn multi_any_member_sets_any_seat_level_and_the_seat_names_them() {
+        let mut s = room(4);
+        mode(&mut s, ModeKind::Multi);
+        for who in 1..=2 {
+            sit(&mut s, who, 0);
+        }
+        set_level(&mut s, 2, key(1, 0), 30).unwrap();
+        let seat = s.seat(key(1, 0)).unwrap();
+        assert_eq!(
+            (seat.level, seat.set_by),
+            (30, Some(MemberIdx(2))),
+            "another seat's member"
+        );
+        set_level(&mut s, 3, key(1, 0), 45).unwrap();
+        let seat = s.seat(key(1, 0)).unwrap();
+        assert_eq!(
+            (seat.level, seat.set_by),
+            (45, Some(MemberIdx(3))),
+            "a member with no seat, who is not the host"
+        );
+        set_level(&mut s, 1, key(1, 0), 45).unwrap();
+        assert_eq!(
+            s.seat(key(1, 0)).unwrap().set_by,
+            None,
+            "its member set it again"
+        );
+        assert_eq!(
+            go(&mut s, 3, Intent::LeaveStage(key(1, 0))),
+            Err(Reject::NotYours),
+            "taking a seat off stage stays with its member and the host"
+        );
+        set_level(&mut s, 3, key(2, 0), 15).unwrap();
+        leave(&mut s, MemberIdx(3));
+        let seat = s.seat(key(2, 0)).unwrap();
+        assert_eq!(
+            (seat.level, seat.set_by),
+            (15, None),
+            "the level stays when the member who set it leaves the room"
+        );
+        assert_eq!(crate::wire::validate_state(&s), Ok(()));
+    }
+
+    #[test]
+    fn multi_only_a_seat_in_multi_has_a_level() {
         let mut s = seated(2);
         let before = s.clone();
-        assert_eq!(set_level(&mut s, 2, key(1, 0), 10), Err(Reject::NotYours));
-        assert_eq!(set_level(&mut s, 1, key(2, 0), 10), Err(Reject::NotYours));
         assert_eq!(set_level(&mut s, 0, key(0, 0), 10), Err(Reject::NotSeated));
         assert_eq!(set_level(&mut s, 1, key(1, 9), 10), Err(Reject::NotSeated));
         assert_eq!(s, before);

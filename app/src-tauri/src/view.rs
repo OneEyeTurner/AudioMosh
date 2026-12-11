@@ -320,11 +320,9 @@ pub struct SeatView {
     pub playing: NowPlayingView,
     /// The seat's level in percent, 0 to 100, as everyone hears it. Always 100 outside Multi.
     pub level: u8,
-    /// The host, when it set the level of another member's seat.
+    /// The member who set the level of another member's seat.
     pub set_by: Option<u8>,
-    /// The viewer may set the seat's level: its member or the host, in Multi.
-    pub can_level: bool,
-    /// The viewer may take the seat off stage: the same members.
+    /// The viewer may take the seat off stage: its member or the host, in Multi.
     pub can_leave: bool,
 }
 
@@ -418,7 +416,6 @@ fn seats(s: &RoomState, me: MemberIdx, host_speaks: Version) -> Vec<SeatView> {
                 playing: playing_view(s, &c)?,
                 level: seat.level,
                 set_by: seat.set_by.map(|m| m.0),
-                can_level: c.leave,
                 can_leave: c.leave,
             })
         })
@@ -1299,7 +1296,7 @@ mod tests {
     }
 
     #[test]
-    fn multi_shows_a_seat_per_stream_with_its_level_and_who_may_set_it() {
+    fn multi_shows_a_seat_per_stream_with_its_level_who_set_it_and_who_may_take_it_off() {
         let mut s = RoomState::default();
         let host = join(&mut s, PeerId([9; 32]), "host".into(), PeerAddr::default()).unwrap();
         let ada = join(&mut s, PeerId([1; 32]), "ada".into(), PeerAddr::default()).unwrap();
@@ -1319,7 +1316,7 @@ mod tests {
         };
         apply(
             &mut s,
-            host,
+            ada,
             Intent::SetSeatLevel {
                 key: key(bo),
                 level: 40,
@@ -1332,23 +1329,24 @@ mod tests {
         let seats: Vec<_> = v
             .seats
             .iter()
-            .map(|x| (x.playing.key, x.level, x.set_by, x.can_level, x.can_leave))
+            .map(|x| (x.playing.key, x.level, x.set_by, x.can_leave))
             .collect();
         assert_eq!(
             seats,
             vec![
-                (key(ada).into(), 100, None, true, true),
-                (key(bo).into(), 40, Some(host.0), false, false),
-            ]
+                (key(ada).into(), 100, None, true),
+                (key(bo).into(), 40, Some(ada.0), false),
+            ],
+            "a guest set another guest's level, and may not take that seat off"
         );
         assert_eq!(v.stage, Some(key(ada).into()), "the first seat");
         assert_eq!(v.now_playing.as_ref(), Some(&v.seats[0].playing));
         let host_sees = room_view(&s, host, &LooksTable::new(), Version::NEWEST);
-        assert!(host_sees.seats.iter().all(|x| x.can_level && x.can_leave));
+        assert!(host_sees.seats.iter().all(|x| x.can_leave));
         let json = serde_json::to_value(&v).unwrap();
-        assert_eq!(json["seats"][1]["setBy"], host.0);
+        assert_eq!(json["seats"][1]["setBy"], ada.0);
         assert_eq!(json["seats"][1]["level"], 40);
-        assert_eq!(json["seats"][1]["canLevel"], false);
+        assert_eq!(json["seats"][1]["canLeave"], false);
         assert_eq!(
             json["seats"][1]["kind"], "live",
             "the stream's fields are flat"
@@ -1379,8 +1377,8 @@ mod tests {
         assert_eq!(v.seats.len(), 1);
         let seat = &v.seats[0];
         assert_eq!(
-            (seat.level, seat.set_by, seat.can_level, seat.can_leave),
-            (100, None, false, false)
+            (seat.level, seat.set_by, seat.can_leave),
+            (100, None, false)
         );
     }
 }

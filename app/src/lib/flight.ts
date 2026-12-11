@@ -41,12 +41,14 @@ export interface Craft {
   crashWith: Craft | null;
   /** The pattern slot it flies to. */
   slot: number;
+  /** Kept off the controls, the open space has no room for it: it neither flies nor shows. */
+  hid: boolean;
 }
 
 export function newCraft(idx: number, x = 0, y = -60): Craft {
   return {
     idx, x, y, vx: 0, vy: 90, away: false, r: 30, foot: footprint(0.68, 0), role: null, dockTo: null, docked: false, dockDy: 0,
-    rush: null, rushBeat: -1e9, dash: null, crashAt: -1e9, crashWith: null, slot: 0,
+    rush: null, rushBeat: -1e9, dash: null, crashAt: -1e9, crashWith: null, slot: 0, hid: false,
   };
 }
 
@@ -80,6 +82,74 @@ export const inRect = (x: number, y: number, k: Rect, px: number, py: number): b
 /** Whether a saucer's art or name tag lies on the control kept clear in `k`: the room fades such a saucer. */
 export const covers = (c: Craft, k: Rect): boolean => inRect(c.x, c.y + c.foot.dy, k, c.foot.hw - PAD, c.foot.hh - PAD);
 
+/** The sides of a box in the sky, in px. */
+export interface Sides { left: number; top: number; right: number; bottom: number }
+/** A side that no panel bounds lies this far off. */
+export const FAR = 1e4;
+
+/** The box round a saucer's art and name tag that holds no panel: what the saucer draws past them is
+ * cut at the nearest panel's edge. Null when a panel lies on the art or the tag. */
+export function openRound(c: Craft, panels: readonly Rect[]): Sides | null {
+  const hw = c.foot.hw - PAD, l = c.x - hw, r = c.x + hw, t = c.y + c.foot.top, b = c.y + c.foot.bottom;
+  const open = { left: -FAR, top: -FAR, right: FAR, bottom: FAR };
+  for (const p of panels) {
+    const left = l - p.x - p.w, above = t - p.y - p.h, right = p.x - r, below = p.y - b, gap = Math.max(left, above, right, below);
+    if (gap < 0) return null;
+    if (gap === above) open.top = Math.max(open.top, p.y + p.h);
+    else if (gap === below) open.bottom = Math.min(open.bottom, p.y);
+    else if (gap === left) open.left = Math.max(open.left, p.x + p.w);
+    else open.right = Math.min(open.right, p.x);
+  }
+  return open;
+}
+
+/** Kept off the controls, the open space: of the boxes in the room `b` that no panel lies in, the one
+ * that holds the most footprints of `gx` x `gy`, then the largest. Null when none holds one. */
+export function openBox(b: Rect, panels: readonly Rect[], gx: number, gy: number): Rect | null {
+  const across = (v: number) => Math.min(b.y + b.h, Math.max(b.y, v));
+  const tops = new Set([b.y, ...panels.map((p) => across(p.y + p.h))]), bottoms = new Set([b.y + b.h, ...panels.map((p) => across(p.y))]);
+  let best: Rect | null = null, most = 0;
+  for (const top of tops) for (const bottom of bottoms) {
+    const h = bottom - top;
+    if (h < gy) continue;
+    const blocks = panels.filter((p) => p.y < bottom && p.y + p.h > top).sort((p, q) => p.x - q.x);
+    let x = b.x;
+    for (const p of [...blocks, { x: b.x + b.w, w: 0 }]) {
+      const w = Math.min(p.x, b.x + b.w) - x, n = Math.floor(w / gx) * Math.floor(h / gy);
+      if (n > most || (n && n === most && w * h > best!.w * best!.h)) { best = { x, y: top, w, h }; most = n; }
+      x = Math.max(x, p.x + p.w);
+    }
+  }
+  return best;
+}
+
+/** Where a saucer's middle may go to keep its footprint `f` inside `r`, or null when it does not fit. */
+export function within(f: Foot, r: Rect): Rect | null {
+  const w = r.w - 2 * f.hw, h = r.h - 2 * f.hh;
+  return w < 0 || h < 0 ? null : { x: r.x + f.hw, y: r.y + f.hh - f.dy, w, h };
+}
+
+/** Kept off the controls, who flies: by member index, each saucer whose footprint still fits beside
+ * the ones before it in a row of the open space. The rest hide. With the setting off, none hides. */
+export function stow(crafts: readonly Craft[], w: World): void {
+  const open = w.open;
+  let rows = open ? Math.floor(open.h / w.gy) : 0, left = open?.w ?? 0;
+  for (const c of [...crafts].sort((p, q) => p.idx - q.idx)) {
+    const wide = 2 * c.foot.hw;
+    if (wide > left && rows > 1 && wide <= open!.w) { rows--; left = open!.w; }
+    c.hid = w.offControls && (!rows || wide > left || !within(c.foot, open!));
+    if (!c.hid) left -= wide;
+  }
+}
+
+function bounceIn(c: Craft, r: Rect): void {
+  const turn = () => { if (c.dash) c.dash.dir *= -1; };
+  if (c.x < r.x) { c.x = r.x; c.vx = Math.abs(c.vx) * 0.9 + 8; turn(); }
+  if (c.x > r.x + r.w) { c.x = r.x + r.w; c.vx = -Math.abs(c.vx) * 0.9 - 8; turn(); }
+  if (c.y < r.y) { c.y = r.y; c.vy = Math.abs(c.vy) * 0.9 + 6; }
+  if (c.y > r.y + r.h) { c.y = r.y + r.h; c.vy = -Math.abs(c.vy) * 0.9 - 6; }
+}
+
 /** The swarm's middle, which the drifting patterns circle: it moves from gap to gap. */
 export interface Swarm { x: number; y: number; tx: number; ty: number; until: number; n: number }
 
@@ -102,6 +172,10 @@ export interface Form {
 
 export interface World {
   bounds: Rect;
+  /** Keep aliens off the controls: the saucers keep to `open`. */
+  offControls: boolean;
+  /** The open space, from `openBox`, while `offControls`. */
+  open: Rect | null;
   /** The room's body, where reduced motion parks saucers when the sky has no room. */
   body: Rect;
   panels: Rect[];
@@ -146,7 +220,7 @@ export interface Pattern {
 export function newWorld(roll: Roll, bounds: Rect): World {
   const foot = footprint(0.68, 0);
   return {
-    bounds, body: bounds, panels: [], sky: [], keep: [], foot, gx: 2 * foot.hw, gy: 2 * foot.hh, assigned: "", roll,
+    bounds, offControls: false, open: null, body: bounds, panels: [], sky: [], keep: [], foot, gx: 2 * foot.hw, gy: 2 * foot.hh, assigned: "", roll,
     swarm: { x: bounds.x + bounds.w / 2, y: bounds.y + bounds.h / 2, tx: bounds.x + bounds.w / 2, ty: bounds.y + bounds.h / 2, until: 0, n: 0 },
     form: { pattern: PATTERNS[0], section: 0, bar: 0, bt: 0, beatMs: 500, energy: 0, kick: 0, lovers: new Set() },
   };
@@ -167,11 +241,13 @@ export function sizeWorld(w: World, crafts: Craft[], tagWidth: (c: Craft) => num
   w.gy = 2 * foot.hh;
 }
 
+const arena = (w: World): Rect => (w.offControls && w.open ? w.open : w.bounds);
+
 function pickCenter(w: World, now: number): void {
-  const b = w.bounds, sw = w.swarm, pad = Math.min(b.w, b.h) * 0.25;
+  const b = arena(w), sw = w.swarm, pad = Math.min(b.w, b.h) * 0.25;
   const n = ++sw.n, r1 = w.roll("center", n), r2 = w.roll("center-x", n), r3 = w.roll("center-y", n);
   const inner = { x: b.x + pad, y: b.y + pad, w: b.w - 2 * pad, h: b.h - 2 * pad };
-  const open = w.sky.filter((p) => inRect(p.x, p.y, inner, 0, 0));
+  const open = w.offControls ? [] : w.sky.filter((p) => inRect(p.x, p.y, inner, 0, 0));
   const p = open.length && r1 < 0.75 ? open[Math.floor(r2 * open.length)] : { x: inner.x + r2 * inner.w, y: inner.y + r3 * inner.h };
   sw.tx = p.x; sw.ty = p.y; sw.until = now + 6000 + r1 * 5000;
 }
@@ -212,8 +288,8 @@ export const RUSH: Readonly<Record<Mood, number>> = { quiet: 0.05, loud: 0.12, d
 export function rushes({ n, key, now, crafts, mood, roll }: BeatCtx): void {
   const r = RUSH[mood];
   for (const c of crafts) {
-    if (c.away || c.role || c.dockTo || n - c.rushBeat < 2 || roll(c.idx, "rush", key) >= r / (1 - r)) continue;
-    const marks = crafts.filter((o) => o !== c && !o.away && !o.role && !o.dockTo);
+    if (c.hid || c.away || c.role || c.dockTo || n - c.rushBeat < 2 || roll(c.idx, "rush", key) >= r / (1 - r)) continue;
+    const marks = crafts.filter((o) => o !== c && !o.hid && !o.away && !o.role && !o.dockTo);
     if (!marks.length) continue;
     c.rush = { to: marks[Math.floor(roll(c.idx, "rush-to", key) * marks.length)], until: now + 1000 };
     c.rushBeat = n;
@@ -318,11 +394,11 @@ interface Aim { x: number; y: number; vx: number; vy: number }
 
 /** Where every saucer wants to be now, and how fast that place moves. */
 function slots(crafts: readonly Craft[], w: World, now: number): Map<Craft, Aim> {
-  const fm = w.form, list = orderFor(crafts.filter((c) => !c.dockTo && c.role !== "perform"), fm.section, fm.lovers, w.roll), out = new Map<Craft, Aim>();
+  const fm = w.form, list = orderFor(crafts.filter((c) => !c.hid && !c.dockTo && c.role !== "perform"), fm.section, fm.lovers, w.roll), out = new Map<Craft, Aim>();
   if (!list.length) return out;
-  const f: Frame = { b: w.bounds, cx: w.swarm.x, cy: w.swarm.y, gx: w.gx, gy: w.gy, t: now / 1000, bt: fm.bt, bar: fm.bar, energy: fm.energy, lovers: fm.lovers, kick: fm.kick };
+  const f: Frame = { b: arena(w), cx: w.swarm.x, cy: w.swarm.y, gx: w.gx, gy: w.gy, t: now / 1000, bt: fm.bt, bar: fm.bar, energy: fm.energy, lovers: fm.lovers, kick: fm.kick };
   const ahead: Frame = { ...f, t: f.t + 0.05, bt: f.bt + 50 / fm.beatMs };
-  const here = fm.pattern.layout(list, f), next = fm.pattern.layout(list, ahead), key = [fm.pattern.id, fm.section, w.bounds.w, ...list.map((c) => c.idx)].join();
+  const here = fm.pattern.layout(list, f), next = fm.pattern.layout(list, ahead), key = [fm.pattern.id, fm.section, f.b.w, ...list.map((c) => c.idx)].join();
   if (w.assigned !== key) { w.assigned = key; assign(list, here); }
   for (const c of list) out.set(c, { x: here[c.slot].x, y: here[c.slot].y, vx: (next[c.slot].x - here[c.slot].x) * 20, vy: (next[c.slot].y - here[c.slot].y) * 20 });
   return out;
@@ -332,14 +408,22 @@ function slots(crafts: readonly Craft[], w: World, now: number): Map<Craft, Aim>
 export const touching = (a: Craft, c: Craft, slack = 0): boolean =>
   Math.abs(c.x - a.x) < a.foot.hw + c.foot.hw - slack && Math.abs(c.y - a.y) < a.foot.hh + c.foot.hh - slack;
 
-/** One frame of flight: every saucer steers to its slot, off the controls in `w.keep`, then the footprints are parted. */
+/** One frame of flight: every saucer steers to its slot, off the controls in `w.keep`, then the footprints
+ * are parted. Kept off the controls, every slot lies in the open space, and a saucer in it stays there. */
 export function step(crafts: Craft[], dt: number, now: number, w: World): void {
   dt = Math.min(dt, 0.05);
   const b = w.bounds, sw = w.swarm, f = 1 - Math.exp(-dt * 0.6);
   if (now > sw.until) pickCenter(w, now);
   sw.x += (sw.tx - sw.x) * f; sw.y += (sw.ty - sw.y) * f;
-  const to = slots(crafts, w, now);
-  for (const c of crafts) {
+  const to = slots(crafts, w, now), flying = crafts.filter((c) => !c.hid), lanes = new Map<Craft, Rect>(), home = new Map<Craft, Rect>();
+  const open = w.offControls ? w.open : null;
+  if (open) for (const c of flying) {
+    const r = within(c.foot, open);
+    if (!r) continue;
+    lanes.set(c, r);
+    if (inRect(c.x, c.y + c.foot.dy, open, 0, 0)) home.set(c, r);
+  }
+  for (const c of flying) {
     if (c.dockTo) {
       const d = c.dockTo, g = 1 - Math.exp(-dt * (c.docked ? 14 : 4));
       c.x += (d.x - c.x) * g; c.y += (d.y + c.dockDy - c.y) * g; c.vx = d.vx; c.vy = d.vy;
@@ -360,6 +444,8 @@ export function step(crafts: Craft[], dt: number, now: number, w: World): void {
         const sides = [[tx - k.x + c.foot.hw, -1, 0], [k.x + k.w - tx + c.foot.hw, 1, 0], [my - k.y + c.foot.hh, 0, -1], [k.y + k.h - my + c.foot.hh, 0, 1]].sort((p, q) => p[0] - q[0]);
         tx += sides[0][1] * (sides[0][0] + 4); ty += sides[0][2] * (sides[0][0] + 4);
       }
+      const r = lanes.get(c);
+      if (r) { tx = Math.min(r.x + r.w, Math.max(r.x, tx)); ty = Math.min(r.y + r.h, Math.max(r.y, ty)); }
       const dx = tx - c.x, dy = ty - c.y, d = Math.hypot(dx, dy) || 1, speed = Math.min(MAX_SPEED, d * 1.6);
       ax = (s.vx + (dx / d) * speed - c.vx) * 3;
       ay = (s.vy + (dy / d) * speed - c.vy) * 3;
@@ -376,14 +462,11 @@ export function step(crafts: Craft[], dt: number, now: number, w: World): void {
     c.vx = (c.vx + ax * dt) * (1 - 0.4 * dt);
     c.vy = (c.vy + ay * dt) * (1 - 0.4 * dt);
     c.x += c.vx * dt; c.y += c.vy * dt;
-    const turn = () => { if (c.dash) c.dash.dir *= -1; };
     const xin = c.foot.hw - PAD;
-    if (c.x < b.x + xin) { c.x = b.x + xin; c.vx = Math.abs(c.vx) * 0.9 + 8; turn(); }
-    if (c.x > b.x + b.w - xin) { c.x = b.x + b.w - xin; c.vx = -Math.abs(c.vx) * 0.9 - 8; turn(); }
-    if (c.y < b.y - c.foot.top) { c.y = b.y - c.foot.top; c.vy = Math.abs(c.vy) * 0.9 + 6; }
-    if (c.y > b.y + b.h - c.foot.bottom) { c.y = b.y + b.h - c.foot.bottom; c.vy = -Math.abs(c.vy) * 0.9 - 6; }
+    bounceIn(c, { x: b.x + xin, y: b.y - c.foot.top, w: b.w - 2 * xin, h: b.h + c.foot.top - c.foot.bottom });
   }
-  part(crafts, dt, now);
+  part(flying, dt, now, lanes);
+  for (const [c, r] of home) bounceIn(c, r);
 }
 
 export const CRASH_TOUCH_MS = 300;
@@ -391,9 +474,10 @@ const PASSES = 16;
 
 /**
  * Keeps footprints apart. Performers and crew barely give way; a rushing pair, and a pair that
- * crashed under `CRASH_TOUCH_MS` ago, may touch.
+ * crashed under `CRASH_TOUCH_MS` ago, may touch. Two saucers whose `lanes` (where their middles may
+ * go) are too short to stack them part side by side.
  */
-export function part(crafts: readonly Craft[], dt: number, now: number): void {
+export function part(crafts: readonly Craft[], dt: number, now: number, lanes?: ReadonlyMap<Craft, Rect>): void {
   const heavy = (c: Craft) => (c.role ? 0.1 : 1), soft = Math.min(1, dt * 10);
   for (let pass = 0; pass < PASSES; pass++) {
     let moved = false;
@@ -411,7 +495,8 @@ export function part(crafts: readonly Craft[], dt: number, now: number): void {
         if (!dx && !dy) dx = a.idx < c.idx ? 1 : -1;
         const ox = wx - Math.abs(dx), oy = wy - Math.abs(dy);
         if (ox <= 0 || oy <= 0) continue;
-        const onX = ox / wx < oy / wy, over = onX ? ox : oy, hard = Math.max(0, over - 2 * PAD), move = hard + (over - hard) * soft;
+        const la = lanes?.get(a), lc = lanes?.get(c), stack = !la || !lc || Math.max(la.y + la.h - lc.y, lc.y + lc.h - la.y) >= wy;
+        const onX = ox / wx < oy / wy || !stack, over = onX ? ox : oy, hard = Math.max(0, over - 2 * PAD), move = hard + (over - hard) * soft;
         const ma = heavy(a) / (heavy(a) + heavy(c)), mc = 1 - ma, sx = onX ? Math.sign(dx) || 1 : 0, sy = onX ? 0 : Math.sign(dy) || 1;
         a.x -= sx * move * ma; a.y -= sy * move * ma; c.x += sx * move * mc; c.y += sy * move * mc;
         moved ||= hard > 0;
@@ -453,12 +538,13 @@ function settle(c: Craft): void {
   c.rush = null;
 }
 
-/** Puts every saucer at its `parking` spot, at rest. */
+/** Puts every saucer at its `parking` spot, at rest. One with no spot hides where it is. */
 export function park(crafts: Craft[], w: ParkWorld): void {
   const spots = parking(crafts.map((c) => c.foot), w);
   crafts.forEach((c, i) => {
-    c.x = spots[i].x;
-    c.y = spots[i].y;
+    const s = spots[i];
+    c.hid = !s;
+    if (s) { c.x = s.x; c.y = s.y; }
     settle(c);
   });
 }
@@ -475,10 +561,12 @@ export function advance(crafts: Craft[], dt: number, now: number, w: World, moti
 }
 
 /** What `parking` reads of the room. */
-export type ParkWorld = Pick<World, "body" | "bounds" | "foot" | "gx" | "gy" | "sky" | "panels">;
+export type ParkWorld = Pick<World, "body" | "bounds" | "foot" | "gx" | "gy" | "sky" | "panels" | "offControls" | "open">;
 
-/** Where saucers wait with reduced motion: open sky, lowest first, then a grid over the room's body. No two footprints overlap while there is room. */
-export function parking(feet: readonly Foot[], w: ParkWorld): Pt[] {
+/** Where saucers wait with reduced motion: open sky, lowest first, then a grid over the room's body. No two footprints overlap while there is room.
+ * Kept off the controls, only the open space, lowest first: a saucer with no room there gets no spot. */
+export function parking(feet: readonly Foot[], w: ParkWorld): (Pt | null)[] {
+  if (w.offControls) return parkOpen(feet, w.open, w.gx / 4, w.gy / 4);
   const b = w.body, grid: Pt[] = [], out: Pt[] = [];
   for (let y = b.y + b.h - w.foot.bottom; y >= b.y - w.foot.top; y -= w.gy / 4)
     for (let x = b.x + w.gx / 2; x <= b.x + b.w - w.gx / 2; x += w.gx / 4) grid.push({ x, y });
@@ -490,4 +578,20 @@ export function parking(feet: readonly Foot[], w: ParkWorld): Pt[] {
     out.push(sky.find((p) => free(p) && clear(p)) ?? grid.find(free) ?? grid[i % grid.length] ?? { x: b.x + b.w / 2, y: b.y + b.h / 2 });
   });
   return out;
+}
+
+function parkOpen(feet: readonly Foot[], open: Rect | null, sx: number, sy: number): (Pt | null)[] {
+  const placed: { p: Pt; f: Foot }[] = [];
+  const steps = (from: number, span: number, by: number) => [...Array(Math.floor(span / by) + 1).keys()].map((i) => from + i * by).concat(span % by ? [from + span] : []);
+  return feet.map((f) => {
+    const r = open && within(f, open);
+    if (!r) return null;
+    for (const y of steps(r.y, r.h, sy).reverse())
+      for (const x of steps(r.x, r.w, sx))
+        if (placed.every((q) => Math.abs(q.p.x - x) >= f.hw + q.f.hw || Math.abs(q.p.y - y) >= f.hh + q.f.hh)) {
+          placed.push({ p: { x, y }, f });
+          return { x, y };
+        }
+    return null;
+  });
 }

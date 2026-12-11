@@ -3,8 +3,7 @@
   import { store } from "./store.svelte";
   import { findMember, keyOf } from "./util";
   import { decode } from "./look";
-  import { iso } from "./notice";
-  import { seatLevelNote, seatLevelWhy, setByText } from "./seats";
+  import { seatLevelNote, setByText } from "./seats";
   import { AIM } from "./lasers";
   import { cubicIn } from "svelte/easing";
   import Icon from "./Icon.svelte";
@@ -83,7 +82,7 @@
       {/if}
     </div>
     <StageBar np={seat} {song} ownerName={owner.name} {compact} />
-    <div class="lvl" title={seat.canLevel ? undefined : seatLevelWhy(iso(owner.name))}>
+    <div class="lvl">
       <span class="lvlhead" title={compact ? note : undefined}>
         <Icon name="users" size={13} /><b>Seat level</b><span class={["muted", compact && "sr-only"]}>· {note}</span>
         {#if !compact}{@render leave()}{/if}
@@ -92,7 +91,6 @@
         tone="shared"
         value={shown}
         max={100}
-        disabled={!seat.canLevel}
         label={`Seat level for ${owner.name}, ${title}`}
         valuetext={`${shown}%, ${note}`}
         testid={seatTestId("seat-level")}

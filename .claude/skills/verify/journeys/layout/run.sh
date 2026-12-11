@@ -1,6 +1,7 @@
 # layout: the room page as a member looks at it. The app hosts and shares a tone, three mosh guests
 # join and dj's queued beat takes the stage. The page measures the two bars, the stage card's right
-# column, the stage visuals' canvas, the saucers' layer, a parked sky and the chat window (layout.js).
+# column, the stage visuals' canvas, the saucers' layer and what shows of each saucer, a parked sky,
+# the chat window and the line under the link box (layout.js).
 
 # layout_shot <secs> <name>: shoots the window once the page reports SHOT_<name>.
 layout_shot() { wait_for "$1" has_line "$OUT/layout-app.log" "SHOT_$2 " && shot "layout-$2"; }
@@ -15,11 +16,15 @@ layout_ok() {
 }
 
 run() {
-  say "--- layout: the bars' controls share a height, the stage card's column lines up under every look, a visual reaches past the card, the saucers fly under the page and park, and the chat window hides the aliens' own lines"
-  local log=$OUT/layout-app.log beat=$OUT/layout-beat.wav
+  say "--- layout: the bars' controls share a height, the stage card's column lines up under every look, a visual reaches past the card, the saucers fly under the page in its open space alone, show over none of it and park, the chat window hides the aliens' own lines, and the line under the link box goes by itself"
+  local log=$OUT/layout-app.log beat=$OUT/layout-beat.wav web=$OUT/layout-web js link
   python3 "$HERE/beat.py" make "$beat"; check "layout beat fixture" $?
+  mkdir -p "$web" && cp "$beat" "$web/layout-link.wav" && start_web "$web"
+  wait_for 10 has_file "$web.port"; check "layout a local server for the pasted link" $?
+  link=http://127.0.0.1:$(cat "$web.port")/layout-link.wav
   pipe layout-app
-  cat "$E2E/lib.js" "$JDIR/layout.js" >"$OUT/layout-script.js"
+  js=$(cat "$E2E/lib.js" "$JDIR/layout.js")
+  printf '%s' "${js//__LINK__/$link}" >"$OUT/layout-script.js"
   rec_start layout
   # The app plays the stage into a WAV, so dj's beat counts as playing and moves the visuals.
   MOSH_E2E_ROLL=400 APP_TIMEOUT=330 launch_app "wav:$OUT/layout-app.wav" "$OUT/layout-script.js" "$SECRET/layout-app.key" "$OUT/layout-app.fifo" "$OUT/layout-app.err"
@@ -38,7 +43,7 @@ run() {
   launch_mosh none "$SECRET/layout.ticket" /dev/null "$OUT/layout-cy.err" \
     join - --name cy --identity "$SECRET/layout-cy.key" --relays disabled --duration 300 --listen solo:0:0 --love --menu library
   local s
-  for s in wide-moons wide-sparks wide-aurora wide-river narrow-moons narrow-aurora saucers chat-all chat settings parked; do layout_shot 90 "$s"; done
+  for s in wide-moons wide-sparks wide-aurora wide-river narrow-moons narrow-aurora saucers open-wave open-mosh open-conga chat-all chat aloft settings parked added added-gone; do layout_shot 90 "$s"; done
   wait "$app"; local rc=$?
   rec_stop
   check "layout app exit 0" "$rc" "exit $rc"
@@ -53,8 +58,11 @@ run() {
   layout_ok "Moons and Aurora do the same in a 640 px window" 2 "VISUAL where=narrow "
   layout_ok "every saucer in the window lies under the page and takes no click" 1 "SKY "
   layout_ok "cy's alien, at work in Library, hovers under the page too and takes no click" 1 "WORKER "
+  layout_ok "in the dark theme with two rows the 1100 x 720 page has no open space a saucer fits, so no saucer shows, and none shows over the page" 1 "CROWDED "
+  layout_ok "with one row every pattern flies in the open space under the list: saucers show, none over a row, a control, a card, a bar or a line of text, and none hides while it flies" 1 "SEEN "
   layout_ok "the chat window lists typed words, a reaction and an alien's own line, with the switch off" 1 "CHAT_ALL "
   layout_ok "the switch hides the lines no member typed, takes the focus and is saved" 1 "CHAT_HAND "
   grep -q '^E2E SETTINGS park=false off=true labels=Park the aliens|Keep aliens off the controls$' "$log"; check "layout Settings shows both alien settings at their defaults" $? "$(grep '^E2E SETTINGS ' "$log")"
-  layout_ok "parked saucers hold their place while the beat plays, and Motion is left alone" 1 "PARK "
+  layout_ok "a flying saucer shows in open sky, parked saucers hold their place while the beat plays and show there too, none shows over the page, and Motion is left alone" 1 "PARK "
+  layout_ok "the line under the link box says Added, a screen reader hears it, and it goes by itself after about 6 s" 1 "ADDED "
 }

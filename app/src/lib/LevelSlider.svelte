@@ -2,13 +2,12 @@
   import { vars } from "./actions";
   import { percent } from "./seats";
 
-  let { value, max, tone, label, valuetext, disabled = false, title, testid, oninput, onchange }: {
+  let { value, max, tone, label, valuetext, title, testid, oninput, onchange }: {
     value: number;
     max: number;
     tone: "shared" | "local";
     label: string;
     valuetext: string;
-    disabled?: boolean;
     title?: string;
     testid: string;
     oninput: (level: number) => void;
@@ -24,7 +23,6 @@
     {max}
     step="1"
     {value}
-    {disabled}
     aria-label={label}
     aria-valuetext={valuetext}
     data-testid={testid}

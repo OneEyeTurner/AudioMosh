@@ -17,13 +17,13 @@ Status: designed and signed off on 2026-12-09, built in #151. On 2026-12-08 the 
 |---|---|---|
 | How many | One per seat | One per listener |
 | Who hears it | Everyone: it sets the mix | Only you |
-| Who sets it | The seat's member, and the host | You |
+| Who sets it | Any member of the room, seated or not | You |
 | Range | 0 to 100%, starting at 100% | 0 to 200%, starting at 100% |
 | Where it lives | `RoomState`, relayed by the host | The `stageLevel` setting, saved on this device, never on the wire |
 
 - A seat level only turns a seat down. Four seats at full level already pass full scale, so the mix ends in a peak limiter at full scale instead of a hard clamp. A mix that never clipped plays exactly as before.
 - A listener plays each seat it hears at the seat's level times its own level, summed, then limited. A gain change ramps over 20 ms, so a dragged slider does not click.
-- When the host sets another member's level, the seat shows "Set by ada" until its member sets it again. Anyone else sees the slider disabled, with a tooltip naming who may set it.
+- When anyone but the seat's member sets its level, the seat shows "Set by ada" until its member sets it again. Every member's slider is enabled: the owner asked for this on 2026-12-11, in place of the first design, where only the seat's member and the host set a level.
 - The app sends a level at most every 100 ms while a slider moves, then once on release. Arrow keys move a slider by 1% and keep focus.
 - In Multi the old private volume per stream does not apply to a seated stream: one shared mix, and Your level for "too loud for me". Outside Multi each stream keeps its own volume.
 
@@ -31,7 +31,7 @@ Status: designed and signed off on 2026-12-09, built in #151. On 2026-12-08 the 
 
 - `RoomState.stage` is a list of `Seat { key, level, set_by }`: at most one outside Multi, at most `MAX_STAGE` (4) in Multi, one per member.
 - `TakeStage` in Multi takes only the sender's own live share or own queue, swaps in place when the sender holds a seat, and answers `StageFull` when four are taken. Another member's stream answers `WrongMode`.
-- `LeaveStage` and `SetSeatLevel` work in Multi only (`WrongMode`), on a seated stream (`NotSeated`), from its member or the host (`NotYours`). The host stamps the sender from the connection, never from the message. `SetSeatLevel` clamps to `MAX_SEAT_LEVEL` (100), and the wire boundary rejects anything above it.
+- `LeaveStage` and `SetSeatLevel` work in Multi only (`WrongMode`), on a seated stream (`NotSeated`). `LeaveStage` passes from the seat's member or the host (`NotYours`), `SetSeatLevel` from any member. The host stamps the sender from the connection, never from the message. `SetSeatLevel` clamps to `MAX_SEAT_LEVEL` (100), and the wire boundary rejects anything above it.
 - A seat frees when its share stops, its queue runs out, or its member leaves the room. An away member keeps the seat through the grace period. A seated queue plays its owner's tracks, so up to four tracks play at once. `Skip` ends any of them.
 
 ## 0.4.0 peers

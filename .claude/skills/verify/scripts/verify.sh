@@ -1618,18 +1618,30 @@ run_app_offers_keys() {
   check "J mosh join hears the second song" $?
 }
 
-# Run K: the app shows what macOS shows (MOSH_E2E_OS=macos): the Discord reminder, which it closes by
-# click and by keyboard, and turns on again in Settings. A second launch with the same key, and so
-# the same settings file, shows that a closed reminder stays closed. No peer and no ticket.
+# warp <x> <y>: puts the display's pointer there, and prints where it was.
+warp() { env "${APP_ENV[@]}" python3 -I "$HERE/pointer.py" "$@"; }
+# point <log> <name>: warps to where the page's last "POINT <name> <x> <y>" line says.
+point() { local xy; read -r -a xy <<<"$(sed -n "s/^E2E POINT $2 //p" "$1" | tail -n1)"; warp "${xy[@]}"; }
+
+# Run K: the app shows what macOS shows (MOSH_E2E_OS=macos): the Discord reminder, a hazard icon left
+# of the audio bar whose toast opens under the pointer, the keyboard focus and a click. It closes the
+# reminder by click and by keyboard, and turns it on again in Settings. A second launch with the same
+# key, and so the same settings file, shows that a closed reminder stays closed. No peer and no ticket.
 run_app_closes_reminder() {
-  say "--- K: on macOS the app closes the Discord reminder, which stays closed across rooms and restarts"
+  say "--- K: on macOS the Discord reminder is an icon in the top bar with a toast, and the app closes it, which holds across rooms and restarts"
   local log=$OUT/k-app.log log2=$OUT/k-restart.log; : >"$log"; : >"$log2"
   { cat "$E2E/lib.js"; echo "const RESTART = false;"; cat "$E2E/reminder.js"; } >"$OUT/k-script.js"
   { cat "$E2E/lib.js"; echo "const RESTART = true;"; cat "$E2E/reminder.js"; } >"$OUT/k-restart.js"
   rec_start k
   MOSH_E2E_OS=macos launch_app none "$OUT/k-script.js" "$SECRET/k-app.key" "$OUT/k-app.fifo" "$OUT/k-app.err"
   local app=$LAUNCHED
+  local was=()
   wait_for 60 has_line "$log" REMINDER && shot k-reminder
+  wait_for 30 has_line "$log" "POINT icon " && read -r -a was <<<"$(point "$log" icon)"
+  wait_for 30 has_line "$log" TOAST && shot k-toast
+  wait_for 30 has_line "$log" "POINT gap " && point "$log" gap >/dev/null
+  wait_for 30 has_line "$log" "POINT toast " && point "$log" toast >/dev/null
+  wait_for 30 has_line "$log" "POINT back" && [ ${#was[@]} -eq 2 ] && warp "${was[@]}" >/dev/null
   wait_for 30 has_line "$log" CLOSED && shot k-closed
   wait_for 30 has_line "$log" SETTINGS && shot k-settings
   wait "$app"; local rc=$?
@@ -1638,19 +1650,30 @@ run_app_closes_reminder() {
   MOSH_E2E_OS=macos launch_app none "$OUT/k-restart.js" "$SECRET/k-app.key" "$OUT/k-restart.fifo" "$OUT/k-restart.err"
   wait "$LAUNCHED"; rc=$?
   check "K restarted app exit 0" "$rc" "exit $rc"
-  grep -q "^E2E REMINDER os=macos role=status text=AudioMosh cannot tell on macOS whether Discord is sharing your screen with audio\. If it is, Discord also broadcasts AudioMosh's playback to the call\. close=BUTTON type=button label=Close the Discord reminder tab=0 disabled=false$" "$log"
-  check "K a room on macOS shows the Discord reminder, with a close button in the tab order" $? "$(grep '^E2E REMINDER' "$log")"
-  grep -q '^E2E CLOSED banner=false saved=false ' "$log"
-  check "K a click on close hides the reminder and saves it off" $? "$(grep '^E2E CLOSED' "$log")"
+  local words="AudioMosh cannot tell on macOS whether Discord is sharing your screen with audio\. If it is, Discord also broadcasts AudioMosh's playback to the call\."
+  grep -q "^E2E REMINDER os=macos role=status text=$words name=Discord warning says=true tab=0 toast=false icon=34x34 bar=34 gap=10 centers=0$" "$log"
+  check "K a room on macOS says the Discord reminder to a screen reader and shows a hazard icon, a button 34 px high, directly left of the audio bar, with its toast closed" $? "$(grep '^E2E REMINDER' "$log")"
+  grep -q '^E2E NARROW width=640 icon=34x34 bar=34 gap=10 centers=0 said=true$' "$log"
+  check "K in a narrow window the icon is still directly left of the audio bar, and the line a screen reader heard is not said again" $? "$(grep '^E2E NARROW' "$log")"
+  grep -q "^E2E TOAST hover=true text=$words close=BUTTON type=button label=Close the Discord reminder tab=0 disabled=false$" "$log"
+  check "K the pointer on the icon opens the toast with the same words, and a close button in the tab order" $? "$(grep '^E2E TOAST' "$log")"
+  grep -q '^E2E HOVER gap=true toast=true left=false$' "$log"
+  check "K the toast stays open while the pointer crosses to it and rests on it, and closes when the pointer leaves" $? "$(grep '^E2E HOVER' "$log")"
+  grep -q '^E2E KEYS focus=true toast=true escape=false$' "$log"
+  check "K the keyboard focus on the icon opens the toast, and Escape closes it" $? "$(grep '^E2E KEYS' "$log")"
+  grep -q '^E2E CLICKS icon=true,false,true outside=false$' "$log"
+  check "K a click on the icon opens the toast, the next closes it, and a click elsewhere closes it" $? "$(grep '^E2E CLICKS' "$log")"
+  grep -q '^E2E CLOSED warning=false said=false saved=false ' "$log"
+  check "K a click on close takes the icon and the reminder away and saves it off" $? "$(grep '^E2E CLOSED' "$log")"
   grep -q '^E2E SETTINGS checked=false label=Show the Discord screen share reminder in rooms$' "$log"
   check "K Settings offers the reminder again, unticked" $? "$(grep '^E2E SETTINGS' "$log")"
-  grep -q '^E2E TICKED checked=true saved=true$' "$log" && grep -q '^E2E BACK banner=true$' "$log"
+  grep -q '^E2E TICKED checked=true saved=true$' "$log" && grep -q '^E2E BACK warning=true$' "$log"
   check "K ticking it saves it on, and the room shows the reminder again" $? "$(grep -E '^E2E (TICKED|BACK)' "$log" | tr '\n' ' ')"
-  grep -q '^E2E KEYBOARD focused=true banner=false saved=false focus=stage-title$' "$log"
-  check "K Enter or Space on the focused close button (a click(), as a script cannot send a trusted key) hides the reminder and moves the focus to the stage heading" $? "$(grep '^E2E KEYBOARD' "$log")"
-  grep -q '^E2E AGAIN banner=false$' "$log"
+  grep -q '^E2E KEYBOARD focused=true toast=true warning=false saved=false focus=stage-title$' "$log"
+  check "K the focused close button shows its toast, and Enter or Space on it (a click(), as a script cannot send a trusted key) hides the reminder and moves the focus to the stage heading" $? "$(grep '^E2E KEYBOARD' "$log")"
+  grep -q '^E2E AGAIN warning=false$' "$log"
   check "K the closed reminder stays closed in the next room" $? "$(grep '^E2E AGAIN' "$log")"
-  grep -q '^E2E RESTART banner=false saved=false checked=false$' "$log2"
+  grep -q '^E2E RESTART warning=false saved=false checked=false$' "$log2"
   check "K the closed reminder stays closed after a restart, and Settings still offers it" $? "$(grep '^E2E RESTART' "$log2")"
 }
 
@@ -2251,8 +2274,9 @@ run_app_meets_old() {
 # 440 Hz and cy sharing 660 Hz, join after that, each holds a seat and records the stage. The app, as
 # host, drags bo's seat level to 25%, then drags Your level to 50%, each held for 5 s or more.
 # multi.py cuts the three recordings at the times the app reports and checks each tone's level.
+# After that bo, a guest, sets cy's seat level from its keys.
 run_multi_stage() {
-  say "--- R: the app hosts a Multi room, two mosh peers take seats, a seat level moves for everyone and Your level for the app only, a seat leaves, two queues join with hearts and bars on each seat, and Everyone here badges the stage"
+  say "--- R: the app hosts a Multi room, two mosh peers take seats, a seat level moves for everyone and Your level for the app only, a guest sets another member's seat level, a seat leaves, two queues join with hearts and bars on each seat, and Everyone here badges the stage"
   local log=$OUT/r-app.log; : >"$log"
   mkdir -p "$OUT/r-songs"
   python3 - "$OUT/r-songs" <<'PY'
@@ -2271,9 +2295,14 @@ PY
   wait_for 90 has_line "$log" MODE && shot r-mode
   wait_for 60 has_file "$SECRET/r.ticket"; check "R app hosted (ticket issued)" $?
   [ -s "$SECRET/r.ticket" ] || { kill "$app" 2>/dev/null; return; }
-  launch_mosh "wav:$OUT/r-bo.wav" "$SECRET/r.ticket" /dev/null "$OUT/r-bo.err" \
-    join - --name bo --identity "$SECRET/r-bo.key" --publish tone:440 --listen stage --relays disabled --duration 220
+  # Opened read-write, so neither side waits.
+  local keys
+  mkfifo "$SECRET/r-bo-keys"
+  exec {keys}<>"$SECRET/r-bo-keys"
+  launch_mosh "wav:$OUT/r-bo.wav" "$SECRET/r-bo-keys" /dev/null "$OUT/r-bo.err" \
+    join - --name bo --identity "$SECRET/r-bo.key" --publish tone:440 --listen stage --keys-from-stdin --relays disabled --duration 220
   local bo=$LAUNCHED cy= dee= eve= clipping=
+  printf '%s\n' "$(<"$SECRET/r.ticket")" >&"$keys"
   local -A cpu=()
   wait_for 90 has_line "$log" "CPU_ONE " && cpu[one]=$(python3 "$HERE/cpu.py" "$app" "$cpu_s")
   wait_for 30 has_line "$log" "CPU_ONE_STILL " && cpu[one_still]=$(python3 "$HERE/cpu.py" "$app" "$cpu_s")
@@ -2284,6 +2313,8 @@ PY
   wait_for 60 has_line "$log" "SEATS " && shot r-seats
   wait_for 30 has_line "$log" "LEVEL " && shot r-level
   wait_for 30 has_line "$log" "YOURS " && shot r-yours
+  wait_for 30 has_line "$log" "BO seat-level" && sed -n 's/^E2E BO \(seat-level .*\)$/\1/p' "$log" >&"$keys"
+  wait_for 30 has_line "$log" "GUEST_LEVEL " && shot r-guest-level
   if wait_for 30 has_line "$log" LEAVE_START; then clip r-leave 4 & clipping=$!; fi
   wait_for 30 has_line "$log" "LEFT "
   launch_mosh none "$SECRET/r.ticket" /dev/null "$OUT/r-dee.err" \
@@ -2305,6 +2336,7 @@ PY
   rec_stop
   [ -n "$clipping" ] && wait "$clipping" 2>/dev/null
   kill -INT "$bo" "$cy" "$dee" "$eve" 2>/dev/null; wait "$bo" "$cy" "$dee" "$eve" 2>/dev/null
+  exec {keys}>&-
   sleep 0.5
   check "R app exit 0" "$rc" "exit $rc"
   grep -q '^E2E MODE mode=multi chip=Multi · 0 of 4 empty=Multi: up to 4 play at once\. Join with your audio\. seats=0$' "$log"
@@ -2313,10 +2345,12 @@ PY
   check "R bo's share takes the first seat on its own" $? "$(grep '^E2E BO_SEAT' "$log")"
   grep -q '^E2E SEATS chip=Multi · 2 of 4 seats=2 layout=c2 .* owners=bo,cy levels=100%,100% yours=100% compact=false seatsEnd=[0-9][0-9]* freeEnd=[0-9][0-9]* edge=[0-9][0-9]* whole=true sets=none$' "$log"
   check "R two seats play, bo's and cy's, each at 100%, side by side and whole inside the 720 px window" $? "$(grep '^E2E SEATS' "$log")"
-  grep -q '^E2E LEVEL seats=1:25:0:true,2:100:null:true by=Set by ada pct=25% cy=100%$' "$log"
+  grep -q '^E2E LEVEL seats=1:25:0,2:100:null by=Set by ada pct=25% cy=100%$' "$log"
   check "R the host's slider sets bo's seat to 25% for the room, Set by ada, and cy's stays at 100%" $? "$(grep '^E2E LEVEL' "$log")"
   grep -q '^E2E YOURS saved=50 shows=50% seats=25,100 by=Set by ada$' "$log"
   check "R Your level at 50% is saved on this device and leaves the room's seat levels alone" $? "$(grep '^E2E YOURS' "$log")"
+  grep -q '^E2E GUEST_LEVEL seats=1:25:0,2:40:1 by=Set by bo pct=40%$' "$log"
+  check "R bo, a guest, sets cy's seat to 40% for the room, and the app shows 40% and Set by bo" $? "$(grep '^E2E GUEST_LEVEL' "$log")"
   grep -q '^E2E CPU_ONE seats=1 on=true$' "$log" && grep -q '^E2E CPU_FOUR seats=4 on=true,true,true,true$' "$log"
   check "R the bars move on one seat, then on each of four" $? "$(grep -E '^E2E CPU_(ONE|FOUR) ' "$log" | paste -sd '|' -)"
   local c; for c in one one_still four four_still; do [[ ${cpu[$c]:-} =~ ^[0-9.]+$ ]] || cpu[$c]=; done
@@ -2462,7 +2496,7 @@ PY
 # pit and a showpiece through its debug-only e2e events, and parks the saucers under Motion: Reduced.
 # In flight, during the showpiece and parked, seat.py finds where dj's alien is drawn and its seat.
 run_app_flies_saucers() {
-  say "--- T: the app picks its saucer, then 16 different saucers swarm over the room to a beat, drawn from their looks and as dev.124 draws them, with a guest's headbang, the mosh pit, a showpiece, reduced motion and a 0.4.0 guest"
+  say "--- T: the app picks its saucer, then, with Keep aliens off the controls off, 16 different saucers swarm over the whole room to a beat, drawn from their looks and as dev.124 draws them, with a guest's headbang, the mosh pit, a showpiece, reduced motion and a 0.4.0 guest"
   local log=$OUT/t-app.log; : >"$log"
   local old_built=1; build_last_stable && old_built=0
   if [ -z "$CI_MODE" ]; then
@@ -2476,6 +2510,7 @@ run_app_flies_saucers() {
   local looks; looks=$(node --experimental-strip-types "$HERE/saucer-looks.mjs" lines); check "T the guests' saucer looks are valid, all different and wear every option" $? "$(wc -l <<<"$looks") looks"
   local js; js=$(cat "$E2E/lib.js" "$E2E/saucers.js"); js=${js//__LOOKS__/$(node --experimental-strip-types "$HERE/saucer-looks.mjs" json)}
   printf '%s' "$js" >"$OUT/t-script.js"
+  printf '{"aliensOffControls":false}\n' >"$SECRET/t-app.key.settings.json"
   rec_start t
   APP_TIMEOUT=240 launch_app "wav:$OUT/t-app.wav" "$OUT/t-script.js" "$SECRET/t-app.key" "$OUT/t-app.fifo" "$OUT/t-app.err"
   local app=$LAUNCHED

@@ -143,6 +143,7 @@
   .craft:global(.over) { opacity: 0.5; }
   .craft:global(.show) { opacity: 0.95; }
   .craft:global(.clear) { opacity: 0.12; }
+  .craft:global(.behind) { opacity: 0; transition: none; }
   .craft.away :global(.ship) { filter: grayscale(0.8); opacity: 0.5; }
   .tag {
     position: absolute; left: 60px; transform: translateX(-50%); max-width: 120px; display: flex; gap: 3px; white-space: nowrap;

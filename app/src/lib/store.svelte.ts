@@ -30,6 +30,8 @@ import { markOf, shownMark, type MarkId } from "./marks";
 import { parseBusy, type Busy } from "./lasers";
 import { parseLatency } from "./latency";
 import { decode } from "./look";
+import { ADDED_MS, PassingLine } from "./passing";
+import type { DiscordWarning } from "./discord";
 
 /** A button on a toast; the toast closes after it runs. `aria` says what a press does, and is read
  * when the toast renders, so the name follows the room. */
@@ -119,6 +121,12 @@ class RoomStore {
   drops = $state<Drops>(ZERO_DROPS);
   streamPps = $state<Record<string, number>>({});
   discord = $state(false);
+  /** AudioMosh cannot see a Discord share on macOS, so a room there reminds the user until they
+   * close the reminder. */
+  get discordWarning(): DiscordWarning | null {
+    if (this.os !== "macos") return this.discord ? "live" : null;
+    return this.settingsReady && this.settings.discordShareReminder ? "reminder" : null;
+  }
   /** This build can show AudioMosh on a Discord profile. */
   presenceAvailable = $state(false);
 
@@ -208,7 +216,9 @@ class RoomStore {
   /** The pasted link being downloaded, or null. Only this machine fetches it. */
   fetching = $state<FetchProgress | null>(null);
   linkError = $state("");
+  /** The title of the link just queued, for "Added … to the queue.". It goes by itself after `ADDED_MS`. */
   linkAdded = $state("");
+  #added = new PassingLine((title) => (this.linkAdded = title), ADDED_MS);
 
   // A bubble the floor hushed is the room keeping quiet, not a fault, so it stays out of the total.
   dropsTotal = $derived.by(() => {
@@ -854,7 +864,8 @@ class RoomStore {
     this.progress = {};
     this.#fetchSeq++;
     this.fetching = null;
-    this.linkError = this.linkAdded = "";
+    this.linkError = "";
+    this.#added.clear();
     this.gate = EMPTY_GATE;
     this.cards = [];
     clearTimeout(this.#cardTimer);
@@ -1410,11 +1421,12 @@ class RoomStore {
     if (this.fetching) return false;
     const seq = ++this.#fetchSeq;
     this.fetching = { title: null, bytes: 0 };
-    this.linkError = this.linkAdded = "";
+    this.linkError = "";
+    this.#added.clear();
     try {
       const title = await run();
       if (seq !== this.#fetchSeq) return false;
-      this.linkAdded = title;
+      this.#added.show(title);
       return true;
     } catch (e) {
       if (seq === this.#fetchSeq && this.#cancelled !== seq) {

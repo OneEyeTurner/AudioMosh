@@ -3,8 +3,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  CALM_OF, PAD, PATTERNS, RUSH, advance, assign, covers, crashes, footprint, newCraft, newWorld, openSky, orderFor, park, parking, part,
-  patternById, rushes, scaleFor, sizeWorld, skyMotion, step, touching,
+  CALM_OF, FAR, PAD, PATTERNS, RUSH, advance, assign, covers, crashes, footprint, newCraft, newWorld, openBox, openRound, openSky, orderFor, park, parking, part,
+  patternById, rushes, scaleFor, sizeWorld, skyMotion, step, stow, touching, within,
 } from "./flight.ts";
 import { makeRoll } from "./roll.ts";
 
@@ -320,6 +320,25 @@ test("a saucer fades when its name tag alone lies on a control, and not once the
   assert.ok(!covers(c, { x: 640 + 61, y: tag + 3, w: 30, h: 10 }));
 });
 
+test("a saucer shows only clear of every panel, in a box cut at the nearest panels' edges", () => {
+  const c = newCraft(0, 640, 400);
+  sizeWorld(newWorld(roll, { x: 0, y: 0, w: 1280, h: 860 }), [c], () => 160);
+  const top = 400 + c.foot.top, bottom = 400 + c.foot.bottom;
+  const header = { x: 0, y: 0, w: 1280, h: 60 }, status = { x: 0, y: bottom, w: 1280, h: 40 };
+
+  assert.deepEqual(openRound(c, []), { left: -FAR, top: -FAR, right: FAR, bottom: FAR });
+  assert.deepEqual(openRound(c, [header, status]), { left: -FAR, top: 60, right: FAR, bottom }, "a bar the name tag touches cuts there and hides nothing");
+
+  assert.equal(openRound(c, [header, { x: 0, y: bottom - 1, w: 1280, h: 40 }]), null, "a bar on the name tag");
+  assert.equal(openRound(c, [{ x: 0, y: top - 39, w: 1280, h: 40 }]), null, "a card on the dome");
+  assert.equal(openRound(c, [{ x: 640 + 70, y: bottom - 10, w: 60, h: 30 }]), null, "a card on the wide tag's end, beside the art");
+
+  const beside = { x: 640 + 80 + 30, y: 300, w: 200, h: 200 };
+  assert.deepEqual(openRound(c, [header, beside]), { left: -FAR, top: 60, right: 750, bottom: FAR });
+  const corner = { x: 0, y: 0, w: 640 - 80 - 100, h: top - 20 };
+  assert.deepEqual(openRound(c, [corner]), { left: 460, top: -FAR, right: FAR, bottom: FAR }, "a panel up and to the left cuts on the side it lies further off");
+});
+
 test("reduced motion stills the sky whatever Park says; Park alone parks it and keeps the dance", () => {
   assert.equal(skyMotion(true, false), "still");
   assert.equal(skyMotion(true, true), "still");
@@ -374,4 +393,101 @@ test("parking a sky puts each saucer at its parking spot, at rest, with no dock,
     assert.deepEqual({ x: c.x, y: c.y }, spots[i]);
     assert.ok(!c.rush && !c.dash && !c.dockTo && c.vx === 0 && c.vy === 0);
   }
+});
+
+/** The room page at 1100 x 720 with Keep aliens off the controls on: the header, the stage card, the
+ * link bar, Ready to play with `rows` rows and the status bar. n saucers come in from above the window. */
+function page({ n, rows = 1, pattern = "drift", lovers = [] }) {
+  const bounds = { x: 0, y: 0, w: 1100, h: 720 }, world = newWorld(roll, bounds);
+  world.panels = [
+    { x: 0, y: 0, w: 1100, h: 50 }, { x: 16, y: 66, w: 1068, h: 248 }, { x: 16, y: 330, w: 1068, h: 40 },
+    { x: 16, y: 396, w: 1068, h: 54 + rows * 70 }, { x: 0, y: 684, w: 1100, h: 36 },
+  ];
+  world.body = { x: 0, y: 50, w: 1100, h: 634 };
+  const crafts = Array.from({ length: n }, (_, i) => newCraft(i, 300 + i * 40, -40));
+  sizeWorld(world, crafts, (c) => 60 + (c.idx % 3) * 20);
+  world.sky = openSky(bounds, world.panels, 50 * scaleFor(n));
+  world.offControls = true;
+  world.open = openBox(bounds, world.panels, world.gx, world.gy);
+  stow(crafts, world);
+  world.form.pattern = patternById(pattern);
+  world.form.lovers = new Set(lovers);
+  return { world, crafts };
+}
+
+const onPanel = (c, panels) => openRound(c, panels) === null;
+
+test("the open space is the box clear of every panel that holds the most saucers, and none when no saucer fits", () => {
+  const one = page({ n: 4, rows: 1 }), two = page({ n: 4, rows: 2 });
+  assert.deepEqual(one.world.open, { x: 0, y: 520, w: 1100, h: 164 }, "the strip between one row and the status bar");
+  assert.equal(two.world.open, null, "two rows leave 94 px, and a saucer takes " + two.world.gy.toFixed(0));
+  assert.ok(two.crafts.every((c) => c.hid), "with no open space every saucer hides");
+  const b = { x: 0, y: 0, w: 1200, h: 820 }, gx = 100, gy = 110;
+  const panels = [{ x: 0, y: 0, w: 1010, h: 700 }, { x: 0, y: 813, w: 1200, h: 7 }];
+  assert.deepEqual(openBox(b, panels, gx, gy), { x: 0, y: 700, w: 1200, h: 113 });
+  assert.equal(openBox(b, [{ x: 0, y: 0, w: 1200, h: 720 }], gx, gy), null);
+  assert.deepEqual(within({ hw: 50, hh: 55, dy: 10 }, { x: 0, y: 700, w: 1200, h: 113 }), { x: 50, y: 745, w: 1100, h: 3 });
+  assert.equal(within({ hw: 50, hh: 60, dy: 10 }, { x: 0, y: 700, w: 1200, h: 113 }), null);
+});
+
+test("kept off the controls, as many saucers fly as the open space holds, by member index; with the setting off none hides", () => {
+  const { world, crafts } = page({ n: 16, rows: 1 });
+  const room = Math.floor(world.open.w / world.gx) * Math.floor(world.open.h / world.gy), shown = crafts.filter((c) => !c.hid);
+  assert.ok(room > 0 && room < 16, `room for ${room}`);
+  assert.deepEqual(shown.map((c) => c.idx), [...Array(room).keys()]);
+  world.offControls = false;
+  stow(crafts, world);
+  assert.ok(crafts.every((c) => !c.hid));
+});
+
+const SETTLE_S = 12;
+
+test("kept off the controls, every pattern flies, rushes, dashes and docks in the open space, and no saucer that shows lies on a panel", () => {
+  for (const { id } of PATTERNS) {
+    const r = page({ n: 6, rows: 1, pattern: id, lovers: [0, 2] }), { world, crafts } = r;
+    let frames = 0, onIt = 0, out = 0;
+    fly(r, SETTLE_S, null);
+    fly(r, 40, (now) => {
+      const f = Math.round(now / (1000 / 60));
+      if (f % 90 === 0) crafts[(f / 90) % 6].dash = { dir: f % 180 ? 1 : -1, until: now + 1100 };
+      crafts[3].dockTo = (f >> 8) % 2 ? crafts[2] : null;
+      crafts[3].dockDy = 30 * scaleFor(6) * 1.35;
+      frames++;
+      for (const c of crafts) {
+        if (c.hid) continue;
+        if (onPanel(c, world.panels)) onIt++;
+        if (!inside(c, world.open)) out++;
+      }
+      const o = world.open;
+      assert.ok(world.swarm.tx >= o.x && world.swarm.tx <= o.x + o.w && world.swarm.ty >= o.y && world.swarm.ty <= o.y + o.h, `${id}: the swarm's middle left the open space`);
+    }, { from: 12000 });
+    assert.ok(crafts.every((c) => !c.hid), `${id}: the strip holds all six`);
+    assert.equal(onIt, 0, `${id}: a saucer lay on a panel in ${onIt} saucer-frames of ${frames}`);
+    assert.equal(out, 0, `${id}: a saucer left the open space in ${out} saucer-frames`);
+  }
+});
+
+const inside = (c, r) => c.x - c.foot.hw + PAD >= r.x - 0.5 && c.x + c.foot.hw - PAD <= r.x + r.w + 0.5 && c.y + c.foot.top >= r.y - 0.5 && c.y + c.foot.bottom <= r.y + r.h + 0.5;
+
+test("kept off the controls, a saucer the page left outside the open space flies into it and stays", () => {
+  const r = page({ n: 3, rows: 1 }), { world, crafts } = r;
+  crafts.forEach((c, i) => Object.assign(c, { x: 200 + i * 300, y: 200 }));
+  let home = -1;
+  fly(r, 10, (now) => { if (home < 0 && crafts.every((c) => inside(c, world.open))) home = now; });
+  assert.ok(home >= 0 && home < 6000, `home after ${home} ms`);
+  fly(r, 20, () => assert.ok(crafts.every((c) => inside(c, world.open))), { from: 10000 });
+});
+
+test("kept off the controls, saucers park only in the open space, lowest first, apart; one with no room hides", () => {
+  const { world, crafts } = page({ n: 16, rows: 1 });
+  park(crafts, world);
+  const parked = crafts.filter((c) => !c.hid);
+  assert.ok(parked.length > 0 && parked.length < 16, `${parked.length} parked`);
+  for (const c of parked) assert.ok(inside(c, world.open) && !onPanel(c, world.panels));
+  for (const [i, a] of parked.entries()) for (const c of parked.slice(i + 1)) assert.ok(!touching(a, c, 2 * PAD), `${a.idx} and ${c.idx} overlap`);
+  assert.equal(Math.max(...parked.map((c) => c.y)), parked[0].y, "the first sits on the lowest row");
+  const none = page({ n: 4, rows: 2 });
+  park(none.crafts, none.world);
+  assert.ok(none.crafts.every((c) => c.hid));
+  assert.deepEqual(parking(none.crafts.map((c) => c.foot), none.world), [null, null, null, null]);
 });
