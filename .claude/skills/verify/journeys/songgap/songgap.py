@@ -41,6 +41,8 @@ WINDOW = 2048
 HOP = 240
 FRAME_S = HOP / RATE
 HALF_S = WINDOW / 2 / RATE
+# How many frames give a stretch's position at its start and at its end: 0.1 s of them.
+STEADY = int(0.1 / FRAME_S)
 
 # The most of the next song a listener may hear before the stage moves, and the furthest into a song
 # a turn may start.
@@ -154,11 +156,15 @@ def plays_of(song, mag, at):
     for a, b in runs((pilot >= 0.5 * full) & (sweep >= 0.2 * full), int(0.05 / FRAME_S)):
         if at[b] - at[a] < 0.1:
             continue
-        # A frame half over the song's first sample stands at its start. The first frame that lies
-        # whole inside it gives the position, counted back to that start, and the same at the end.
+        # A frame half over the song's first sample stands at its start. The frames that lie whole
+        # inside it give the position, counted back to that start, and the same at the end. The
+        # median of 0.1 s of them: a click where the sound starts bends one frame's pitch.
         inside = int(np.ceil(HALF_S / FRAME_S)) + 1
         i, j = min(a + inside, b), max(b - inside, a)
-        out.append(Play(song, at[a], at[b], where[i] - (at[i] - at[a]), where[j] + (at[b] - at[j])))
+        first, last = np.arange(i, min(i + STEADY, j) + 1), np.arange(max(j - STEADY, i), j + 1)
+        start = float(np.median(where[first] - (at[first] - at[a])))
+        end = float(np.median(where[last] + (at[b] - at[last])))
+        out.append(Play(song, at[a], at[b], start, end))
     return out, pilot / full
 
 
