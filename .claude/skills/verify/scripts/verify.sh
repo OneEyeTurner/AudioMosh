@@ -2510,6 +2510,9 @@ run_app_flies_saucers() {
   local looks; looks=$(node --experimental-strip-types "$HERE/saucer-looks.mjs" lines); check "T the guests' saucer looks are valid, all different and wear every option" $? "$(wc -l <<<"$looks") looks"
   local js; js=$(cat "$E2E/lib.js" "$E2E/saucers.js"); js=${js//__LOOKS__/$(node --experimental-strip-types "$HERE/saucer-looks.mjs" json)}
   printf '%s' "$js" >"$OUT/t-script.js"
+  # The swarm flies the whole window, as it does with "Keep aliens off the controls" off. With it on,
+  # the saucers keep to the open space under the list and hide when it has no room: layout checks that.
+  printf '{"aliensOffControls":false}\n' >"$SECRET/t-app.key.settings.json"
   rec_start t
   APP_TIMEOUT=240 launch_app "wav:$OUT/t-app.wav" "$OUT/t-script.js" "$SECRET/t-app.key" "$OUT/t-app.fifo" "$OUT/t-app.err"
   local app=$LAUNCHED

@@ -176,15 +176,14 @@
     };
     const lap = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
     // Watches the sky for `ms`, ten times a second. `samples` counts each saucer in the window each
-    // time, `shown` those that showed, and `over` those that showed over the page: `on` names what
-    // the last of them lay on.
+    // time, `shown` those that showed, `hid` those that did not, and `over` those that showed over
+    // the page: `on` names what the last of them lay on.
     const watch = async (ms) => {
       let samples = 0, shown = 0, over = 0, on = "none";
       for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
         const boxes = pageBoxes();
         for (const el of saucers()) {
-          const [x, y] = mid(el);
-          if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
+          if (!inView(el)) continue;
           samples++;
           const parts = drawn(el);
           if (!parts.length) continue;
@@ -193,12 +192,10 @@
           if (hit) { over++; on = hit.what; }
         }
       }
-      return { samples, shown, over, on };
+      return { samples, shown, hid: samples - shown, over, on };
     };
-    const saucerOnRow = () => saucers().find((el) => {
-      const [x, y] = mid(el);
-      return [...document.querySelectorAll(".source")].some((p) => { const r = p.getBoundingClientRect(); return x > r.left && x < r.right && y > r.top && y < r.bottom; });
-    });
+    const inView = (el) => { const [x, y] = mid(el); return x >= 0 && y >= 0 && x < innerWidth && y < innerHeight; };
+    const rows = () => document.querySelectorAll(".source").length;
     const theme = async (value) => {
       const checked = () => document.querySelector("input[name='settings-theme']:checked")?.value;
       await click("settings-button");
@@ -210,10 +207,9 @@
       return was;
     };
     await part("sky", async () => {
-      const inView = saucers().filter((el) => { const [x, y] = mid(el); return x >= 0 && y >= 0 && x < innerWidth && y < innerHeight; }).length;
-      const under = covered();
-      await report(`SKY saucers=${saucers().length} inView=${inView} under=${under} z=${getComputedStyle(sky).zIndex} pointer=${getComputedStyle(sky).pointerEvents} talk=${getComputedStyle(document.querySelector(".talk")).zIndex}` +
-        ` setting=${(await invoke("get_settings")).settings.aliensOffControls} ok=${inView > 0 && under === inView && getComputedStyle(sky).pointerEvents === "none"}`);
+      const seen = saucers().filter(inView).length, under = covered();
+      await report(`SKY saucers=${saucers().length} inView=${seen} under=${under} z=${getComputedStyle(sky).zIndex} pointer=${getComputedStyle(sky).pointerEvents} talk=${getComputedStyle(document.querySelector(".talk")).zIndex}` +
+        ` setting=${(await invoke("get_settings")).settings.aliensOffControls} ok=${seen > 0 && under === seen && getComputedStyle(sky).pointerEvents === "none"}`);
       // cy is at work in Library, so its alien hovers by the Library button: under the page too.
       const worker = await until(() => document.querySelector("[data-presence]"), 15000);
       let page = false;
@@ -226,17 +222,39 @@
       const layer = worker?.closest(".worker");
       await report(`WORKER presence=${!!worker} z=${layer && getComputedStyle(layer).zIndex} pointer=${layer && getComputedStyle(layer).pointerEvents} under=${page} ok=${!!worker && page && getComputedStyle(layer).pointerEvents === "none"}`);
     });
-    // Keep aliens off the controls is on. In the dark theme the saucers fly the conga, one line
-    // round the room that crosses the Ready to play rows: as a saucer crosses a row and for 8 s
-    // after, no saucer shows over the page. The conga flies on until the saucers park.
+    // Keep aliens off the controls is on: the saucers fly only in the open space between the panels,
+    // and hide where it has no room for them. In the dark theme with two rows, the share's and dj's,
+    // the page leaves no strip as tall as a saucer, so none shows. With the share stopped, one row
+    // leaves a strip under the list, as in the owner's window: once every saucer is there, each
+    // pattern flies in it in turn, and no saucer shows over the page or hides while it flies.
+    const swarm = (id) => window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: id }));
     await part("seen", async () => {
       const was = await theme("dark");
-      window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: "conga" }));
-      const at = await until(saucerOnRow, 60000);
-      await report(`SHOT_saucers row=${!!at} opacity=${at ? getComputedStyle(at).opacity : "none"}`);
+      swarm("conga");
+      await sleep(4000);
+      await report(`SHOT_saucers rows=${rows()} open=${sky.dataset.open}`);
       await holdForShot("saucers", 1500);
-      const seen = await watch(8000);
-      await report(`SEEN theme=${document.documentElement.dataset.theme} row=${!!at} samples=${seen.samples} shown=${seen.shown} over=${seen.over} on=${seen.on} ok=${!!at && seen.samples > 0 && seen.over === 0}`);
+      const crowded = await watch(6000), none = sky.dataset.open === "none";
+      await report(`CROWDED rows=${rows()} window=${innerWidth}x${innerHeight} open=${sky.dataset.open} samples=${crowded.samples} shown=${crowded.shown} over=${crowded.over} on=${crowded.on}` +
+        ` ok=${crowded.samples > 0 && crowded.over === 0 && none === (crowded.shown === 0)}`);
+      await click("audio-stop");
+      await until(() => rows() === 1, 10000);
+      const home = await until(() => saucers().every((el) => inView(el) && drawn(el).length), 30000);
+      const all = { samples: 0, shown: 0, hid: 0, over: 0, on: "none" }, flown = [];
+      for (const id of ["drift", "wave", "fans", "mosh", "orbit", "conga", "flock"]) {
+        swarm(id);
+        const seen = await watch(4000);
+        for (const k of ["samples", "shown", "hid", "over"]) all[k] += seen[k];
+        if (seen.over) all.on = seen.on;
+        if (sky.dataset.pattern === id) flown.push(id);
+        if (["wave", "mosh", "conga"].includes(id)) {
+          await report(`SHOT_open-${id} open=${sky.dataset.open}`);
+          await holdForShot(`open-${id}`, 1500);
+        }
+      }
+      await report(`SEEN theme=${document.documentElement.dataset.theme} rows=${rows()} open=${sky.dataset.open} home=${!!home} patterns=${flown.length} samples=${all.samples} shown=${all.shown} hid=${all.hid} over=${all.over} on=${all.on}` +
+        ` ok=${!!home && flown.length === 7 && all.shown > 0 && all.over === 0 && all.hid <= all.samples / 50}`);
+      swarm("conga");
       await theme(was);
     });
 
@@ -278,7 +296,7 @@
       await report(`SHOT_aloft shows=${!!shows}`);
       await holdForShot("aloft", 1500);
       const [flying, aloft] = await Promise.all([drift(4000), watch(4000)]);
-      window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: null }));
+      swarm(null);
       await click("settings-button");
       await click("settings-tab-appearance");
       const park = await wait("park-aliens", 5000), off = await wait("aliens-off-controls", 5000);

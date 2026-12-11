@@ -16,7 +16,7 @@ layout_ok() {
 }
 
 run() {
-  say "--- layout: the bars' controls share a height, the stage card's column lines up under every look, a visual reaches past the card, the saucers fly under the page, show over none of it and park, the chat window hides the aliens' own lines, and the line under the link box goes by itself"
+  say "--- layout: the bars' controls share a height, the stage card's column lines up under every look, a visual reaches past the card, the saucers fly under the page in its open space alone, show over none of it and park, the chat window hides the aliens' own lines, and the line under the link box goes by itself"
   local log=$OUT/layout-app.log beat=$OUT/layout-beat.wav web=$OUT/layout-web js link
   python3 "$HERE/beat.py" make "$beat"; check "layout beat fixture" $?
   mkdir -p "$web" && cp "$beat" "$web/layout-link.wav" && start_web "$web"
@@ -43,7 +43,7 @@ run() {
   launch_mosh none "$SECRET/layout.ticket" /dev/null "$OUT/layout-cy.err" \
     join - --name cy --identity "$SECRET/layout-cy.key" --relays disabled --duration 300 --listen solo:0:0 --love --menu library
   local s
-  for s in wide-moons wide-sparks wide-aurora wide-river narrow-moons narrow-aurora saucers chat-all chat aloft settings parked added added-gone; do layout_shot 90 "$s"; done
+  for s in wide-moons wide-sparks wide-aurora wide-river narrow-moons narrow-aurora saucers open-wave open-mosh open-conga chat-all chat aloft settings parked added added-gone; do layout_shot 90 "$s"; done
   wait "$app"; local rc=$?
   rec_stop
   check "layout app exit 0" "$rc" "exit $rc"
@@ -58,7 +58,8 @@ run() {
   layout_ok "Moons and Aurora do the same in a 640 px window" 2 "VISUAL where=narrow "
   layout_ok "every saucer in the window lies under the page and takes no click" 1 "SKY "
   layout_ok "cy's alien, at work in Library, hovers under the page too and takes no click" 1 "WORKER "
-  layout_ok "in the dark theme a saucer crosses a Ready to play row, and no saucer shows over a row, a control, a card, a bar or a line of text" 1 "SEEN "
+  layout_ok "in the dark theme with two rows the 1100 x 720 page has no open space a saucer fits, so no saucer shows, and none shows over the page" 1 "CROWDED "
+  layout_ok "with one row every pattern flies in the open space under the list: saucers show, none over a row, a control, a card, a bar or a line of text, and none hides while it flies" 1 "SEEN "
   layout_ok "the chat window lists typed words, a reaction and an alien's own line, with the switch off" 1 "CHAT_ALL "
   layout_ok "the switch hides the lines no member typed, takes the focus and is saved" 1 "CHAT_HAND "
   grep -q '^E2E SETTINGS park=false off=true labels=Park the aliens|Keep aliens off the controls$' "$log"; check "layout Settings shows both alien settings at their defaults" $? "$(grep '^E2E SETTINGS ' "$log")"

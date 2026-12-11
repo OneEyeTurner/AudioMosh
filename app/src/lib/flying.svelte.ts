@@ -9,7 +9,7 @@ import {
   scheduleKey, sectionAt, seedFor, slotAt, songMood, timed, type Dancer, type Plan, type PlayRef, type Timed,
 } from "./dance";
 import {
-  PATTERNS, advance, covers, newCraft, newWorld, openRound, openSky, park, patternById, scaleFor, sizeWorld, inRect,
+  PATTERNS, advance, covers, newCraft, newWorld, openBox, openRound, openSky, park, patternById, scaleFor, sizeWorld, stow, inRect,
   type Craft, type Mood, type Rect, type Sides, type SkyMotion, type World,
 } from "./flight";
 import { beamAt, kindOf, react, trailAt } from "./reactions";
@@ -49,6 +49,8 @@ export interface Refs {
 
 /** What a saucer fades over and parks clear of. */
 const PANELS = ".pane, .card, .header, .status";
+/** Kept off the controls, what the saucers keep clear of: the panels and the link bar. */
+const KEPT = `${PANELS}, .qwrap`;
 const KEEP = '[data-keepout]:not([hidden]), [role="menu"], [role="listbox"], [role="toolbar"]';
 const TARGETS = "button, input, a, select, textarea, summary, [tabindex]:not([tabindex='-1'])";
 /** The slow tick under reduced motion. */
@@ -240,8 +242,8 @@ export class Flight {
       const b = el.getBoundingClientRect();
       return { x: b.left - r.left, y: b.top - r.top, w: b.width, h: b.height };
     };
-    const room = this.#room();
-    const panels = room ? [...room.querySelectorAll(PANELS)].map(rel).filter((p) => p.w > 0 && p.y < r.height && p.y + p.h > 0) : [];
+    const room = this.#room(), off = store.settings.aliensOffControls;
+    const panels = room ? [...room.querySelectorAll(off ? KEPT : PANELS)].map(rel).filter((p) => p.w > 0 && p.y < r.height && p.y + p.h > 0) : [];
     w.bounds = bounds;
     w.panels = panels;
     // The room's own body, not the first `.body` in it: every alien drawn in the room (a member at
@@ -251,13 +253,25 @@ export class Flight {
     this.#origin = { x: r.left, y: r.top };
     sizeWorld(w, this.#crafts, (c) => this.#rigOf(c)?.tag.offsetWidth ?? 0);
     w.sky = openSky(bounds, panels, 50 * scaleFor(this.#crafts.length));
+    w.offControls = off;
+    w.open = off ? openBox(bounds, panels, w.gx, w.gy) : null;
+    const open = w.open && [w.open.x, w.open.y, w.open.w, w.open.h].map(Math.round).join();
+    if (off) layer.dataset.open = open || "none";
+    else delete layer.dataset.open;
     if (!w.swarm.until) Object.assign(w.swarm, { x: r.width / 2, y: r.height / 2, tx: r.width / 2, ty: r.height / 2 });
-    // A new size or crowd picks a new target; panels that only scrolled keep it, so the swarm does
-    // not wander while a list scrolls.
-    const sized = `${r.width}x${r.height}x${this.#crafts.length}`;
+    // A new size, crowd or open space picks a new target; panels that only scrolled keep it, so the
+    // swarm does not wander while a list scrolls.
+    const sized = `${r.width}x${r.height}x${this.#crafts.length}` + (off ? `x${open}` : "");
     if (sized !== this.#sized) w.swarm.until = 0;
     this.#sized = sized;
-    if (this.#motion !== "fly") park(this.#crafts, w);
+    this.#place();
+  }
+
+  /** Parked or still, every saucer goes to its parking spot; flying, kept off the controls, the
+   * saucers the open space has no room for hide. */
+  #place(): void {
+    if (this.#motion !== "fly") park(this.#crafts, this.#world);
+    else stow(this.#crafts, this.#world);
   }
   #origin = { x: 0, y: 0 };
 
@@ -271,7 +285,7 @@ export class Flight {
     this.#motion = motion;
     if (!visible) return;
     this.#running = true;
-    if (motion !== "fly") park(this.#crafts, this.#world);
+    this.#place();
     if (motion === "still") {
       this.#still();
       this.#slow = window.setInterval(() => this.#still(), STILL_MS);
@@ -437,7 +451,7 @@ export class Flight {
       if (q) {
         q.c.role = "crew";
         q.show = sh;
-        if (this.#motion === "fly") {
+        if (this.#motion === "fly" && !p.c.hid && !q.c.hid) {
           const on = ease(bt - sh.start) * (1 - ease(bt - (sh.end - 1)));
           q.c.dockTo = p.c;
           q.c.docked = bt >= sh.start;
@@ -476,18 +490,18 @@ export class Flight {
     this.#followPanels(room);
   }
 
-  /** Kept off the controls, a saucer hides over a panel, so a panel the page moved (a new row, a folded list, a card that opens) measures the room again. */
+  /** Kept off the controls, the saucers keep to the open space between the panels, so a panel the page
+   * moved (a new row, a folded list, a card that opens) measures the room again, as does the setting. */
   #followPanels(room: Element): void {
-    if (!store.settings.aliensOffControls) return;
-    const at = [...room.querySelectorAll(PANELS)].map((el) => {
+    const at = store.settings.aliensOffControls ? [...room.querySelectorAll(KEPT)].map((el) => {
       const b = el.getBoundingClientRect();
       return `${b.x},${b.y},${b.width},${b.height}`;
-    }).join(" ");
+    }).join(" ") : "off";
     if (at === this.#panelsAt) return;
     this.#panelsAt = at;
     this.measure();
   }
-  #panelsAt = "";
+  #panelsAt = "off";
 
   /** A reaction on the board that this loop has not seen yet starts acting on its sender's saucer. */
   #reactions(now: number): void {
@@ -546,7 +560,7 @@ export class Flight {
   #draw(now: number, bt: number, moving: boolean): void {
     const w = this.#world, k = scaleFor(this.#crafts.length), energy = w.form.energy, bass = this.#bass();
     const badges = this.#badges();
-    const scene = this.#origin, off = store.settings.aliensOffControls;
+    const scene = this.#origin, off = w.offControls;
     for (const r of this.#rigs.values()) {
       const c = r.c, P = freshPose(), sh = r.show, playing = !!sh && bt >= sh.start;
       r.dir = c.x < w.bounds.w / 2 ? 1 : -1;
@@ -589,7 +603,7 @@ export class Flight {
       this.#flag(r, "perf", playing);
       this.#flag(r, "clear", clear);
       const open = off ? openRound(c, w.panels) : null;
-      this.#flag(r, "behind", off && !open);
+      this.#flag(r, "behind", off && (c.hid || !open));
       this.#cut(r, open, c.x - 60, c.y - 70 + 20 * k);
       this.#data(r, "move", playing && sh ? sh.move.id : null);
       this.#data(r, "react", r.react && r.react.until > now ? r.react.name : null);
