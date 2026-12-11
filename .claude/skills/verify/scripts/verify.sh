@@ -1618,18 +1618,30 @@ run_app_offers_keys() {
   check "J mosh join hears the second song" $?
 }
 
-# Run K: the app shows what macOS shows (MOSH_E2E_OS=macos): the Discord reminder, which it closes by
-# click and by keyboard, and turns on again in Settings. A second launch with the same key, and so
-# the same settings file, shows that a closed reminder stays closed. No peer and no ticket.
+# warp <x> <y>: puts the display's pointer there, and prints where it was.
+warp() { env "${APP_ENV[@]}" python3 -I "$HERE/pointer.py" "$@"; }
+# point <log> <name>: warps to where the page's last "POINT <name> <x> <y>" line says.
+point() { local xy; read -r -a xy <<<"$(sed -n "s/^E2E POINT $2 //p" "$1" | tail -n1)"; warp "${xy[@]}"; }
+
+# Run K: the app shows what macOS shows (MOSH_E2E_OS=macos): the Discord reminder, a hazard icon left
+# of the audio bar whose toast opens under the pointer, the keyboard focus and a click. It closes the
+# reminder by click and by keyboard, and turns it on again in Settings. A second launch with the same
+# key, and so the same settings file, shows that a closed reminder stays closed. No peer and no ticket.
 run_app_closes_reminder() {
-  say "--- K: on macOS the app closes the Discord reminder, which stays closed across rooms and restarts"
+  say "--- K: on macOS the Discord reminder is an icon in the top bar with a toast, and the app closes it, which holds across rooms and restarts"
   local log=$OUT/k-app.log log2=$OUT/k-restart.log; : >"$log"; : >"$log2"
   { cat "$E2E/lib.js"; echo "const RESTART = false;"; cat "$E2E/reminder.js"; } >"$OUT/k-script.js"
   { cat "$E2E/lib.js"; echo "const RESTART = true;"; cat "$E2E/reminder.js"; } >"$OUT/k-restart.js"
   rec_start k
   MOSH_E2E_OS=macos launch_app none "$OUT/k-script.js" "$SECRET/k-app.key" "$OUT/k-app.fifo" "$OUT/k-app.err"
   local app=$LAUNCHED
+  local was=()
   wait_for 60 has_line "$log" REMINDER && shot k-reminder
+  wait_for 30 has_line "$log" "POINT icon " && read -r -a was <<<"$(point "$log" icon)"
+  wait_for 30 has_line "$log" TOAST && shot k-toast
+  wait_for 30 has_line "$log" "POINT gap " && point "$log" gap >/dev/null
+  wait_for 30 has_line "$log" "POINT toast " && point "$log" toast >/dev/null
+  wait_for 30 has_line "$log" "POINT back" && [ ${#was[@]} -eq 2 ] && warp "${was[@]}" >/dev/null
   wait_for 30 has_line "$log" CLOSED && shot k-closed
   wait_for 30 has_line "$log" SETTINGS && shot k-settings
   wait "$app"; local rc=$?
@@ -1638,19 +1650,30 @@ run_app_closes_reminder() {
   MOSH_E2E_OS=macos launch_app none "$OUT/k-restart.js" "$SECRET/k-app.key" "$OUT/k-restart.fifo" "$OUT/k-restart.err"
   wait "$LAUNCHED"; rc=$?
   check "K restarted app exit 0" "$rc" "exit $rc"
-  grep -q "^E2E REMINDER os=macos role=status text=AudioMosh cannot tell on macOS whether Discord is sharing your screen with audio\. If it is, Discord also broadcasts AudioMosh's playback to the call\. close=BUTTON type=button label=Close the Discord reminder tab=0 disabled=false$" "$log"
-  check "K a room on macOS shows the Discord reminder, with a close button in the tab order" $? "$(grep '^E2E REMINDER' "$log")"
-  grep -q '^E2E CLOSED banner=false saved=false ' "$log"
-  check "K a click on close hides the reminder and saves it off" $? "$(grep '^E2E CLOSED' "$log")"
+  local words="AudioMosh cannot tell on macOS whether Discord is sharing your screen with audio\. If it is, Discord also broadcasts AudioMosh's playback to the call\."
+  grep -q "^E2E REMINDER os=macos role=status text=$words name=Discord warning says=true tab=0 toast=false icon=34x34 bar=34 gap=10 centers=0$" "$log"
+  check "K a room on macOS says the Discord reminder to a screen reader and shows a hazard icon, a button 34 px high, directly left of the audio bar, with its toast closed" $? "$(grep '^E2E REMINDER' "$log")"
+  grep -q '^E2E NARROW width=640 icon=34x34 bar=34 gap=10 centers=0 said=true$' "$log"
+  check "K in a narrow window the icon is still directly left of the audio bar, and the line a screen reader heard is not said again" $? "$(grep '^E2E NARROW' "$log")"
+  grep -q "^E2E TOAST hover=true text=$words close=BUTTON type=button label=Close the Discord reminder tab=0 disabled=false$" "$log"
+  check "K the pointer on the icon opens the toast with the same words, and a close button in the tab order" $? "$(grep '^E2E TOAST' "$log")"
+  grep -q '^E2E HOVER gap=true toast=true left=false$' "$log"
+  check "K the toast stays open while the pointer crosses to it and rests on it, and closes when the pointer leaves" $? "$(grep '^E2E HOVER' "$log")"
+  grep -q '^E2E KEYS focus=true toast=true escape=false$' "$log"
+  check "K the keyboard focus on the icon opens the toast, and Escape closes it" $? "$(grep '^E2E KEYS' "$log")"
+  grep -q '^E2E CLICKS icon=true,false,true outside=false$' "$log"
+  check "K a click on the icon opens the toast, the next closes it, and a click elsewhere closes it" $? "$(grep '^E2E CLICKS' "$log")"
+  grep -q '^E2E CLOSED warning=false said=false saved=false ' "$log"
+  check "K a click on close takes the icon and the reminder away and saves it off" $? "$(grep '^E2E CLOSED' "$log")"
   grep -q '^E2E SETTINGS checked=false label=Show the Discord screen share reminder in rooms$' "$log"
   check "K Settings offers the reminder again, unticked" $? "$(grep '^E2E SETTINGS' "$log")"
-  grep -q '^E2E TICKED checked=true saved=true$' "$log" && grep -q '^E2E BACK banner=true$' "$log"
+  grep -q '^E2E TICKED checked=true saved=true$' "$log" && grep -q '^E2E BACK warning=true$' "$log"
   check "K ticking it saves it on, and the room shows the reminder again" $? "$(grep -E '^E2E (TICKED|BACK)' "$log" | tr '\n' ' ')"
-  grep -q '^E2E KEYBOARD focused=true banner=false saved=false focus=stage-title$' "$log"
-  check "K Enter or Space on the focused close button (a click(), as a script cannot send a trusted key) hides the reminder and moves the focus to the stage heading" $? "$(grep '^E2E KEYBOARD' "$log")"
-  grep -q '^E2E AGAIN banner=false$' "$log"
+  grep -q '^E2E KEYBOARD focused=true toast=true warning=false saved=false focus=stage-title$' "$log"
+  check "K the focused close button shows its toast, and Enter or Space on it (a click(), as a script cannot send a trusted key) hides the reminder and moves the focus to the stage heading" $? "$(grep '^E2E KEYBOARD' "$log")"
+  grep -q '^E2E AGAIN warning=false$' "$log"
   check "K the closed reminder stays closed in the next room" $? "$(grep '^E2E AGAIN' "$log")"
-  grep -q '^E2E RESTART banner=false saved=false checked=false$' "$log2"
+  grep -q '^E2E RESTART warning=false saved=false checked=false$' "$log2"
   check "K the closed reminder stays closed after a restart, and Settings still offers it" $? "$(grep '^E2E RESTART' "$log2")"
 }
 

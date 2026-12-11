@@ -7,9 +7,12 @@
   import SettingsButton from "./SettingsButton.svelte";
   import ModeControl from "./ModeControl.svelte";
   import AudioBar from "./AudioBar.svelte";
+  import DiscordWarning from "./DiscordWarning.svelte";
+  import { DISCORD_WARNING } from "./discord";
   import CrewButton from "./CrewButton.svelte";
 
   const isHost = $derived(store.view?.me === store.view?.host);
+  const discordWords = $derived(store.discordWarning && DISCORD_WARNING[store.discordWarning]);
   let confirmLeave = $state(false);
   // An expiry passes without a gate event, so the warning looks at the clock too.
   let now = $state(Date.now());
@@ -41,11 +44,16 @@
 
 <svelte:window onclick={pop.onclick} onkeydown={pop.onkeydown} />
 
+{#snippet audio()}
+  <div class="audio"><DiscordWarning describedBy="discord-said" /><AudioBar /></div>
+{/snippet}
+
 <header class="header" onfocusout={pop.onfocusout}>
   <Wordmark />
   <ModeControl />
   {#if store.reconnecting}<span class="chip" role="status" data-testid="reconnecting">Reconnecting…</span>{/if}
-  {#if !narrow}<AudioBar />{/if}
+  {#if discordWords}<span class="sr-only" role="status" id="discord-said" data-testid="discord-said">{discordWords.lead} {discordWords.rest}</span>{/if}
+  {#if !narrow}{@render audio()}{/if}
   <CrewButton />
   {#if isHost}
     <div class="invite" use:pop.box={"invite"}>
@@ -70,7 +78,7 @@
   </label>
   <button class="btn btn-danger" data-testid="leave-button" aria-expanded={store.continuesWith === null ? undefined : confirmLeave} disabled={store.leaving} onclick={leave}><Icon name="leave" /><span class="wide">{store.leaving ? "Leaving…" : "Leave"}</span></button>
   <SettingsButton />
-  {#if narrow}<AudioBar />{/if}
+  {#if narrow}{@render audio()}{/if}
   {#if confirmLeave && store.continuesWith !== null}
     <div class="confirm" role="group" aria-label="Leave the room" data-testid="leave-confirm">
       <span>The room continues with <bdi>{store.continuesWith}</bdi>.</span>
@@ -86,6 +94,7 @@
     position: relative; z-index: 40; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 8px 14px;
     background: var(--bar); border-bottom: 1px solid transparent;
   }
+  .audio { display: flex; align-items: center; gap: 10px; flex: 1 1 200px; max-width: 380px; min-width: 0; margin-left: auto; }
   .invite { position: relative; display: inline-flex; align-items: center; gap: 4px; flex: none; }
   .menu {
     position: absolute; top: calc(100% + 4px); left: 0; z-index: 50; display: flex; flex-direction: column;
@@ -101,6 +110,9 @@
   .out:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
   .out select { position: absolute; inset: 0; width: 100%; min-height: 0; padding: 0; opacity: 0; cursor: pointer; }
   .confirm { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; font-size: 13px; }
+  @media (max-width: 719px) {
+    .audio { flex: 1 1 100%; max-width: none; margin-left: 0; }
+  }
   @media (max-width: 999px) {
     .wide { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
   }

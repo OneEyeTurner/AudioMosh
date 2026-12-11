@@ -31,6 +31,7 @@ import { parseBusy, type Busy } from "./lasers";
 import { parseLatency } from "./latency";
 import { decode } from "./look";
 import { ADDED_MS, PassingLine } from "./passing";
+import type { DiscordWarning } from "./discord";
 
 /** A button on a toast; the toast closes after it runs. `aria` says what a press does, and is read
  * when the toast renders, so the name follows the room. */
@@ -120,6 +121,12 @@ class RoomStore {
   drops = $state<Drops>(ZERO_DROPS);
   streamPps = $state<Record<string, number>>({});
   discord = $state(false);
+  /** AudioMosh cannot see a Discord share on macOS, so a room there reminds the user until they
+   * close the reminder. */
+  get discordWarning(): DiscordWarning | null {
+    if (this.os !== "macos") return this.discord ? "live" : null;
+    return this.settingsReady && this.settings.discordShareReminder ? "reminder" : null;
+  }
   /** This build can show AudioMosh on a Discord profile. */
   presenceAvailable = $state(false);
 

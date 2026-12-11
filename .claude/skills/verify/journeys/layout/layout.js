@@ -159,7 +159,7 @@
         .map((p) => { const b = p.getBoundingClientRect(); return { left: Math.max(b.left, open.left), top: Math.max(b.top, open.top), right: Math.min(b.right, open.right), bottom: Math.min(b.bottom, open.bottom) }; })
         .filter((b) => b.right >= b.left && b.bottom >= b.top && (b.right > b.left || b.bottom > b.top));
     };
-    const PAGE = '.source, [data-testid="queue-link"], button, input, select, textarea, .card, .header, [data-testid="status-bar"], .banner';
+    const PAGE = '.source, [data-testid="queue-link"], button, input, select, textarea, .card, .header, [data-testid="status-bar"]';
     const NOT_PAGE = ".sky, .talk, .worker, .lasers, .sr-only";
     const showing = (e) => { for (; e && e !== document.body; e = e.parentElement) { const s = getComputedStyle(e); if (s.display === "none" || s.visibility !== "visible" || parseFloat(s.opacity) < FAINT) return false; } return true; };
     const pageBoxes = () => {

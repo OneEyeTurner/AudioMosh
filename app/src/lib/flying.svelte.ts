@@ -48,7 +48,7 @@ export interface Refs {
 }
 
 /** What a saucer fades over and parks clear of. */
-const PANELS = ".pane, .card, .header, .status, .banner";
+const PANELS = ".pane, .card, .header, .status";
 const KEEP = '[data-keepout]:not([hidden]), [role="menu"], [role="listbox"], [role="toolbar"]';
 const TARGETS = "button, input, a, select, textarea, summary, [tabindex]:not([tabindex='-1'])";
 /** The slow tick under reduced motion. */
