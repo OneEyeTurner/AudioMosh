@@ -53,8 +53,7 @@ pub const RESUME_TRIES: u8 = 3;
 /// The pause at a song's boundary waits this long after the player's event.
 pub const TAIL_MS: u64 = 150;
 /// A pause at a song's boundary, made while the share still holds the stage, is undone when the
-/// stage has not left the share this long after it. The host hears of a song's end at the latest
-/// one poll of the player (2 s) and one gap of its board (2 s) later, then counts it within 0.5 s.
+/// stage has not left the share this long after it.
 pub const BOUNDARY_HOLD_MS: u64 = 5_000;
 
 /// What the user picked for one share: "When someone else takes the stage".
@@ -118,9 +117,7 @@ impl Stage {
 
 /// Whether another stream holds the stage once the song `share` plays now is over. Only in a room
 /// that takes turns (`state.turns`): true when `share` holds the stage and the song's end passes
-/// the turn to a stream this member hears, and when such a stream holds the stage already. Runs
-/// the host's own reducer ([`song_over`] with [`Over::Ended`]) on a copy of the state, at the
-/// state's own clock.
+/// the turn to a stream this member hears, and when such a stream holds the stage already.
 pub fn passes_on(state: &RoomState, share: StreamKey) -> bool {
     if state.turns.is_none() {
         return false;
@@ -245,13 +242,7 @@ pub struct Handoff {
     /// The share was picked under *Pause*, and its paused player is still to be played. Leaving
     /// the stage, a new setting or the end drops it.
     play_due: bool,
-    /// The share's player moved to its next song as the turn passes: the pause at the boundary is
-    /// due at this time. Any hold, a new setting, the end, and a stage that is neither the share's
-    /// nor elsewhere with its silencing still to come drop it.
     boundary_at_ms: Option<u64>,
-    /// The pause held was made at a song's boundary while the share held the stage: the share's
-    /// player comes back at this time if the stage is still the share's. Leaving the stage, or
-    /// letting go, drops it.
     early_until_ms: Option<u64>,
     /// The action running, and the setting it started under.
     pending: Option<(Action, Policy)>,
@@ -316,8 +307,6 @@ impl Handoff {
             self.pause_failed = false;
             self.period_over = false;
         }
-        // A pause made at a song's boundary on stage becomes this off-stage period's pause, so a
-        // player the user resumes by hand is not paused again in it, whatever the reset said.
         if self.early_until_ms.take().is_some() && stage == Stage::Other {
             self.tried = true;
         }
@@ -423,7 +412,6 @@ impl Handoff {
         };
         if now_ms >= at {
             self.boundary_at_ms = None;
-            // Past a retry the new song has played on: a pause would stop it where it stands.
             return if now_ms <= at.saturating_add(RETRY_MS) {
                 self.act(Action::PauseAtStart)
             } else {
@@ -437,7 +425,6 @@ impl Handoff {
         }
     }
 
-    /// What the stage and the setting ask for, apart from a pause at a song's boundary.
     fn next_usual(&mut self, now_ms: u64) -> Step {
         if self.held != Held::Nothing {
             let restore = match self.held {
@@ -449,8 +436,6 @@ impl Handoff {
             } else {
                 self.restore_at()
             };
-            // A pause held on stage waits for the host to move the stage, so it is checked as one
-            // held off stage is.
             let checked = self.early_until_ms.is_some();
             return match restore_at.map(|at| at.max(self.retry_at_ms)) {
                 Some(at) if now_ms >= at => self.act(restore),
@@ -499,8 +484,6 @@ impl Handoff {
         match (action, outcome) {
             (Action::Pause, Outcome::Done) => self.hold(Held::Paused, now_ms),
             (Action::Mute, Outcome::Done) => self.hold(Held::Muted, now_ms),
-            // The pause at the boundary holds as a pause does, and the pick's play still due would
-            // undo it. On stage it is early: the host has not moved the stage yet, and may not.
             (Action::PauseAtStart, Outcome::Done) => {
                 self.hold(Held::Paused, now_ms);
                 self.play_due = false;
@@ -508,7 +491,6 @@ impl Handoff {
                     self.early_until_ms = Some(now_ms.saturating_add(BOUNDARY_HOLD_MS));
                 }
             }
-            // Nothing is held and no flag changes: the usual pause still comes once the stage left.
             (Action::PauseAtStart, _) => {}
             // The user changed the setting while it ran: the new one applies now.
             (Action::Pause | Action::Mute, _) if self.policy != started_under => {}
@@ -575,8 +557,7 @@ impl Handoff {
         self.resume_failures = 0;
     }
 
-    /// When the stage, as it is, brings the app back. `None` while it is elsewhere. A pause made
-    /// at a song's boundary on stage comes back when the host has had time to move the stage.
+    /// When the stage, as it is, brings the app back. `None` while it is elsewhere.
     fn restore_at(&self) -> Option<u64> {
         match self.stage {
             Stage::Other => None,
@@ -588,9 +569,6 @@ impl Handoff {
         }
     }
 
-    /// Whether a pause at a song's boundary may be due: under *Pause* on a platform that pauses,
-    /// with nothing held and the share not ended, while the share holds the stage or the stage is
-    /// elsewhere and this period's silencing has not run.
     fn boundary_allowed(&self) -> bool {
         self.policy == Policy::Pause
             && self.support.pause
@@ -1415,8 +1393,6 @@ mod tests {
         assert_eq!(h.next(60_000), Step::Idle);
     }
 
-    /// The share holds the stage, and its player moves to its next song at 100,000 as the turn
-    /// passes on. Returns the hand-off at that moment.
     fn at_a_boundary() -> Handoff {
         let mut h = Handoff::new(Policy::Pause, BOTH, 0);
         h.stage(Stage::Mine, 0);
@@ -1434,7 +1410,6 @@ mod tests {
             Some(Action::PauseAtStart)
         );
         assert_eq!(h.held(), Held::Paused);
-        // The host counts the song's end and moves the stage: the pause is this period's.
         h.stage(Stage::Other, 101_000);
         assert_eq!(h.next(101_000), Step::Wait(100_150 + CHECK_EVERY_MS));
         assert_eq!(run(&mut h, 102_150, Outcome::Done), Some(Action::Check));
@@ -1444,7 +1419,6 @@ mod tests {
             "held while the stage is elsewhere, and never paused a second time"
         );
         h.outcome(Outcome::Done, 130_000);
-        // The share is back on stage: the resume comes as it always does.
         h.stage(Stage::Mine, 200_000);
         assert_eq!(h.next(200_000), Step::Wait(200_000 + RESTORE_ON_STAGE_MS));
         assert_eq!(run(&mut h, 200_250, Outcome::Done), Some(Action::Resume));
@@ -1484,7 +1458,6 @@ mod tests {
         assert_eq!(run(&mut h, 102_150, Outcome::Nothing), Some(Action::Check));
         assert_eq!(h.held(), Held::Nothing);
         assert_eq!(h.next(105_150), Step::Idle, "nothing comes back later");
-        // The share leaves the stage later: a new period, and the usual pause.
         h.stage(Stage::Other, 110_000);
         assert_eq!(h.next(111_000), Step::Act(Action::Pause));
     }
@@ -1597,7 +1570,6 @@ mod tests {
         assert_eq!(run(&mut h, 1_000, Outcome::Nothing), Some(Action::Pause));
         h.song_changed(true, 5_000);
         assert_eq!(h.next(5_150), Step::Idle);
-        // The stage was empty, then the share was on and off: not this period's either.
         h.stage(Stage::Empty, 6_000);
         h.song_changed(true, 6_100);
         assert_eq!(h.next(6_250), Step::Idle, "an empty stage plays no turn");
@@ -1708,7 +1680,6 @@ mod tests {
             run(&mut h, 100_150, Outcome::Nothing),
             Some(Action::PauseAtStart)
         );
-        // A silencing that ran and found nothing to pause drops what is armed.
         let mut h = Handoff::new(Policy::Pause, BOTH, 0);
         h.stage(Stage::Other, 0);
         assert_eq!(h.next(1_000), Step::Act(Action::Pause));
@@ -1761,8 +1732,6 @@ mod tests {
         );
         assert_eq!(h.next(60_000), Step::Idle);
 
-        // The user resumes the player by hand during the hold, and pauses it again: the pick
-        // does not play it.
         let mut h = Handoff::new(Policy::Pause, BOTH, 0);
         h.stage(Stage::Empty, 0);
         h.stage(Stage::Mine, 5_000);
@@ -1776,7 +1745,6 @@ mod tests {
     fn a_boundary_pause_after_a_press_is_still_the_pause_of_its_period() {
         let mut h = Handoff::new(Policy::Pause, BOTH, 0);
         h.stage(Stage::Mine, 0);
-        // The room's press ends the period the share was heard in, even a short one.
         assert_eq!(
             h.press(MediaAction::Next),
             Ok(Action::Press(MediaAction::Next))
@@ -1892,7 +1860,6 @@ mod tests {
         apply(s, MemberIdx(who), Intent::Publish(SourceId(0), info), 0).unwrap();
     }
 
-    /// Round robin from the host, a block of `slots` songs for each `(member, slots)`.
     fn take_turns(s: &mut RoomState, blocks: &[(u8, u8)], slot: Slot) {
         let blocks = blocks
             .iter()
@@ -2014,7 +1981,6 @@ mod tests {
         Policy(u8),
         Advance(u16),
         Outcome(u8),
-        /// The share's player moved to its next song, and the room does or does not pass on.
         Song(bool),
         End,
     }
@@ -2052,10 +2018,7 @@ mod tests {
         /// The share moved onto the stage under Pause after a second off it, and nothing played
         /// since: one play is allowed.
         armed: bool,
-        /// When the share's player last moved to its next song with the turn passing on.
         changed: Option<u64>,
-        /// When the pause at a boundary was made, while the share held the stage: the hold stays
-        /// early until the stage leaves the share.
         early: Option<u64>,
     }
 
@@ -2107,7 +2070,6 @@ mod tests {
             h.song_changed(passes, now);
         }
 
-        /// Reports how the pending action went.
         fn outcome(&mut self, h: &mut Handoff, outcome: Outcome, now: u64) {
             if self.pending == Some(Action::PauseAtStart) && outcome == Outcome::Done {
                 self.armed = false;
@@ -2360,7 +2322,6 @@ mod tests {
         Policy(bool),
         Advance(u16),
         Press(u8),
-        /// The share's player moved to its next song, and the room does or does not pass on.
         Song(bool),
     }
 
@@ -2397,7 +2358,6 @@ mod tests {
             // When the share last left the stage, and whether the room pressed Play/Pause since
             // the last pick: a move onto the stage after a second off it.
             let (mut left, mut room_said) = (Some(0u64), false);
-            // When the pause at a song's boundary was made while the share held the stage.
             let mut early: Option<u64> = None;
             h.stage(stage, now);
             for i in inputs {

@@ -1,6 +1,5 @@
 //! The hand-off driver against a fake control and a room state the test moves by hand. Real
-//! time: each test waits out the 1 s debounce once or twice, and the song tests wait out
-//! `TAIL_MS` and `BOUNDARY_HOLD_MS`.
+//! time: each test waits out the 1 s debounce once or twice.
 
 use super::*;
 use mosh_audio::capture::AppMatch;
@@ -26,14 +25,10 @@ struct Fake {
     can: Mutex<Option<Can>>,
     /// How long a resume takes.
     resume_takes: Mutex<Duration>,
-    /// Whether this system tells a player's move to its next song, and how long the watch takes
-    /// to start.
     watches: Mutex<bool>,
     watch_takes: Mutex<Duration>,
-    /// What the running watch calls on a start, and whether the watch has dropped.
     on_start: Mutex<Option<OnStart>>,
     watch_dropped: Arc<AtomicBool>,
-    /// How the pause at a song's start goes, and the starts it was asked for.
     at_start: Mutex<AtStartAnswer>,
     starts_paused: Mutex<Vec<SongStart>>,
 }
@@ -47,7 +42,6 @@ enum AtStartAnswer {
     Fails,
 }
 
-/// A watch that tells the fake when it drops.
 struct Dropping(Arc<AtomicBool>);
 
 impl Drop for Dropping {
@@ -81,7 +75,6 @@ impl Fake {
             starts_paused: Mutex::default(),
         })
     }
-    /// The player moves to its next song, `track`.
     async fn song_starts(&self, track: &str) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while self.on_start.lock().unwrap().is_none() {
@@ -265,7 +258,6 @@ fn me_publishing(mine: Arc<AtomicBool>) -> Me {
     }
 }
 
-/// Me, with the room showing a song for my share only while `shown` is true.
 fn me_shown(shown: Arc<AtomicBool>) -> Me {
     Me {
         shows: Arc::new(move |_| shown.load(Relaxed)),
@@ -924,8 +916,6 @@ fn key(member: MemberIdx) -> StreamKey {
     }
 }
 
-/// A round robin from the host, a block of `slots` songs for each `(member, slots)`. My share, 1,
-/// holds the stage first. With `others`, the host's share is ready too.
 fn turns_room(blocks: &[(MemberIdx, u8)], others: bool) -> RoomState {
     let mut s = room();
     if !others {
@@ -949,14 +939,12 @@ fn turns_room(blocks: &[(MemberIdx, u8)], others: bool) -> RoomState {
     s
 }
 
-/// The host counts the song on stage as ended, as its song watch does.
 fn song_ends(tx: &watch::Sender<RoomState>, on_stage: MemberIdx) {
     tx.send_modify(|s| {
         assert!(song_over(s, key(on_stage), Over::Ended, s.clock.0));
     });
 }
 
-/// My turn alone, then the host's: the turn passes at the end of my song.
 fn passing() -> RoomState {
     turns_room(&[(ME, 1), (MemberIdx(0), 1)], true)
 }
@@ -968,7 +956,6 @@ async fn event_within(rx: &mut mpsc::UnboundedReceiver<HandoffEvent>, ms: u64) -
         .expect("events closed")
 }
 
-/// Long enough for a pause at a boundary to have run, if one was due.
 const AFTER_TAIL: Duration = Duration::from_millis(TAIL_MS + 250);
 
 #[tokio::test]
@@ -993,14 +980,12 @@ async fn a_turn_that_passes_pauses_the_player_at_the_songs_start_before_the_stag
     );
     assert!(!*fake.playing.lock().unwrap());
 
-    // The host counts the song's end and moves the stage: the pause stays, and no second one runs.
     song_ends(&tx, ME);
     tokio::time::sleep(Duration::from_millis(SILENCE_AFTER_MS + 300)).await;
     assert!(!fake.calls().contains(&"pause"), "{:?}", fake.calls());
     assert!(!fake.calls().contains(&"resume"), "{:?}", fake.calls());
     assert!(events.try_recv().is_err());
 
-    // The host's song ends, and the turn comes back to my share.
     song_ends(&tx, MemberIdx(0));
     assert_eq!(next_event(&mut events).await.held, Held::Nothing);
     assert!(*fake.playing.lock().unwrap());
@@ -1142,7 +1127,6 @@ async fn the_song_watch_ends_with_the_share_and_with_a_task_that_ended_before_it
     h.untrack(MINE).await;
     wait_dropped(&fake).await;
 
-    // Connecting takes longer than the share lives.
     let fake = Fake::new(BOTH);
     *fake.watch_takes.lock().unwrap() = Duration::from_millis(400);
     let (_tx, state) = watch::channel(passing());

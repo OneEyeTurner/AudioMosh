@@ -162,7 +162,6 @@ impl Driver {
                     Ok(PressResult::Refused) | Err(_) => Outcome::Failed,
                 }
             }
-            // No test here says a song changed: `songs::tests` has the pause at a song's start.
             Action::Mute | Action::Unmute | Action::PauseAtStart => Outcome::Failed,
         }
     }

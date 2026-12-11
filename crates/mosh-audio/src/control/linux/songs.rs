@@ -1,10 +1,3 @@
-//! A player's move to its next song, and the pause that waits for it.
-//!
-//! A player that moves to its next song sends `PropertiesChanged` for `Metadata` on the session
-//! bus. [`watch`] listens for it on a connection of its own and tells each move of a player of the
-//! share. [`pause_at_start_on`] is the pause at that boundary: it stops the share's players, and
-//! puts the new song back at its start where the player can seek.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,18 +19,13 @@ mod tests;
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 /// MPRIS names the empty slot of a player with no song this id.
 const NO_TRACK: &str = "/org/mpris/MediaPlayer2/TrackList/NoTrack";
-/// A sender that matched none of the share's players is not looked for again within this.
 const RECHECK: Duration = Duration::from_secs(5);
-/// The watch ends after this many bad messages in a row: its connection is gone.
 const MAX_BAD: u32 = 8;
 
-/// The players of the share among all on the bus.
 pub(super) type Resolve = Box<dyn Fn(&[PlayerInfo]) -> Result<Vec<PlayerRef>, ControlError> + Send>;
 
-/// What tells one song from another in a player's `Metadata`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Song {
-    /// `mpris:trackid`, when it is a real id.
     track: Option<String>,
     title: Option<String>,
     artists: Vec<String>,
@@ -55,13 +43,10 @@ impl Song {
         }
     }
 
-    /// A player with no song loaded names none.
     fn is_none(&self) -> bool {
         *self == Song::default()
     }
 
-    /// Whether this song is another than `last`: another real id, or another title or artist. A
-    /// player that had no song, or has none now, did not move from one song to the next.
     fn follows(&self, last: &Song) -> bool {
         if self.is_none() || last.is_none() {
             return false;
@@ -96,7 +81,6 @@ fn texts(v: &Value) -> Vec<String> {
     }
 }
 
-/// The song the player holds now. `None` when it did not answer or answered with an error.
 fn read_song(bus: &ZBus, name: &str) -> Option<Song> {
     match bus.player_property::<HashMap<String, OwnedValue>>(name, "Metadata") {
         Ok(Ok(m)) => Some(Song::of(&m)),
@@ -104,21 +88,15 @@ fn read_song(bus: &ZBus, name: &str) -> Option<Song> {
     }
 }
 
-/// What the watch thread knows. Nothing here is shared, so no lock is ever held.
 struct Tracker {
     bus: ZBus,
     resolve: Resolve,
-    /// The share's players, as of the last look.
     ours: Vec<PlayerRef>,
-    /// The last song of each of `ours`, by owner.
     last: HashMap<String, Song>,
-    /// Senders that were none of `ours` when last looked at, and when.
     others: HashMap<String, Instant>,
 }
 
 impl Tracker {
-    /// Looks at the bus again for the share's players. Players that left `ours` forget their
-    /// song: one that comes back has none to compare with.
     fn look(&mut self) -> Result<(), ControlError> {
         let all = self.bus.players()?;
         self.ours = (self.resolve)(&all)?;
@@ -128,8 +106,6 @@ impl Tracker {
         Ok(())
     }
 
-    /// The share's player that `sender` is. A sender that is none is looked up again only once
-    /// per [`RECHECK`], since looking means reading the bus and the audio server.
     fn player(&mut self, sender: &str, stop: &AtomicBool) -> Option<PlayerRef> {
         let known = |t: &Tracker| t.ours.iter().find(|p| p.owner == sender).cloned();
         if let Some(p) = known(self) {
@@ -151,8 +127,6 @@ impl Tracker {
         found
     }
 
-    /// The move that `msg` tells, when it is one: a `Metadata` change of a player of the share
-    /// that names another song than its last.
     fn start_of(&mut self, msg: &Message, stop: &AtomicBool) -> Option<SongStart> {
         let header = msg.header();
         if header.message_type() != message::Type::Signal
@@ -210,8 +184,8 @@ impl Tracker {
     }
 }
 
-/// A running watch. Dropping it closes the watch's connection: the thread's blocking read of
-/// the bus ends with it, and the thread with that.
+/// Dropping it closes the watch's connection: the thread's blocking read of the bus ends with it,
+/// and the thread with that.
 pub(super) struct Watching {
     stop: Arc<AtomicBool>,
     conn: Connection,
@@ -224,12 +198,7 @@ impl Drop for Watching {
     }
 }
 
-/// Tells `on_start` each move of a player that `resolve` names, from a thread of its own, until
-/// the returned guard drops. The thread has a connection of its own, from `connect`.
-///
-/// The watch listens before it reads each player's song, so a move in between is not lost, and
-/// it records a player's song at its start, so the player's first signal is compared too. A
-/// player first seen later has no song to compare with: its first signal only records.
+/// The watch listens before it reads each player's song, so a move in between is not lost.
 pub(super) fn watch(
     connect: impl FnOnce() -> Result<ZBus, ControlError>,
     resolve: Resolve,
@@ -262,8 +231,6 @@ pub(super) fn watch(
     Ok(watching)
 }
 
-/// The pause at a song's boundary, for the players `ours` that the share captures. See
-/// [`super::super::pause_at_start`].
 pub(super) fn pause_at_start_on(
     bus: &ZBus,
     ours: &[PlayerRef],
@@ -293,7 +260,6 @@ pub(super) fn pause_at_start_on(
     };
     let paused = media::pause(bus, ours);
     if let (PauseResult::Paused(_), Some(track)) = (&paused, rewind) {
-        // A player that does not take the seek stays paused where it is.
         let _ = bus.rewind(name, &track);
     }
     Ok(paused)

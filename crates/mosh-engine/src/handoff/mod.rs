@@ -72,8 +72,7 @@ pub struct Me {
     /// Whether the member still publishes a source. A share it still publishes lives on while the
     /// room does not list it yet.
     pub publishes: Arc<dyn Fn(SourceId) -> bool + Send + Sync>,
-    /// Whether the room shows a song for the share's stream: only then does the host's song watch
-    /// count its songs, and move the stage when one ends.
+    /// Whether the room shows a song for the share's stream.
     pub shows: Arc<dyn Fn(StreamKey) -> bool + Send + Sync>,
 }
 
@@ -532,12 +531,10 @@ struct Holding {
     paused: Option<Paused>,
     /// The mute and its journal entry.
     muted: Option<(Muted, u64)>,
-    /// The share's latest move to a next song, for the pause at its start.
     start: Option<SongStart>,
 }
 
-/// The share's song watch, once it has started. Ending a watch closes its bus connection, which
-/// can block, so it ends on a blocking thread.
+/// Ending a watch closes its bus connection, which can block, so it ends on a blocking thread.
 #[derive(Default)]
 struct Watch(Option<SongWatch>);
 
@@ -553,10 +550,6 @@ impl Drop for Watch {
     }
 }
 
-/// Starts the share's song watch on a blocking thread: connecting to the session bus takes up to
-/// 2 s, and the task's first actions wait for nothing. Starts arrive on the first channel, the
-/// watch itself on the second. A watch that finishes starting after the task ended finds the
-/// receiver gone and ends there.
 fn watch_songs(
     r: &Run,
 ) -> (
@@ -610,7 +603,6 @@ async fn run(mut r: Run) {
                 break;
             }
         }
-        // The stage is fed above, so the machine counts the song's end against the room as it is.
         if let Some(start) = started.take() {
             let passes = {
                 let state = r.state.borrow();
@@ -891,7 +883,6 @@ async fn act(action: Action, r: &Run, holding: &mut Holding) -> Outcome {
     }
 }
 
-/// Keeps the players a pause stopped, and says how it went.
 fn paused(result: Option<Result<PauseResult, ControlError>>, holding: &mut Holding) -> Outcome {
     match result {
         Some(Ok(PauseResult::Paused(p))) => {

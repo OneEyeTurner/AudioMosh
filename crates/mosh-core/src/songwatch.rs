@@ -3,13 +3,13 @@
 //! what happened, then tells [`crate::turns`] with `Event::SongOver` or `Event::Stalled`. See
 //! `docs/design/round-robin-turns.md`, "When a song is over".
 //!
-//! The watch keeps what it saw of the stage alone: the stage's key, the song, when it began, when
-//! it moved on, and how long the player has been paused. A new stage, or no stage, starts it
-//! afresh. A new turn on the same stage, or the next slot of a song-slot turn, restarts the pause
-//! and the song's limit, so a song past the limit ends one turn, and a queue's next track gets its
-//! own limit even when it names no song. A song that begins on a stage starts its clock when the
-//! watch first sees it. It counts a song once: after a verdict for a song it says nothing more
-//! about that song, until another begins.
+//! The watch keeps what it saw of the stage alone: the stage's key, the song, when it began, and
+//! how long the player has been paused. A new stage, or no stage, starts it afresh. A new turn on
+//! the same stage, or the next slot of a song-slot turn, restarts the pause and the song's limit,
+//! so a song past the limit ends one turn, and a queue's next track gets its own limit even when
+//! it names no song. A song that begins on a stage starts its clock when the watch first sees it.
+//! It counts a song once: after a verdict for a song it says nothing more about that song, until
+//! another begins.
 //!
 //! Pure: time is `now_ms`, the host's monotonic clock, the same one that stamps each progress.
 
@@ -101,7 +101,6 @@ struct Song {
     since_ms: u64,
     counted: bool,
     limited: bool,
-    /// When the watch first saw a live song that would end move on, while it holds that end back.
     moved_at: Option<u64>,
 }
 
@@ -148,9 +147,9 @@ impl SongWatch {
     /// - A song with progress ends [`END_GRACE_MS`] after its progress reaches the end. A change
     ///   of song before that is a skip.
     /// - A live song that moves on when it would end as [`Over::Ended`] ends [`END_GRACE_MS`]
-    ///   after the tick that first saw it move: the last of its sound is still on its way to the
-    ///   room. It counts once, however many ticks the hold spans, and a song seen to be back
-    ///   before the hold is over is not held. A skip, and a queued track, are not held.
+    ///   after the tick that first saw it move. It counts once, however many ticks the hold spans,
+    ///   and a song seen to be back before the hold is over is not held. A skip, and a queued
+    ///   track, are not held.
     /// - A song with only a title ends when its title or artist changes, and is held so.
     /// - A share with no song counts one every [`SILENT_SONG_MS`] with song slots, and ends at
     ///   once while a time-slot turn waits for the song ([`Phase::Finishing`]).
@@ -244,8 +243,7 @@ impl Song {
     }
 
     /// A new turn or song slot gives the song on stage a fresh limit. A song that ended stays
-    /// counted, and one that hit the limit may hit it again. A song held at its end went with the
-    /// turn it moved on in: the song on stage now begins afresh.
+    /// counted, and one that hit the limit may hit it again.
     fn restart(&mut self, seen: &Seen<'_>, now_ms: u64) {
         if self.moved_at.is_some() {
             *self = Song::begin(seen, now_ms);
@@ -963,7 +961,6 @@ mod tests {
         let mut w = SongWatch::new();
         assert_eq!(turn(&mut w, seen(share(), Some(&a), None), 0, 0), None);
         assert_eq!(turn(&mut w, seen(share(), Some(&b), None), 0, 10_000), None);
-        // The turn ends and the same member's next one begins on the song that plays now.
         assert_eq!(
             turn(&mut w, seen(share(), Some(&b), None), 10_100, 10_100),
             None
@@ -1652,8 +1649,6 @@ mod tests {
                 }
                 record(v, now, epoch, &mut stalls)?;
                 if new_song {
-                    // A live song that moved on at its end is held for its grace: its verdict is
-                    // the old song's, and comes at the first tick after.
                     now += END_GRACE_MS;
                     let v = step(&mut w, now, title, stamp, held.is_some(), phases(now));
                     record(v, now, epoch, &mut stalls)?;

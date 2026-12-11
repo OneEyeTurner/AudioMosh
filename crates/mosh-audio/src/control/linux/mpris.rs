@@ -103,13 +103,10 @@ impl ZBus {
         Ok(ZBus { conn, dbus })
     }
 
-    /// The connection, for a stream of the messages it receives.
     pub(super) fn connection(&self) -> &Connection {
         &self.conn
     }
 
-    /// Asks the bus to send this connection each change of a player's properties. Their
-    /// `PropertiesChanged` signals then reach a stream of [`Self::connection`].
     pub(super) fn match_player_changes(&self) -> Result<(), ControlError> {
         let rule = MatchRule::builder()
             .msg_type(message::Type::Signal)
@@ -122,8 +119,7 @@ impl ZBus {
         self.dbus.add_match_rule(rule).map_err(backend)
     }
 
-    /// Puts the player's song `track` back at its start (`SetPosition`). A player ignores it when
-    /// `track` is no longer its song.
+    /// A player ignores it when `track` is no longer its song.
     pub(super) fn rewind(&self, name: &str, track: &str) -> Result<(), ControlError> {
         let track = ObjectPath::try_from(track).map_err(backend)?;
         let proxy = self
@@ -183,7 +179,6 @@ fn late(e: &zbus::Error) -> bool {
     }
 }
 
-/// A failed call: [`ControlError::Timeout`] when the player did not answer in time.
 fn failed(e: zbus::Error) -> ControlError {
     if late(&e) {
         ControlError::Timeout

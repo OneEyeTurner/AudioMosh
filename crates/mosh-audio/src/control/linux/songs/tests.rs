@@ -1,7 +1,3 @@
-//! The song watch and the pause at a song's start, against fake players on a private bus. As in
-//! the hand-off's tests, the share's player matches by name: the bus has no PipeWire beside it, so
-//! the watch is given the matching to use, and production gives it the real one.
-
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
@@ -50,10 +46,8 @@ fn song(id: &'static str, title: &'static str) -> Song {
 struct State {
     status: &'static str,
     song: Song,
-    /// `None` for a player that does not say where it stands.
     position_us: Option<i64>,
     can_seek: bool,
-    /// The `SetPosition` calls it took.
     seeks: Vec<(String, i64)>,
 }
 
@@ -132,7 +126,6 @@ impl Player {
     }
 }
 
-/// A fake player on the bus at `address`.
 struct Fake {
     conn: Connection,
     state: Shared,
@@ -204,7 +197,6 @@ impl Fake {
         self.announce();
     }
 
-    /// The player's own state changes and the signal names `Metadata` without its value.
     fn move_to_invalidated(&self, song: Song) {
         self.with(|s| s.song = song);
         self.signal(HashMap::new(), vec!["Metadata"]);
@@ -223,7 +215,6 @@ fn names(all: &[PlayerInfo], app: &str) -> Result<Vec<PlayerRef>, ControlError> 
         .collect())
 }
 
-/// The share is Spotify's.
 fn spotify() -> Resolve {
     Box::new(|all| names(all, "Spotify"))
 }
@@ -247,7 +238,6 @@ fn heard(rx: &Receiver<SongStart>) -> SongStart {
         .expect("a song start was told")
 }
 
-/// Nothing more is told: the watch is given this long to say something it should not.
 fn silent(rx: &Receiver<SongStart>) {
     assert_eq!(
         rx.recv_timeout(Duration::from_millis(250)),
@@ -278,7 +268,6 @@ fn a_move_to_the_next_song_is_told_once() {
         assert_eq!(told.player.name, SPOTIFY);
         assert_eq!(told.player.owner, spotify.me());
         assert_eq!(told.track.as_deref(), Some("/2"));
-        // The same song said again, and the same song with other details, are no move.
         spotify.announce();
         spotify.with(|s| s.song.length_us += 1);
         spotify.announce();
@@ -293,13 +282,11 @@ fn a_move_is_told_whichever_way_the_player_names_the_song() {
     with_bus(|address| {
         let spotify = Fake::new(address, SPOTIFY, "Spotify", one());
         let (_watch, rx) = start(address);
-        // An id sent as a string.
         spotify.move_to(Song {
             id: Some(Id::Str("track-2")),
             ..song("", "Two")
         });
         assert_eq!(heard(&rx).track.as_deref(), Some("track-2"));
-        // Another title, or another artist, under the same id.
         spotify.move_to(Song {
             title: "Two, live",
             ..spotify.with(|s| s.song)
@@ -310,13 +297,11 @@ fn a_move_is_told_whichever_way_the_player_names_the_song() {
             ..spotify.with(|s| s.song)
         });
         assert_eq!(heard(&rx).track.as_deref(), Some("track-2"));
-        // No id at all: the title tells.
         spotify.move_to(Song {
             id: None,
             ..song("", "Three")
         });
         assert_eq!(heard(&rx).track, None);
-        // The signal names `Metadata` and leaves its value to be read.
         spotify.move_to_invalidated(song("/4", "Four"));
         assert_eq!(heard(&rx).track.as_deref(), Some("/4"));
         silent(&rx);
@@ -328,7 +313,6 @@ fn a_player_with_no_song_has_none_to_move_from_or_to() {
     with_bus(|address| {
         let spotify = Fake::new(address, SPOTIFY, "Spotify", one());
         let (_watch, rx) = start(address);
-        // The empty slot is no song, and a song after it follows nothing.
         spotify.move_to(Song {
             id: Some(Id::Path("/org/mpris/MediaPlayer2/TrackList/NoTrack")),
             ..song("", "")
@@ -355,7 +339,6 @@ fn another_apps_player_is_not_told() {
         let told = heard(&rx);
         assert_eq!(told.player.name, SPOTIFY);
         silent(&rx);
-        // VLC's song is not read for it, nor looked for again at once.
         vlc.move_to(song("/11", "Eleven"));
         silent(&rx);
     });
@@ -401,8 +384,6 @@ fn unique_names(address: &str) -> usize {
     names.iter().filter(|n| n.starts_with(':')).count()
 }
 
-/// A watch that hears nothing blocks in the read of its connection until the connection ends:
-/// dropping the guard is what ends it.
 #[test]
 fn the_thread_ends_within_a_second_of_the_drop() {
     with_bus(|address| {
@@ -411,7 +392,6 @@ fn the_thread_ends_within_a_second_of_the_drop() {
         silent(&rx);
         let at = Instant::now();
         drop(watching);
-        // The callback goes with the thread, so its sender drops when the thread is done.
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(1)),
             Err(RecvTimeoutError::Disconnected),
@@ -428,7 +408,6 @@ fn a_share_tracked_and_untracked_many_times_leaves_nothing_behind() {
         let baseline = unique_names(address);
         for n in 0..40_u8 {
             let (watching, rx) = start(address);
-            // Some are dropped idle, some after a move was told, some with one in flight.
             match n % 3 {
                 0 => {}
                 1 => {
@@ -438,7 +417,6 @@ fn a_share_tracked_and_untracked_many_times_leaves_nothing_behind() {
                 _ => spotify.move_to(song(format!("/m{n}").leak(), "Next")),
             }
             drop(watching);
-            // A move in flight may still be told. Then the thread ends.
             let at = Instant::now();
             while rx.recv_timeout(Duration::from_secs(1)).is_ok() {}
             assert_eq!(
@@ -448,7 +426,6 @@ fn a_share_tracked_and_untracked_many_times_leaves_nothing_behind() {
             );
             assert!(at.elapsed() < Duration::from_secs(1), "round {n}");
         }
-        // The bus has dropped every connection of the watches.
         let until = Instant::now() + Duration::from_secs(2);
         while unique_names(address) != baseline && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
@@ -465,7 +442,6 @@ fn playing_at(song: Song, position_us: Option<i64>, can_seek: bool) -> impl FnOn
     }
 }
 
-/// The share's players, and what `start` says of `fake`, as the watch tells it.
 fn start_of(fake: &Fake, name: &str, track: Option<&str>) -> SongStart {
     SongStart {
         player: PlayerRef {
@@ -509,7 +485,6 @@ fn a_song_just_inside_three_seconds_is_at_its_start_and_just_past_it_is_not() {
         let spotify = Fake::new(address, SPOTIFY, "Spotify", song("/2", "Two"));
         let (bus, ours) = ours(address);
         let start = start_of(&spotify, SPOTIFY, Some("/2"));
-        // 3000 ms and some, in microseconds, is still the start.
         spotify.with(|s| s.position_us = Some(3_000_999));
         assert!(matches!(
             pause_at_start_on(&bus, &ours, &start).unwrap(),
@@ -582,7 +557,6 @@ fn a_stale_song_changes_nothing() {
         let spotify = Fake::new(address, SPOTIFY, "Spotify", song("/3", "Three"));
         spotify.with(playing_at(song("/3", "Three"), Some(-100_000), true));
         let (bus, ours) = ours(address);
-        // The watch told "/2", and the player has moved on since.
         let start = start_of(&spotify, SPOTIFY, Some("/2"));
         assert_eq!(
             pause_at_start_on(&bus, &ours, &start).unwrap(),
@@ -590,7 +564,6 @@ fn a_stale_song_changes_nothing() {
         );
         assert_eq!(spotify.status(), "Playing");
         assert!(spotify.seeks().is_empty());
-        // A start that names no id is judged by the position alone.
         let start = start_of(&spotify, SPOTIFY, None);
         assert!(matches!(
             pause_at_start_on(&bus, &ours, &start).unwrap(),
@@ -631,7 +604,6 @@ fn a_player_of_another_app_is_unable_and_untouched() {
         );
         assert_eq!((vlc.status(), vlc.seeks()), ("Playing", vec![]));
         assert_eq!(spotify.status(), "Playing");
-        // A player that quit and came back is not the one the watch told.
         let mut gone = start_of(&spotify, SPOTIFY, Some("/2"));
         gone.player.owner = ":9.99".into();
         assert_eq!(
@@ -670,7 +642,6 @@ fn every_player_of_the_share_is_paused_and_only_the_one_that_moved_is_put_back()
 #[test]
 fn a_seek_the_player_refuses_still_returns_the_pause() {
     with_bus(|address| {
-        // An id that is no object path cannot be sought to.
         let odd = Song {
             id: Some(Id::Str("spotify:track:2")),
             ..song("", "Two")

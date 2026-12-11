@@ -412,7 +412,6 @@ async fn run(room: Room, c: Common, says: Vec<Words>, hold: Duration) -> Result<
             watcher.track(*source, target.clone(), true);
         }
     }
-    // The room's presses on each share's player, and with `--handoff pause` the stage hand-off.
     let (keys, _) = Handoff::start(
         session.handoff_me(),
         session.room().state(),

@@ -247,9 +247,7 @@ impl SongWatch {
 
 /// Calls `on_start` each time a player of `target` moves to its next song, from a thread of the
 /// watch. `Unsupported` where the system tells no such event: Windows and macOS for now. Also for
-/// a share of everything: it shows the room no paused song (`playing::shows_paused`), so the host
-/// would not see the song a pause at its start holds, and one player's next song would pause
-/// every player on the machine.
+/// a share of everything.
 pub fn watch_songs(
     target: &Target,
     on_start: Box<dyn Fn(SongStart) + Send>,
