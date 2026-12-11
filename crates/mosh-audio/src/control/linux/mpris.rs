@@ -12,7 +12,8 @@ use zbus::blocking::fdo::DBusProxy;
 use zbus::blocking::{Connection, Proxy, connection, proxy};
 use zbus::names::BusName;
 use zbus::proxy::CacheProperties;
-use zbus::zvariant::OwnedValue;
+use zbus::zvariant::{ObjectPath, OwnedValue};
+use zbus::{MatchRule, message};
 
 use super::super::ControlError;
 use super::super::media::{Owner, Players, Status};
@@ -102,6 +103,38 @@ impl ZBus {
         Ok(ZBus { conn, dbus })
     }
 
+    /// The connection, for a stream of the messages it receives.
+    pub(super) fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
+    /// Asks the bus to send this connection each change of a player's properties. Their
+    /// `PropertiesChanged` signals then reach a stream of [`Self::connection`].
+    pub(super) fn match_player_changes(&self) -> Result<(), ControlError> {
+        let rule = MatchRule::builder()
+            .msg_type(message::Type::Signal)
+            .interface("org.freedesktop.DBus.Properties")
+            .and_then(|b| b.member("PropertiesChanged"))
+            .and_then(|b| b.path(PATH))
+            .and_then(|b| b.arg(0, PLAYER))
+            .map_err(backend)?
+            .build();
+        self.dbus.add_match_rule(rule).map_err(backend)
+    }
+
+    /// Puts the player's song `track` back at its start (`SetPosition`). A player ignores it when
+    /// `track` is no longer its song.
+    pub(super) fn rewind(&self, name: &str, track: &str) -> Result<(), ControlError> {
+        let track = ObjectPath::try_from(track).map_err(backend)?;
+        let proxy = self
+            .proxy(name, PLAYER)
+            .ok_or_else(|| ControlError::Backend(format!("no player {name}")))?;
+        proxy
+            .call_method("SetPosition", &(track, 0_i64))
+            .map(drop)
+            .map_err(failed)
+    }
+
     fn proxy(&self, name: &str, interface: &'static str) -> Option<Proxy<'static>> {
         proxy::Builder::<Proxy<'static>>::new(&self.conn)
             .destination(name.to_owned())
@@ -147,6 +180,15 @@ fn late(e: &zbus::Error) -> bool {
             zbus::fdo::Error::TimedOut(_) | zbus::fdo::Error::NoReply(_)
         ),
         _ => false,
+    }
+}
+
+/// A failed call: [`ControlError::Timeout`] when the player did not answer in time.
+fn failed(e: zbus::Error) -> ControlError {
+    if late(&e) {
+        ControlError::Timeout
+    } else {
+        backend(e)
     }
 }
 
@@ -212,13 +254,7 @@ impl Players for ZBus {
         let proxy = self
             .proxy(name, PLAYER)
             .ok_or_else(|| ControlError::Backend(format!("no player {name}")))?;
-        proxy.call_method(method, &()).map(drop).map_err(|e| {
-            if late(&e) {
-                ControlError::Timeout
-            } else {
-                backend(e)
-            }
-        })
+        proxy.call_method(method, &()).map(drop).map_err(failed)
     }
 }
 

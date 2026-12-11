@@ -5,7 +5,7 @@
 //! does it, where the OS allows:
 //!
 //! - Linux: players pause, play and take Next, Previous and Play/Pause through MPRIS, apps mute
-//!   through their PipeWire streams.
+//!   through their PipeWire streams, and a player's move to its next song is an MPRIS signal.
 //! - Windows: media sessions (SMTC) do the same, apps mute through their audio sessions.
 //! - macOS 14.2 and later: Spotify and Music do the same through AppleScript, and an app share
 //!   mutes through its process tap.
@@ -223,4 +223,57 @@ pub fn can(target: &Target) -> Result<Can, ControlError> {
 /// on the machine, and never on AudioMosh's own.
 pub fn press(target: &Target, action: MediaAction) -> Result<PressResult, ControlError> {
     sys::press(target, action)
+}
+
+/// A player's move to its next song, as the player's own event tells it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SongStart {
+    pub player: PlayerRef,
+    /// The song's id in the player (MPRIS `mpris:trackid`), when it gives a real one.
+    pub track: Option<String>,
+}
+
+/// A running watch for [`SongStart`]s. Dropping it ends the watch.
+pub struct SongWatch {
+    _guard: Box<dyn std::any::Any + Send>,
+}
+
+impl SongWatch {
+    /// A watch that ends when `guard` drops.
+    pub fn new(guard: Box<dyn std::any::Any + Send>) -> SongWatch {
+        SongWatch { _guard: guard }
+    }
+}
+
+/// Calls `on_start` each time a player of `target` moves to its next song, from a thread of the
+/// watch. `Unsupported` where the system tells no such event: Windows and macOS for now.
+pub fn watch_songs(
+    target: &Target,
+    on_start: Box<dyn Fn(SongStart) + Send>,
+) -> Result<SongWatch, ControlError> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::watch_songs(target, on_start)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (target, on_start);
+        Err(ControlError::Unsupported)
+    }
+}
+
+/// The pause at a song's boundary: pauses the target's players that play, as `pause` does, and
+/// puts `start.player`'s new song at its start where `handoff::at_start` says `Rewind`.
+/// `NotPlaying`, with nothing changed, when `start.player` does not play, plays another song than
+/// `start.track` by now, or is past the start. `Unable` when it is not one of the target's players.
+pub fn pause_at_start(target: &Target, start: &SongStart) -> Result<PauseResult, ControlError> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::pause_at_start(target, start)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (target, start);
+        Err(ControlError::Unsupported)
+    }
 }
