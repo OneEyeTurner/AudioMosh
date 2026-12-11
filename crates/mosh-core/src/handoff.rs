@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::ids::StreamKey;
 use crate::remote::{MediaAction, MediaResult};
 use crate::room::Seat;
+use crate::songwatch::START_MS;
 
 /// The stage must stay elsewhere this long before the app is silenced, so a stage that flips back
 /// within a second never touches the player.
@@ -102,6 +103,29 @@ impl Stage {
         } else {
             Stage::Empty
         }
+    }
+}
+
+/// What the pause at a song's boundary does to the player that just moved to its next song.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtStart {
+    /// The song is past its start: leave the player alone.
+    Leave,
+    /// Pause the player where it stands.
+    Pause,
+    /// Pause the player and put the song back at its start.
+    Rewind,
+}
+
+/// Decides [`AtStart`] for a player whose new song stands at `position_ms`, `None` when the
+/// player does not say. A song more than [`START_MS`] in did not just start. A player that counts
+/// down to the song, as mpv does while the last of the old one still sounds, is at its start. Only
+/// a song whose position is known, in a player that can seek, is put back.
+pub fn at_start(position_ms: Option<i64>, can_seek: bool) -> AtStart {
+    match position_ms {
+        Some(at) if at > i64::from(START_MS) => AtStart::Leave,
+        Some(_) if can_seek => AtStart::Rewind,
+        _ => AtStart::Pause,
     }
 }
 
@@ -514,6 +538,33 @@ mod tests {
             "my other share never plays to me"
         );
         assert_eq!(Stage::of(&[], mine), Stage::Empty);
+    }
+
+    #[test]
+    fn the_boundary_pause_rewinds_only_a_song_at_its_start_in_a_player_that_seeks() {
+        assert_eq!(at_start(Some(40), true), AtStart::Rewind);
+        assert_eq!(
+            at_start(Some(-190), true),
+            AtStart::Rewind,
+            "mpv counts down to the song"
+        );
+        assert_eq!(
+            at_start(Some(40), false),
+            AtStart::Pause,
+            "a player that cannot seek"
+        );
+        assert_eq!(
+            at_start(None, true),
+            AtStart::Pause,
+            "a player that tells no position"
+        );
+        assert_eq!(at_start(Some(3_000), true), AtStart::Rewind);
+        assert_eq!(
+            at_start(Some(3_001), true),
+            AtStart::Leave,
+            "past the start"
+        );
+        assert_eq!(at_start(Some(3_001), false), AtStart::Leave);
     }
 
     #[test]
