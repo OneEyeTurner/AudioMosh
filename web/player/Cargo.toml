@@ -1,0 +1,28 @@
+[package]
+name = "mosh-player"
+description = "The web listener's player: mosh-core's jitter buffer and drift control, and the stage mix, for an AudioWorklet."
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Its own workspace: the root workspace and its CI never build this crate.
+[workspace]
+
+[dependencies]
+mosh-core = { path = "../../crates/mosh-core" }
+# The app's resampler (crates/mosh-audio). The FFT resamplers are not needed here.
+rubato = { version = "5", default-features = false }
+
+# The tests simulate many minutes of audio.
+[profile.dev]
+opt-level = 2
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
