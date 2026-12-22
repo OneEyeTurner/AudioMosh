@@ -86,7 +86,6 @@ pub struct Search {
     keys: Vec<(MemberIdx, PeerId)>,
     candidates: Vec<MemberIdx>,
     behind: Vec<MemberIdx>,
-    /// The members that only listen. None is in the line, and each counts as behind it.
     listeners: BTreeSet<MemberIdx>,
     started_ms: u64,
     phase: Phase,

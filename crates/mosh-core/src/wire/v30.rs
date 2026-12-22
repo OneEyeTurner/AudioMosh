@@ -1,11 +1,10 @@
 //! `Hello` and the room as a peer before `audiomosh/31` lays them out: neither says who only
-//! listens.
+//! listens, so a member read from them does not only listen.
 //!
-//! [`Member30`] and [`RoomState30`] are those builds' `Member` and `RoomState` field for field, in
-//! their order, [`HostMsg30`] is the start of their `HostMsg` that carries the state, and
-//! [`GuestMsg30`] the start of their `GuestMsg`. Every later variant has the bytes `HostMsg` and
-//! `GuestMsg` give it. A member read from them does not only listen. [`super::v20`] carries
-//! [`Member30`] too.
+//! [`Member30`] is those builds' `Member` field for field, in its order, and [`super::v20`]
+//! carries it too. [`RoomState30`] is the `RoomState` of `/26` to `/30`, and [`HostMsg30`] the
+//! start of their `HostMsg` that carries it. [`GuestMsg30`] is the start of the `GuestMsg` of
+//! every build before `/31`. Every later variant has the bytes `HostMsg` and `GuestMsg` give it.
 
 use std::collections::BTreeMap;
 

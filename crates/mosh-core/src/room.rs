@@ -70,8 +70,8 @@ pub struct Member {
     /// The song on stage is one of this member's favorites. The host sets it at the member's word
     /// for the play on stage and clears it when the play changes. See [`crate::love::Fans`].
     pub loves_current: bool,
-    /// The member only listens: it never hosts, so the line of succession leaves it out.
-    /// From its `Hello`. A member before `audiomosh/31` neither says it nor reads it
+    /// The member only listens, so the line of succession leaves it out. Its
+    /// `Hello` says so, and a member before `audiomosh/31` neither says it nor reads it
     /// ([`crate::wire::v30`]).
     pub listen_only: bool,
     /// The seat whose play `loves_current` is for, while it is on. [`crate::love::Fans`] sets it,
@@ -110,7 +110,7 @@ impl Profile {
         }
     }
 
-    /// A member that only listens, so never hosts.
+    /// A member that only listens, so the line of succession leaves it out.
     pub fn listener(name: impl Into<String>, avatar: Avatar) -> Profile {
         Profile {
             listen_only: true,

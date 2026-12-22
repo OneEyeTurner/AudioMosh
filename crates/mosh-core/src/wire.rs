@@ -249,8 +249,7 @@ pub enum WireError {
 pub enum GuestMsg {
     /// The invite token from the ticket, which the host checks in constant time, where the
     /// sender can be reached if it becomes the host, its alien, which decoding checks, and whether
-    /// it only listens, so never hosts. A peer before [`Version::V31`] does not say the last (see
-    /// [`v30`]).
+    /// it only listens. A peer before [`Version::V31`] leaves out `listen_only` (see [`v30`]).
     Hello {
         invite: InviteToken,
         name: String,
@@ -3746,9 +3745,10 @@ mod tests {
             }
         }
     }
-    /// Main's bytes before `audiomosh/31`, captured from commit 51fa29c: one `Hello`, and the
-    /// `Welcome { you: 1 }` and `State` of two rooms in the layout of `/20` to `/25` (`20`) and
-    /// of `/26` to `/30` (`26`).
+
+    /// The golden bytes are those a build before `audiomosh/31` writes: one `Hello`, and the
+    /// `Welcome { you: 1 }` and `State` of two rooms, under `20` in the layout of `/20` to `/25`
+    /// and under `26` in that of `/26` to `/30`.
     #[test]
     fn a_peer_before_v31_gets_the_bytes_it_got_and_reads_no_listeners() {
         let golden = |layout: &str, name: &str| {

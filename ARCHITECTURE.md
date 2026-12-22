@@ -91,7 +91,7 @@ pub struct Member {
     pub away_until: Option<u64>,                 // set on the host's clock while the member has not reconnected
     pub avatar: Avatar,                          // from the member's Hello and SetAvatar (see Avatars)
     pub loves_current: bool,                     // the play on stage is one of its favorites (see Favorites)
-    pub listen_only: bool,                       // from the member's Hello: it never hosts (see Host migration)
+    pub listen_only: bool,                       // from the member's Hello: the line leaves it out (see Host migration)
 }
 pub struct Profile { pub name: String, pub avatar: Avatar, pub listen_only: bool }   // what a member brings to join; a bare name brings Avatar::default() and false, Profile::listener brings true
 pub struct SourceInfo { pub label: String, pub kind: SourceKind, pub remote: Remote }   // remote: see Room control
