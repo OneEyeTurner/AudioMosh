@@ -121,7 +121,6 @@ impl DialError {
         }
     }
 
-    /// What a failed dial in a search came to.
     pub(crate) fn answer(&self) -> Answer {
         match self {
             DialError::Refused => Answer::Refused,

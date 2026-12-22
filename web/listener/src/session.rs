@@ -190,7 +190,6 @@ pub(crate) async fn join<P: Page>(
 }
 
 impl<P: Page> Welcomed<P> {
-    /// The identity this session runs under.
     pub(crate) fn key(&self) -> [u8; 32] {
         self.session.endpoint.secret_key().to_bytes()
     }
@@ -215,12 +214,6 @@ impl<P: Page> Welcomed<P> {
         } else {
             reason
         };
-        if let Some(conn) = session.control.conn().take() {
-            match reason {
-                Reason::Left => conn.close(CLOSE_LEFT.into(), b"left"),
-                _ => conn.close(0u32.into(), b"bye"),
-            }
-        }
         session.page.event(Event::Ended(&reason));
         session.endpoint.close().await;
     }
@@ -238,7 +231,13 @@ impl<P: Page> Session<P> {
         loop {
             let me = link.me;
             let mut trusted = link.state.clone();
-            let handed_off = match self.listen(link, &mut trusted).await {
+            let loss = self.listen(link, &mut trusted).await;
+            // Whatever ended it, as the app's guest does: a connection that still stands would
+            // keep the page in the room. This does nothing after a leave or a `moved`.
+            if let Some(conn) = self.control.conn().take() {
+                conn.close(0u32.into(), b"bye");
+            }
+            let handed_off = match loss {
                 Loss::Over(reason) => return reason,
                 Loss::Moved(to) => {
                     // A guest that read the close before the hand-off state names the new host

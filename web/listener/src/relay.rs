@@ -29,18 +29,26 @@ pub(crate) fn ticket_addr(addr: &EndpointAddr, allowed: &[RelayUrl]) -> Option<E
     (!relays.is_empty()).then(|| EndpointAddr::from_parts(addr.id, relays))
 }
 
-/// Where the page dials the member `peer`, from its address hint. `None` when the hint names no
-/// relay the page allows, or `peer` is no key.
+/// Where the page dials the member `peer`: the relay its hint names, when the page allows it.
+/// A member says no relay when it joined before its endpoint had a home relay. The app then finds
+/// it by key through n0's address lookup, which the page does not use, so the page tries the key on
+/// every relay it allows. `None` when `peer` is no key.
 pub(crate) fn member_addr(
     peer: PeerId,
     hint: &PeerAddr,
     allowed: &[RelayUrl],
 ) -> Option<EndpointAddr> {
     let id = EndpointId::from_bytes(&peer.0).ok()?;
-    let relay = hint.relay.as_deref()?.parse::<RelayUrl>().ok()?;
-    allowed
-        .contains(&relay)
-        .then(|| EndpointAddr::from_parts(id, [TransportAddr::Relay(relay)]))
+    let hinted = hint
+        .relay
+        .as_deref()
+        .and_then(|r| r.parse::<RelayUrl>().ok())
+        .filter(|r| allowed.contains(r));
+    let relays = hinted.map_or_else(|| allowed.to_vec(), |r| vec![r]);
+    Some(EndpointAddr::from_parts(
+        id,
+        relays.into_iter().map(TransportAddr::Relay),
+    ))
 }
 
 #[cfg(test)]
@@ -77,16 +85,26 @@ mod tests {
     }
 
     #[test]
-    fn a_member_is_dialed_only_through_an_allowed_relay() {
-        let allowed = parse(&["https://relay.example.net/".into()]);
+    fn a_member_is_dialed_only_through_allowed_relays() {
+        let allowed = parse(&[
+            "https://one.example.net/".into(),
+            "https://two.example.net/".into(),
+        ]);
         let peer = PeerId(*id().as_bytes());
-        let hint = |relay: &str| PeerAddr {
-            relay: Some(relay.into()),
-            direct: Vec::new(),
+        let dialed = |relay: Option<&str>| {
+            let hint = PeerAddr {
+                relay: relay.map(str::to_owned),
+                direct: Vec::new(),
+            };
+            let addr = member_addr(peer, &hint, &allowed).unwrap();
+            addr.relay_urls().cloned().collect::<Vec<_>>()
         };
-        assert!(member_addr(peer, &hint("https://relay.example.net"), &allowed).is_some());
-        assert!(member_addr(peer, &hint("https://evil.example.net/"), &allowed).is_none());
-        assert!(member_addr(peer, &PeerAddr::default(), &allowed).is_none());
+        assert_eq!(
+            dialed(Some("https://two.example.net")),
+            [url("https://two.example.net/")]
+        );
+        assert_eq!(dialed(None), allowed, "no hint");
+        assert_eq!(dialed(Some("https://evil.example.net/")), allowed);
     }
 
     #[test]
