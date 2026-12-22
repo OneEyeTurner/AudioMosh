@@ -1,6 +1,7 @@
 // The invite page. It reads the ticket from the link's fragment, which browsers never send to a
-// server, checks its shape, and offers a button that opens AudioMosh with it. It never decodes,
-// stores or sends the ticket, never opens the app on its own, and loads nothing.
+// server, checks its shape, and offers a button that opens AudioMosh with it and one that listens
+// here. It never decodes, stores or sends the ticket, and never opens the app on its own. It loads
+// nothing until "Listen in the browser" is pressed, and then hands the listener the ticket in memory.
 "use strict";
 
 // MAX_TICKET_CHARS in crates/mosh-engine/src/ticket.rs: "mosh2" and at most 1019 base32 letters,
@@ -58,6 +59,18 @@ function main() {
   }
   if (!ticket) return;
   document.getElementById("open").href = appLink(ticket, dev);
+  var listen = document.getElementById("listen");
+  listen.addEventListener("click", function () {
+    listen.disabled = true;
+    import("./listen/listen.js")
+      .then(function (listener) {
+        return listener.open(ticket);
+      })
+      .catch(function () {
+        document.getElementById("player").hidden = false;
+        document.getElementById("status").textContent = "The listener could not load. Open the invite link again.";
+      });
+  });
   document.getElementById("none").hidden = true;
   document.getElementById("invite").hidden = false;
   document.getElementById("get").textContent = "No AudioMosh yet?";

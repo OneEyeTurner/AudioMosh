@@ -23,9 +23,26 @@ p { line-height: 1.5; }
   display: block; margin: 16px 0 8px; padding: 12px 16px; border-radius: 10px; text-align: center;
   background: var(--accent); color: #fff; font-weight: 600; font-size: 16px; text-decoration: none;
 }
-.btn:focus-visible, a:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+button.btn { width: 100%; border: 0; font-family: inherit; cursor: pointer; }
+button.btn:disabled { opacity: 0.45; cursor: default; }
+.btn.quiet { background: transparent; color: var(--text); border: 1px solid var(--border); }
+.btn:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 ul { margin: 0; padding-left: 20px; line-height: 1.8; }
 a { color: var(--accent-text); }
 .mine { font-weight: 600; }
 code { font-size: 13px; }
+#player { margin-top: 16px; padding-top: 4px; border-top: 1px solid var(--border); }
+#player p { overflow-wrap: anywhere; }
+#status:empty { display: none; }
+#join label { display: block; margin: 12px 0 6px; font-size: 13px; color: var(--muted); }
+#name {
+  width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--bg); color: var(--text); font: inherit;
+}
+#host { margin-bottom: 0; }
+#stage { margin-top: 4px; color: var(--accent-text); font-weight: 600; }
+.volume { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }
+.volume input { flex: 1; accent-color: var(--accent); }
+.meter { height: 8px; margin: 12px 0; border-radius: 4px; background: var(--border); overflow: hidden; }
+#level { width: 0; height: 100%; background: var(--accent); transition: width 0.2s linear; }
 [hidden] { display: none !important; }
