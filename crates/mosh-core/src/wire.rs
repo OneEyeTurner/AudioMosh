@@ -25,9 +25,13 @@ use crate::shot::Aim;
 use crate::turns::{TurnRule, TurnsAt};
 
 pub mod v20;
+pub mod v30;
 
 /// The newest protocol version, which this build offers first.
-pub const ALPN: &[u8] = b"audiomosh/30";
+pub const ALPN: &[u8] = b"audiomosh/31";
+/// The protocol of the builds that report latency to the host, which this build still speaks: its
+/// `Hello` and its room state do not say who only listens (see [`v30`]).
+pub const ALPN_30: &[u8] = b"audiomosh/30";
 /// The protocol of the builds that move a queued song, which this build still speaks: it differs
 /// only in the messages it lacks (see [`Message::since`]), the latency messages.
 pub const ALPN_29: &[u8] = b"audiomosh/29";
@@ -62,8 +66,9 @@ pub const ALPN_21: &[u8] = b"audiomosh/21";
 /// The protocol of AudioMosh 0.4.0, which this build still speaks.
 pub const ALPN_20: &[u8] = b"audiomosh/20";
 /// Every protocol this build speaks, newest first: the order an accepting endpoint prefers.
-pub const ALPNS: [&[u8]; 11] = [
-    ALPN, ALPN_29, ALPN_28, ALPN_27, ALPN_26, ALPN_25, ALPN_24, ALPN_23, ALPN_22, ALPN_21, ALPN_20,
+pub const ALPNS: [&[u8]; 12] = [
+    ALPN, ALPN_30, ALPN_29, ALPN_28, ALPN_27, ALPN_26, ALPN_25, ALPN_24, ALPN_23, ALPN_22, ALPN_21,
+    ALPN_20,
 ];
 
 /// A protocol version this build speaks. A connection speaks the one its ALPN negotiated, and
@@ -93,15 +98,18 @@ pub enum Version {
     V29,
     /// `audiomosh/30`: latency to the host (see [`HostMsg::Delays`], [`GuestMsg::OwnDelay`]).
     V30,
+    /// `audiomosh/31`: members that only listen (see [`crate::room::Member::listen_only`]).
+    V31,
 }
 
 impl Version {
-    pub const NEWEST: Version = Version::V30;
+    pub const NEWEST: Version = Version::V31;
 
     /// The version a negotiated ALPN names, or `None` for one this build does not speak.
     pub fn from_alpn(alpn: &[u8]) -> Option<Version> {
         match alpn {
-            ALPN => Some(Version::V30),
+            ALPN => Some(Version::V31),
+            ALPN_30 => Some(Version::V30),
             ALPN_29 => Some(Version::V29),
             ALPN_28 => Some(Version::V28),
             ALPN_27 => Some(Version::V27),
@@ -130,6 +138,7 @@ impl Version {
             Version::V28 => 28,
             Version::V29 => 29,
             Version::V30 => 30,
+            Version::V31 => 31,
         }
     }
 }
@@ -239,12 +248,15 @@ pub enum WireError {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum GuestMsg {
     /// The invite token from the ticket, which the host checks in constant time, where the
-    /// sender can be reached if it becomes the host, and its alien, which decoding checks.
+    /// sender can be reached if it becomes the host, its alien, which decoding checks, and whether
+    /// it only listens, so never hosts. A peer before [`Version::V31`] does not say the last (see
+    /// [`v30`]).
     Hello {
         invite: InviteToken,
         name: String,
         addr: PeerAddr,
         avatar: Avatar,
+        listen_only: bool,
     },
     Intent(Intent),
     Subscribe(Vec<StreamKey>),
@@ -500,6 +512,21 @@ impl Message for GuestMsg {
             _ => None,
         }
     }
+
+    fn body_for(&self, peer: Peer) -> Vec<u8> {
+        if peer.version < Version::V31 {
+            v30::guest_body_of(self)
+        } else {
+            to_body(self)
+        }
+    }
+
+    fn read_body(version: Version, body: &[u8]) -> Result<Self, WireError> {
+        if version < Version::V31 {
+            return v30::read_guest(body);
+        }
+        from_body(body)
+    }
 }
 
 impl Message for HostMsg {
@@ -591,6 +618,8 @@ impl Message for HostMsg {
     fn body_for(&self, peer: Peer) -> Vec<u8> {
         if peer.version < Version::V26 {
             v20::body_of(self, peer.member)
+        } else if peer.version < Version::V31 {
+            v30::body_of(self)
         } else {
             to_body(self)
         }
@@ -599,6 +628,9 @@ impl Message for HostMsg {
     fn read_body(version: Version, body: &[u8]) -> Result<Self, WireError> {
         if version < Version::V26 {
             return v20::read(body);
+        }
+        if version < Version::V31 {
+            return v30::read(body);
         }
         from_body(body)
     }
@@ -1227,6 +1259,7 @@ mod tests {
                 name: "ann".into(),
                 addr: relay(),
                 avatar: Avatar::random([200; 8]),
+                listen_only: false,
             },
             GuestMsg::Intent(Intent::SetHeir(Some(MemberIdx(2)))),
             GuestMsg::Intent(Intent::SetHeir(None)),
@@ -1523,6 +1556,7 @@ mod tests {
                     name: "ann".into(),
                     addr: relay(),
                     avatar: Avatar::default(),
+                    listen_only: false,
                 },
                 "000707070707070707070707070707070703616e6e011668747470733a2f2f72656c61792e6578616d706c652f01007f000001d1220001010001000000",
             ),
@@ -1618,8 +1652,9 @@ mod tests {
         fn check<T: Message + std::fmt::Debug>(golden: Vec<(T, &str)>, first_new: T) {
             // The first byte is the variant's index: the list holds one of each, in order, and
             // the first variant 0.4.0 lacks comes right after them.
+            let v20 = Peer::from(Version::V20);
             for (i, (m, want)) in golden.iter().enumerate() {
-                assert_eq!(hex(&postcard::to_stdvec(m).unwrap()), *want, "{m:?}");
+                assert_eq!(hex(&m.body_for(v20)), *want, "{m:?}");
                 assert_eq!(want[..2], format!("{i:02x}"), "{m:?}");
                 assert_eq!(m.since(), Version::V20, "{m:?}");
             }
@@ -1933,6 +1968,7 @@ mod tests {
             name: "ann".into(),
             addr,
             avatar: Avatar::default(),
+            listen_only: false,
         };
         let mut wide = relay();
         wide.direct = vec![wide.direct[0]; MAX_DIRECT_ADDRS + 1];
@@ -2032,7 +2068,8 @@ mod tests {
     #[test]
     fn each_alpn_names_its_version_and_the_newest_comes_first() {
         let alpns = [
-            b"audiomosh/30".as_slice(),
+            b"audiomosh/31".as_slice(),
+            b"audiomosh/30",
             b"audiomosh/29",
             b"audiomosh/28",
             b"audiomosh/27",
@@ -2046,8 +2083,9 @@ mod tests {
         ];
         assert_eq!(ALPNS, alpns);
         assert_eq!(Version::from_alpn(ALPN), Some(Version::NEWEST));
-        assert_eq!(Version::NEWEST, Version::V30);
-        assert_eq!(Version::from_alpn(ALPN), Some(Version::V30));
+        assert_eq!(Version::NEWEST, Version::V31);
+        assert_eq!(Version::from_alpn(ALPN), Some(Version::V31));
+        assert_eq!(Version::from_alpn(ALPN_30), Some(Version::V30));
         assert_eq!(Version::from_alpn(ALPN_29), Some(Version::V29));
         assert_eq!(Version::from_alpn(ALPN_28), Some(Version::V28));
         assert_eq!(Version::from_alpn(ALPN_27), Some(Version::V27));
@@ -2067,6 +2105,7 @@ mod tests {
                 && Version::V27 < Version::V28
                 && Version::V28 < Version::V29
                 && Version::V29 < Version::V30
+                && Version::V30 < Version::V31
         );
         for alpn in ALPNS {
             let number = std::str::from_utf8(&alpn[b"audiomosh/".len()..]).unwrap();
@@ -2075,7 +2114,7 @@ mod tests {
                 number
             );
         }
-        for other in [&b"audiomosh/19"[..], b"audiomosh/31", b"audiomosh/2", b""] {
+        for other in [&b"audiomosh/19"[..], b"audiomosh/32", b"audiomosh/2", b""] {
             assert_eq!(Version::from_alpn(other), None);
         }
     }
@@ -2232,6 +2271,9 @@ mod tests {
         );
         for v in spoken(..) {
             for m in guest_msgs() {
+                if matches!(m, GuestMsg::Hello { .. }) {
+                    continue;
+                }
                 let want = (m.since() <= v).then(|| encode_frame(&m));
                 assert_eq!(encode_frame_for(&m, v), want, "{v:?} {m:?}");
             }
@@ -2339,11 +2381,9 @@ mod tests {
         };
         s.epoch = 5;
         // The bytes of this state as they were before the turns came, and as 0.4.0 writes them.
+        let v30 = Peer::from(Version::V30);
         let golden = "0100000000000000000000000000000000050000000200010101010101010101010101010101010101010101010101010101010101010103616e6e00000000000000010100010000000001020202020202020202020202020202020202020202020202020202020202020202626f00000100000000010100010000000002b0ea0187ad4b00000000000200";
-        assert_eq!(
-            hex(&postcard::to_stdvec(&HostMsg::State(s.clone())).unwrap()),
-            golden
-        );
+        assert_eq!(hex(&HostMsg::State(s.clone()).body_for(v30)), golden);
 
         let roster = [(MemberIdx(0), true), (MemberIdx(1), true)];
         s.turns = Some(Box::new(Turns::new(
@@ -2359,7 +2399,7 @@ mod tests {
             0,
         )));
         let state = HostMsg::State(s.clone());
-        assert_eq!(hex(&postcard::to_stdvec(&state).unwrap()), golden);
+        assert_eq!(hex(&state.body_for(v30)), golden);
         for version in spoken(..) {
             let mut d = FrameDecoder::<HostMsg>::speaking(version);
             d.push(&encode_frame_for(&state, version).unwrap());
@@ -2925,6 +2965,7 @@ mod tests {
             name: "ann".into(),
             addr: PeerAddr::default(),
             avatar: marked,
+            listen_only: false,
         };
         let set = GuestMsg::Intent(Intent::SetAvatar(marked));
         let mut state = sample_state();
@@ -2972,6 +3013,7 @@ mod tests {
             away_until: None,
             avatar: Avatar::default(),
             loves_current: false,
+            listen_only: false,
             loves_seat: None,
             legacy_queue: false,
         };
@@ -3146,6 +3188,7 @@ mod tests {
             away_until: None,
             avatar: Avatar::default(),
             loves_current: true,
+            listen_only: false,
             loves_seat: None,
             legacy_queue: false,
         };
@@ -3355,6 +3398,7 @@ mod tests {
                 away_until: (m != 0).then_some(u64::MAX),
                 avatar: Avatar::random([u8::MAX; 8]),
                 loves_current: true,
+                listen_only: false,
                 loves_seat: None,
                 legacy_queue: false,
             };
@@ -3587,7 +3631,7 @@ mod tests {
         let v = seen(Some(MemberIdx(1)));
         assert_eq!(v.mode, v20::Mode20::Open);
         assert_eq!((v.fallback, v.claimable), (None, false));
-        assert_eq!(v.members, s.members);
+        assert_eq!(v.members, v30::members_of(&s.members));
         let welcome = HostMsg::Welcome {
             you: MemberIdx(3),
             state: s.clone(),
@@ -3700,6 +3744,102 @@ mod tests {
                 let v = RoomState20::of(&s, receiver);
                 assert_eq!(validate_state_0_4_0(&v), Ok(()), "{seated:?} {receiver:?}");
             }
+        }
+    }
+    /// Main's bytes before `audiomosh/31`, captured from commit 51fa29c: one `Hello`, and the
+    /// `Welcome { you: 1 }` and `State` of two rooms in the layout of `/20` to `/25` (`20`) and
+    /// of `/26` to `/30` (`26`).
+    #[test]
+    fn a_peer_before_v31_gets_the_bytes_it_got_and_reads_no_listeners() {
+        let golden = |layout: &str, name: &str| {
+            include_str!("wire/v30_golden.txt")
+                .lines()
+                .find_map(|l| l.strip_prefix(&format!("{layout} {name} ")))
+                .unwrap_or_else(|| panic!("no golden for {layout} {name}"))
+        };
+        let hello = |listen_only| GuestMsg::Hello {
+            invite: invite(),
+            name: "ann".into(),
+            addr: relay(),
+            avatar: Avatar::random([200; 8]),
+            listen_only,
+        };
+        let mut away = sample_state();
+        away.heir = Some(MemberIdx(1));
+        let m = away.members.get_mut(&MemberIdx(1)).unwrap();
+        m.away_until = Some(77);
+        m.loves_current = true;
+
+        for version in spoken(..Version::V31) {
+            let peer = Peer {
+                version,
+                member: Some(MemberIdx(1)),
+            };
+            let frame = encode_frame_for(&hello(true), peer).unwrap();
+            assert_eq!(hex(&frame[4..]), golden("all", "hello"), "{version:?}");
+            let mut d = FrameDecoder::<GuestMsg>::speaking(version);
+            d.push(&frame);
+            assert_eq!(d.next_msg(), Ok(Some(hello(false))), "{version:?}");
+
+            let layout = if version < Version::V26 { "20" } else { "26" };
+            for (room, state) in [("away", away.clone()), ("multi", multi_state())] {
+                let mut listening = state.clone();
+                for m in listening.members.values_mut() {
+                    m.listen_only = true;
+                }
+                let welcome = HostMsg::Welcome {
+                    you: MemberIdx(1),
+                    state: listening.clone(),
+                };
+                for (kind, msg) in [("welcome", welcome), ("state", HostMsg::State(listening))] {
+                    let name = format!("{room}_{kind}");
+                    let frame = encode_frame_for(&msg, peer).unwrap();
+                    assert_eq!(
+                        hex(&frame[4..]),
+                        golden(layout, &name),
+                        "{version:?} {name}"
+                    );
+                    let mut d = FrameDecoder::<HostMsg>::speaking(version);
+                    d.push(&frame);
+                    let (Ok(Some(HostMsg::Welcome { state: read, .. }))
+                    | Ok(Some(HostMsg::State(read)))) = d.next_msg()
+                    else {
+                        panic!("{version:?} {name} does not decode");
+                    };
+                    assert!(
+                        read.members.values().all(|m| !m.listen_only),
+                        "{version:?} {name}"
+                    );
+                    if version >= Version::V26 {
+                        assert_eq!(read, state, "{version:?} {name}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn v31_says_who_only_listens() {
+        let hello = GuestMsg::Hello {
+            invite: invite(),
+            name: "ann".into(),
+            addr: relay(),
+            avatar: Avatar::default(),
+            listen_only: true,
+        };
+        let mut state = sample_state();
+        state.members.get_mut(&MemberIdx(1)).unwrap().listen_only = true;
+        let mut d = FrameDecoder::<GuestMsg>::speaking(Version::V31);
+        d.push(&encode_frame_for(&hello, Version::V31).unwrap());
+        assert_eq!(d.next_msg(), Ok(Some(hello)));
+        let welcome = HostMsg::Welcome {
+            you: MemberIdx(1),
+            state: state.clone(),
+        };
+        let mut d = FrameDecoder::<HostMsg>::speaking(Version::V31);
+        for msg in [welcome, HostMsg::State(state)] {
+            d.push(&encode_frame_for(&msg, Version::V31).unwrap());
+            assert_eq!(d.next_msg(), Ok(Some(msg)));
         }
     }
 }

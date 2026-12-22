@@ -4,9 +4,9 @@
 //!
 //! Both read one stream on stage and four modes. [`RoomState20`] and [`Mode20`] are 0.4.0's
 //! `RoomState` and `Mode` field for field, in its order, and [`HostMsg20`] is the start of its
-//! `HostMsg` that carries them. Nothing else in the protocol changed under them: `Member`,
-//! `QueueEntry`, `Reject` and every later `HostMsg` variant keep their bytes, and a `Reject` this
-//! build added is mapped to one 0.4.0 knows. Everything else about the old
+//! `HostMsg` that carries them. `Member` is [`Member30`], and nothing else in the protocol changed
+//! under them: `QueueEntry`, `Reject` and every later `HostMsg` variant keep their bytes, and a
+//! `Reject` this build added is mapped to one 0.4.0 knows. Everything else about the old
 //! shapes lives here, so the engine hands [`Message`](super::Message) a [`Peer`](super::Peer) and
 //! never branches on a version.
 
@@ -14,11 +14,12 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use super::v30::{Member30, into_members, members_of};
 use super::{HostMsg, WireError, from_body, to_body};
 #[cfg(test)]
 use crate::ids::SourceId;
 use crate::ids::{MemberIdx, PeerId, RoomId, StreamKey};
-use crate::room::{Member, Mode, QueueEntry, Reject, RoomState, Seat};
+use crate::room::{Mode, QueueEntry, Reject, RoomState, Seat};
 
 /// 0.4.0's `Mode`: no Multi.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,7 +38,7 @@ pub struct RoomState20 {
     pub term: u64,
     pub host: MemberIdx,
     pub heir: Option<MemberIdx>,
-    pub members: BTreeMap<MemberIdx, Member>,
+    pub members: BTreeMap<MemberIdx, Member30>,
     pub mode: Mode20,
     pub stage: Option<StreamKey>,
     pub fallback: Option<StreamKey>,
@@ -110,7 +111,7 @@ impl RoomState20 {
             term: state.term,
             host: state.host,
             heir: state.heir,
-            members,
+            members: members_of(&members),
             mode: Mode20::of(state.mode),
             stage,
             fallback: state.fallback,
@@ -130,7 +131,7 @@ impl RoomState20 {
             term: self.term,
             host: self.host,
             heir: self.heir,
-            members: self.members,
+            members: into_members(self.members),
             mode: self.mode.into_mode(),
             stage: self.stage.map(Seat::new).into_iter().collect(),
             fallback: self.fallback,
@@ -190,7 +191,11 @@ pub(crate) fn validate_state_0_4_0(state: &RoomState20) -> Result<(), super::Wir
     {
         return Err(super::WireError::Limit("counter too large"));
     }
-    if state.members.get(&state.host).is_none_or(|m| m.is_away()) {
+    if state
+        .members
+        .get(&state.host)
+        .is_none_or(|m| m.away_until.is_some())
+    {
         return Err(super::WireError::Limit("host is not a connected member"));
     }
     if state

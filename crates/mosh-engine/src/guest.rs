@@ -104,6 +104,7 @@ pub(crate) async fn dial(
             name: me.name,
             addr: hint,
             avatar: me.avatar,
+            listen_only: me.listen_only,
         };
         write_msg(&mut send, &hello, version).await?;
         anyhow::Ok((send, recv))

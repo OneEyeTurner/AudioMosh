@@ -119,6 +119,7 @@ async fn removal_closes_a_guest_that_stopped_reading() {
         name: "trudy".into(),
         addr: PeerAddr::default(),
         avatar: mosh_core::avatar::Avatar::default(),
+        listen_only: false,
     };
     quitter.send_msg(&hello).await;
     wait_state(&host, |s| s.members.len() == 1).await;
@@ -439,6 +440,7 @@ async fn a_guest_that_breaks_the_protocol_hears_the_protocol_code() {
         name: "trudy".into(),
         addr: PeerAddr::default(),
         avatar: mosh_core::avatar::Avatar::default(),
+        listen_only: false,
     };
     raw.send_msg(&hello).await;
     wait_state(&host, |s| s.members.len() == 1).await;
@@ -464,6 +466,7 @@ async fn a_kick_keeps_its_close_code_when_the_writer_is_backed_up() {
         name: "slow".into(),
         addr: PeerAddr::default(),
         avatar: mosh_core::avatar::Avatar::default(),
+        listen_only: false,
     };
     send.write_all(&encode_frame(&hello)).await.unwrap();
     let mut dec = FrameDecoder::<HostMsg>::new();

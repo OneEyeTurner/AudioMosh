@@ -86,6 +86,8 @@ pub struct Search {
     keys: Vec<(MemberIdx, PeerId)>,
     candidates: Vec<MemberIdx>,
     behind: Vec<MemberIdx>,
+    /// The members that only listen. None is in the line, and each counts as behind it.
+    listeners: BTreeSet<MemberIdx>,
     started_ms: u64,
     phase: Phase,
     turn_end: u64,
@@ -114,6 +116,12 @@ impl Search {
             .collect();
         let behind = line.get(at + 1..).unwrap_or_default().to_vec();
         let keys = trusted.members.iter().map(|(&i, m)| (i, m.peer)).collect();
+        let listeners = trusted
+            .members
+            .iter()
+            .filter(|(_, m)| m.listen_only)
+            .map(|(&i, _)| i)
+            .collect();
         Search {
             me,
             my_key: trusted.members.get(&me).map_or(PeerId([0; 32]), |m| m.peer),
@@ -121,6 +129,7 @@ impl Search {
             keys,
             candidates,
             behind,
+            listeners,
             started_ms: now_ms,
             phase: Phase::Candidate(0),
             turn_end: now_ms.saturating_add(DIAL_MS),
@@ -204,7 +213,7 @@ impl Search {
     /// Whether to become the host for a dial from `dialer`, a member of the trusted state whose key
     /// the transport verified:
     ///
-    /// - `dialer` is behind this member in its line,
+    /// - `dialer` is behind this member in its line, or only listens while this member is in it,
     /// - in the last round every candidate failed and none refused, and none has refused in the
     ///   round under way,
     /// - the search has run for [`SETTLE_MS`], and
@@ -213,7 +222,9 @@ impl Search {
     ///   behind, and this keeps them from promoting on each other's dials.
     pub fn may_promote(&self, dialer: MemberIdx, now_ms: u64) -> bool {
         let pos = |m: MemberIdx| self.line.iter().position(|&x| x == m);
-        let behind = matches!((pos(self.me), pos(dialer)), (Some(a), Some(b)) if b > a);
+        let behind = pos(self.me).is_some_and(|mine| {
+            self.listeners.contains(&dialer) || pos(dialer).is_some_and(|theirs| theirs > mine)
+        });
         let settled = now_ms.saturating_sub(self.started_ms) >= SETTLE_MS;
         let crossing = self.targets().contains(&dialer);
         let key = self
@@ -286,8 +297,9 @@ pub fn accepts_claim(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::avatar::Avatar;
     use crate::ids::PeerAddr;
-    use crate::room::{join, leave, move_host, promote};
+    use crate::room::{Profile, join, leave, move_host, promote};
     use proptest::prelude::*;
 
     fn peer(n: u8) -> PeerId {
@@ -580,6 +592,45 @@ mod tests {
             assert_eq!(search.targets(), [m(0)]);
         }
         assert!(!search.may_promote(m(0), 20 * DIAL_MS));
+    }
+
+    fn with_listeners(n: u8, listening: &[u8]) -> RoomState {
+        let mut s = room(n);
+        for &i in listening {
+            let me = Profile::listener(format!("m{i}"), Avatar::default());
+            join(&mut s, peer(10 + i), me, PeerAddr::default()).unwrap();
+        }
+        s
+    }
+
+    #[test]
+    fn a_listener_s_dial_promotes_the_one_app_guest() {
+        let s = with_listeners(4, &[1, 3]);
+        let mut search = Search::new(&s, m(2), 0);
+        assert_eq!(search.candidates(), [m(0)]);
+        assert!(search.behind().is_empty());
+        search.tick(DIAL_MS);
+        assert!(!search.may_promote(m(1), SETTLE_MS - 1), "not settled");
+        assert!(search.may_promote(m(1), SETTLE_MS));
+        assert!(search.may_promote(m(3), SETTLE_MS));
+        assert!(!search.may_promote(m(0), SETTLE_MS), "the lost host");
+    }
+
+    #[test]
+    fn a_listener_that_searches_dials_the_whole_line_and_never_promotes() {
+        let s = with_listeners(5, &[1, 3]);
+        let mut search = Search::new(&s, m(1), 0);
+        assert_eq!(search.candidates(), [m(0), m(2), m(4)]);
+        assert!(search.behind().is_empty());
+        let mut dialed = Vec::new();
+        for turn in 1..=6 {
+            dialed.extend(search.targets());
+            search.tick(turn * DIAL_MS);
+        }
+        assert_eq!(dialed, [m(0), m(2), m(4), m(0), m(2), m(4)]);
+        for dialer in [m(0), m(2), m(3), m(4)] {
+            assert!(!search.may_promote(dialer, 6 * DIAL_MS), "{dialer:?}");
+        }
     }
 
     #[test]

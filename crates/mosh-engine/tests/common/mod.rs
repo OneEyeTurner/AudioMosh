@@ -16,7 +16,7 @@ use mosh_core::invite::InvitePolicy;
 use mosh_core::room::{Intent, RoomState, SourceInfo, SourceKind};
 use mosh_core::wire::{
     ALPN, ALPN_20, ALPN_21, AudioHeader, FrameDecoder, GuestMsg, HostMsg, Version, encode_datagram,
-    encode_frame,
+    encode_frame, encode_frame_for,
 };
 use mosh_engine::{Relays, Room, RoomEvent, RoomTicket, bind};
 
@@ -191,9 +191,11 @@ impl RawGuest {
             name: name.into(),
             addr,
             avatar,
+            listen_only: false,
         };
-        send.write_all(&encode_frame(&hello)).await.unwrap();
         let version = Version::from_alpn(alpn).expect("a version this build speaks");
+        let frame = encode_frame_for(&hello, version).expect("every version knows Hello");
+        send.write_all(&frame).await.unwrap();
         let mut dec = FrameDecoder::<HostMsg>::speaking(version);
         let mut buf = [0u8; 4096];
         loop {

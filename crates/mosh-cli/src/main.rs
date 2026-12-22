@@ -1022,6 +1022,7 @@ mod tests {
             away_until: None,
             avatar: Default::default(),
             loves_current: false,
+            listen_only: false,
             loves_seat: None,
             legacy_queue: false,
         };
@@ -1138,6 +1139,7 @@ mod tests {
                     away_until: None,
                     avatar: Default::default(),
                     loves_current: false,
+                    listen_only: false,
                     loves_seat: None,
                     legacy_queue: false,
                 },
@@ -1178,6 +1180,7 @@ mod tests {
                     away_until: None,
                     avatar: Default::default(),
                     loves_current: false,
+                    listen_only: false,
                     loves_seat: None,
                     legacy_queue: false,
                 },
