@@ -1,12 +1,19 @@
 # Publishes the invite page. The page reads every invite clicked while it is served, so this
 # workflow and site/ are part of the trusted base: actions are pinned by commit, and the job has
-# only the permissions a Pages deploy needs.
+# only the permissions a Pages deploy needs. So is everything the job builds into the page's
+# listener: web/, the mosh-core and ticket code it compiles, and the crates their lockfiles pin.
+# It is built here from those lockfiles, with the runner's own toolchain and no further action.
 name: pages
 
 on:
   push:
     branches: [main]
-    paths: ["site/**", ".github/workflows/pages.yml"]
+    paths:
+      - "site/**"
+      - "web/**"
+      - "crates/mosh-core/**"
+      - "crates/mosh-engine/src/ticket.rs"
+      - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions: {}
@@ -41,6 +48,14 @@ jobs:
         run: |
           mkdir -p _site/join
           cp site/join/index.html site/join/join.js site/join/join.css site/join/icon.png _site/join/
+      - name: Build the listener
+        run: |
+          rustup target add wasm32-unknown-unknown
+          version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p}' web/listener/Cargo.lock)
+          cargo install wasm-bindgen-cli --locked --version "$version"
+          web/build.sh _site/join/listen
+      - name: Test the built page
+        run: LISTEN_DIR=_site/join/listen node --test site/test/join.test.cjs
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:

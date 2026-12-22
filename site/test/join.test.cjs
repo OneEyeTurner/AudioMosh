@@ -7,6 +7,10 @@ const path = require("node:path");
 const { ticketFrom, appLink, osOf } = require("../join/join.js");
 
 const ROOT = path.join(__dirname, "..", "..");
+// The hosts `Listener.default_relays()` names, without the trailing dot of its URLs.
+const RELAY_HOSTS = ["use1-1", "usw1-1", "euc1-1", "aps1-1"].map((r) => r + ".relay.n0.iroh.link");
+const read = (file) => fs.readFileSync(path.join(ROOT, file), "utf8");
+const cspOf = (html) => /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html)[1];
 const fake = (n) => "mosh2" + "abcdefghijklmnopqrstuvwxyz234567".repeat(40).slice(0, n);
 
 test("a fragment that holds a ticket gives the ticket, lowercased", () => {
@@ -79,10 +83,12 @@ test("the friend's OS comes first, and phones and tablets get none", () => {
 
 test("the page loads only its own files and links only to the releases", () => {
   const html = fs.readFileSync(path.join(ROOT, "site/join/index.html"), "utf8");
-  const csp = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html)[1];
+  // Chromium matches a relay's URL, which ends in a dot, only against a source with the dot.
+  const relays = RELAY_HOSTS.flatMap((h) => [`https://${h}.`, `https://${h}`, `wss://${h}.`, `wss://${h}`]);
   assert.equal(
-    csp,
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'",
+    cspOf(html),
+    "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; " +
+      `connect-src 'self' ${relays.join(" ")}; form-action 'none'; base-uri 'none'`,
   );
   assert.match(html, /<meta name="referrer" content="no-referrer">/);
   assert.match(html, /<meta name="robots" content="noindex">/);
@@ -91,7 +97,7 @@ test("the page loads only its own files and links only to the releases", () => {
   assert.doesNotMatch(html, /<(form|iframe|object|embed|base)\b/i);
   const refs = [...html.matchAll(/\s(?:src|href)="([^"]*)"/g)].map((m) => m[1]);
   for (const r of refs) {
-    const ok = ["join.js", "join.css", "icon.png", "#"].includes(r) || r === "https://github.com/OneEyeTurner/AudioMosh/releases/latest";
+    const ok = ["join.js", "join.css", "icon.png", "#", "#get"].includes(r) || r === "https://github.com/OneEyeTurner/AudioMosh/releases/latest";
     assert.ok(ok, r);
   }
 });
@@ -110,4 +116,44 @@ test("the script never stores, sends or opens anything on its own", () => {
   for (const api of ["fetch", "XMLHttpRequest", "sendBeacon", "localStorage", "sessionStorage", "indexedDB", "cookie", "WebSocket", "location.href =", "location.assign", "location.replace", "window.open", "eval", "innerHTML", "postMessage", ".click()"]) {
     assert.ok(!js.includes(api), api);
   }
+});
+
+test("an invite offers to listen in the browser, under the button that opens the app", () => {
+  const html = read("site/join/index.html");
+  const invite = /<section id="invite" hidden>([\s\S]*?)<\/section>/.exec(html)[1];
+  assert.match(invite, /id="open"[\s\S]*<button id="listen" [^>]*type="button">Listen in the browser<\/button>/);
+  assert.match(html, /<section id="player" [^>]*hidden>/);
+});
+
+test("the listener is loaded by the press alone, from the folder the workflow stages", () => {
+  const js = read("site/join/join.js");
+  assert.equal(js.match(/import\(/g).length, 1);
+  assert.match(js, /addEventListener\("click", function \(\) \{[^]*?import\("\.\/listen\/listen\.js"\)/);
+  assert.match(read(".github/workflows/pages.yml"), /web\/build\.sh _site\/join\/listen\r?\n/);
+});
+
+test("the listener logs nothing, and keeps only the name and the key", () => {
+  const js = read("web/www/listen.js");
+  assert.doesNotMatch(js, /console\.|sessionStorage|indexedDB|cookie|innerHTML|sendBeacon|XMLHttpRequest|WebSocket/);
+  const stored = [...js.matchAll(/store\.set\((\w+)/g)].map((m) => m[1]);
+  assert.deepEqual(stored.sort(), ["IDENTITY", "NAME"]);
+});
+
+// A release raises the workspace version, and the page's `--locked` build then refuses its lockfiles.
+test("the page's lockfiles name this version of mosh-core", () => {
+  const version = /\[workspace\.package\]\r?\nversion = "([^"]+)"/.exec(read("Cargo.toml"))[1];
+  for (const lock of ["web/listener/Cargo.lock", "web/player/Cargo.lock"]) {
+    const locked = /name = "mosh-core"\r?\nversion = "([^"]+)"/.exec(read(lock))[1];
+    assert.equal(locked, version, `${lock}: run "cargo update -p mosh-core" in its folder`);
+  }
+});
+
+// The Pages workflow sets LISTEN_DIR to what it built.
+test("the CSP lists the relays the built listener dials", { skip: !process.env.LISTEN_DIR }, async () => {
+  const dir = path.resolve(process.env.LISTEN_DIR);
+  const glue = fs.readFileSync(path.join(dir, "mosh_listener.js"));
+  const { default: init, Listener } = await import("data:text/javascript;base64," + glue.toString("base64"));
+  await init({ module_or_path: fs.readFileSync(path.join(dir, "mosh_listener_bg.wasm")) });
+  const dialed = Listener.default_relays().map((url) => new URL(url).hostname.replace(/\.$/, ""));
+  assert.deepEqual(dialed.sort(), [...RELAY_HOSTS].sort());
 });
