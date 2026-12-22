@@ -32,3 +32,5 @@ MOSH=<patched mosh> CA=<ca.der> TONE=tone.wav harness/series.sh <out dir> 5 120
 `python3 harness/summary.py <out dir> chart.svg` then prints the table in the design doc and draws its chart.
 
 Each trial starts the tone app, a host that shares it, a web listener in headless Chromium and a native `mosh join`, both forced through the relay, and a recorder that takes the tone app's output and both listeners' outputs on one PipeWire clock. `analyze.py` reads each recording. Rough trials go through `relay-link.py`, which models a far relay's link: delay, jitter and the stalls a lost TCP segment causes.
+
+`python3 tauri-reach.py ../../app/src` counts the app's Svelte components that reach Tauri through their imports, as "Reusing the Svelte UI" in the design doc does.

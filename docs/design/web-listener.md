@@ -1,6 +1,6 @@
 # Listen to a room from a web page
 
-Status: proposed, for the owner's sign-off. A spike in `prototypes/web-listener/` proves the risky part. Nothing here is built into the app, the release or the invite page yet.
+Status: signed off by the owner on 2026-12-22, with the answers under "What the owner decided". Being built in the four steps of "Implementation plan". A spike in `prototypes/web-listener/` proved the risky part.
 
 ## The problem
 
@@ -94,7 +94,7 @@ The page's time to first sound runs from page load. The app's runs from process 
 
 - **Delay on a clean path.** Most of it is the 200 ms buffer, which both players hold. The page starts playing once 10 frames are queued, so it plays 180 ms behind the newest frame. Then come one 20 ms Opus frame, the host's capture, the relay (11 ms round trip) and the output device. Both land within 7 ms of each other because they share everything but the player. Nothing measured came near 200 ms, which would have meant the buffer was not working.
 - **Why the page's delay does not move inside a trial.** It plays each frame in its sequence slot from one starting point, and on one machine the host and the page share a clock. Across trials it lands between 261 and 275 ms, probably by where in an output block playback started (not checked). The app's drift controller holds it within about a millisecond.
-- **Time to first sound.** About half of it is filling the 200 ms buffer, for both. The page's own steps before that take 150 ms from page load: 80 ms to load and compile the WebAssembly from localhost, then binding, the relay, the QUIC handshake and `Welcome`. Served from GitHub Pages, the 1.2 MB download comes first (see "Bundle size"). On the rough link every round trip costs at least 40 ms more (20 ms each way per hop), and the page's start takes more of them than the app's: the WebSocket upgrade and TLS to the relay come before QUIC.
+- **Time to first sound.** The page's 421 ms has three parts, from its own timings in the five clean trials. First, 142 to 160 ms to its first audio frame: 80 ms to load and compile the WebAssembly from localhost, then binding, the relay, the QUIC handshake and `Welcome`. Then 180 ms while nine more frames arrive, 20 ms apart, to fill the 10-frame buffer. The rest, about 90 ms, is the way out. The page's own clock puts the first audible sample at the speaker 60 to 72 ms after the tenth frame arrives: 21 ms of that is the `AudioContext`'s reported base and output latency, and decoding, the hop to the worklet and the worklet's next 128-sample block take the rest, not split further. The recording then hears it 5 to 39 ms later than the page's own estimate, also not split further. The app spends the same 180 ms filling its buffer. Served from GitHub Pages, the page's 1.2 MB download comes first (see "Bundle size"). On the rough link every round trip costs at least 40 ms more (20 ms each way per hop), and the page's start takes more of them than the app's: the WebSocket upgrade and TLS to the relay come before QUIC.
 - **Dropouts.** None on the clean path in 10 minutes of each listener. On the rough link they come from its 600 ms stalls (8 to 19 per trial across all connections): 600 ms of nothing, minus the 200 ms buffer, is the 400 ms first dropout both players show. After that the page plays 360 ms behind (see "Playback"), so later stalls cost it less. That is why it had less silence than the app in each of the five paired trials, at 150 ms more delay.
 - **CPU.** In a separate 40 s run, a profile of the page's main thread puts its JavaScript and the WebAssembly network stack under 1% of samples. The main thread's 6% of a core is mostly the browser drawing the level meter and the stats. WebCodecs decoding, the compositor and the audio thread take 1 to 1.6% each. Headless Chromium draws in software, so a desktop browser will differ. One tab at 15% of one core is no concern.
 - **Errors and whether it happened.** The page lost no frame over the relay in any trial (0 of 59,816) and had no decode errors. Every click was matched in the clean trials (120 of 120), and 115 to 119 of 120 on the rough link, where the rest fell into dropouts. Each listener's channel holds the pilot at its own level: the page plays it at 80%, its slider's default.
@@ -134,10 +134,15 @@ The ticket and the invite token never leave the page except inside the QUIC hand
 
 The page keeps one 32-byte endpoint key in `localStorage` (`audiomosh.web.identity`). It is the friend's `PeerId`, as the app's key file is.
 
-- **Rejoin.** The host's door list lets a key back in without a fresh invite while the invite that admitted it lasts (`DoorList::may_rejoin`). A reload, a dropped Wi-Fi or a closed tab comes back on the same key, with the same member index during the 20 s away window.
-- **Clearing site data, a private window or another browser** gives a new key: a new device to the host. It needs an invite that is still live and has a use left, and the host approves it again if the invite asks. The old key stays on the door list until its invite expires and does no harm.
-- **A kick stays on the key.** Clearing storage gets a kicked friend a new key, the same as deleting the app's key file. Host approval, on by default, is what stops them.
-- **The origin is shared.** `localStorage` belongs to `https://oneeyeturner.github.io`, so any project site on the owner's account can read the key. That key only lets its holder rejoin as that listener while the invite lasts. The custom domain that `invites.md` already lists under "Later" would end this.
+The host's gate (`crates/mosh-core/src/invite.rs`) treats it as any device's key. What it admits:
+
+- **The room, usually for the room's whole life.** A key the host admitted from a knock is vouched: it rejoins on its own, with any token, until a kick or until the host revokes every invite (`Gate::admit` makes the device known, `Gate::joined` marks it vouched, and `rejoins_until` gives a vouched device no end). Invites ask the host first by default, so this is the common case. After any hand-off or fail-over the new host vouches for every member (`Gate::vouch`, called from `crates/mosh-engine/src/room.rs`), so from then on every member's key rejoins that room for good. Only a key that came in through a link with no approval step, that the host did not know and that no host change vouched for, stops at its invite's expiry.
+- **The host's later rooms, without Admit.** The host's app saves the devices it admitted (`Gate::known`). In a later room of the same host, a known key with any live link that asks for approval joins without knocking, unless the host set that link to always ask. It still needs a live link.
+- **A full member, not a listener.** The host has no notion of a listener today, and the `listen_only` flag of this design is only what the client says in `Hello`. Whoever holds the key can join with the app instead of the page, leave the flag out, and share or queue like anyone else.
+
+So a reload, a dropped Wi-Fi or a closed tab comes back on the same key, with the same member index inside the 20 s away window. Clearing site data, a private window or another browser gives a new key: a new device to the host, which knocks again on a link that asks. A kick stays on the key, so clearing storage gets a kicked friend a new key, the same as deleting the app's key file; host approval, on by default, is what stops them.
+
+**The shared origin, judged against that.** `localStorage` belongs to `https://oneeyeturner.github.io`, so a script on any of the owner's Pages sites can read the key whenever the friend opens that site. The page does not keep the room's address, so the key alone opens nothing. Whoever holds it also needs the room's address from an invite, which anyone in the channel where the invite was posted has. With both, they get in as the friend, a full member, without a knock, for as long as that key rejoins the room. In that host's later rooms they skip Admit on any live link they hold. Only the owner publishes to those sites, and `invites.md` already trusts them with the invite page itself and forbids a root site ("The page"). The key adds one exposure: it outlives the visit, so a later bad deploy of any of the owner's Pages sites could read keys saved earlier. That is the same people and the same code, trusted for longer. The design keeps the key in `localStorage` and accepts this until the custom domain under "Later" in `invites.md` gives the page an origin of its own. A host could also leave keys that joined as listeners out of the devices it saves, so that a copied key could not skip Admit in later rooms. This design does not do that.
 
 WebCrypto cannot keep the key non-extractable, because iroh needs the raw bytes for its TLS handshake.
 
@@ -147,7 +152,7 @@ The spike joined an unchanged host, and the host treated the page as any guest. 
 
 - **A member that never shares can still be picked to host.** `succession` lines up every member, and a hand-off or a fail-over can choose the page, which cannot host. A hand-off to it fails and the old host takes the room back. In a fail-over, searchers lose one 4 s turn dialing it. Both follow from `host-migration.md`; neither was tried with the page. The fix is a `listen_only` flag in `Hello`, kept on `Member` and skipped by `succession`, `move_target` and `may_host_next`. That is a new ALPN (`audiomosh/31`), so older apps keep `/30` and simply do not skip the page.
 - **The 16-member limit.** A listener takes a member slot like anyone else. For a room of friends 16 is enough, and a separate listener pool would mean a second kind of connection in the host. Keep the limit. The host's upload is the real bound: each listener costs it one more copy of each stream on stage, about 167 kbit/s for one 128 kbit/s stream, measured at the host's connection to the relay.
-- **Untrusted input.** The page sends only messages the host already parses at its boundary, with the same limits. Nothing new reaches the host. The page itself parses the host's frames with `mosh-core`'s decoders. Album art must not reach the page's DOM as raw peer bytes: either compile the app's art re-encoder to WebAssembly, or show no art at first.
+- **Untrusted input.** The page sends only messages the host already parses at its boundary, with the same limits. Nothing new reaches the host. The page itself parses the host's frames with `mosh-core`'s decoders. Album art must not reach the page's DOM as raw peer bytes. The page shows no art at first; showing it later means compiling the app's art re-encoder to WebAssembly.
 
 The page should also send `OwnDelay` (its buffer plus `AudioContext.outputLatency`), so the host's latency table shows it like any app guest. In the spike it reads "network only".
 
@@ -187,9 +192,9 @@ Before it ships, the worklet needs the app's buffer policy: after a burst, drop 
 
 ## Reusing the Svelte UI
 
-The app's UI talks to its Rust backend through `api.ts` (`invoke` and events), and 71 of its 96 components import `api.ts` or the store built on it. The page cannot use those as they are.
+The app's UI talks to its Rust backend through `api.ts` (`invoke` and events). Counted at `main` 51fa29c by `prototypes/web-listener/tauri-reach.py`: of the 97 `.svelte` files under `app/src`, 78 reach `@tauri-apps` through their imports, followed through every relative module, with type-only imports left out because the build erases them. The page cannot use those as they are.
 
-What carries over unchanged: the palette and type in `app.css`, and the 22 components with no Tauri import, among them `Avatar.svelte` (the alien), `Saucer.svelte`, `StageMark.svelte`, `Icon.svelte`, `LevelSlider.svelte` and `Wordmark.svelte`.
+What carries over unchanged: the palette and type in `app.css`, and the other 19, among them `Avatar.svelte` (the alien), `Icon.svelte`, `LevelSlider.svelte`, `LatencyBars.svelte`, `PopPanel.svelte` and `Wordmark.svelte`. `StageMark.svelte` and `Saucer.svelte` reach Tauri only through the beat (`beat.svelte.ts`, `levels.svelte.ts`, `api.ts`), so they carry over once the page feeds the beat from its own level meter.
 
 The page builds its view from the room state in WebAssembly, the way `app/src-tauri/src/view.rs` builds `RoomView`. The page needs a small part of it: members, host and stage. Two ways:
 
@@ -218,7 +223,7 @@ The invite page reads every token clicked while it is served, which already make
 
 - The WebAssembly and its build. It must be built by the Pages workflow from the pinned lockfile, as the rest of `site/` is.
 - The CSP widens: `script-src 'self' 'wasm-unsafe-eval'` and `connect-src` for the relays. List the relay hosts rather than `wss:`. The page refuses a ticket whose host relay is not on the list, so a crafted ticket cannot make it connect elsewhere.
-- Peer text (names, titles) goes into the DOM only as text, as Svelte does by default. Art is re-encoded or left out (see "What the host must change").
+- Peer text (names, titles) goes into the DOM only as text, as Svelte does by default. The page shows no art (see "What the host must change").
 - The page never logs the ticket, the token or the key. The spike logs nothing to the console.
 
 ## Out of scope
@@ -233,17 +238,19 @@ The invite page reads every token clicked while it is served, which already make
 
 Each step is one PR:
 
-1. `audiomosh/31`: `listen_only` in `Hello` and `Member`, skipped by succession. Tests in `mosh-core`.
-2. A `web/` crate and Vite entry: the listener from the spike, with drift control, a Multi-stage mix, `OwnDelay` and host migration, behind the second button on the invite page. The Pages workflow builds it. The CSP changes in the same PR.
+1. `audiomosh/31`: `listen_only` in `Hello` and `Member`, skipped by `succession`, `move_target` and `may_host_next`. Tests in `mosh-core`.
+2. A `web/` crate and Vite entry: the listener from the spike, with drift control, a Multi-stage mix, `OwnDelay` and host migration, on n0's public relays and with no album art, behind the second button on the invite page. The Pages workflow builds it. The CSP changes in the same PR.
 3. The room view on the page, with the shared Svelte components.
 4. A browser test in CI: headless Chromium joins a `mosh` host through a local relay and hears its tone, as the spike's harness does.
 
-## What the owner decides
+## What the owner decided
 
-1. Whether to build it at all.
-2. n0's public relays first, or a relay of our own from the start.
-3. Whether a web listener counts toward the 16 members (this design says yes).
-4. Whether the page may show album art, which needs the re-encoder in WebAssembly.
+On 2026-12-22:
+
+1. Build it now.
+2. Relays: n0's public relays first. The page moves to a relay of our own only if they throttle it.
+3. A web listener takes one of the room's 16 member slots.
+4. No album art at first.
 
 ## The spike
 
