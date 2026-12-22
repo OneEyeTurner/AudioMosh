@@ -155,6 +155,53 @@ async fn a_love_for_a_live_song_held_while_the_owner_is_away_finds_its_song() {
     assert_eq!(heard(own).await, [(bo.me(), play, true)]);
 }
 
+/// Ann shows a song on stage and bo loves it. Ann leaves for good, and cy takes her index and
+/// shows the same song from the same source: the same play, as the wire names it. When cy's link
+/// drops and comes back, the host says again only the loves it keeps for cy, and bo's was ann's.
+#[tokio::test]
+async fn a_newcomer_at_the_index_of_an_owner_who_left_hears_no_love_for_the_owner() {
+    let (host, ticket) = host().await;
+    let bo = guest(&ticket, "bo").await;
+    let mut ann = RawGuest::join(&ticket, "ann").await;
+    let index = ann.me;
+    let play = live_song_on_stage(&mut ann, &host, &bo).await;
+    bo.love(play);
+    assert_eq!(next_love(&mut ann, WAIT).await, Some((bo.me(), play)));
+    ann.send_msg(&GuestMsg::Bye).await;
+    wait_state(&host, |s| !s.members.contains_key(&index)).await;
+
+    let ep = endpoint().await;
+    let mut cy = RawGuest::join_on(ep.clone(), &ticket, "cy").await;
+    assert_eq!(cy.me, index, "cy takes ann's index");
+    assert_eq!(live_song_on_stage(&mut cy, &host, &bo).await, play);
+    cy.conn.close(0u32.into(), b"wifi");
+    drop(cy);
+    wait_state(&host, |s| {
+        s.members.get(&index).is_some_and(|m| m.is_away())
+    })
+    .await;
+    let mut cy = RawGuest::join_on(ep, &ticket, "cy").await;
+    assert_eq!(cy.me, index);
+    assert_eq!(next_love(&mut cy, Duration::from_secs(3)).await, None);
+}
+
+/// `own` publishes source 1, takes the stage with it and shows the song "One" on it.
+async fn live_song_on_stage(own: &mut RawGuest, host: &Room, bo: &Room) -> Play {
+    let k = key(own.me, 1);
+    own.send_msg(&GuestMsg::Intent(info())).await;
+    wait_state(host, |s| s.is_published(k)).await;
+    own.send_msg(&GuestMsg::Intent(Intent::TakeStage(k))).await;
+    let song = Playing {
+        title: "One".into(),
+        artist: "The Artist".into(),
+        art: None,
+        paused: false,
+    };
+    own.send_msg(&GuestMsg::Playing(SourceId(1), Some(song)))
+        .await;
+    on_stage(bo, |p| matches!(p, Play::Live { key, .. } if key == k)).await
+}
+
 async fn on_stage(bo: &Room, mut pred: impl FnMut(Play) -> bool) -> Play {
     tokio::time::timeout(WAIT, async {
         loop {

@@ -22,7 +22,8 @@ unsafe impl GlobalAlloc for Counting {
 }
 #[global_allocator]
 static A: Counting = Counting;
-/// The count is the whole process's, so the tests here measure one at a time.
+/// The count is the whole process's, so the tests here measure one at a time. A test that
+/// panics poisons the lock; the next takes it all the same and fails only on its own count.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 fn peer(n: u32) -> PeerId {
@@ -36,7 +37,7 @@ fn peer(n: u32) -> PeerId {
 /// leave. No flag ever changes, yet the host keeps a record for every device that came by.
 #[test]
 fn flag_record_stays_bounded_while_devices_come_and_go_during_one_play() {
-    let _one = ONE_AT_A_TIME.lock().unwrap();
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = RoomState::default();
     join(&mut s, peer(0), "host".into(), PeerAddr::default()).unwrap();
     let mut fans = Fans::default();
@@ -60,7 +61,7 @@ fn flag_record_stays_bounded_while_devices_come_and_go_during_one_play() {
 /// changed its flag, up to the counts it drops for members who left.
 #[test]
 fn flag_record_stays_bounded_while_devices_turn_their_flags_on_and_leave() {
-    let _one = ONE_AT_A_TIME.lock().unwrap();
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = RoomState::default();
     join(&mut s, peer(0), "host".into(), PeerAddr::default()).unwrap();
     let play = Play::Queued { entry: 1 };
