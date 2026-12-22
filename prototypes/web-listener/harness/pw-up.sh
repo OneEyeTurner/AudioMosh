@@ -1,20 +1,14 @@
 #!/usr/bin/env bash
-# pw-up.sh: starts a private PipeWire whose only sinks are null sinks, as the verify skill's ci.sh
-# does, in the XDG_RUNTIME_DIR and D-Bus session the caller set. Nothing reaches a speaker.
-#   mosh-null    the tone app plays here, and the host captures the app
-#   mosh-native  the default sink: `mosh join --output device` plays here
-#   mosh-web     Chromium plays here (PULSE_SINK=mosh-web)
-# Refuses when XDG_RUNTIME_DIR already holds a PipeWire socket.
 set -euo pipefail
 [ -n "${XDG_RUNTIME_DIR:-}" ] && [ ! -e "$XDG_RUNTIME_DIR/pipewire-0" ] ||
   { echo "refusing: set XDG_RUNTIME_DIR to a new directory with no PipeWire socket" >&2; exit 2; }
 LOG=${1:-/dev/null}
-# WirePlumber's Bluetooth monitor needs systemd-logind; without one, WirePlumber disconnects.
-WP=$XDG_RUNTIME_DIR/wpconf/wireplumber/bluetooth.lua.d
-mkdir -p "$WP"
-printf '%s\n' 'bluez_monitor.enabled = false' 'bluez_midi_monitor.enabled = false' \
-  'bluez_monitor.properties["with-logind"] = false' 'bluez_midi_monitor.properties["with-logind"] = false' \
-  >"$WP/80-no-bluetooth.lua"
+# Only null sinks: no sound card. WirePlumber's Bluetooth monitor also needs systemd-logind; without
+# one, WirePlumber disconnects.
+WP=$XDG_RUNTIME_DIR/wpconf/wireplumber
+mkdir -p "$WP/main.lua.d" "$WP/bluetooth.lua.d"
+echo 'alsa_monitor.enabled = false' >"$WP/main.lua.d/80-no-alsa.lua"
+printf '%s\n' 'bluez_monitor.enabled = false' 'bluez_midi_monitor.enabled = false' >"$WP/bluetooth.lua.d/80-no-bluetooth.lua"
 pipewire >>"$LOG" 2>&1 &
 for _ in $(seq 50); do pw-cli info 0 >/dev/null 2>&1 && break; sleep 0.2; done
 XDG_CONFIG_HOME=$XDG_RUNTIME_DIR/wpconf wireplumber >>"$LOG" 2>&1 &

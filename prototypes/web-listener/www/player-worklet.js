@@ -1,9 +1,6 @@
-// Playout for one stream: decoded 20 ms frames in, 128-sample blocks out, on the audio thread.
-// A frame plays in the slot its seq names. The buffer fills to `target` frames before it plays,
-// as the native receiver's 200 ms target does. A frame missing at its slot plays as silence
-// (WebCodecs has no loss concealment). An empty buffer that misses 3 slots in a row stalls and
-// fills again. Holding 8 frames over the target drops the oldest, which follows the host's clock.
 const FRAME = 960;
+const MAX_EXTRA_FRAMES = 8;
+const STALL_SLOTS = 3;
 const before = (a, b) => ((a - b) | 0) < 0;
 
 class Player extends AudioWorkletProcessor {
@@ -43,9 +40,9 @@ class Player extends AudioWorkletProcessor {
 
   take() {
     const o = this.oldest();
-    // A seq far ahead of the slot is a new stream or a long gap: play from it.
-    if (o !== null && !this.frames.has(this.next) && ((o - this.next) | 0) > this.target) this.next = o;
-    while (this.frames.size > this.target + 8) {
+    const gapAhead = o !== null && !this.frames.has(this.next) && ((o - this.next) | 0) > this.target;
+    if (gapAhead) this.next = o;
+    while (this.frames.size > this.target + MAX_EXTRA_FRAMES) {
       const first = this.oldest();
       if (before(this.next, first)) this.next = first;
       this.frames.delete(this.next);
@@ -57,12 +54,13 @@ class Player extends AudioWorkletProcessor {
     this.next = (this.next + 1) >>> 0;
     if (f) { this.emptyRun = 0; this.stats.played++; return f; }
     this.stats.missing++;
-    if (this.frames.size === 0 && ++this.emptyRun >= 3) {
+    if (this.frames.size === 0 && ++this.emptyRun >= STALL_SLOTS) {
       this.stats.stalls++;
       this.playing = false;
       this.next = null;
       return null;
     }
+    // A frame missing at its slot plays as silence (WebCodecs has no loss concealment).
     return { L: null, R: null };
   }
 

@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Builds the page's wasm into www/pkg. Needs the wasm32-unknown-unknown target and the
-# wasm-bindgen CLI of the version in Cargo.lock (cargo install wasm-bindgen-cli@<version>).
+# Needs the wasm-bindgen CLI of the version in Cargo.lock (cargo install wasm-bindgen-cli@<version>).
 set -euo pipefail
 cd "$(dirname "$0")"
 cargo build --target wasm32-unknown-unknown --release

@@ -1,12 +1,10 @@
-# The local relay for the spike. Replace @DIR@ with the folder holding relay.pem and relay.key,
-# a certificate for localhost signed by your own CA (see README.md).
 enable_relay = true
 http_bind_addr = "127.0.0.1:3340"
 enable_quic_addr_discovery = false
 enable_metrics = false
 # A browser signs the relay's challenge for the URL it dialed (relay protocol v3), so every URL a
 # client may dial must be listed: the relay itself, and relay-link.py in front of it.
-relay_urls = ["https://localhost:3443/", "https://localhost:3444/", "https://localhost:3445/"]
+relay_urls = ["https://localhost:3443/", "https://localhost:3444/"]
 
 [tls]
 https_bind_addr = "127.0.0.1:3443"

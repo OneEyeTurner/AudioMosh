@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="320" viewBox="0 0 960 320" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+<rect width="960" height="320" fill="#ffffff"/>
+<text x="20" y="28" font-size="15" font-weight="600" fill="#191919">Web listener against the app, both through one relay</text>
+<text x="20" y="48" font-size="12" fill="#666666">Median of 5 clean and 5 rough 120 s trials; the line spans the lowest to the highest trial.</text>
+<circle cx="25" cy="66" r="5" fill="#257de0"/>
+<text x="35" y="70" font-size="12" fill="#191919">Web page (Chromium)</text>
+<circle cx="245" cy="66" r="5" fill="#f47230"/>
+<text x="255" y="70" font-size="12" fill="#191919">App (mosh join, relay only)</text>
+<text x="70" y="92" font-size="12" font-weight="600" fill="#191919">End-to-end delay (ms)</text>
+<line x1="70.0" y1="104" x2="70.0" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="70.0" y="280" font-size="11" fill="#666666" text-anchor="middle">0</text>
+<line x1="140.0" y1="104" x2="140.0" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="140.0" y="280" font-size="11" fill="#666666" text-anchor="middle">200</text>
+<line x1="210.0" y1="104" x2="210.0" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="210.0" y="280" font-size="11" fill="#666666" text-anchor="middle">400</text>
+<line x1="280.0" y1="104" x2="280.0" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="280.0" y="280" font-size="11" fill="#666666" text-anchor="middle">600</text>
+<line x1="70" y1="264" x2="280" y2="264" stroke="#c2c2c2" stroke-width="1"/>
+<text x="58" y="148.0" font-size="12" fill="#191919" text-anchor="end">Clean</text>
+<line x1="161.4" y1="130" x2="166.1" y2="130" stroke="#257de0" stroke-width="2" stroke-linecap="round"/>
+<circle cx="164.7" cy="130" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="175.1" y="134" font-size="11" fill="#191919">270</text>
+<line x1="162.2" y1="158" x2="162.4" y2="158" stroke="#f47230" stroke-width="2" stroke-linecap="round"/>
+<circle cx="162.3" cy="158" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="171.4" y="162" font-size="11" fill="#191919">264</text>
+<text x="58" y="228.0" font-size="12" fill="#191919" text-anchor="end">Rough</text>
+<line x1="228.6" y1="210" x2="233.7" y2="210" stroke="#257de0" stroke-width="2" stroke-linecap="round"/>
+<circle cx="231.9" cy="210" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="242.7" y="214" font-size="11" fill="#191919">462</text>
+<line x1="177.8" y1="238" x2="178.5" y2="238" stroke="#f47230" stroke-width="2" stroke-linecap="round"/>
+<circle cx="178.1" cy="238" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="187.5" y="242" font-size="11" fill="#191919">309</text>
+<text x="370" y="92" font-size="12" font-weight="600" fill="#191919">Time to first sound (ms)</text>
+<line x1="370.0" y1="104" x2="370.0" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="370.0" y="280" font-size="11" fill="#666666" text-anchor="middle">0</text>
+<line x1="422.5" y1="104" x2="422.5" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="422.5" y="280" font-size="11" fill="#666666" text-anchor="middle">250</text>
+<line x1="475.0" y1="104" x2="475.0" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="475.0" y="280" font-size="11" fill="#666666" text-anchor="middle">500</text>
+<line x1="527.5" y1="104" x2="527.5" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="527.5" y="280" font-size="11" fill="#666666" text-anchor="middle">750</text>
+<line x1="580.0" y1="104" x2="580.0" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="580.0" y="280" font-size="11" fill="#666666" text-anchor="middle">1000</text>
+<line x1="370" y1="264" x2="580" y2="264" stroke="#c2c2c2" stroke-width="1"/>
+<line x1="455.9" y1="130" x2="460.7" y2="130" stroke="#257de0" stroke-width="2" stroke-linecap="round"/>
+<circle cx="458.4" cy="130" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="469.7" y="134" font-size="11" fill="#191919">421</text>
+<line x1="429.4" y1="158" x2="443.7" y2="158" stroke="#f47230" stroke-width="2" stroke-linecap="round"/>
+<circle cx="443.5" cy="158" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="452.7" y="162" font-size="11" fill="#191919">350</text>
+<line x1="560.9" y1="210" x2="570.3" y2="210" stroke="#257de0" stroke-width="2" stroke-linecap="round"/>
+<circle cx="567.0" cy="210" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="579.3" y="214" font-size="11" fill="#191919">938</text>
+<line x1="505.2" y1="238" x2="535.5" y2="238" stroke="#f47230" stroke-width="2" stroke-linecap="round"/>
+<circle cx="514.7" cy="238" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="544.5" y="242" font-size="11" fill="#191919">689</text>
+<text x="670" y="92" font-size="12" font-weight="600" fill="#191919">Dropouts per minute</text>
+<line x1="670.0" y1="104" x2="670.0" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="670.0" y="280" font-size="11" fill="#666666" text-anchor="middle">0</text>
+<line x1="740.0" y1="104" x2="740.0" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="740.0" y="280" font-size="11" fill="#666666" text-anchor="middle">2</text>
+<line x1="810.0" y1="104" x2="810.0" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="810.0" y="280" font-size="11" fill="#666666" text-anchor="middle">4</text>
+<line x1="880.0" y1="104" x2="880.0" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="880.0" y="280" font-size="11" fill="#666666" text-anchor="middle">6</text>
+<line x1="670" y1="264" x2="880" y2="264" stroke="#c2c2c2" stroke-width="1"/>
+<line x1="670.0" y1="130" x2="670.0" y2="130" stroke="#257de0" stroke-width="2" stroke-linecap="round"/>
+<circle cx="670.0" cy="130" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="679.0" y="134" font-size="11" fill="#191919">0.0</text>
+<line x1="670.0" y1="158" x2="670.0" y2="158" stroke="#f47230" stroke-width="2" stroke-linecap="round"/>
+<circle cx="670.0" cy="158" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="679.0" y="162" font-size="11" fill="#191919">0.0</text>
+<line x1="724.2" y1="210" x2="815.2" y2="210" stroke="#257de0" stroke-width="2" stroke-linecap="round"/>
+<circle cx="797.0" cy="210" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="824.2" y="214" font-size="11" fill="#191919">3.6</text>
+<line x1="760.3" y1="238" x2="868.8" y2="238" stroke="#f47230" stroke-width="2" stroke-linecap="round"/>
+<circle cx="814.5" cy="238" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="877.8" y="242" font-size="11" fill="#191919">4.1</text>
+<text x="20" y="308" font-size="11" fill="#666666">First sound: the page from page load, the app from process start. CPU and the table are in docs/design/web-listener.md.</text>
+</svg>

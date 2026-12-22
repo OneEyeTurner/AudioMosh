@@ -1,19 +1,5 @@
 #!/usr/bin/env python3
-"""analyze.py <trial dir>: measures one trial from its recording.
-
-`rec.wav` holds three channels recorded on one PipeWire clock: 0 is what the tone app played
-(mosh-null's monitor), 1 what the web listener played (mosh-web), 2 what `mosh join` played
-(mosh-native). `meta.json` holds the epoch seconds at which the recorder was linked and each
-listener was launched. Writes `metrics.json` and prints it.
-
-- delay: for each click, the time from the click in channel 0 to the same click in a listener's
-  channel. Both are on the recorder's clock, so this is the end-to-end delay from the tone app's
-  output to the listener's output, capture, encode, relay, decode, buffer and output included.
-- dropouts: stretches where the 440 Hz pilot falls under half its median level, joined when less
-  than 30 ms apart, from 2 s after first sound to 1 s before the end.
-- first sound: the first time the pilot reaches half its median level, as epoch seconds, and
-  minus the launch time.
-"""
+"""analyze.py <trial dir>: measures one trial from its recording."""
 import json
 import struct
 import sys
@@ -41,7 +27,6 @@ def read_wav(path):
 
 
 def envelope(x, hz, win_ms):
-    """Amplitude of the `hz` component, by demodulation and a boxcar of `win_ms`."""
     n = np.arange(len(x))
     z = x * np.exp(-2j * np.pi * hz * n / RATE)
     w = int(RATE * win_ms / 1000)
@@ -51,7 +36,6 @@ def envelope(x, hz, win_ms):
 
 
 def clicks(x):
-    """Peak times (s) of the 3 kHz clicks."""
     e = envelope(x, 3000, 4)
     top = np.percentile(e, 99.9)
     if top < 0.02:
@@ -66,7 +50,6 @@ def clicks(x):
 
 
 def match(src, heard, lag):
-    """For each heard click, the source click about `lag` earlier: the delay in ms."""
     out = []
     for h in heard:
         i = np.argmin(np.abs(src - (h - lag)))
@@ -76,12 +59,11 @@ def match(src, heard, lag):
     return np.array(out)
 
 
-def coarse_lag(src, heard):
-    """The delay most clicks agree on, to 10 ms, searched over 0 to 3 s."""
+def coarse_lag(src, heard, max_lag):
     if len(src) == 0 or len(heard) == 0:
         return None
     best, best_n = None, 0
-    for lag in np.arange(0.0, 3.0, 0.01):
+    for lag in np.arange(0.0, max_lag, 0.01):
         n = sum(np.min(np.abs(src - (h - lag))) < 0.01 for h in heard[:60])
         if n > best_n:
             best, best_n = lag, n
@@ -136,10 +118,12 @@ def main(trial):
         r = {"heard": first is not None}
         if first is not None:
             heard = clicks(y[first:]) + first / RATE
-            lag = coarse_lag(src, heard)
-            d = match(src, heard, lag) if lag is not None else np.array([])
             r["first_sound_epoch"] = meta["rec_linked"] + first / RATE
             r["ttfs_ms"] = round((r["first_sound_epoch"] - meta[f"{name}_launched"]) * 1000)
+            # Clicks repeat every second, so lags a second apart match alike. The first sound was
+            # captured after the listener started, which leaves one of them.
+            lag = coarse_lag(src, heard, r["ttfs_ms"] / 1000)
+            d = match(src, heard, lag) if lag is not None else np.array([])
             r["clicks"] = int(len(d))
             if len(d):
                 r["delay_ms"] = {
@@ -156,7 +140,6 @@ def main(trial):
     web = json.loads((trial / "web.json").read_text()) if (trial / "web.json").exists() else None
     if web and out["web"].get("first_sound_epoch") and web["spike"]["t"].get("firstSound") is not None:
         page = (web["spike"]["timeOrigin"] + web["spike"]["t"]["firstSound"]) / 1000
-        # The page's estimate of when its first sound left the speaker, against the recording's.
         out["recorder_vs_page_ms"] = round((out["web"]["first_sound_epoch"] - page) * 1000)
         t = web["spike"]["t"]
         out["web"]["page_ms"] = {k: round(v - t["load"]) for k, v in t.items()}

@@ -1,27 +1,26 @@
 #!/usr/bin/env python3
-"""relay-link.py <listen port> <relay port> <delay ms> <jitter ms> <stall %> <stall ms> [<long %> <long ms>]
+"""relay-link.py --listen <port> --relay <port> [--delay-ms ..] [--jitter-ms ..] [--stall-pct ..]
+[--stall-ms ..] [--long-pct ..] [--long-ms ..]
 
-A TCP pass-through in front of the local relay that makes each connection to it behave like a
-link to a far relay. The kernel here has no netem, so this models it in user space. TLS passes
-through untouched.
-
-Each chunk read in either direction is held for `delay` plus a uniform jitter of +-`jitter` ms,
-and never released before the chunk ahead of it, as TCP delivers in order. With probability
-`stall` percent a chunk is held `stall ms` instead: a lost segment that TCP sends again, which
-holds everything behind it (head-of-line blocking). `long` adds rarer, longer holds, as a
-retransmission timeout does. Prints a line of counts on SIGINT.
+The kernel here has no netem, so this models it in user space.
 """
+import argparse
 import asyncio
+import json
 import random
 import signal
-import sys
 import time
 
-args = sys.argv[1:]
-LISTEN, RELAY = int(args[0]), int(args[1])
-DELAY, JITTER = float(args[2]) / 1e3, float(args[3]) / 1e3
-STALL_P, STALL = float(args[4]) / 100, float(args[5]) / 1e3
-LONG_P, LONG = (float(args[6]) / 100, float(args[7]) / 1e3) if len(args) > 7 else (0.0, 0.0)
+p = argparse.ArgumentParser()
+p.add_argument("--listen", type=int, required=True)
+p.add_argument("--relay", type=int, required=True)
+for name in ("delay-ms", "jitter-ms", "stall-pct", "stall-ms", "long-pct", "long-ms"):
+    p.add_argument(f"--{name}", type=float, default=0.0)
+a = p.parse_args()
+LISTEN, RELAY = a.listen, a.relay
+DELAY, JITTER = a.delay_ms / 1e3, a.jitter_ms / 1e3
+STALL_P, STALL = a.stall_pct / 100, a.stall_ms / 1e3
+LONG_P, LONG = a.long_pct / 100, a.long_ms / 1e3
 counts = {"chunks": 0, "stalls": 0, "long": 0, "conns": 0}
 
 
@@ -81,7 +80,7 @@ async def main():
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
     async with server:
         await stop.wait()
-    print(counts, flush=True)
+    print(json.dumps(counts), flush=True)
 
 
 asyncio.run(main())

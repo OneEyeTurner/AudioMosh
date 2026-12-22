@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""make-tone.py <out.wav> <seconds>: the source the host shares.
-
-A steady 440 Hz pilot at -10 dBFS, so a gap in what a listener plays shows as a drop in the pilot,
-and a 10 ms 3 kHz click at -6 dBFS every second from 0.5 s, so the delay between what the tone app
-played and what a listener played is the distance between matching clicks. Stereo, 48 kHz, s16.
-"""
+"""make-tone.py <out.wav> <seconds>: the source the host shares."""
 import sys
 import wave
 

@@ -1,10 +1,7 @@
-// The page: read the invite from the fragment, join as a listener, decode Opus with WebCodecs and
-// play it through the worklet. `window.spike` holds timings and counters for the harness.
 import init, { join } from './pkg/web_listener.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
-// `?relay=https://host:port/` uses that relay instead of n0's. `?target=10` is the buffer in frames.
 const RELAY = params.get('relay') ?? '';
 const TARGET_FRAMES = Number(params.get('target') ?? 10);
 const NAME = (params.get('name') ?? 'web listener').slice(0, 32);
@@ -14,18 +11,15 @@ const spike = (window.spike = {
   t: { load: performance.now() },
   stats: { packets: 0, gaps: 0, reordered: 0, decoded: 0, decodeErrors: 0 },
   player: null,
-  arrivals: [],
-  events: [],
   error: null,
 });
 
-// The fragment never reaches a server. Keep the invite in memory only, and never log it.
+// The fragment never reaches a server.
 const invite = location.hash.slice(1);
 
 function status(text) { $('status').textContent = text; }
 function mark(name) { if (spike.t[name] === undefined) spike.t[name] = performance.now(); }
 
-// The page's own key, as an app's identity file: kept, so the host's door knows it again.
 function identity() {
   let hex = localStorage.getItem(IDENTITY);
   if (params.has('fresh') || !/^[0-9a-f]{64}$/.test(hex ?? '')) {
@@ -89,11 +83,9 @@ async function audio() {
 }
 
 function onFrame(member, source, seq, opus) {
-  const now = performance.now();
   mark('firstPacket');
   const key = `${member}:${source}`;
   if (key !== lastKey) {
-    // The stage changed hands: a new stream starts its own seq.
     lastKey = key;
     lastSeq = null;
     node.port.postMessage({ reset: true });
@@ -106,13 +98,11 @@ function onFrame(member, source, seq, opus) {
     else if (d <= 0) s.reordered++;
   }
   if (lastSeq === null || ((seq - lastSeq) | 0) > 0) lastSeq = seq;
-  if (spike.arrivals.length < 60000) spike.arrivals.push([seq, now]);
   decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: seq * 20000, data: opus }));
 }
 
 function onEvent(kind, detail) {
   mark(kind);
-  spike.events.push([kind, performance.now()]);
   if (kind === 'welcome' || kind === 'state') {
     $('stage').hidden = false;
     $('stage').textContent = detail.replace(/^(\d+) members, on stage: /, (_, n) => `${n} in the room. On stage: `);

@@ -1,9 +1,3 @@
-//! A listen-only AudioMosh member for a web page. Throwaway spike code: it joins with a ticket,
-//! subscribes to the stage, and hands each audio datagram's Opus frame to JavaScript, which decodes
-//! and plays it. It never shares, queues or hosts.
-//!
-//! It reuses `mosh-core`'s wire types and the engine's own ticket parser, compiled for the browser.
-
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -24,10 +18,8 @@ use wasm_bindgen::prelude::*;
 #[path = "../../../crates/mosh-engine/src/ticket.rs"]
 mod ticket;
 
-/// A guest that leaves closes with this code (`mosh-engine`'s `CLOSE_LEFT`).
 const CLOSE_LEFT: u32 = 7;
 
-/// A joined room. Drop it, or call `leave`, to go.
 #[wasm_bindgen]
 pub struct Listener {
     conn: Connection,
@@ -36,12 +28,10 @@ pub struct Listener {
 
 #[wasm_bindgen]
 impl Listener {
-    /// Leaves the room as a guest does: close code 7.
     pub fn leave(&self) {
         self.conn.close(CLOSE_LEFT.into(), b"left");
     }
 
-    /// The round trip of the selected path in ms, as the host reads it for its latency table.
     pub fn rtt_ms(&self) -> f64 {
         self.conn
             .paths()
@@ -50,12 +40,6 @@ impl Listener {
             .map_or(f64::NAN, |p| p.rtt().as_secs_f64() * 1e3)
     }
 
-    /// The host's id, short form, for the page's status line.
-    pub fn host(&self) -> String {
-        self.conn.remote_id().fmt_short().to_string()
-    }
-
-    /// The relay this page uses as its home.
     pub fn home_relay(&self) -> String {
         self.endpoint
             .addr()
@@ -64,18 +48,14 @@ impl Listener {
             .map(|u| u.to_string())
             .unwrap_or_default()
     }
-
-    /// The protocol the connection negotiated, such as `audiomosh/30`.
-    pub fn alpn(&self) -> String {
-        String::from_utf8_lossy(self.conn.alpn()).into_owned()
-    }
 }
 
 /// Joins the room `invite` names (a bare ticket or an invite link) as `name`.
 ///
 /// `secret` is the page's 32-byte identity. `relay` is empty for n0's public relays, or one
 /// `https` relay URL to use instead. `on_frame(member, source, seq, opus)` gets every audio
-/// datagram; `on_event(kind, detail)` gets `bound`, `connected`, `welcome`, `state` and `closed`.
+/// datagram; `on_event(kind, detail)` gets `bound`, `connected`, `knocking`, `welcome`, `state`
+/// and `closed`.
 #[wasm_bindgen]
 pub async fn join(
     invite: String,
@@ -158,7 +138,6 @@ async fn join_inner(
     };
     event("welcome", &stage_text(&state));
 
-    // Audio: every datagram goes to the page as it arrives.
     let dgram_conn = conn.clone();
     wasm_bindgen_futures::spawn_local(async move {
         while let Ok(dg) = dgram_conn.read_datagram().await {
@@ -175,7 +154,6 @@ async fn join_inner(
         }
     });
 
-    // Control: follow the stage, as `Listen::Stage` does, until the host closes.
     let ctl_conn = conn.clone();
     wasm_bindgen_futures::spawn_local(async move {
         let mut subs = stage_keys(&state);
@@ -250,8 +228,6 @@ async fn read(recv: &mut RecvStream, dec: &mut FrameDecoder<HostMsg>) -> Result<
     }
 }
 
-/// The engine's transport limits that matter to a guest: one control stream, a bounded datagram
-/// buffer, and the 8 s idle timeout with keep-alives.
 fn transport() -> QuicTransportConfig {
     QuicTransportConfig::builder()
         .max_concurrent_uni_streams(0u32.into())

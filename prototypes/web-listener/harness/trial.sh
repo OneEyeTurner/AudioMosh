@@ -1,20 +1,18 @@
 #!/usr/bin/env bash
-# trial.sh <out dir> <seconds> <relay url>: one measured trial. A host shares the tone app; a web
-# listener (headless Chromium) and a native `mosh join` listener, both forced through <relay url>,
-# start together; a recorder takes the tone app's output and both listeners' outputs on one
-# PipeWire clock; analyze.py measures the recording.
+# trial.sh <out dir> <seconds> <relay url>
 #
 # Needs, in the caller's environment: the private PipeWire of pw-up.sh; the page served at $PAGE;
 # $TONE, a WAV from make-tone.py longer than the trial; $MOSH, a `mosh` built with
-# mosh-spike-relay.patch; $CA, the DER of the CA that signed the relay's certificate.
-# Every sink is a null sink. The ticket stays in <out dir>/ticket.secret and in no log.
+# mosh-spike-relay.patch; $CA, the DER of the CA that signed the relay's certificate, left unset for
+# a relay with a public certificate such as n0's.
 set -uo pipefail
 OUT=$1 SECONDS_=$2 RELAY=$3
 HERE=$(cd "$(dirname "$0")" && pwd)
 PAGE=${PAGE:-http://localhost:8080/}
 mkdir -p "$OUT"
 now() { local t=$EPOCHREALTIME; echo "${t/[^0-9]/.}"; }
-local_env=(NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 "MOSH_SPIKE_RELAY=$RELAY" "MOSH_SPIKE_RELAY_CA=$CA")
+local_env=(NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 "MOSH_SPIKE_RELAY=$RELAY")
+[ -n "${CA:-}" ] && local_env+=("MOSH_SPIKE_RELAY_CA=$CA")
 cpu_s() { awk '{ print ($14 + $15) / 100 }' "/proc/$1/stat" 2>/dev/null; }
 
 for s in mosh-null mosh-native mosh-web; do
@@ -22,12 +20,10 @@ for s in mosh-null mosh-native mosh-web; do
     { echo "refusing: $s is not a null sink" >&2; exit 2; }
 done
 
-# The tone app, into the source null sink.
 pw-play --target mosh-null -P '{ application.name = "spike-tone" node.dont-reconnect = true }' "$TONE" 2>"$OUT/tone.log" &
 TONE_PID=$!
 for _ in $(seq 50); do pw-link -o | grep -q '^pw-play' && break; sleep 0.1; done
 
-# The host, sharing the tone app.
 HD=$(mktemp -d "$OUT/host-XXXX")
 env XDG_CONFIG_HOME="$HD" HOME="$HD" "${local_env[@]}" \
   "$MOSH" host --name host --output none --publish app:spike-tone >"$OUT/ticket.secret" 2>"$OUT/host.log" &
@@ -36,7 +32,6 @@ for _ in $(seq 150); do grep -q '^ticket: mosh2' "$OUT/ticket.secret" && break; 
 grep -q '^ticket: mosh2' "$OUT/ticket.secret" || { echo "no ticket" >&2; kill $HOST; exit 1; }
 sleep 2
 
-# The recorder: channel 0 the source, 1 the web listener, 2 the native listener.
 pw-record --target 0 -P '{ node.name = spike-rec node.autoconnect = false }' \
   --rate 48000 --channels 3 --channel-map FL,FR,FC --format f32 "$OUT/rec.wav" 2>"$OUT/rec.log" &
 REC=$!
@@ -47,7 +42,6 @@ pw-link mosh-native:monitor_FL spike-rec:input_FC
 REC_LINKED=$(now)
 sleep 1
 
-# Both listeners at once, so they share the relay's conditions.
 NATIVE_LAUNCHED=$(now)
 ND=$(mktemp -d "$OUT/native-XXXX")
 sed -n 's/^ticket: //p' "$OUT/ticket.secret" |
