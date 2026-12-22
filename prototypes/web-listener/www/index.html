@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- As the invite page, plus what a wasm client needs: compiling wasm, and WebSockets to the relay. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self' wss: https:; form-action 'none'; base-uri 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Listen to an AudioMosh room</title>
+  <link rel="stylesheet" href="listen.css">
+  <script type="module" src="main.js"></script>
+</head>
+<body>
+  <main class="card">
+    <h1>Listen to an AudioMosh room</h1>
+    <p id="status" role="status">Reading the invite…</p>
+    <p id="stage" class="stage" hidden></p>
+
+    <div class="controls">
+      <button id="listen" class="btn" disabled>Listen</button>
+      <button id="leave" class="btn quiet" hidden>Leave</button>
+      <label class="volume">Volume <input id="volume" type="range" min="0" max="100" value="80"></label>
+    </div>
+
+    <div class="meter" aria-hidden="true"><div id="level"></div></div>
+
+    <dl id="stats" class="stats">
+      <div><dt>Buffer</dt><dd id="s-buffer">–</dd></div>
+      <div><dt>Round trip</dt><dd id="s-rtt">–</dd></div>
+      <div><dt>Packets</dt><dd id="s-packets">0</dd></div>
+      <div><dt>Missing</dt><dd id="s-missing">0</dd></div>
+      <div><dt>Stalls</dt><dd id="s-stalls">0</dd></div>
+      <div><dt>Relay</dt><dd id="s-relay">–</dd></div>
+    </dl>
+
+    <p class="muted">Listen only. To share audio, queue songs or host, get the AudioMosh app.</p>
+  </main>
+</body>
+</html>
