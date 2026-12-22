@@ -1,0 +1,127 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>mosh-player browser check</title>
+<script type="module">
+// Feeds `mosh-player` a synthetic stream in real time and records what it puts out. The recorder
+// sends silence on, so nothing reaches a speaker.
+const RATE = 48000;
+const FRAME = 960;
+const FRAME_S = FRAME / RATE;
+const KEY = 0x0101;
+const SECONDS = 12;
+const STALL = [5.0, 5.6];
+
+const recorder = `registerProcessor('recorder', class extends AudioWorkletProcessor {
+  process(inputs) {
+    const left = inputs[0][0];
+    if (left) this.port.postMessage({ time: currentTime, left: left.slice(), right: inputs[0][1].slice() });
+    return true;
+  }
+});`;
+
+// A 440 Hz tone at 0.2, with its first 4 ms at 0.8 on every 25th frame to time it by.
+function frame(seq) {
+  const pcm = new Float32Array(2 * FRAME);
+  for (let i = 0; i < FRAME; i++) {
+    const loud = seq % 25 === 0 && i < 192 ? 0.8 : 0.2;
+    pcm[2 * i] = pcm[2 * i + 1] = loud * Math.sin((2 * Math.PI * 440 * (seq * FRAME + i)) / RATE);
+  }
+  return pcm;
+}
+
+window.run = async () => {
+  const ctx = new AudioContext({ sampleRate: RATE });
+  await ctx.audioWorklet.addModule('/player-worklet.js');
+  await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([recorder], { type: 'text/javascript' })));
+  const player = new AudioWorkletNode(ctx, 'mosh-player', { numberOfInputs: 0, outputChannelCount: [2] });
+  const tap = new AudioWorkletNode(ctx, 'recorder', { outputChannelCount: [2], channelCount: 2, channelCountMode: 'explicit' });
+  player.connect(tap).connect(ctx.destination);
+
+  const blocks = [];
+  const messages = [];
+  const errors = [];
+  player.onprocessorerror = (e) => errors.push(String(e.message));
+  tap.port.onmessage = (e) => blocks.push(e.data);
+  const ready = new Promise((done) => {
+    player.port.onmessage = (e) => (e.data.type === 'ready' ? done() : messages.push({ at: ctx.currentTime, ...e.data }));
+  });
+
+  const send = (m) => player.port.postMessage(m);
+  send({ type: 'frame', key: KEY, seq: 0, pcm: frame(0) });
+  send({ type: 'stage', seats: [{ key: KEY, level: 100 }] });
+  send({ type: 'init', wasm: await (await fetch('/mosh_player.wasm')).arrayBuffer() });
+  await ready;
+  await ctx.resume();
+
+  const t0 = ctx.currentTime;
+  const sent = [];
+  let seq = 0;
+  await new Promise((done) => {
+    const timer = setInterval(() => {
+      const now = ctx.currentTime - t0;
+      const stalled = now >= STALL[0] && now < STALL[1];
+      while (!stalled && seq * FRAME_S <= now && seq * FRAME_S < SECONDS) {
+        sent[seq] = t0 + seq * FRAME_S;
+        send({ type: 'frame', key: KEY, seq, pcm: frame(seq) });
+        seq++;
+      }
+      if (now >= SECONDS) {
+        clearInterval(timer);
+        done();
+      }
+    }, 5);
+  });
+  await ctx.close();
+
+  const clicks = [];
+  let lastLoud = -1;
+  let crossings = 0;
+  let span = 0;
+  let prev = 0;
+  let peak = 0;
+  let channelsDiffer = 0;
+  let firstRecorded = null;
+  for (const { time, left, right } of blocks) {
+    for (let i = 0; i < left.length; i++) {
+      const at = time + i / RATE;
+      const s = left[i];
+      if (s !== right[i]) channelsDiffer++;
+      if (firstRecorded === null && Math.abs(s) > 0.01) firstRecorded = at;
+      if (Math.abs(s) > 0.4) {
+        if (at - lastLoud > 0.1) clicks.push(at);
+        lastLoud = at;
+      }
+      if (at - t0 > 2 && at - t0 < 4.5) {
+        span++;
+        peak = Math.max(peak, Math.abs(s));
+        if (prev <= 0 && s > 0) crossings++;
+      }
+      prev = s;
+    }
+  }
+  const nearest = (at) => {
+    const every = 25 * FRAME_S;
+    const sentAt = t0 + Math.floor((at - t0 - 0.05) / every) * every;
+    return { atS: +(at - t0).toFixed(2), delayMs: +((at - sentAt) * 1000).toFixed(1) };
+  };
+  const stats = messages.filter((m) => m.type === 'stats');
+  const firstSound = messages.filter((m) => m.type === 'firstSound');
+  return {
+    errors,
+    sampleRate: ctx.sampleRate,
+    firstSoundMessages: firstSound.length,
+    firstSoundAfterStartMs: +((firstSound[0]?.contextTime - t0) * 1000).toFixed(1),
+    firstRecordedAfterStartMs: +((firstRecorded - t0) * 1000).toFixed(1),
+    toneHz: +((crossings * RATE) / span).toFixed(1),
+    tonePeak: +peak.toFixed(3),
+    channelsDiffer,
+    clicks: clicks.map(nearest),
+    statsCount: stats.length,
+    statsPerSecond: +((stats.length - 1) / (stats.at(-1).at - stats[0].at)).toFixed(2),
+    stats: stats.filter((_, i) => i % 4 === 3).map((m) => ({
+      atS: +(m.at - t0).toFixed(2), bufferedMs: +m.bufferedMs.toFixed(1), lost: m.lost, late: m.late,
+      stalls: m.stalls, driftMs: +m.driftMs.toFixed(2), peak: +m.peak.toFixed(2),
+    })),
+  };
+};
+</script>
