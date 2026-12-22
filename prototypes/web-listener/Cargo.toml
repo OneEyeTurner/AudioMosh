@@ -1,0 +1,28 @@
+[package]
+name = "web-listener"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+mosh-core = { path = "../../crates/mosh-core" }
+iroh = { version = "1.6", default-features = false, features = ["tls-ring"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+anyhow = "1"
+data-encoding = "2"
+postcard = { version = "1", features = ["use-std"] }
+thiserror = "2"
+console_error_panic_hook = "0.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+
+[workspace]
