@@ -18,7 +18,7 @@ use mosh_core::shot::{Shot, Target};
 use mosh_core::turns::TurnsAt;
 use mosh_core::wire::{
     CLOSE_KICKED, CLOSE_LEFT, CLOSE_MOVED, CLOSE_PROTOCOL, CLOSE_REPLACED, CLOSE_ROOM_ENDED,
-    CLOSE_UNKNOWN_INVITE, DATAGRAM_HEADER_LEN, FrameDecoder, GuestMsg, HostMsg, Version,
+    CLOSE_UNKNOWN_INVITE, DATAGRAM_HEADER_LEN, FrameDecoder, GuestMsg, HostMsg, NO_ALPN, Version,
     parse_datagram,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -45,8 +45,6 @@ const TURNS_AFTER_MOVE: Duration = Duration::from_millis(500);
 const BYE_TIMEOUT: Duration = Duration::from_secs(1);
 /// A host closed the control stream without a close code that says why.
 const CLOSED: &str = "The host closed the connection.";
-/// TLS alert 120, `no_application_protocol`: the host speaks another ALPN, so another version.
-const OTHER_VERSION: u8 = 120;
 
 pub(crate) struct Connected {
     pub conn: Connection,
@@ -255,7 +253,7 @@ fn other_version(e: &(dyn std::error::Error + 'static)) -> bool {
         matches!(
             e.downcast_ref::<ConnectionError>(),
             Some(ConnectionError::ConnectionClosed(c))
-                if c.error_code == TransportErrorCode::crypto(OTHER_VERSION)
+                if c.error_code == TransportErrorCode::crypto(NO_ALPN)
         )
     })
 }

@@ -226,12 +226,18 @@ pub const CLOSE_PROTOCOL: u32 = 2;
 pub const CLOSE_KICKED: u32 = 3;
 pub const CLOSE_ROOM_ENDED: u32 = 4;
 pub const CLOSE_REPLACED: u32 = 5;
-/// The host handed the room to another member. The reason bytes hold that member's index. A
-/// guest that is still joining or knocking has no state to follow, so it ends its join.
+/// The host handed the room to another member, whose index is the reason's one byte, or stepped
+/// down with no one to hand to, with an empty reason. A guest that is still joining or knocking
+/// has no state to follow, so it ends its join.
 pub const CLOSE_MOVED: u32 = 6;
-/// A guest that leaves closes with this after its `Bye`, so the host removes it even when the
-/// close overtakes the `Bye`.
+/// The closing side left the room. A host removes a guest that closes with this at once, whether
+/// or not its `Bye` arrived first.
 pub const CLOSE_LEFT: u32 = 7;
+/// TLS alert 120, `no_application_protocol`: the far end speaks none of the dialed ALPNs, so it
+/// runs another version.
+pub const NO_ALPN: u8 = 120;
+/// The token a member brings back to its room: it is let in on its key.
+pub const ON_KEY: InviteToken = InviteToken([0; 16]);
 
 /// First byte of every audio datagram.
 pub const DATAGRAM_KIND: u8 = 0x01;
