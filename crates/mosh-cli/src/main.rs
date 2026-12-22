@@ -121,6 +121,7 @@ async fn cli() -> Result<()> {
         Cmd::Join {
             mut ticket,
             hold_ms,
+            listen_only,
             common,
         } => {
             let says = args::parse_says(&common.say)?;
@@ -140,7 +141,11 @@ async fn cli() -> Result<()> {
                     eprintln!("waiting for the host to let you in");
                 }
             });
-            let room = Room::join_knocking(endpoint, &ticket, me(&common), Some(knocking)).await?;
+            let me = Profile {
+                listen_only,
+                ..me(&common)
+            };
+            let room = Room::join_knocking(endpoint, &ticket, me, Some(knocking)).await?;
             run(room, common, says, Duration::from_millis(hold_ms)).await?;
         }
     }

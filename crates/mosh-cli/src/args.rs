@@ -83,6 +83,9 @@ pub enum Cmd {
         /// test lever: the room's latency to the host shows it.
         #[arg(long, value_name = "MS", default_value_t = 0, value_parser = clap::value_parser!(u64).range(0..=2_000))]
         hold_ms: u64,
+        /// Join as a member that only listens: the room never picks it to host.
+        #[arg(long)]
+        listen_only: bool,
         #[command(flatten)]
         common: Common,
     },
