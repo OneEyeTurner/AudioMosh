@@ -3,10 +3,9 @@
 <head>
   <meta charset="utf-8">
   <!-- The page loads only its own files, and nothing on it can post a form or move its base. It
-       connects only to n0's public relays, for "Listen in the browser". Their URLs end in a dot,
-       which Chromium matches only against a source that has it, so each host is listed both ways.
-       'wasm-unsafe-eval' lets the listener's WebAssembly compile. -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self' https://use1-1.relay.n0.iroh.link. https://use1-1.relay.n0.iroh.link wss://use1-1.relay.n0.iroh.link. wss://use1-1.relay.n0.iroh.link https://usw1-1.relay.n0.iroh.link. https://usw1-1.relay.n0.iroh.link wss://usw1-1.relay.n0.iroh.link. wss://usw1-1.relay.n0.iroh.link https://euc1-1.relay.n0.iroh.link. https://euc1-1.relay.n0.iroh.link wss://euc1-1.relay.n0.iroh.link. wss://euc1-1.relay.n0.iroh.link https://aps1-1.relay.n0.iroh.link. https://aps1-1.relay.n0.iroh.link wss://aps1-1.relay.n0.iroh.link. wss://aps1-1.relay.n0.iroh.link; form-action 'none'; base-uri 'none'">
+       connects only to n0's public relays, for "Listen in the browser", which the listener dials
+       without the trailing dot of n0's URLs. 'wasm-unsafe-eval' lets its WebAssembly compile. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self' https://use1-1.relay.n0.iroh.link wss://use1-1.relay.n0.iroh.link https://usw1-1.relay.n0.iroh.link wss://usw1-1.relay.n0.iroh.link https://euc1-1.relay.n0.iroh.link wss://euc1-1.relay.n0.iroh.link https://aps1-1.relay.n0.iroh.link wss://aps1-1.relay.n0.iroh.link; form-action 'none'; base-uri 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex">
   <meta name="viewport" content="width=device-width, initial-scale=1">

@@ -1,20 +1,41 @@
-//! Which relays the page may connect to. A browser reaches a peer only through a relay, and a
-//! ticket or a member's address hint names one, so both are held to the page's list.
+//! iroh's browser build has no IP transport, so the page reaches every peer through a relay.
+//!
+//! The page's relays have no trailing dot: n0's URLs end in one, and Firefox drops a CSP source
+//! that does, so it would block the relay. The relay signs and checks the dotless form
+//! (`RelayUrl::signature_canonical`), so it accepts either.
 
 use iroh::{EndpointAddr, EndpointId, RelayMode, RelayUrl, TransportAddr};
 use mosh_core::ids::{PeerAddr, PeerId};
 
+/// `url` as the page dials it. `None` for one that is no relay URL.
+fn canonical(url: &RelayUrl) -> Option<RelayUrl> {
+    url.signature_canonical()?.parse().ok()
+}
+
 /// n0's public relays, as `iroh`'s N0 preset lists them.
 pub(crate) fn default_relays() -> Vec<String> {
     let urls: Vec<RelayUrl> = RelayMode::Default.relay_map().urls();
-    let mut urls: Vec<String> = urls.iter().map(RelayUrl::to_string).collect();
+    let mut urls: Vec<String> = urls
+        .iter()
+        .filter_map(canonical)
+        .map(|u| u.to_string())
+        .collect();
     urls.sort();
     urls
 }
 
 /// The page's list, without what is no URL.
 pub(crate) fn parse(relays: &[String]) -> Vec<RelayUrl> {
-    relays.iter().filter_map(|r| r.parse().ok()).collect()
+    relays
+        .iter()
+        .filter_map(|r| canonical(&r.parse().ok()?))
+        .collect()
+}
+
+/// The allowed relay that is `url`, however `url` spells it.
+fn allowed_as(url: &RelayUrl, allowed: &[RelayUrl]) -> Option<RelayUrl> {
+    let url = canonical(url)?;
+    allowed.iter().find(|a| **a == url).cloned()
 }
 
 /// Where the page dials a ticket's host: its allowed relays alone. `None` when the ticket names
@@ -22,17 +43,16 @@ pub(crate) fn parse(relays: &[String]) -> Vec<RelayUrl> {
 pub(crate) fn ticket_addr(addr: &EndpointAddr, allowed: &[RelayUrl]) -> Option<EndpointAddr> {
     let relays: Vec<TransportAddr> = addr
         .relay_urls()
-        .filter(|u| allowed.contains(u))
-        .cloned()
+        .filter_map(|u| allowed_as(u, allowed))
         .map(TransportAddr::Relay)
         .collect();
     (!relays.is_empty()).then(|| EndpointAddr::from_parts(addr.id, relays))
 }
 
-/// Where the page dials the member `peer`: the relay its hint names, when the page allows it.
-/// A member says no relay when it joined before its endpoint had a home relay. The app then finds
-/// it by key through n0's address lookup, which the page does not use, so the page tries the key on
-/// every relay it allows. `None` when `peer` is no key.
+/// Where the page dials the member `peer`: the relay its hint names, when the page allows it,
+/// else every relay it allows. A member says no relay when it joined before its endpoint had a
+/// home relay. The app then finds it by key through n0's address lookup, which the page does not
+/// use. `None` when `peer` is no key.
 pub(crate) fn member_addr(
     peer: PeerId,
     hint: &PeerAddr,
@@ -42,8 +62,7 @@ pub(crate) fn member_addr(
     let hinted = hint
         .relay
         .as_deref()
-        .and_then(|r| r.parse::<RelayUrl>().ok())
-        .filter(|r| allowed.contains(r));
+        .and_then(|r| allowed_as(&r.parse().ok()?, allowed));
     let relays = hinted.map_or_else(|| allowed.to_vec(), |r| vec![r]);
     Some(EndpointAddr::from_parts(
         id,
@@ -105,6 +124,24 @@ mod tests {
         );
         assert_eq!(dialed(None), allowed, "no hint");
         assert_eq!(dialed(Some("https://evil.example.net/")), allowed);
+    }
+
+    /// Firefox drops a CSP source that ends in a dot, so the page dials no relay with one.
+    #[test]
+    fn a_relay_named_with_a_trailing_dot_is_dialed_without_it() {
+        let allowed = parse(&["https://x.example./".into()]);
+        assert_eq!(allowed, [url("https://x.example/")]);
+        let named = TransportAddr::Relay(url("https://x.example./"));
+        let addr = ticket_addr(&EndpointAddr::from_parts(id(), [named]), &allowed).unwrap();
+        assert_eq!(addr.relay_urls().cloned().collect::<Vec<_>>(), allowed);
+        let hint = PeerAddr {
+            relay: Some("https://x.example./".into()),
+            direct: Vec::new(),
+        };
+        let two = parse(&["https://x.example".into(), "https://y.example".into()]);
+        let addr = member_addr(PeerId(*id().as_bytes()), &hint, &two).unwrap();
+        assert_eq!(addr.relay_urls().cloned().collect::<Vec<_>>(), allowed);
+        assert!(default_relays().iter().all(|r| !r.ends_with("./")));
     }
 
     #[test]

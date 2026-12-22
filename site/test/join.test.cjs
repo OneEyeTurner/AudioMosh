@@ -7,7 +7,7 @@ const path = require("node:path");
 const { ticketFrom, appLink, osOf } = require("../join/join.js");
 
 const ROOT = path.join(__dirname, "..", "..");
-// The hosts `Listener.default_relays()` names, without the trailing dot of its URLs.
+// The hosts `Listener.default_relays()` names.
 const RELAY_HOSTS = ["use1-1", "usw1-1", "euc1-1", "aps1-1"].map((r) => r + ".relay.n0.iroh.link");
 const read = (file) => fs.readFileSync(path.join(ROOT, file), "utf8");
 const cspOf = (html) => /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html)[1];
@@ -83,8 +83,7 @@ test("the friend's OS comes first, and phones and tablets get none", () => {
 
 test("the page loads only its own files and links only to the releases", () => {
   const html = fs.readFileSync(path.join(ROOT, "site/join/index.html"), "utf8");
-  // Chromium matches a relay's URL, which ends in a dot, only against a source with the dot.
-  const relays = RELAY_HOSTS.flatMap((h) => [`https://${h}.`, `https://${h}`, `wss://${h}.`, `wss://${h}`]);
+  const relays = RELAY_HOSTS.flatMap((h) => [`https://${h}`, `wss://${h}`]);
   assert.equal(
     cspOf(html),
     "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; " +
@@ -154,6 +153,6 @@ test("the CSP lists the relays the built listener dials", { skip: !process.env.L
   const glue = fs.readFileSync(path.join(dir, "mosh_listener.js"));
   const { default: init, Listener } = await import("data:text/javascript;base64," + glue.toString("base64"));
   await init({ module_or_path: fs.readFileSync(path.join(dir, "mosh_listener_bg.wasm")) });
-  const dialed = Listener.default_relays().map((url) => new URL(url).hostname.replace(/\.$/, ""));
+  const dialed = Listener.default_relays().map((url) => new URL(url).hostname);
   assert.deepEqual(dialed.sort(), [...RELAY_HOSTS].sort());
 });
