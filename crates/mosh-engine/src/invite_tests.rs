@@ -537,7 +537,7 @@ async fn against_a_fake_host(msgs: Vec<mosh_core::wire::HostMsg>, code: u32) -> 
 #[tokio::test]
 async fn a_knock_ended_by_a_host_change_says_so() {
     use mosh_core::wire::HostMsg;
-    let why = against_a_fake_host(vec![HostMsg::Knocking], crate::host::CLOSE_MOVED).await;
+    let why = against_a_fake_host(vec![HostMsg::Knocking], mosh_core::wire::CLOSE_MOVED).await;
     assert!(
         why.contains("The host changed. Ask for a new link."),
         "{why}"

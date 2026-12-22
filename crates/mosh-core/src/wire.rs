@@ -219,6 +219,20 @@ pub const MAX_TURN_MS: u64 = 60 * 60 * 1000;
 /// overflowing.
 pub const MAX_COUNT: u64 = (1 << 53) - 1;
 
+/// The token matches no invite, or the key is the host's own or not a member a searcher knows. No
+/// message comes with it.
+pub const CLOSE_UNKNOWN_INVITE: u32 = 1;
+pub const CLOSE_PROTOCOL: u32 = 2;
+pub const CLOSE_KICKED: u32 = 3;
+pub const CLOSE_ROOM_ENDED: u32 = 4;
+pub const CLOSE_REPLACED: u32 = 5;
+/// The host handed the room to another member. The reason bytes hold that member's index. A
+/// guest that is still joining or knocking has no state to follow, so it ends its join.
+pub const CLOSE_MOVED: u32 = 6;
+/// A guest that leaves closes with this after its `Bye`, so the host removes it even when the
+/// close overtakes the `Bye`.
+pub const CLOSE_LEFT: u32 = 7;
+
 /// First byte of every audio datagram.
 pub const DATAGRAM_KIND: u8 = 0x01;
 pub const DATAGRAM_HEADER_LEN: usize = 7;

@@ -180,11 +180,11 @@ impl Heard {
         if let Some(closed) = e.downcast_ref::<HostClosed>() {
             // A searcher and the host of another room close a key they do not know with code 1
             // too, so only the likeliest host's close says the device is out.
-            if first && closed.code == crate::host::CLOSE_UNKNOWN_INVITE {
+            if first && closed.code == mosh_core::wire::CLOSE_UNKNOWN_INVITE {
                 self.not_admitted = true;
             } else {
                 self.answered = true;
-                self.firm |= closed.code != crate::host::CLOSE_UNKNOWN_INVITE;
+                self.firm |= closed.code != mosh_core::wire::CLOSE_UNKNOWN_INVITE;
             }
         } else if e.downcast_ref::<OtherVersion>().is_some() {
             self.version = true;
@@ -653,7 +653,7 @@ impl Room {
             if c.state.id != id || hosts != Some(contact.peer) || mine != Some(own) {
                 // Another room, or a state that does not add up: leave it at once.
                 heard.firm_answer();
-                c.conn.close(crate::host::CLOSE_LEFT.into(), b"left");
+                c.conn.close(mosh_core::wire::CLOSE_LEFT.into(), b"left");
                 continue;
             }
             let mut closer = closer;
@@ -1884,7 +1884,7 @@ mod tests {
     use mosh_core::room::{Profile, join};
 
     use super::*;
-    use crate::host::{CLOSE_ROOM_ENDED, CLOSE_UNKNOWN_INVITE};
+    use mosh_core::wire::{CLOSE_ROOM_ENDED, CLOSE_UNKNOWN_INVITE};
 
     fn closed(code: u32) -> anyhow::Error {
         anyhow::Error::new(HostClosed::with_code(code))
