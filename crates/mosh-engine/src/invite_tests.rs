@@ -8,11 +8,12 @@ use std::time::Duration;
 
 use anyhow::Result;
 use iroh::{Endpoint, SecretKey};
+use mosh_core::avatar::Avatar;
 use mosh_core::ids::PeerId;
 use mosh_core::invite::{
     InviteId, InvitePolicy, InviteStatus, InviteToken, KNOCK_TIMEOUT_MS, KnockId,
 };
-use mosh_core::room::{Reject, RoomState};
+use mosh_core::room::{Profile, Reject, RoomState, succession};
 use tokio::sync::oneshot;
 
 use crate::host::{Clock, GateView};
@@ -103,6 +104,10 @@ struct Knocker {
 }
 
 async fn knock(host: &Room, key: &SecretKey, ticket: &RoomTicket, name: &str) -> Knocker {
+    knock_as(host, key, ticket, name.into()).await
+}
+
+async fn knock_as(host: &Room, key: &SecretKey, ticket: &RoomTicket, profile: Profile) -> Knocker {
     let me = peer(key);
     // A device that knocks again is listed twice for a moment, so look for a new card.
     let seen: Vec<KnockId> = host
@@ -116,9 +121,9 @@ async fn knock(host: &Room, key: &SecretKey, ticket: &RoomTicket, name: &str) ->
     let fresh = |k: &&mosh_core::invite::Knock| k.peer == me && !seen.contains(&k.id);
     let (tx, rx) = oneshot::channel();
     let ep = endpoint(key).await;
-    let (ticket, name) = (ticket.clone(), name.to_string());
+    let ticket = ticket.clone();
     let joined =
-        tokio::spawn(async move { Room::join_knocking(ep, &ticket, name.into(), Some(tx)).await });
+        tokio::spawn(async move { Room::join_knocking(ep, &ticket, profile, Some(tx)).await });
     tokio::time::timeout(WAIT, rx)
         .await
         .expect("the guest never heard it is knocking")
@@ -223,6 +228,21 @@ async fn a_knock_admitted_joins_and_its_device_is_known() {
     let gate = wait_gate(&host, |g| g.knocks.is_empty()).await;
     assert_eq!(gate.known, [peer(&key)]);
     assert_eq!(gate.invites[0].uses, 1);
+}
+
+#[tokio::test]
+async fn a_listener_admitted_from_a_knock_still_only_listens() {
+    let (_clock, c) = TestClock::new();
+    let host = host_at(c, vec![]).await;
+    let (_, ticket) = invite(&host, ASK).await;
+    let key = SecretKey::generate();
+    let me = Profile::listener("lou", Avatar::default());
+    let k = knock_as(&host, &key, &ticket, me).await;
+    host.admit(k.knock).unwrap();
+    let lou = finish(k).await.unwrap();
+    let s = wait_state(&host, |s| s.members.contains_key(&lou.me())).await;
+    assert!(s.members[&lou.me()].listen_only);
+    assert!(succession(&s).is_empty(), "lou is never next to host");
 }
 
 #[tokio::test]
