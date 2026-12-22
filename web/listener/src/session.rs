@@ -1,0 +1,637 @@
+//! Joining a room, listening in it, and finding it again: the app's guest (`mosh-engine`'s
+//! `guest.rs` and `search.rs`) less everything a member does but listen.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
+use iroh::endpoint::{
+    ConnectOptions, Connection, ConnectionError, IdleTimeout, QuicTransportConfig, RecvStream,
+    SendStream, presets,
+};
+use iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, SecretKey};
+use mosh_core::avatar::Avatar;
+use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, StreamKey};
+use mosh_core::invite::{InviteToken, KNOCK_TIMEOUT_MS};
+use mosh_core::latency;
+use mosh_core::migrate::{Answer, DIAL_MS, Search, accepts};
+use mosh_core::room::{Profile, RoomState, move_host};
+use mosh_core::wire::{
+    ALPN, ALPNS, CLOSE_LEFT, FrameDecoder, GuestMsg, HostMsg, Version, encode_frame_for,
+    parse_datagram, valid_addr,
+};
+use n0_future::time::{Instant, interval, sleep_until, timeout};
+use tokio::sync::watch;
+
+use crate::end::{DialError, Loss, Reason, loss};
+use crate::event::{Event, stream_id};
+use crate::{relay, ticket};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
+/// The host's own knock timeout, and a margin so that the host's `KnockTimeout` arrives first.
+const KNOCK_WAIT: Duration = Duration::from_millis(KNOCK_TIMEOUT_MS + 10_000);
+/// How long to wait to learn the close code of a connection whose control stream ended.
+const CLOSE_WAIT: Duration = Duration::from_secs(1);
+/// How soon a member that did not answer is dialed again within its turn.
+const RETRY: Duration = Duration::from_millis(250);
+/// The token a member brings back to its room: it is let in on its key.
+const ON_KEY: InviteToken = InviteToken([0; 16]);
+/// No delay said: the page has not told one.
+const NO_DELAY: u32 = u32::MAX;
+
+/// The page's two callbacks.
+pub(crate) trait Page {
+    fn event(&self, event: Event<'_>);
+    fn audio(&self, key: u32, seq: u32, payload: &[u8]);
+}
+
+/// What the page's handle shares with the task that runs the room.
+pub(crate) struct Control {
+    left: watch::Sender<bool>,
+    conn: Mutex<Option<Connection>>,
+    own_delay: AtomicU32,
+}
+
+impl Control {
+    fn new() -> Control {
+        Control {
+            left: watch::Sender::new(false),
+            conn: Mutex::new(None),
+            own_delay: AtomicU32::new(NO_DELAY),
+        }
+    }
+
+    fn conn(&self) -> MutexGuard<'_, Option<Connection>> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn has_left(&self) -> bool {
+        *self.left.borrow()
+    }
+
+    pub(crate) fn set_own_delay(&self, ms: u32) {
+        let ms = ms.min(u32::from(latency::MAX_MS));
+        self.own_delay.store(ms, Ordering::Relaxed);
+    }
+
+    /// Closes now, so the host hears it even when the page goes away right after.
+    pub(crate) fn leave(&self) {
+        self.left.send_replace(true);
+        if let Some(conn) = &*self.conn() {
+            conn.close(CLOSE_LEFT.into(), b"left");
+        }
+    }
+}
+
+/// A connection to a host that welcomed us.
+struct Link {
+    conn: Connection,
+    send: SendStream,
+    recv: RecvStream,
+    dec: FrameDecoder<HostMsg>,
+    version: Version,
+    me: MemberIdx,
+    state: RoomState,
+}
+
+pub(crate) struct Session<P> {
+    endpoint: Endpoint,
+    me_as: Profile,
+    relays: Vec<RelayUrl>,
+    page: P,
+    control: Arc<Control>,
+}
+
+/// A session the host welcomed, ready to [`Welcomed::run`].
+pub(crate) struct Welcomed<P> {
+    session: Session<P>,
+    link: Link,
+}
+
+/// Joins the room in `invite` as `name`, only listening, with the identity `key`, or a new one
+/// when it is empty. Nothing connects unless the ticket's relay is one of `relays`. Every failure
+/// reaches the page as `ended` before it is returned.
+pub(crate) async fn join<P: Page>(
+    invite: &str,
+    name: String,
+    key: &[u8],
+    relays: &[String],
+    page: P,
+) -> Result<Welcomed<P>, Reason> {
+    let fail = |page: &P, reason: Reason| {
+        page.event(Event::Ended(&reason));
+        Err(reason)
+    };
+    let ticket = match ticket::parse_invite(invite) {
+        Ok(ticket) => ticket,
+        Err(e) => return fail(&page, Reason::refused(e.to_string())),
+    };
+    let secret = match <[u8; 32]>::try_from(key) {
+        Ok(bytes) => SecretKey::from_bytes(&bytes),
+        Err(_) if key.is_empty() => SecretKey::generate(),
+        Err(_) => return fail(&page, Reason::refused("The identity must be 32 bytes.")),
+    };
+    let relays = relay::parse(relays);
+    let Some(addr) = relay::ticket_addr(&ticket.addr, &relays) else {
+        return fail(&page, Reason::Relay);
+    };
+    let bound = Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Custom(
+            relays.iter().cloned().collect::<RelayMap>(),
+        ))
+        .secret_key(secret)
+        .transport_config(transport())
+        .bind()
+        .await;
+    let Ok(endpoint) = bound else {
+        return fail(&page, Reason::Relay);
+    };
+    let session = Session {
+        endpoint,
+        me_as: Profile::listener(name, Avatar::default()),
+        relays,
+        page,
+        control: Arc::new(Control::new()),
+    };
+    let knocking = || session.page.event(Event::Knocking);
+    let dialed = dial(
+        &session.endpoint,
+        addr,
+        ticket.invite,
+        session.me_as.clone(),
+        CONNECT_TIMEOUT,
+        knocking,
+    )
+    .await;
+    match dialed {
+        Ok(link) => {
+            *session.control.conn() = Some(link.conn.clone());
+            session.page.event(Event::Joined(link.me));
+            session.page.event(Event::Room(&link.state, link.me));
+            Ok(Welcomed { session, link })
+        }
+        Err(e) => {
+            // A home relay that connects shows the relay is not what failed.
+            let online = n0_future::future::poll_once(session.endpoint.online())
+                .await
+                .is_some();
+            let reason = match e {
+                DialError::Failed if !online => Reason::Relay,
+                e => e.reason(),
+            };
+            session.endpoint.close().await;
+            fail(&session.page, reason)
+        }
+    }
+}
+
+impl<P: Page> Welcomed<P> {
+    /// The identity this session runs under.
+    pub(crate) fn key(&self) -> [u8; 32] {
+        self.session.endpoint.secret_key().to_bytes()
+    }
+
+    pub(crate) fn control(&self) -> Arc<Control> {
+        self.session.control.clone()
+    }
+
+    /// Listens until the page leaves or the room is over for it, says `ended`, and closes the
+    /// endpoint.
+    pub(crate) async fn run(self) {
+        let Welcomed { session, link } = self;
+        let mut left = session.control.left.subscribe();
+        let reason = tokio::select! {
+            biased;
+            _ = async { let _ = left.wait_for(|l| *l).await; } => Reason::Left,
+            reason = session.follow(link) => reason,
+        };
+        // A leave from inside a callback may have come after the last look.
+        let reason = if session.control.has_left() {
+            Reason::Left
+        } else {
+            reason
+        };
+        if let Some(conn) = session.control.conn().take() {
+            match reason {
+                Reason::Left => conn.close(CLOSE_LEFT.into(), b"left"),
+                _ => conn.close(0u32.into(), b"bye"),
+            }
+        }
+        session.page.event(Event::Ended(&reason));
+        session.endpoint.close().await;
+    }
+}
+
+impl<P: Page> Session<P> {
+    /// Nothing but `ended` reaches a page that left.
+    fn emit(&self, event: Event<'_>) {
+        if !self.control.has_left() {
+            self.page.event(event);
+        }
+    }
+
+    async fn follow(&self, mut link: Link) -> Reason {
+        loop {
+            let me = link.me;
+            let mut trusted = link.state.clone();
+            let handed_off = match self.listen(link, &mut trusted).await {
+                Loss::Over(reason) => return reason,
+                Loss::Moved(to) => {
+                    // A guest that read the close before the hand-off state names the new host
+                    // itself.
+                    if trusted.host != to {
+                        let _ = move_host(&mut trusted, to);
+                    }
+                    true
+                }
+                Loss::Lost => false,
+            };
+            self.emit(Event::Searching);
+            let Some(found) = self.search(&trusted, me, handed_off).await else {
+                return Reason::Lost;
+            };
+            link = found;
+            *self.control.conn() = Some(link.conn.clone());
+            self.emit(Event::Room(&link.state, link.me));
+        }
+    }
+
+    /// Listens to one host until the connection is lost or says the room is over. `trusted`
+    /// follows the host's states.
+    async fn listen(&self, link: Link, trusted: &mut RoomState) -> Loss {
+        let Link {
+            conn,
+            mut send,
+            mut recv,
+            mut dec,
+            version,
+            me,
+            ..
+        } = link;
+        let lost = |trusted: &RoomState| loss(conn.close_reason().as_ref(), trusted, me);
+        let mut subscribed = stage_keys(trusted);
+        let subscribe = GuestMsg::Subscribe(subscribed.clone());
+        if write(&mut send, &subscribe, version).await.is_err() {
+            return lost(trusted);
+        }
+        let mut say_delay = interval(Duration::from_millis(latency::EVERY_MS));
+        loop {
+            tokio::select! {
+                msg = read(&mut recv, &mut dec) => match msg {
+                    Ok(Some(HostMsg::State(state))) => {
+                        if state.host != trusted.host {
+                            // A host before `audiomosh/31` may name us. Any close but `moved`
+                            // tells it we did not take the room, and it takes it back.
+                            if state.host == me {
+                                conn.close(0u32.into(), b"bye");
+                                return Loss::Lost;
+                            }
+                            // Closing tells the old host that the hand-off was read.
+                            conn.close(0u32.into(), b"moved");
+                            let to = state.host;
+                            *trusted = state;
+                            return Loss::Moved(to);
+                        }
+                        *trusted = state;
+                        self.emit(Event::Room(trusted, me));
+                        let keys = stage_keys(trusted);
+                        if keys != subscribed {
+                            subscribed = keys;
+                            let subscribe = GuestMsg::Subscribe(subscribed.clone());
+                            if write(&mut send, &subscribe, version).await.is_err() {
+                                return lost(trusted);
+                            }
+                        }
+                    }
+                    Ok(Some(HostMsg::Kicked)) => return Loss::Over(Reason::Kicked),
+                    Ok(Some(HostMsg::Ended)) => return Loss::Over(Reason::RoomEnded),
+                    Ok(Some(HostMsg::Welcome { .. } | HostMsg::Knocking | HostMsg::Claim { .. })) => {
+                        return Loss::Over(Reason::Lost);
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        // Only a host that removed us ends the stream. Its close says why.
+                        let _ = timeout(CLOSE_WAIT, conn.closed()).await;
+                        return match lost(trusted) {
+                            Loss::Lost => Loss::Over(Reason::Lost),
+                            other => other,
+                        };
+                    }
+                    Err(()) => return lost(trusted),
+                },
+                Ok(datagram) = conn.read_datagram() => {
+                    if let Ok((header, payload)) = parse_datagram(&datagram)
+                        && !self.control.has_left()
+                    {
+                        let key = StreamKey {
+                            member: header.member,
+                            source: header.source,
+                        };
+                        self.page.audio(stream_id(key), header.seq, payload);
+                    }
+                }
+                _ = say_delay.tick() => {
+                    let ms = self.control.own_delay.load(Ordering::Relaxed);
+                    let Ok(ms) = u16::try_from(ms) else { continue };
+                    if write(&mut send, &GuestMsg::OwnDelay(ms), version).await.is_err() {
+                        return lost(trusted);
+                    }
+                }
+                // Guests serve nothing, so a dial from another member is refused at once, which
+                // tells a searching member that a host is alive.
+                Some(incoming) = self.endpoint.accept() => incoming.refuse(),
+            }
+        }
+    }
+
+    /// Looks for the room as `mosh-engine`'s `search.rs` does, but never hosts: the page is not
+    /// in the line. `None` when the search ran out of time.
+    async fn search(&self, trusted: &RoomState, me: MemberIdx, handed_off: bool) -> Option<Link> {
+        let started = Instant::now();
+        let now = || started.elapsed().as_millis() as u64;
+        let mut search = match handed_off {
+            true => Search::handed_off(trusted, me, 0),
+            false => Search::new(trusted, me, 0),
+        };
+        let my_key = PeerId(*self.endpoint.id().as_bytes());
+        let mut dials = FuturesUnordered::new();
+        let mut dialing: BTreeSet<MemberIdx> = BTreeSet::new();
+        let mut retry_at: BTreeMap<MemberIdx, Instant> = BTreeMap::new();
+        loop {
+            let t = now();
+            search.tick(t);
+            if search.expired(t) {
+                return None;
+            }
+            let wall = Instant::now();
+            for who in search.targets() {
+                if dialing.contains(&who) || retry_at.get(&who).is_some_and(|&at| at > wall) {
+                    continue;
+                }
+                let Some(addr) = trusted
+                    .members
+                    .get(&who)
+                    .and_then(|m| relay::member_addr(m.peer, &m.addr, &self.relays))
+                else {
+                    continue;
+                };
+                dialing.insert(who);
+                let me_as = self.me_as.clone();
+                dials.push(async move {
+                    let connect = Duration::from_millis(DIAL_MS);
+                    let dialed = dial(&self.endpoint, addr, ON_KEY, me_as, connect, || {});
+                    let r = timeout(connect, dialed).await;
+                    (who, r.unwrap_or(Err(DialError::Failed)))
+                });
+            }
+            let turn_end = started + Duration::from_millis(search.turn_end());
+            let wake = retry_at
+                .values()
+                .copied()
+                .filter(|&at| at > wall)
+                .fold(turn_end, Instant::min);
+            tokio::select! {
+                Some((who, dialed)) = dials.next() => {
+                    dialing.remove(&who);
+                    retry_at.insert(who, Instant::now() + RETRY);
+                    let key = trusted.members.get(&who).map(|m| m.peer);
+                    match dialed {
+                        Ok(l) if key.is_some_and(|k| accepts(trusted, k, my_key, l.me, &l.state)) => {
+                            return Some(l);
+                        }
+                        Ok(l) => {
+                            // That member let us in already: leave, so it keeps no ghost.
+                            l.conn.close(CLOSE_LEFT.into(), b"not the room");
+                            search.answer(who, Answer::Failed, now());
+                        }
+                        Err(e) => search.answer(who, e.answer(), now()),
+                    }
+                }
+                // Unanswered, not refused: a refusal would say a host is alive.
+                Some(incoming) = self.endpoint.accept() => incoming.ignore(),
+                _ = sleep_until(wake) => {}
+            }
+        }
+    }
+}
+
+fn stage_keys(state: &RoomState) -> Vec<StreamKey> {
+    state.stage.iter().map(|seat| seat.key).collect()
+}
+
+/// Closes a join's connection as a leave when the join fails or is dropped. The host may have
+/// let the page in already, and any other close would keep it in the room as away.
+struct LeaveOnDrop(Option<Connection>);
+
+impl Drop for LeaveOnDrop {
+    fn drop(&mut self) {
+        if let Some(conn) = self.0.take() {
+            conn.close(CLOSE_LEFT.into(), b"left");
+        }
+    }
+}
+
+/// Joins the host at `addr`: connect within `connect_timeout`, send `Hello`, and wait for the
+/// answer. `knocking` hears when the host puts us in its waiting list.
+async fn dial(
+    endpoint: &Endpoint,
+    addr: EndpointAddr,
+    invite: InviteToken,
+    me_as: Profile,
+    connect_timeout: Duration,
+    knocking: impl FnOnce(),
+) -> Result<Link, DialError> {
+    let older = ALPNS.iter().filter(|a| **a != ALPN).map(|a| a.to_vec());
+    let options = ConnectOptions::new().with_additional_alpns(older.collect());
+    let connecting = async {
+        let connecting = endpoint
+            .connect_with_opts(addr, ALPN, options)
+            .await
+            .map_err(|e| dial_error(&e))?;
+        connecting.await.map_err(|e| dial_error(&e))
+    };
+    let conn = timeout(connect_timeout, connecting)
+        .await
+        .map_err(|_| DialError::Failed)??;
+    let version = Version::from_alpn(conn.alpn()).unwrap_or(Version::V20);
+    let mut leave = LeaveOnDrop(Some(conn.clone()));
+    // Taken once the connection is up, so the endpoint has found its home relay.
+    let hint = own_hint(endpoint);
+    let mut deadline = Instant::now() + WELCOME_TIMEOUT;
+    let opened = timeout(WELCOME_TIMEOUT, async {
+        let (mut send, recv) = conn.open_bi().await.map_err(|_| ())?;
+        let hello = GuestMsg::Hello {
+            invite,
+            name: me_as.name,
+            addr: hint,
+            avatar: me_as.avatar,
+            listen_only: me_as.listen_only,
+        };
+        write(&mut send, &hello, version).await?;
+        Ok::<_, ()>((send, recv))
+    })
+    .await;
+    let Ok(Ok((send, mut recv))) = opened else {
+        return Err(why_closed(&conn).await);
+    };
+    let mut dec = FrameDecoder::<HostMsg>::speaking(version);
+    let mut knocking = Some(knocking);
+    loop {
+        let next = tokio::select! {
+            msg = read(&mut recv, &mut dec) => msg,
+            _ = sleep_until(deadline) => return Err(match knocking {
+                Some(_) => DialError::Failed,
+                None => DialError::KnockUnanswered,
+            }),
+        };
+        match next {
+            Ok(Some(HostMsg::Welcome { you, state })) if state.members.contains_key(&you) => {
+                leave.0 = None;
+                return Ok(Link {
+                    conn,
+                    send,
+                    recv,
+                    dec,
+                    version,
+                    me: you,
+                    state,
+                });
+            }
+            Ok(Some(HostMsg::Rejected(r))) => return Err(DialError::Rejected(r)),
+            Ok(Some(HostMsg::Knocking)) if knocking.is_some() => {
+                deadline = Instant::now() + KNOCK_WAIT;
+                if let Some(knocking) = knocking.take() {
+                    knocking();
+                }
+            }
+            Ok(Some(_)) => return Err(DialError::Failed),
+            Ok(None) | Err(()) => return Err(why_closed(&conn).await),
+        }
+    }
+}
+
+/// The connection error inside a failed connect.
+fn dial_error(e: &(dyn std::error::Error + 'static)) -> DialError {
+    std::iter::successors(Some(e), |e| e.source())
+        .find_map(|e| e.downcast_ref::<ConnectionError>())
+        .map_or(DialError::Failed, DialError::of_connection)
+}
+
+async fn why_closed(conn: &Connection) -> DialError {
+    let _ = timeout(CLOSE_WAIT, conn.closed()).await;
+    conn.close_reason()
+        .map_or(DialError::Failed, |e| DialError::of_connection(&e))
+}
+
+/// The page's home relay, and nothing else, as an app member says it.
+fn own_hint(endpoint: &Endpoint) -> PeerAddr {
+    let hint = PeerAddr {
+        relay: endpoint.addr().relay_urls().next().map(|u| u.to_string()),
+        direct: Vec::new(),
+    };
+    if valid_addr(&hint) {
+        hint
+    } else {
+        PeerAddr::default()
+    }
+}
+
+/// Writes `msg` as the host's version reads it, or nothing when that version does not know it.
+async fn write(send: &mut SendStream, msg: &GuestMsg, version: Version) -> Result<(), ()> {
+    match encode_frame_for(msg, version) {
+        Some(frame) => send.write_all(&frame).await.map_err(|_| ()),
+        None => Ok(()),
+    }
+}
+
+/// The next message, or `None` at the end of the stream. Cancel safe.
+async fn read(
+    recv: &mut RecvStream,
+    dec: &mut FrameDecoder<HostMsg>,
+) -> Result<Option<HostMsg>, ()> {
+    let mut buf = [0u8; 8192];
+    loop {
+        if let Some(msg) = dec.next_msg().map_err(|_| ())? {
+            return Ok(Some(msg));
+        }
+        match recv.read(&mut buf).await.map_err(|_| ())? {
+            Some(n) => dec.push(&buf[..n]),
+            None => return Ok(None),
+        }
+    }
+}
+
+/// The limits and timeouts of `mosh-engine`'s `net.rs`: the host counts a guest it has not heard
+/// from for 9 s as gone.
+fn transport() -> QuicTransportConfig {
+    const WINDOW: u32 = 320 * 1024;
+    QuicTransportConfig::builder()
+        .max_concurrent_uni_streams(0u32.into())
+        .max_concurrent_bidi_streams(1u32.into())
+        .stream_receive_window(WINDOW.into())
+        .receive_window(WINDOW.into())
+        .datagram_receive_buffer_size(Some(128 * 1024))
+        .max_idle_timeout(Some(
+            IdleTimeout::try_from(Duration::from_secs(8)).expect("8 s fits a QUIC idle timeout"),
+        ))
+        .keep_alive_interval(Duration::from_secs(1))
+        .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ticket::RoomTicket;
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct Heard(RefCell<Vec<serde_json::Value>>);
+
+    impl Page for &Heard {
+        fn event(&self, event: Event<'_>) {
+            self.0.borrow_mut().push(event.to_json());
+        }
+
+        fn audio(&self, _: u32, _: u32, _: &[u8]) {}
+    }
+
+    /// The join fails on the first poll, so it needs no runtime, no relay and no network.
+    fn refused_at_once(invite: &str, relays: &[String]) -> (Reason, Vec<serde_json::Value>) {
+        let heard = Heard::default();
+        let joined = n0_future::future::block_on(join(invite, "web".into(), &[], relays, &heard));
+        let Err(reason) = joined else {
+            panic!("joined");
+        };
+        (reason, heard.0.into_inner())
+    }
+
+    #[test]
+    fn a_ticket_whose_relay_is_not_listed_fails_before_any_connection() {
+        let host = SecretKey::from_bytes(&[5; 32]).public();
+        let relay: RelayUrl = "https://evil.example.net/".parse().unwrap();
+        let ticket = RoomTicket {
+            addr: EndpointAddr::new(host).with_relay_url(relay),
+            invite: InviteToken([9; 16]),
+        };
+        let listed = ["https://relay.example.net/".to_owned()];
+        let (reason, events) = refused_at_once(&ticket.to_string(), &listed);
+        assert_eq!(reason, Reason::Relay);
+        assert_eq!(
+            events,
+            [serde_json::json!({ "type": "ended", "reason": "relay" })]
+        );
+    }
+
+    #[test]
+    fn a_bad_ticket_ends_without_quoting_it() {
+        let (reason, _) = refused_at_once("mosh2secretjunk", &[]);
+        assert_eq!(
+            reason,
+            Reason::refused("That is not a valid AudioMosh invite.")
+        );
+    }
+}
