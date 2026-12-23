@@ -1,5 +1,6 @@
 //! `Hello` and the room as a peer before `audiomosh/31` lays them out: neither says who only
-//! listens, so a member read from them does not only listen.
+//! listens, so a member read from them does not only listen, and [`members_of`] shows each one
+//! that does as the last to join.
 //!
 //! [`Member30`] is those builds' `Member` field for field, in its order, and [`super::v20`]
 //! carries it too. [`RoomState30`] is the `RoomState` of `/26` to `/30`, and [`HostMsg30`] the
@@ -10,7 +11,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::{GuestMsg, HostMsg, WireError, from_body, to_body};
+use super::{GuestMsg, HostMsg, MAX_COUNT, WireError, from_body, to_body};
 use crate::avatar::Avatar;
 use crate::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use crate::invite::InviteToken;
@@ -98,8 +99,19 @@ impl Member30 {
     }
 }
 
+/// The members as a peer before `/31` reads them. It cannot tell who only listens, so it would
+/// put a listener in its line where it joined, and it promotes only for a dial from behind it: a
+/// listener ahead of the last app member would lose the room with its host. So each listener is
+/// shown as joined after every app member, whose `joined` is below `next_join <= MAX_COUNT`.
 pub(super) fn members_of(members: &BTreeMap<MemberIdx, Member>) -> BTreeMap<MemberIdx, Member30> {
-    members.iter().map(|(&i, m)| (i, m.into())).collect()
+    let shown = |m: &Member| {
+        let mut old = Member30::from(m);
+        if m.listen_only {
+            old.joined = old.joined.saturating_add(MAX_COUNT + 1);
+        }
+        old
+    };
+    members.iter().map(|(&i, m)| (i, shown(m))).collect()
 }
 
 pub(super) fn into_members(members: BTreeMap<MemberIdx, Member30>) -> BTreeMap<MemberIdx, Member> {

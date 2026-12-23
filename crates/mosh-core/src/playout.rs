@@ -214,7 +214,7 @@ pub struct DriftController {
 }
 
 impl DriftController {
-    const BLOCK_S: f64 = 0.01;
+    pub const BLOCK_S: f64 = 0.01;
     /// EMA weight per update, a 0.5 s time constant.
     const ALPHA: f64 = Self::BLOCK_S / 0.5;
     /// Proportional gain, ratio offset per second of fill error.

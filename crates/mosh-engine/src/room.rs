@@ -19,7 +19,7 @@ use mosh_core::avatar::Avatar;
 use mosh_core::busy::{self, Menu};
 use mosh_core::chatter::{Feeling, Floor, Said, Say};
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
-use mosh_core::invite::{Gate, InviteId, InvitePolicy, InviteToken, KnockId};
+use mosh_core::invite::{Gate, InviteId, InvitePolicy, KnockId};
 use mosh_core::latency::{self, Delay};
 use mosh_core::looks::Looks;
 use mosh_core::love::{self, Loves, Play};
@@ -31,7 +31,7 @@ use mosh_core::room::{
 };
 use mosh_core::shot::{Shot, Volley};
 use mosh_core::turns::TurnRule;
-use mosh_core::wire::{AudioHeader, GuestMsg, MAX_SUBSCRIPTIONS, Version, encode_datagram};
+use mosh_core::wire::{AudioHeader, GuestMsg, MAX_SUBSCRIPTIONS, ON_KEY, Version, encode_datagram};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -62,10 +62,6 @@ const REJOIN_CONNECT: Duration = Duration::from_secs(5);
 const REJOIN_ANSWER: Duration = Duration::from_secs(10);
 /// How a member that could not find the room is told.
 const LOST: &str = "Lost the connection to the room.";
-/// The token a member brings when it follows the room to a new host, comes back after its
-/// connection dropped, or a host that stepped down brings to the one it yields to. A host lets
-/// the members it knows in on their keys, whatever token they bring, so no invite is needed.
-pub(crate) const ON_KEY: InviteToken = InviteToken([0; 16]);
 
 /// Who gets back in on their keys alone when this member takes over `state`, before any invite
 /// exists: every member, and every former host, the one it took over from among them. Invites
@@ -180,11 +176,11 @@ impl Heard {
         if let Some(closed) = e.downcast_ref::<HostClosed>() {
             // A searcher and the host of another room close a key they do not know with code 1
             // too, so only the likeliest host's close says the device is out.
-            if first && closed.code == crate::host::CLOSE_UNKNOWN_INVITE {
+            if first && closed.code == mosh_core::wire::CLOSE_UNKNOWN_INVITE {
                 self.not_admitted = true;
             } else {
                 self.answered = true;
-                self.firm |= closed.code != crate::host::CLOSE_UNKNOWN_INVITE;
+                self.firm |= closed.code != mosh_core::wire::CLOSE_UNKNOWN_INVITE;
             }
         } else if e.downcast_ref::<OtherVersion>().is_some() {
             self.version = true;
@@ -653,7 +649,7 @@ impl Room {
             if c.state.id != id || hosts != Some(contact.peer) || mine != Some(own) {
                 // Another room, or a state that does not add up: leave it at once.
                 heard.firm_answer();
-                c.conn.close(crate::host::CLOSE_LEFT.into(), b"left");
+                c.conn.close(mosh_core::wire::CLOSE_LEFT.into(), b"left");
                 continue;
             }
             let mut closer = closer;
@@ -1884,7 +1880,7 @@ mod tests {
     use mosh_core::room::{Profile, join};
 
     use super::*;
-    use crate::host::{CLOSE_ROOM_ENDED, CLOSE_UNKNOWN_INVITE};
+    use mosh_core::wire::{CLOSE_ROOM_ENDED, CLOSE_UNKNOWN_INVITE};
 
     fn closed(code: u32) -> anyhow::Error {
         anyhow::Error::new(HostClosed::with_code(code))

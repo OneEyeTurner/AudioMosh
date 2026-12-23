@@ -30,8 +30,9 @@ use mosh_core::shot::{self, Feel, Shot, Target, Volley};
 use mosh_core::songwatch::{Seen, SongWatch, Verdict};
 use mosh_core::turns::Turns;
 use mosh_core::wire::{
-    FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, Peer, Version,
-    WireError, parse_datagram,
+    CLOSE_KICKED, CLOSE_LEFT, CLOSE_MOVED, CLOSE_PROTOCOL, CLOSE_REPLACED, CLOSE_ROOM_ENDED,
+    CLOSE_UNKNOWN_INVITE, FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE,
+    MAX_SOURCES_PER_MEMBER, ON_KEY, Peer, Version, WireError, parse_datagram,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -40,7 +41,7 @@ use crate::ctl::{finish_flush, read_msg, write_msg};
 use crate::guest::{self, Connected};
 use crate::looks::Table;
 use crate::net::SILENT_MS;
-use crate::room::{ON_KEY, Press, Shared, TransferError};
+use crate::room::{Press, Shared, TransferError};
 use crate::router::{Bucket, Out, Router, Sink};
 use crate::{
     AtWork, Bubble, Delays, LooksTable, Progresses, RoomEvent, RoomTicket, Timed, addr, instant_at,
@@ -56,19 +57,6 @@ const MAX_PENDING: usize = 64;
 /// connection itself.
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
 const TICK: Duration = Duration::from_millis(250);
-/// The token matches no invite, or the key is the host's own or not a member a searcher knows. No
-/// message comes with it.
-pub(crate) const CLOSE_UNKNOWN_INVITE: u32 = 1;
-pub(crate) const CLOSE_PROTOCOL: u32 = 2;
-pub(crate) const CLOSE_KICKED: u32 = 3;
-pub const CLOSE_ROOM_ENDED: u32 = 4;
-pub(crate) const CLOSE_REPLACED: u32 = 5;
-/// The host handed the room to another member. The reason bytes hold that member's index. A
-/// guest that is still joining or knocking has no state to follow, so it ends its join.
-pub const CLOSE_MOVED: u32 = 6;
-/// A guest that leaves closes with this after its `Bye`, so the host removes it even when the
-/// close overtakes the `Bye`.
-pub const CLOSE_LEFT: u32 = 7;
 /// How long a leaving host waits for its guests to read the hand-off and close.
 const MOVE_WAIT: Duration = Duration::from_secs(2);
 /// How long a host keeps a member whose connection dropped, and a promoted host the members that

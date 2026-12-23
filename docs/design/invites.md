@@ -253,9 +253,9 @@ The app has one pending join at a time, connecting or knocking. While it is pend
 
 ## The page
 
-`site/join/index.html` with `site/join/join.js` and one stylesheet, deployed by a Pages workflow from `site/`. Nothing else in the repo is served.
+`site/join/index.html` with `site/join/join.js` and one stylesheet, deployed by a Pages workflow from `site/`, which also builds the listener from `web/` into `listen/` (see `web-listener.md`). Nothing else in the repo is served.
 
-- A Content Security Policy in a meta tag: `default-src 'none'`, scripts, styles and images from `'self'` only, no form actions, `base-uri 'none'`. No external requests of any kind.
+- A Content Security Policy in a meta tag: `default-src 'none'`, scripts, styles and images from `'self'` only, no form actions, `base-uri 'none'`. Since the listener, also `'wasm-unsafe-eval'`, and connections to `'self'` and n0's public relays. No other external request.
 - A meta CSP cannot forbid framing, so the script does nothing when `window.top !== window.self`.
 - `<meta name="referrer" content="no-referrer">` and `<meta name="robots" content="noindex">`. Its Open Graph title is "Join an AudioMosh room", so Discord's embed says what the link is and shows nothing else. The embed's title links to the URL Discord's crawler fetched, which never has the fragment, so clicking the card opens the page with no invite. No tag can fix that: the page cannot know the fragment when the crawler fetches it. **Copy for Discord** (`invites::link_text`) posts `[Join my AudioMosh room](<link>)`, and the angle brackets stop Discord from showing a card, so the card appears only when a host pastes a plain link, which every copy button except **Copy for Discord** gives.
 - The script checks the fragment against `mosh2` and 60 to 1019 base32 letters (the ticket limit), in either case and ASCII only, then lowercases it, and does nothing else with it. Lowercasing first would turn the Kelvin sign into a `k`. It never decodes it, never stores it and never sends it anywhere.

@@ -109,20 +109,28 @@ The page's time to first sound runs from page load. The app's runs from process 
 
 ## What the page shows and does
 
-The invite page gains a second button under **Open AudioMosh**: **Listen in the browser**. Nothing heavier loads until the friend presses it. The page then shows, in the app's dark palette:
+The invite page gains a second button under **Open AudioMosh**: **Listen in the browser**. Nothing heavier loads until the friend presses it.
+
+<img src="web-listener/listen-button.png" width="260">
+
+The page then shows, in the app's dark palette:
 
 - The room: who is hosting, and who and what is on stage, with each member's alien.
 - A name field, filled from the last visit, before the first join.
-- **Waiting for the host to let you in** while the host's approval is pending.
+- **Waiting for the host to let you in** while the host's approval is pending, with **Leave** beside it.
 - A volume slider and a level meter.
-- **Leave**, which closes the connection with code 7, so the host drops the member at once rather than after 20 s away.
+- **Leave**, which closes the connection with code 7, so the host drops the member at once rather than after 20 s away. Closing the tab leaves too, except in Firefox, which drops the socket first: its host waits out the idle timeout (28 s measured with Firefox 155).
 - A line under it: "Listen only. To share music, get AudioMosh.", linking to the downloads that are already on the page.
 
-Errors each get one sentence and the downloads: the invite expired or was used up, the host refused, the room ended, the relay could not be reached, or this browser cannot decode Opus.
+Errors each get one sentence and the downloads: the invite expired or was used up, the host refused, the host needs a newer AudioMosh (the page's first join takes `audiomosh/31` and newer only), the room ended, the relay could not be reached, or this browser cannot decode Opus.
 
 Browsers start audio only after a click, so **Listen in the browser** is also the click that creates the `AudioContext`.
 
-When the host leaves, the page follows the room to the next host as an app guest does, with the same checks (`mosh_core::migrate::accepts`, which already compiles to WebAssembly). The spike does not do this yet.
+When the host leaves, the page follows the room to the next host as an app guest does, with the same checks (`mosh_core::migrate::accepts`, which compiles to WebAssembly).
+
+Step 2 shows the room as text: who hosts and who is on stage. The aliens come with the room view in step 3. In Chromium, playing, waiting for the host, and refused by an older host:
+
+<img src="web-listener/listen-playing.png" width="260"> <img src="web-listener/listen-knocking.png" width="260"> <img src="web-listener/listen-old-host.png" width="260">
 
 ## The ticket
 
@@ -150,7 +158,7 @@ WebCrypto cannot keep the key non-extractable, because iroh needs the raw bytes 
 
 The spike joined an unchanged host, and the host treated the page as any guest. Three things still need a change:
 
-- **A member that never shares can still be picked to host.** `succession` lines up every member, and a hand-off or a fail-over can choose the page, which cannot host. A hand-off to it fails and the old host takes the room back. In a fail-over, searchers lose one 4 s turn dialing it. Both follow from `host-migration.md`; neither was tried with the page. The fix is a `listen_only` flag in `Hello`, kept on `Member` and skipped by `succession`, `move_target` and `may_host_next`. That is a new ALPN (`audiomosh/31`), so older apps keep `/30` and simply do not skip the page.
+- **A member that cannot host must not be picked.** `audiomosh/31` added `listen_only` to `Hello` and `Member`, and `succession`, `move_target` and `may_host_next` skip it. A member before `/31` does not read the flag, so the state it gets shows every listener as joined after every app member (ARCHITECTURE.md, Host migration).
 - **The 16-member limit.** A listener takes a member slot like anyone else. For a room of friends 16 is enough, and a separate listener pool would mean a second kind of connection in the host. Keep the limit. The host's upload is the real bound: each listener costs it one more copy of each stream on stage, about 167 kbit/s for one 128 kbit/s stream, measured at the host's connection to the relay.
 - **Untrusted input.** The page sends only messages the host already parses at its boundary, with the same limits. Nothing new reaches the host. The page itself parses the host's frames with `mosh-core`'s decoders. Album art must not reach the page's DOM as raw peer bytes. The page shows no art at first; showing it later means compiling the app's art re-encoder to WebAssembly.
 
@@ -209,11 +217,14 @@ The page would be a separate Vite entry beside the app, importing the shared com
 
 Nothing loads until **Listen in the browser** is pressed. Then:
 
-| Part | Raw | gzip | Brotli |
+| Part | Raw | gzip -9 | Brotli |
 |---|---|---|---|
-| Spike WebAssembly, as built (`opt-level = "s"`, LTO) | 5,261,574 B | 1,443,293 B | 1,010,750 B |
-| The same after `wasm-opt -Oz` (binaryen 108) | 2,832,321 B | 1,193,868 B | 916,613 B |
-| wasm-bindgen JS glue | 49,581 B | 8,962 B | 7,737 B |
+| Listener WebAssembly (`web/listener`) | 3,400,552 B | 1,146,487 B | 862,769 B |
+| Player WebAssembly (`web/player`) | 92,090 B | 36,266 B | 31,300 B |
+| wasm-bindgen JS glue | 48,558 B | 9,133 B | 7,897 B |
+| `listen.js` and `player-worklet.js` | 14,384 B | 5,502 B | 4,701 B |
+
+These are the files `web/build.sh` stages. `wasm-opt -Oz` from binaryen 108 shrinks the listener to 2.35 MB, but the module it writes fails at startup (`Table.set()`), so the page ships without it. An earlier version of this table gave a `-Oz` size for the spike, from a module the spike never loaded.
 
 GitHub Pages serves gzip, so a friend downloads about 1.2 MB once, then from cache. Almost all of it is iroh and its TLS and crypto stack, which the page cannot do without. The Svelte page and its components would add tens of kilobytes.
 
@@ -239,7 +250,7 @@ The invite page reads every token clicked while it is served, which already make
 Each step is one PR:
 
 1. `audiomosh/31`: `listen_only` in `Hello` and `Member`, skipped by `succession`, `move_target` and `may_host_next`. Tests in `mosh-core`.
-2. A `web/` crate and Vite entry: the listener from the spike, with drift control, a Multi-stage mix, `OwnDelay` and host migration, on n0's public relays and with no album art, behind the second button on the invite page. The Pages workflow builds it. The CSP changes in the same PR.
+2. The `web/` crates and the page's script, `web/www/listen.js`: the listener from the spike, with drift control, a Multi-stage mix, `OwnDelay` and host migration, on n0's public relays and with no album art, behind the second button on the invite page. The Pages workflow builds it. The CSP changes in the same PR.
 3. The room view on the page, with the shared Svelte components.
 4. A browser test in CI: headless Chromium joins a `mosh` host through a local relay and hears its tone, as the spike's harness does.
 
