@@ -33,6 +33,10 @@ const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
 const KNOCK_WAIT: Duration = Duration::from_millis(KNOCK_TIMEOUT_MS + 10_000);
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
 const RETRY: Duration = Duration::from_millis(250);
+/// A member that dials the searching page gets the app's 4 s to finish, and at most 64 such
+/// dials are answered at once; the page refuses the rest.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(4);
+const MAX_ANSWERS: usize = 64;
 const DELAY_NOT_TOLD: u32 = u32::MAX;
 /// A first join speaks only to a host that reads `listen_only`. An older one would put the page
 /// in its line to host the room. A search speaks every version, because the member it finds may
@@ -434,7 +438,11 @@ impl<P: Page> Session<P> {
                     }
                 }
                 Some(incoming) = self.endpoint.accept() => {
-                    answers.push(timeout(CONNECT_TIMEOUT, not_hosting(incoming, &members)));
+                    if answers.len() < MAX_ANSWERS {
+                        answers.push(timeout(ANSWER_TIMEOUT, not_hosting(incoming, &members)));
+                    } else {
+                        incoming.refuse();
+                    }
                 }
                 Some(_) = answers.next() => {}
                 _ = sleep_until(wake) => {}
