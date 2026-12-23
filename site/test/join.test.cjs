@@ -7,7 +7,6 @@ const path = require("node:path");
 const { ticketFrom, appLink, osOf } = require("../join/join.js");
 
 const ROOT = path.join(__dirname, "..", "..");
-// The hosts `Listener.default_relays()` names.
 const RELAY_HOSTS = ["use1-1", "usw1-1", "euc1-1", "aps1-1"].map((r) => r + ".relay.n0.iroh.link");
 const read = (file) => fs.readFileSync(path.join(ROOT, file), "utf8");
 const cspOf = (html) => /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html)[1];
@@ -147,7 +146,6 @@ test("the page's lockfiles name this version of mosh-core", () => {
   }
 });
 
-// The Pages workflow sets LISTEN_DIR to what it built.
 test("the CSP lists the relays the built listener dials", { skip: !process.env.LISTEN_DIR }, async () => {
   const dir = path.resolve(process.env.LISTEN_DIR);
   const glue = fs.readFileSync(path.join(dir, "mosh_listener.js"));
@@ -155,4 +153,9 @@ test("the CSP lists the relays the built listener dials", { skip: !process.env.L
   await init({ module_or_path: fs.readFileSync(path.join(dir, "mosh_listener_bg.wasm")) });
   const dialed = Listener.default_relays().map((url) => new URL(url).hostname);
   assert.deepEqual(dialed.sort(), [...RELAY_HOSTS].sort());
+});
+
+test("the page speaks to the app with the iroh the app runs", () => {
+  const iroh = (lock) => /name = "iroh"\r?\nversion = "([^"]+)"/.exec(read(lock))[1];
+  assert.equal(iroh("web/listener/Cargo.lock"), iroh("Cargo.lock"));
 });

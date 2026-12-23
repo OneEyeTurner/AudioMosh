@@ -5,7 +5,9 @@
 # folder unless CARGO_TARGET_DIR, LISTENER_TARGET_DIR or PLAYER_TARGET_DIR says otherwise.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-OUT=$(realpath -m "${1:?usage: build.sh <out dir>}")
+OUT=${1:?usage: build.sh <out dir>}
+mkdir -p "$OUT"
+OUT=$(cd "$OUT" && pwd)
 LISTENER=${LISTENER_TARGET_DIR:-${CARGO_TARGET_DIR:-$HERE/listener/target}}
 PLAYER=${PLAYER_TARGET_DIR:-${CARGO_TARGET_DIR:-$HERE/player/target}}
 CARGO_TARGET_DIR=$LISTENER "$HERE/listener/build.sh" "$OUT"

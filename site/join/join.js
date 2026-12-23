@@ -1,7 +1,4 @@
-// The invite page. It reads the ticket from the link's fragment, which browsers never send to a
-// server, checks its shape, and offers a button that opens AudioMosh with it and one that listens
-// here. It never decodes, stores or sends the ticket, and never opens the app on its own. It loads
-// nothing until "Listen in the browser" is pressed, and then hands the listener the ticket in memory.
+// The ticket rides in the link's fragment, which browsers never send to a server.
 "use strict";
 
 // MAX_TICKET_CHARS in crates/mosh-engine/src/ticket.rs: "mosh2" and at most 1019 base32 letters,
