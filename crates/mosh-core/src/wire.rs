@@ -3790,6 +3790,10 @@ mod tests {
         m.away_until = Some(77);
         m.loves_current = true;
 
+        let welcome = |state| HostMsg::Welcome {
+            you: MemberIdx(1),
+            state,
+        };
         for version in spoken(..Version::V31) {
             let peer = Peer {
                 version,
@@ -3804,38 +3808,70 @@ mod tests {
             let layout = if version < Version::V26 { "20" } else { "26" };
             for (room, state) in [("away", away.clone()), ("multi", multi_state())] {
                 let mut listening = state.clone();
-                for m in listening.members.values_mut() {
+                let mut shown = state.clone();
+                for (idx, m) in &mut listening.members {
                     m.listen_only = true;
+                    shown.members.get_mut(idx).unwrap().joined += MAX_COUNT + 1;
                 }
-                let welcome = HostMsg::Welcome {
-                    you: MemberIdx(1),
-                    state: listening.clone(),
-                };
-                for (kind, msg) in [("welcome", welcome), ("state", HostMsg::State(listening))] {
+                for (kind, plain) in [
+                    ("welcome", welcome as fn(RoomState) -> HostMsg),
+                    ("state", HostMsg::State),
+                ] {
                     let name = format!("{room}_{kind}");
-                    let frame = encode_frame_for(&msg, peer).unwrap();
+                    let frame = |s: &RoomState| encode_frame_for(&plain(s.clone()), peer).unwrap();
                     assert_eq!(
-                        hex(&frame[4..]),
+                        hex(&frame(&state)[4..]),
                         golden(layout, &name),
                         "{version:?} {name}"
                     );
+                    // With listeners only `joined` differs from those bytes.
+                    assert_eq!(frame(&listening), frame(&shown), "{version:?} {name}");
                     let mut d = FrameDecoder::<HostMsg>::speaking(version);
-                    d.push(&frame);
+                    d.push(&frame(&listening));
                     let (Ok(Some(HostMsg::Welcome { state: read, .. }))
                     | Ok(Some(HostMsg::State(read)))) = d.next_msg()
                     else {
                         panic!("{version:?} {name} does not decode");
                     };
-                    assert!(
-                        read.members.values().all(|m| !m.listen_only),
-                        "{version:?} {name}"
-                    );
                     if version >= Version::V26 {
-                        assert_eq!(read, state, "{version:?} {name}");
+                        assert_eq!(read, shown, "{version:?} {name}");
+                    } else {
+                        let joined = |s: &RoomState| {
+                            s.members.values().map(|m| m.joined).collect::<Vec<_>>()
+                        };
+                        assert_eq!(joined(&read), joined(&shown), "{version:?} {name}");
                     }
+                    assert!(read.members.values().all(|m| !m.listen_only));
                 }
             }
         }
+    }
+
+    /// A `/30` member promotes only for a dial from behind it, so the one that hosts next must see
+    /// a listener that joined before it as behind it.
+    #[test]
+    fn a_listener_that_joined_first_can_promote_a_v30_member() {
+        use crate::migrate::{Answer, DIAL_MS, SETTLE_MS, Search};
+        use crate::room::{Profile, join};
+        let mut s = RoomState::default();
+        let join_one = |s: &mut RoomState, key: u8, profile: Profile| {
+            join(s, PeerId([key; 32]), profile, PeerAddr::default()).unwrap()
+        };
+        join_one(&mut s, 1, "host".into());
+        let lou = join_one(&mut s, 2, Profile::listener("lou", Avatar::default()));
+        let ann = join_one(&mut s, 3, "ann".into());
+
+        let mut d = FrameDecoder::<HostMsg>::speaking(Version::V30);
+        d.push(&encode_frame_for(&HostMsg::State(s), Version::V30).unwrap());
+        let Ok(Some(HostMsg::State(read))) = d.next_msg() else {
+            panic!("no state");
+        };
+        let mut search = Search::new(&read, ann, 0);
+        assert_eq!(search.behind(), [lou]);
+        search.tick(DIAL_MS);
+        // Lou is searching too, so it answers ann's dial with `NotHosting`.
+        search.answer(lou, Answer::NotHosting, DIAL_MS);
+        assert!(search.may_promote(lou, SETTLE_MS));
     }
 
     #[test]
