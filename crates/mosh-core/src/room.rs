@@ -70,6 +70,10 @@ pub struct Member {
     /// The song on stage is one of this member's favorites. The host sets it at the member's word
     /// for the play on stage and clears it when the play changes. See [`crate::love::Fans`].
     pub loves_current: bool,
+    /// The member only listens, so the line of succession leaves it out. Its
+    /// `Hello` says so, and a member before `audiomosh/31` neither says it nor reads it
+    /// ([`crate::wire::v30`]).
+    pub listen_only: bool,
     /// The seat whose play `loves_current` is for, while it is on. [`crate::love::Fans`] sets it,
     /// so a member before `audiomosh/26`, shown one seat, sees only that seat's fans
     /// ([`crate::wire::v20`]). The state's bytes never carry it.
@@ -88,11 +92,13 @@ impl Member {
     }
 }
 
-/// What a member brings to the room about itself: the name it asks for and its alien.
+/// What a member brings to the room about itself: the name it asks for, its alien, and whether it
+/// only listens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
     pub name: String,
     pub avatar: Avatar,
+    pub listen_only: bool,
 }
 
 impl Profile {
@@ -100,6 +106,15 @@ impl Profile {
         Profile {
             name: name.into(),
             avatar,
+            listen_only: false,
+        }
+    }
+
+    /// A member that only listens, so the line of succession leaves it out.
+    pub fn listener(name: impl Into<String>, avatar: Avatar) -> Profile {
+        Profile {
+            listen_only: true,
+            ..Profile::new(name, avatar)
         }
     }
 }
@@ -566,7 +581,11 @@ pub fn join_as(
     addr: PeerAddr,
     legacy_queue: bool,
 ) -> Result<MemberIdx, Reject> {
-    let Profile { name, avatar } = profile;
+    let Profile {
+        name,
+        avatar,
+        listen_only,
+    } = profile;
     let name = name.trim();
     if !valid_name(name) {
         return Err(Reject::BadName);
@@ -585,6 +604,7 @@ pub fn join_as(
             m.addr = addr;
             m.away_until = None;
             m.avatar = avatar;
+            m.listen_only = listen_only;
             m.legacy_queue = legacy_queue;
             repair(s);
             return Ok(idx);
@@ -608,6 +628,7 @@ pub fn join_as(
                 away_until: None,
                 avatar,
                 loves_current: false,
+                listen_only,
                 loves_seat: None,
                 legacy_queue,
             },
@@ -650,10 +671,11 @@ fn retire(s: &mut RoomState, old: MemberIdx) {
 }
 
 /// Who would host next, in order: the heir, then every other member by join order, oldest first.
-/// Leaves out the host. Away marks do not change it, and joins and leaves never reorder the rest,
-/// so two snapshots of one room order any two members the same way unless their heirs differ.
+/// Leaves out the host and every member that only listens, the heir included. Away marks do not
+/// change it, and joins and leaves never reorder the rest, so two snapshots of one room order any
+/// two members the same way unless their heirs differ.
 pub fn succession(s: &RoomState) -> Vec<MemberIdx> {
-    let eligible = |i: MemberIdx| i != s.host && s.members.contains_key(&i);
+    let eligible = |i: MemberIdx| i != s.host && s.members.get(&i).is_some_and(|m| !m.listen_only);
     let heir = s.heir.filter(|&h| eligible(h));
     let mut line: Vec<MemberIdx> = s
         .members
@@ -674,16 +696,19 @@ pub fn move_target(s: &RoomState) -> Option<MemberIdx> {
 }
 
 /// Whether `who` may host next, as heir, as the target of a hand-off or as the target of a
-/// transfer: another member who is present and not away. `Reject::BadHeir` otherwise.
+/// transfer: another member who is present, not away and not only listening. `Reject::BadHeir`
+/// otherwise.
 fn may_host_next(s: &RoomState, who: MemberIdx) -> Result<(), Reject> {
-    if who == s.host || s.members.get(&who).is_none_or(Member::is_away) {
+    let cannot = |m: &Member| m.is_away() || m.listen_only;
+    if who == s.host || s.members.get(&who).is_none_or(cannot) {
         return Err(Reject::BadHeir);
     }
     Ok(())
 }
 
 /// The host leaves and `to` takes over: `term` rises, and the old host goes with its sources and
-/// queue entries, its key kept in `former`. `to` must be another member who is not away.
+/// queue entries, its key kept in `former`. `to` must be another member who is not away and does
+/// not only listen.
 pub fn move_host(state: &mut RoomState, to: MemberIdx) -> Result<(), Reject> {
     transact(state, |s| {
         may_host_next(s, to)?;
@@ -694,10 +719,10 @@ pub fn move_host(state: &mut RoomState, to: MemberIdx) -> Result<(), Reject> {
     })
 }
 
-/// The host gives the room to `to`, a connected member who is not away, and stays a member with
+/// The host gives the room to `to`, a connected member who may host next, and stays a member with
 /// its sources, queue entries, vote and join order. `term` rises, and an heir equal to `to` clears.
 /// Nothing goes to `former`: the old host is not leaving. `Reject::BadHeir` when `to` is the host,
-/// absent, or away.
+/// absent, away, or only listening.
 pub fn transfer(state: &mut RoomState, to: MemberIdx) -> Result<(), Reject> {
     transact(state, |s| {
         may_host_next(s, to)?;
@@ -1163,11 +1188,12 @@ pub fn tick(state: &mut RoomState, now_ms: u64) -> bool {
 /// tie keeps the stage only if it is one of the tied leaders (else the lowest leader wins), and no
 /// votes keeps a stage that can win. Queue follows the head's queue source, and with an empty
 /// queue a live share holds the stage ([`queue_stage`]). Multi drops the seats whose stream is
-/// gone, keeps the order and fills none. Only Queue keeps a `fallback`. An heir who left, or who
-/// became the host, is cleared. Outside Multi at most the first seat stays, at full level.
+/// gone, keeps the order and fills none. Only Queue keeps a `fallback`. An heir who left, who
+/// became the host, or who came back only to listen, is cleared. Outside Multi at most the first
+/// seat stays, at full level.
 fn repair(s: &mut RoomState) {
     if s.heir
-        .is_some_and(|h| h == s.host || !s.members.contains_key(&h))
+        .is_some_and(|h| h == s.host || s.members.get(&h).is_none_or(|m| m.listen_only))
     {
         s.heir = None;
     }
@@ -3299,6 +3325,45 @@ mod tests {
             "away marks do not move the line"
         );
         assert!(succession(&room(1)).is_empty());
+    }
+
+    fn rejoin_listening(s: &mut RoomState, n: u8) {
+        let me = Profile::listener(format!("m{n}"), Avatar::default());
+        assert_eq!(join(s, peer(n), me, PeerAddr::default()), Ok(MemberIdx(n)));
+    }
+
+    #[test]
+    fn a_member_that_only_listens_is_never_picked_to_host() {
+        let mut s = room(3);
+        rejoin_listening(&mut s, 1);
+        assert_eq!(succession(&s), [MemberIdx(2)]);
+        assert_eq!(move_target(&s), Some(MemberIdx(2)));
+        let before = s.clone();
+        let heir = Intent::SetHeir(Some(MemberIdx(1)));
+        assert_eq!(go(&mut s, 0, heir), Err(Reject::BadHeir));
+        assert_eq!(transfer(&mut s, MemberIdx(1)), Err(Reject::BadHeir));
+        assert_eq!(move_host(&mut s, MemberIdx(1)), Err(Reject::BadHeir));
+        assert_eq!(s, before);
+        rejoin_listening(&mut s, 2);
+        assert!(succession(&s).is_empty());
+        assert_eq!(
+            move_target(&s),
+            None,
+            "only listeners left, so the room ends"
+        );
+    }
+
+    #[test]
+    fn an_heir_who_comes_back_to_listen_is_cleared_and_the_app_brings_them_back_in_line() {
+        let mut s = room(3);
+        go(&mut s, 0, Intent::SetHeir(Some(MemberIdx(2)))).unwrap();
+        rejoin_listening(&mut s, 2);
+        assert_eq!(s.heir, None);
+        assert_eq!(succession(&s), [MemberIdx(1)]);
+        join(&mut s, peer(2), "m2".into(), PeerAddr::default()).unwrap();
+        assert_eq!(succession(&s), [MemberIdx(1), MemberIdx(2)]);
+        go(&mut s, 0, Intent::SetHeir(Some(MemberIdx(2)))).unwrap();
+        assert_eq!(move_target(&s), Some(MemberIdx(2)));
     }
 
     #[test]

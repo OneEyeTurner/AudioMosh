@@ -11,7 +11,7 @@ use iroh::endpoint::ConnectionError;
 use iroh::{Endpoint, SecretKey};
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId};
 use mosh_core::invite::InvitePolicy;
-use mosh_core::room::{Intent, Member, RoomState};
+use mosh_core::room::{Intent, Member, Profile, RoomState};
 use mosh_core::wire::{FrameDecoder, GuestMsg, HostMsg, encode_frame};
 use mosh_engine::{CLOSE_MOVED, Handover, Relays, Room, RoomEvent, RoomTicket, bind};
 use tokio::sync::oneshot;
@@ -131,6 +131,23 @@ async fn the_oldest_guest_takes_over_when_the_host_leaves() {
     assert!(b.gate().is_none());
     assert_eq!(host_changed(&b).await, "host");
     assert_eq!(host_changed(&a).await, "host");
+}
+
+#[tokio::test]
+async fn a_hand_off_passes_over_a_guest_that_only_listens() {
+    let (h, ticket) = host().await;
+    let me = Profile::listener("ear", Default::default());
+    let ear = Room::join(endpoint().await, &ticket, me).await.unwrap();
+    let a = guest(&ticket, "ann").await;
+    let (ei, ai) = (ear.me(), a.me());
+
+    h.leave().await;
+    let settled = |s: &RoomState| {
+        s.host == ai && s.members.len() == 2 && s.members.values().all(|m| !m.is_away())
+    };
+    let sa = wait_within(&a, HANDOFF, settled).await;
+    wait_within(&ear, HANDOFF, |s| settled(s) && s.epoch == sa.epoch).await;
+    assert!(sa.members[&ei].listen_only);
 }
 
 #[tokio::test]

@@ -697,6 +697,7 @@ impl Room {
         let driver = Driver {
             endpoint: endpoint.clone(),
             name: me_as.name,
+            listen_only: me_as.listen_only,
             peer,
             shared: shared.clone(),
             state_tx,
@@ -1459,6 +1460,7 @@ enum Ready {
 struct Driver {
     endpoint: Endpoint,
     name: String,
+    listen_only: bool,
     peer: PeerId,
     shared: Arc<Shared>,
     state_tx: watch::Sender<RoomState>,
@@ -1664,6 +1666,7 @@ impl Driver {
             door_members: Vec::new(),
             first,
             name: self.name.clone(),
+            listen_only: self.listen_only,
             lost: Default::default(),
             heard: Default::default(),
             board: Default::default(),
@@ -1781,7 +1784,11 @@ impl Driver {
         stop: &mut oneshot::Receiver<()>,
     ) -> Next {
         let me = self.shared.me();
-        let me_as = Profile::new(self.name.clone(), self.shared.avatar());
+        let me_as = Profile {
+            name: self.name.clone(),
+            avatar: self.shared.avatar(),
+            listen_only: self.listen_only,
+        };
         let searcher = Searcher {
             endpoint: &self.endpoint,
             me_as: &me_as,

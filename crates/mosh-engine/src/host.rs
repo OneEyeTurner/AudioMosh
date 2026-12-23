@@ -131,6 +131,7 @@ pub(crate) struct Arrival {
     peer: PeerId,
     name: String,
     avatar: Avatar,
+    listen_only: bool,
     addr: PeerAddr,
     invite: InviteToken,
     conn: Connection,
@@ -161,6 +162,7 @@ impl From<Refusal> for Answer {
 pub(crate) struct Waiting {
     /// The alien from the knock's `Hello`, for its join once admitted.
     avatar: Avatar,
+    listen_only: bool,
     addr: PeerAddr,
     conn: Connection,
     ctrl: mpsc::Sender<HostMsg>,
@@ -386,6 +388,7 @@ pub(crate) struct Actor {
     pub first: Vec<Greeted>,
     /// This member's name, for joining another room when it steps down.
     pub name: String,
+    pub listen_only: bool,
     /// Members whose grace ran out in the last `LOST_FOR`, oldest first, at most `MAX_MEMBERS`.
     pub lost: VecDeque<Gone>,
     /// When each guest's connection last brought a packet.
@@ -878,7 +881,11 @@ impl Actor {
         term: u64,
         found: mpsc::Sender<Probed>,
     ) -> impl std::future::Future<Output = ()> + Send + 'static {
-        let me_as = Profile::new(self.name.clone(), self.shared.avatar());
+        let me_as = Profile {
+            name: self.name.clone(),
+            avatar: self.shared.avatar(),
+            listen_only: self.listen_only,
+        };
         let (endpoint, me) = (self.endpoint.clone(), self.host);
         let room = self.state.id;
         async move {
@@ -1627,12 +1634,18 @@ impl Actor {
             peer,
             name,
             avatar,
+            listen_only,
             addr,
             invite,
             conn,
             ctrl,
             reply,
         } = a;
+        let me = |name| Profile {
+            name,
+            avatar,
+            listen_only,
+        };
         let now = (self.clock)();
         let members = self.member_keys();
         self.gate_dirty = true;
@@ -1643,12 +1656,8 @@ impl Actor {
         } else {
             match self.gate.enter(&invite, peer, &members, now) {
                 Err(r) => r.into(),
-                Ok(Door::Rejoin) => {
-                    self.add(peer, Profile::new(name, avatar), addr, conn, ctrl, None)
-                }
-                Ok(Door::Join(id)) => {
-                    self.add(peer, Profile::new(name, avatar), addr, conn, ctrl, Some(id))
-                }
+                Ok(Door::Rejoin) => self.add(peer, me(name), addr, conn, ctrl, None),
+                Ok(Door::Join(id)) => self.add(peer, me(name), addr, conn, ctrl, Some(id)),
                 Ok(Door::Knock(id)) => match self.gate.knock(peer, name, id, now) {
                     Err(r) => r.into(),
                     Ok((knock, replaced)) => {
@@ -1660,6 +1669,7 @@ impl Actor {
                             knock,
                             Waiting {
                                 avatar,
+                                listen_only,
                                 addr,
                                 conn,
                                 ctrl,
@@ -1691,7 +1701,11 @@ impl Actor {
         self.gate_dirty = true;
         let answer = self.add(
             knock.peer,
-            Profile::new(knock.name.clone(), w.avatar),
+            Profile {
+                name: knock.name.clone(),
+                avatar: w.avatar,
+                listen_only: w.listen_only,
+            },
             w.addr,
             w.conn,
             w.ctrl,
@@ -1841,6 +1855,7 @@ pub(crate) struct Greeted {
     pub peer: PeerId,
     name: String,
     avatar: Avatar,
+    listen_only: bool,
     addr: PeerAddr,
     invite: InviteToken,
 }
@@ -1872,6 +1887,7 @@ pub(crate) async fn first(
             name,
             addr,
             avatar,
+            listen_only,
         }) => Ok(First::Hello(Box::new(Greeted {
             conn,
             send,
@@ -1881,6 +1897,7 @@ pub(crate) async fn first(
             peer,
             name,
             avatar,
+            listen_only,
             addr,
             invite,
         }))),
@@ -1932,6 +1949,7 @@ async fn enter(greeted: Greeted, ctx: Arc<Ctx>) {
         peer,
         name,
         avatar,
+        listen_only,
         addr,
         invite,
     } = greeted;
@@ -1941,6 +1959,7 @@ async fn enter(greeted: Greeted, ctx: Arc<Ctx>) {
         peer,
         name,
         avatar,
+        listen_only,
         addr,
         invite,
         conn: conn.clone(),
@@ -3071,6 +3090,7 @@ mod tests {
             name: "ann".into(),
             addr: PeerAddr::default(),
             avatar: Avatar::default(),
+            listen_only: false,
         };
         write_msg(&mut send, &hello, Version::NEWEST).await.unwrap();
         let Some(HostCmd::Arrive(arrival)) = cmd_rx.recv().await else {
@@ -3128,6 +3148,7 @@ mod tests {
             name: "eve".into(),
             addr: PeerAddr::default(),
             avatar: Avatar::default(),
+            listen_only: false,
         };
         write_msg(&mut send, &hello, Version::NEWEST).await.unwrap();
         // An arrival that reaches the queue is dropped unanswered, which ends the handshake.
@@ -3192,6 +3213,7 @@ mod tests {
             name: "ann".into(),
             addr: PeerAddr::default(),
             avatar: Avatar::default(),
+            listen_only: false,
         };
         write_msg(&mut send, &hello, Version::NEWEST).await.unwrap();
         let Some(HostCmd::Arrive(arrival)) = cmd_rx.recv().await else {
@@ -3312,6 +3334,7 @@ mod tests {
             door_members: Vec::new(),
             first: Vec::new(),
             name: "host".into(),
+            listen_only: false,
             lost: VecDeque::new(),
             heard: HashMap::new(),
             board: Board::default(),
@@ -3355,6 +3378,7 @@ mod tests {
             peer: PeerId(*guest.id().as_bytes()),
             name: "ann".into(),
             avatar: Avatar::default(),
+            listen_only: false,
             addr: PeerAddr::default(),
             invite,
             conn,
