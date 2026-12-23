@@ -4,11 +4,12 @@
 # A host is killed with SIGKILL while lou, who only listens and joined first, and ann are in its
 # room, on loopback with no relay. Succeeds when ann ends up hosting and lou stays in the room.
 # For a `/30` ann, build ann's `mosh` from 48d86c1 (main before `audiomosh/31`). No sound: every
-# output is `none`. The ticket is never printed.
+# output is `none`. The ticket passes through pipes, so it is never printed or written to disk.
 set -uo pipefail
 HOST_MOSH=$1 LOU_MOSH=$2 ANN_MOSH=$3
 D=$(mktemp -d)
-mkfifo "$D/lou.in" "$D/ann.in"
+mkfifo "$D/host.out" "$D/lou.in" "$D/ann.in"
+exec 3<>"$D/host.out"
 
 run() { # <name> <mosh> <args...>
   local name=$1 mosh=$2
@@ -26,16 +27,16 @@ await() { # <seconds> <name> <text>
   return 1
 }
 
-(run host "$HOST_MOSH" host >"$D/ticket" 2>"$D/host.log") &
+(run host "$HOST_MOSH" host >&3 2>"$D/host.log") &
 HOST=$!
-for _ in $(seq 100); do grep -q '^ticket: mosh2' "$D/ticket" 2>/dev/null && break; sleep 0.1; done
+read -r -t 10 -u 3 _ TICKET || { echo "no ticket"; kill $HOST; exit 2; }
 (run lou "$LOU_MOSH" join - --listen-only <"$D/lou.in" >"$D/lou.log" 2>&1) &
 LOU=$!
-sed -n 's/^ticket: //p' "$D/ticket" >"$D/lou.in"
+echo "$TICKET" >"$D/lou.in"
 await 20 lou 'joined as' || { echo "lou did not join"; kill $HOST $LOU; exit 2; }
 (run ann "$ANN_MOSH" join - <"$D/ann.in" >"$D/ann.log" 2>&1) &
 ANN=$!
-sed -n 's/^ticket: //p' "$D/ticket" >"$D/ann.in"
+echo "$TICKET" >"$D/ann.in"
 await 20 ann 'joined as' || { echo "ann did not join"; kill $HOST $LOU $ANN; exit 2; }
 sleep 2
 
