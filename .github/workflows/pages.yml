@@ -1,8 +1,8 @@
 # Publishes the invite page. The page reads every invite clicked while it is served, so this
 # workflow and site/ are part of the trusted base: actions are pinned by commit, and the job has
-# only the permissions a Pages deploy needs. So is everything the job builds into the page's
-# listener: web/, the mosh-core and ticket code it compiles, and the crates their lockfiles pin.
-# It is built here from those lockfiles, with the runner's own toolchain and no further action.
+# only the permissions a Pages deploy needs. The job also builds web/ and the crates its lockfiles
+# pin, and the wasm-bindgen CLI at the lockfile's version from crates.io with that crate's own
+# lockfile. It uses the runner's own toolchain and no further action.
 name: pages
 
 on:
