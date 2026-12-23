@@ -208,13 +208,17 @@ export class Visit {
     if (last !== undefined && seq > last + 1) counters.gaps += seq - last - 1;
     if (last === undefined || seq > last) this.lastSeq.set(key, seq);
     if (!this.stage.has(key)) return;
-    const decoder = this.decoders.get(key) ?? this.decoder(key);
+    const { decoder, seqs } = this.decoders.get(key) ?? this.decoder(key);
+    seqs.push(seq);
     decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: seq * FRAME_US, data: payload }));
   }
 
   decoder(key) {
+    // Chromium numbers its outputs' timestamps on from the first one, so a lost frame would shift
+    // every later one. Opus gives one output for each input, in order.
+    const seqs = [];
     const decoder = new AudioDecoder({
-      output: (data) => this.decoded(key, data),
+      output: (data) => this.decoded(key, seqs.shift(), data),
       // WebCodecs has closed the decoder by the time it calls error.
       error: () => {
         counters.decodeErrors++;
@@ -222,12 +226,12 @@ export class Visit {
       },
     });
     decoder.configure(OPUS);
-    this.decoders.set(key, decoder);
-    return decoder;
+    const entry = { decoder, seqs };
+    this.decoders.set(key, entry);
+    return entry;
   }
 
-  decoded(key, data) {
-    const seq = Math.round(data.timestamp / FRAME_US);
+  decoded(key, seq, data) {
     const frames = data.numberOfFrames;
     const pcm = new Float32Array(2 * frames);
     const plane = new Float32Array(frames);
@@ -241,7 +245,7 @@ export class Visit {
   }
 
   closeDecoder(key) {
-    const decoder = this.decoders.get(key);
+    const decoder = this.decoders.get(key)?.decoder;
     if (decoder && decoder.state !== 'closed') decoder.close();
     this.decoders.delete(key);
   }
