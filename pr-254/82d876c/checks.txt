@@ -1,0 +1,19 @@
+PASS tool cargo
+PASS tool npm
+PASS tool python3
+PASS tool pw-dump
+PASS tool import
+PASS tool identify
+PASS tool montage
+PASS tool node
+PASS node 22.6 or later, to run the app's .ts modules: v22.23.5
+PASS python numpy
+PASS tool ffmpeg
+PASS tool mpv with mpv-mpris
+PASS tool busctl
+PASS tool pw-play, pw-record and pw-cli
+PASS python PIL
+FAIL default sink is the null sink mosh-null
+PASS display :99
+PASS no Discord share live
+RESULT FAIL (1 failed checks, nothing was run)
