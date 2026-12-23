@@ -1,5 +1,3 @@
-//! What a listener hears, on a simulated clock: frames arrive by time and `render` is the sound card.
-
 use mosh_player::{FRAME_LEN, GAIN_RAMP_MS, MIX_CEILING, Player, QUANTUM, Seat};
 
 const RATE: f64 = 48_000.0;
@@ -16,8 +14,6 @@ fn flat(value: f32) -> [f32; FRAME_LEN] {
     [value; FRAME_LEN]
 }
 
-/// Frames that reach the player at their times. `at` says when frame `seq` arrives, in seconds,
-/// or never. `pcm` says what it holds.
 struct Feed<'a> {
     key: u32,
     next: u32,
@@ -54,7 +50,6 @@ impl<'a> Feed<'a> {
     }
 }
 
-/// Plays from sample `from` for `seconds` and returns the left channel.
 fn play(player: &mut Player, feeds: &mut [Feed], from: &mut usize, seconds: f64) -> Vec<f32> {
     let end = *from + (seconds * RATE) as usize;
     let mut left = Vec::new();
@@ -69,7 +64,6 @@ fn play(player: &mut Player, feeds: &mut [Feed], from: &mut usize, seconds: f64)
     left
 }
 
-/// A frame whose first 48 samples mark its start and whose level names nothing else.
 fn click(seq: u32) -> [f32; FRAME_LEN] {
     let mut pcm = [0.0; FRAME_LEN];
     if seq.is_multiple_of(25) {
@@ -78,7 +72,6 @@ fn click(seq: u32) -> [f32; FRAME_LEN] {
     pcm
 }
 
-/// The delay of each click heard, in ms: when it sounds minus when its frame arrived.
 fn click_delays(left: &[f32], from: usize) -> Vec<(f64, f64)> {
     let every = 25.0 * FRAME_S;
     let mut delays = Vec::new();
@@ -226,12 +219,10 @@ fn a_loud_mix_is_limited_and_the_volume_applies_last() {
     assert!(left.iter().all(|s| (s - want).abs() < 0.001), "{}", left[0]);
 }
 
-/// Each frame holds its own level, so the output says which frames played and in what order.
 fn step(seq: u32) -> [f32; FRAME_LEN] {
     flat(0.1 + 0.01 * (seq % 50) as f32)
 }
 
-/// The sequence numbers heard, in order, each once.
 fn heard(left: &[f32]) -> Vec<u32> {
     let mut seqs: Vec<u32> = Vec::new();
     for run in left.chunk_by(|a, b| (a - b).abs() < 0.001) {

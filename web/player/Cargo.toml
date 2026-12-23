@@ -9,15 +9,13 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-# Its own workspace: the root workspace and its CI never build this crate.
+# The root workspace does not list this crate, and Cargo refuses a package under a workspace root that neither lists nor excludes it unless it is its own workspace.
 [workspace]
 
 [dependencies]
 mosh-core = { path = "../../crates/mosh-core" }
-# The app's resampler (crates/mosh-audio). The FFT resamplers are not needed here.
 rubato = { version = "5", default-features = false }
 
-# The tests simulate many minutes of audio.
 [profile.dev]
 opt-level = 2
 

@@ -1,22 +1,24 @@
-//! The web listener's player. `web/www/player-worklet.js` calls the C functions below from an
-//! `AudioWorkletGlobalScope`. The `AudioContext` must run at 48 kHz.
-
 mod mix;
 mod player;
 mod stream;
 
 pub use mix::{GAIN_RAMP_MS, MIX_CEILING};
 pub use player::{Player, QUANTUM, STATS_LEN, Seat};
-pub use stream::FRAME_LEN;
+pub use stream::{FRAME_LEN, TARGET_MS};
 
 use mosh_core::wire::MAX_STAGE;
 
-/// The player and the buffers JavaScript writes into and reads from.
 pub struct Handle {
     player: Player,
     frame: [f32; FRAME_LEN],
     stage: [u32; 2 * MAX_STAGE],
     stats: [f64; STATS_LEN],
+}
+
+/// The playout delay the player aims for.
+#[unsafe(no_mangle)]
+pub extern "C" fn player_target_ms() -> u32 {
+    TARGET_MS
 }
 
 #[unsafe(no_mangle)]

@@ -1,16 +1,14 @@
-//! The room's mix: the streams on stage, at their seat levels, limited, then the listener's volume.
-
 use mosh_core::wire::{CHANNELS, MAX_SEAT_LEVEL, MAX_STAGE, SAMPLE_RATE};
 
 use crate::mix::{GainRamp, Limiter};
 use crate::stream::{BLOCK_FRAMES, Counts, FRAME_LEN, Stream};
 
-/// Frames in one `AudioWorklet` render block.
 pub const QUANTUM: usize = 128;
-/// Numbers in [`Player::stats`].
 pub const STATS_LEN: usize = 6;
+/// Every seat can hold a stream while the streams that just left the stage still fade out.
+const SLOTS: usize = 2 * MAX_STAGE;
 
-/// One seat on stage. `key` is the `StreamKey` as `member * 256 + source`, `level` is in percent.
+/// One seat on stage. `level` is in percent.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Seat {
     pub key: u32,
@@ -26,16 +24,12 @@ impl Seat {
 pub struct Player {
     seats: [Seat; MAX_STAGE],
     seated: usize,
-    /// Streams on stage, and streams that left it and are still fading out.
     streams: Vec<Stream>,
-    /// Counts of the streams already freed, so the totals never go back.
     gone: Counts,
     limiter: Limiter,
     volume: GainRamp,
-    /// The current 10 ms of the mix, interleaved. `read` frames of it are played.
     block: [f32; BLOCK_FRAMES * CHANNELS],
     read: usize,
-    /// Left then right.
     out: [f32; QUANTUM * CHANNELS],
     peak: f32,
 }
@@ -51,7 +45,7 @@ impl Player {
         Self {
             seats: [Seat::default(); MAX_STAGE],
             seated: 0,
-            streams: Vec::new(),
+            streams: (0..SLOTS).map(|_| Stream::free()).collect(),
             gone: Counts::default(),
             limiter: Limiter::new(),
             volume: GainRamp::at(1.0),
@@ -74,13 +68,32 @@ impl Player {
         let Some(seat) = self.seat(key) else {
             return;
         };
-        let at = self.streams.iter().position(|s| s.key == key);
-        let at = at.unwrap_or_else(|| {
-            self.free_faded();
-            self.streams.push(Stream::new(key, seat.gain()));
-            self.streams.len() - 1
-        });
+        let at = self.slot(key).unwrap_or_else(|| self.take_slot(key, seat));
         self.streams[at].push(seq, pcm);
+    }
+
+    fn slot(&self, key: u32) -> Option<usize> {
+        self.streams.iter().position(|s| s.key == Some(key))
+    }
+
+    fn take_slot(&mut self, key: u32, seat: Seat) -> usize {
+        self.free_faded();
+        // With every slot busy, one that fades out gives way: at most `MAX_STAGE` are seated.
+        let at = self
+            .streams
+            .iter()
+            .position(|s| s.key.is_none())
+            .or_else(|| {
+                self.streams
+                    .iter()
+                    .position(|s| s.key.is_some_and(|k| self.seat(k).is_none()))
+            })
+            .expect("more slots than seats");
+        if self.streams[at].key.is_some() {
+            add(&mut self.gone, self.streams[at].counts());
+        }
+        self.streams[at].assign(key, seat.gain());
+        at
     }
 
     /// Replaces the stage, at most `MAX_STAGE` seats. A stream that left it fades out.
@@ -90,24 +103,22 @@ impl Player {
         self.seats[..self.seated].copy_from_slice(&seats[..self.seated]);
         let seats = &self.seats[..self.seated];
         for stream in &mut self.streams {
-            let seat = seats.iter().find(|s| s.key == stream.key);
+            let seat = seats.iter().find(|s| Some(s.key) == stream.key);
             stream.set_gain(seat.map_or(0.0, |s| s.gain()));
         }
         self.free_faded();
     }
 
-    /// Frees the streams off stage that no longer sound.
     fn free_faded(&mut self) {
         let seats = &self.seats[..self.seated];
-        let gone = &mut self.gone;
-        self.streams.retain(|stream| {
-            let keep = seats.iter().any(|s| s.key == stream.key)
-                || (stream.playing() && !stream.gain.silent());
-            if !keep {
-                add(gone, stream.counts());
+        for stream in &mut self.streams {
+            let Some(key) = stream.key else { continue };
+            if seats.iter().any(|s| s.key == key) || (stream.playing() && !stream.gain.silent()) {
+                continue;
             }
-            keep
-        });
+            add(&mut self.gone, stream.counts());
+            stream.key = None;
+        }
     }
 
     pub fn set_volume(&mut self, volume: f32) {
@@ -115,9 +126,11 @@ impl Player {
             .set(if volume > 0.0 { volume.min(1.0) } else { 0.0 });
     }
 
-    /// Forgets every stream and its counts, for a new host. The stage and the volume stay.
+    /// Forgets every stream and its counts. The stage and the volume stay.
     pub fn reset(&mut self) {
-        self.streams.clear();
+        for stream in &mut self.streams {
+            stream.key = None;
+        }
         self.gone = Counts::default();
         self.limiter = Limiter::new();
         self.read = BLOCK_FRAMES;
@@ -126,7 +139,7 @@ impl Player {
 
     fn mix_block(&mut self) {
         self.block.fill(0.0);
-        for stream in &mut self.streams {
+        for stream in self.streams.iter_mut().filter(|s| s.key.is_some()) {
             stream.render(&mut self.block);
         }
         for [l, r] in self.block.as_chunks_mut::<CHANNELS>().0 {
@@ -158,9 +171,10 @@ impl Player {
     pub fn stats(&mut self) -> [f64; STATS_LEN] {
         let first = self.seats[..self.seated]
             .iter()
-            .find_map(|seat| self.streams.iter().find(|s| s.key == seat.key));
+            .find_map(|seat| self.slot(seat.key))
+            .map(|at| &self.streams[at]);
         let mut total = self.gone;
-        for stream in &self.streams {
+        for stream in self.streams.iter().filter(|s| s.key.is_some()) {
             add(&mut total, stream.counts());
         }
         let stats = [

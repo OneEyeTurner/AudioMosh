@@ -1,6 +1,3 @@
-//! One stream's receive path, mirroring `StreamPlayer` in `crates/mosh-audio/src/receive.rs`.
-//! The payloads are PCM that the page already decoded, so there is no Opus decoder here.
-
 use std::collections::VecDeque;
 
 use mosh_core::playout::{DriftController, JitterBuffer, Next};
@@ -13,17 +10,13 @@ use rubato::{
 
 use crate::mix::GainRamp;
 
-/// Interleaved samples in one 20 ms frame.
 pub const FRAME_LEN: usize = FRAME_SAMPLES * CHANNELS;
-/// Frames per render block: 10 ms, the cadence `DriftController` assumes.
-pub const BLOCK_FRAMES: usize = SAMPLE_RATE as usize / 100;
-/// `TARGET_FRAMES` in `crates/mosh-audio/src/receive.rs`: 200 ms.
+pub const BLOCK_FRAMES: usize = (DriftController::BLOCK_S * SAMPLE_RATE as f64) as usize;
 const TARGET_FRAMES: usize = SAMPLE_RATE as usize / 5;
+pub const TARGET_MS: u32 = TARGET_FRAMES as u32 * 1000 / SAMPLE_RATE;
 const TARGET_PACKETS: u32 = (TARGET_FRAMES / FRAME_SAMPLES) as u32;
-/// The fade out of a concealed frame, and the fade in of the frame after it: 5 ms.
 const FADE_FRAMES: usize = SAMPLE_RATE as usize / 200;
 const FADE_LEN: usize = FADE_FRAMES * CHANNELS;
-/// `SINC` in `crates/mosh-audio/src/resample.rs`.
 const SINC: SincInterpolationParameters = SincInterpolationParameters {
     sinc_len: 128,
     f_cutoff: Some(0.95),
@@ -39,17 +32,18 @@ pub struct Counts {
     pub stalls: u64,
 }
 
+/// One slot for a stream. It is built once, resampler and buffers included, and reused: a new
+/// stream arrives on the audio thread, which must not build a resampler there.
 pub struct Stream {
-    pub key: u32,
+    /// The stream in the slot, or `None` for a free one.
+    pub key: Option<u32>,
     pub gain: GainRamp,
     jitter: JitterBuffer,
-    /// Interleaved 48 kHz stereo, oldest first.
     queue: VecDeque<f32>,
     drift: DriftController,
     resampler: Async<f32>,
     playing: bool,
     stalls: u64,
-    /// The end of the last frame heard, reversed to conceal a loss without a step.
     tail: [f32; FADE_LEN],
     after_loss: bool,
     resample_in: Vec<f32>,
@@ -57,13 +51,13 @@ pub struct Stream {
 }
 
 impl Stream {
-    pub fn new(key: u32, gain: f32) -> Self {
+    pub fn free() -> Self {
         let resampler =
             Async::<f32>::new_sinc(1.0, 1.1, &SINC, BLOCK_FRAMES, CHANNELS, FixedAsync::Output)
                 .expect("constant resampler settings are valid");
         Self {
-            key,
-            gain: GainRamp::at(gain),
+            key: None,
+            gain: GainRamp::at(0.0),
             jitter: JitterBuffer::new(TARGET_PACKETS),
             queue: VecDeque::with_capacity((TARGET_FRAMES + 2 * FRAME_SAMPLES) * CHANNELS),
             drift: DriftController::new(TARGET_FRAMES, SAMPLE_RATE),
@@ -77,9 +71,23 @@ impl Stream {
         }
     }
 
+    /// Takes the slot for `key`. Allocates nothing.
+    pub fn assign(&mut self, key: u32, gain: f32) {
+        self.key = Some(key);
+        self.gain = GainRamp::at(gain);
+        self.jitter = JitterBuffer::new(TARGET_PACKETS);
+        self.queue.clear();
+        self.drift = DriftController::new(TARGET_FRAMES, SAMPLE_RATE);
+        self.playing = false;
+        self.stalls = 0;
+        self.tail = [0.0; FADE_LEN];
+        self.after_loss = false;
+    }
+
+    /// Allocates the packet's bytes and nothing else.
     pub fn push(&mut self, seq: u32, pcm: &[f32; FRAME_LEN]) {
-        self.jitter
-            .push(seq, pcm.iter().flat_map(|s| s.to_le_bytes()).collect());
+        let samples: Vec<[u8; 4]> = pcm.iter().map(|s| s.to_le_bytes()).collect();
+        self.jitter.push(seq, samples.into_flattened());
     }
 
     pub fn playing(&self) -> bool {
@@ -137,7 +145,6 @@ impl Stream {
         }
     }
 
-    /// Plays the last 5 ms backwards, fading to silence, then silence for the rest of the frame.
     fn conceal(&mut self) {
         for (i, frame) in self.tail.as_chunks::<CHANNELS>().0.iter().rev().enumerate() {
             let g = 1.0 - (i + 1) as f32 / FADE_FRAMES as f32;
@@ -149,8 +156,6 @@ impl Stream {
         self.after_loss = true;
     }
 
-    /// Adds one block into `out`, or nothing until the queue first reaches the target, and again
-    /// after an underrun.
     pub fn render(&mut self, out: &mut [f32; BLOCK_FRAMES * CHANNELS]) {
         self.decode_ahead();
         let mut queued = self.queue.len() / CHANNELS;

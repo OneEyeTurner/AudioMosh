@@ -1,18 +1,11 @@
-//! Gain ramp and peak limiter, mirrored from `mosh-audio`, where both are private.
-
 use mosh_core::wire::SAMPLE_RATE;
 
-/// `GAIN_RAMP_MS` in `crates/mosh-audio/src/receive.rs`.
 pub const GAIN_RAMP_MS: u32 = 20;
-/// `MIX_CEILING` in `crates/mosh-audio/src/receive.rs`.
 pub const MIX_CEILING: f32 = 1.0;
-/// `HOLD_BASS_HZ` in `crates/mosh-audio/src/effects.rs`.
 const HOLD_BASS_HZ: u32 = 40;
-/// The release time of `Limiter` in `crates/mosh-audio/src/effects.rs`.
 const RELEASE_S: f32 = 0.1;
 const RAMP_FRAMES: u32 = SAMPLE_RATE * GAIN_RAMP_MS / 1000;
 
-/// `GainRamp` in `crates/mosh-audio/src/receive.rs`.
 #[derive(Debug, Clone, Copy)]
 pub struct GainRamp {
     now: f32,
@@ -59,7 +52,6 @@ impl GainRamp {
     }
 }
 
-/// `Limiter` in `crates/mosh-audio/src/effects.rs`: stereo-linked, instant attack, a hold, then a release.
 #[derive(Debug, Clone, Copy)]
 pub struct Limiter {
     env: f32,

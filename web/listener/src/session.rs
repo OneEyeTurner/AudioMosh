@@ -157,11 +157,20 @@ pub(crate) async fn join<P: Page>(
         page,
         control: Arc::new(Control::new()),
     };
+    enter(session, addr, ticket.invite).await
+}
+
+/// Joins the host at `addr` with `session`'s endpoint.
+async fn enter<P: Page>(
+    session: Session<P>,
+    addr: EndpointAddr,
+    invite: InviteToken,
+) -> Result<Welcomed<P>, Reason> {
     let knocking = || session.page.event(Event::Knocking);
     let dialed = dial(
         &session.endpoint,
         addr,
-        ticket.invite,
+        invite,
         session.me_as.clone(),
         CONNECT_TIMEOUT,
         knocking,
@@ -184,7 +193,8 @@ pub(crate) async fn join<P: Page>(
                 e => e.reason(),
             };
             session.endpoint.close().await;
-            fail(&session.page, reason)
+            session.page.event(Event::Ended(&reason));
+            Err(reason)
         }
     }
 }
@@ -585,6 +595,8 @@ fn transport() -> QuicTransportConfig {
 mod tests {
     use super::*;
     use crate::ticket::RoomTicket;
+    use mosh_core::room::join as add_member;
+    use mosh_core::wire::ALPN_30;
     use std::cell::RefCell;
 
     #[derive(Default)]
@@ -606,6 +618,144 @@ mod tests {
             panic!("joined");
         };
         (reason, heard.0.into_inner())
+    }
+
+    async fn endpoint(alpns: &[&[u8]]) -> Endpoint {
+        Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .alpns(alpns.iter().map(|a| a.to_vec()).collect())
+            .bind()
+            .await
+            .unwrap()
+    }
+
+    fn local_addr(endpoint: &Endpoint) -> EndpointAddr {
+        let port = endpoint.bound_sockets()[0].port();
+        EndpointAddr::new(endpoint.id()).with_ip_addr(([127, 0, 0, 1], port).into())
+    }
+
+    /// The page's session over loopback, and what it heard.
+    async fn dialing(heard: &Heard) -> Session<&Heard> {
+        Session {
+            endpoint: endpoint(&[]).await,
+            me_as: Profile::listener("web", Avatar::default()),
+            relays: Vec::new(),
+            page: heard,
+            control: Arc::new(Control::new()),
+        }
+    }
+
+    /// Members 0 ("ann") and 1, the page.
+    fn two() -> RoomState {
+        let mut s = RoomState::default();
+        for (key, name) in [(1, "ann"), (2, "web")] {
+            add_member(&mut s, PeerId([key; 32]), name.into(), PeerAddr::default()).unwrap();
+        }
+        s
+    }
+
+    /// Takes one join on `host` and reads its `Hello`.
+    async fn hello(host: &Endpoint) -> (Connection, SendStream, RecvStream, Version) {
+        let conn = host.accept().await.unwrap().await.unwrap();
+        let version = Version::from_alpn(conn.alpn()).unwrap();
+        let (send, mut recv) = conn.accept_bi().await.unwrap();
+        let mut dec = FrameDecoder::<GuestMsg>::speaking(version);
+        let mut buf = [0; 1024];
+        while dec.next_msg().unwrap().is_none() {
+            let n = recv.read(&mut buf).await.unwrap().unwrap();
+            dec.push(&buf[..n]);
+        }
+        (conn, send, recv, version)
+    }
+
+    async fn say(send: &mut SendStream, msg: &HostMsg, version: Version) {
+        let frame = encode_frame_for(msg, version).unwrap();
+        send.write_all(&frame).await.unwrap();
+    }
+
+    fn names(heard: &Heard) -> Vec<String> {
+        let of = |e: &serde_json::Value| e["type"].as_str().unwrap().to_owned();
+        heard.0.borrow().iter().map(of).collect()
+    }
+
+    /// A page that waits for what never comes would hang the test.
+    async fn within<T>(f: impl Future<Output = T>) -> T {
+        timeout(Duration::from_secs(5), f).await.expect("hung")
+    }
+
+    /// An older host would line the page up to host the room, so the page speaks to none.
+    #[tokio::test]
+    async fn a_host_older_than_the_listen_only_flag_is_refused() {
+        let host = endpoint(&[ALPN_30]).await;
+        let heard = Heard::default();
+        let session = dialing(&heard).await;
+        let entering = enter(session, local_addr(&host), ON_KEY);
+        let accepting = async { host.accept().await.unwrap().await };
+        let (entered, accepted) = within(async { tokio::join!(entering, accepting) }).await;
+        assert!(accepted.is_err(), "the handshake fails");
+        let Err(Reason::Refused(sentence)) = entered else {
+            panic!("not refused");
+        };
+        assert!(
+            sentence.contains("newer version of AudioMosh"),
+            "{sentence}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_welcome_that_names_the_page_as_host_ends_the_visit() {
+        let host = endpoint(&[ALPN]).await;
+        let heard = Heard::default();
+        let session = dialing(&heard).await;
+        let entering = async {
+            match enter(session, local_addr(&host), ON_KEY).await {
+                Ok(welcomed) => {
+                    welcomed.run().await;
+                    None
+                }
+                Err(reason) => Some(reason),
+            }
+        };
+        let hosting = async {
+            let (conn, mut send, _recv, version) = hello(&host).await;
+            let mut state = two();
+            state.host = MemberIdx(1);
+            let you = MemberIdx(1);
+            say(&mut send, &HostMsg::Welcome { you, state }, version).await;
+            // A host that then goes: the page must not search a room it "hosts".
+            n0_future::time::sleep(Duration::from_millis(300)).await;
+            conn.close(0u32.into(), b"gone");
+        };
+        let (reason, ()) = within(async { tokio::join!(entering, hosting) }).await;
+        assert_eq!(reason, Some(Reason::Lost));
+        assert_eq!(names(&heard), ["ended"]);
+    }
+
+    #[tokio::test]
+    async fn a_state_that_names_the_page_as_host_ends_the_visit() {
+        let host = endpoint(&[ALPN]).await;
+        let heard = Heard::default();
+        let session = dialing(&heard).await;
+        let entering = async {
+            let welcomed = enter(session, local_addr(&host), ON_KEY).await;
+            welcomed.unwrap().run().await;
+        };
+        let hosting = async {
+            let (conn, mut send, _recv, version) = hello(&host).await;
+            let mut state = two();
+            let you = MemberIdx(1);
+            let welcome = HostMsg::Welcome {
+                you,
+                state: state.clone(),
+            };
+            say(&mut send, &welcome, version).await;
+            state.host = you;
+            say(&mut send, &HostMsg::State(state), version).await;
+            conn.closed().await
+        };
+        within(async { tokio::join!(entering, hosting) }).await;
+        assert_eq!(names(&heard), ["joined", "room", "ended"]);
+        assert_eq!(heard.0.borrow().last().unwrap()["reason"], "lost");
     }
 
     #[test]

@@ -1,5 +1,3 @@
-// The `mosh-player` processor: a shell over the wasm player in `web/player`.
-
 const RATE = 48000;
 const FRAME_LEN = 1920;
 const MAX_STAGE = 4;
@@ -47,7 +45,7 @@ class MoshPlayer extends AudioWorkletProcessor {
     this.player = exports.player_new();
     exports.player_set_volume(this.player, this.volume);
     this.applyStage();
-    this.port.postMessage({ type: 'ready' });
+    this.port.postMessage({ type: 'ready', bufferMs: exports.player_target_ms() });
   }
 
   push({ key, seq, pcm }) {
