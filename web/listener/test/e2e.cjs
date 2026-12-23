@@ -220,8 +220,10 @@ const checks = {
     assert.strictEqual((await events(page)).at(-1).reason, 'lost');
   },
 
-  async down(page, relay) {
-    const h = await host();
+  // Stops a relay of its own, so the shared one stays up.
+  async down(page) {
+    const { url, relay } = await ownRelay();
+    const h = await host([], 440, url);
     await relay.stop('SIGKILL');
     const t0 = Date.now();
     const got = await join(page, h.ticket, [url]);
