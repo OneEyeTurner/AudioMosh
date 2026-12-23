@@ -444,8 +444,9 @@ impl<P: Page> Session<P> {
 }
 
 /// Tells a member that dials the searching page that the page does not host, as the app's
-/// searcher does. A `/30` member behind which the page stands dials it in turn, and while that
-/// dial is unanswered it may not host for the page's own dial.
+/// searcher does. A `/30` member also dials the page, which is behind it in its line. While that
+/// dial is unanswered, the member takes the page's dial for a crossing one, where only the lower
+/// key hosts, so half the rooms would wait another turn.
 async fn not_hosting(incoming: Incoming, members: &BTreeSet<PeerId>) {
     let Ok(accepting) = incoming.accept() else {
         return;
@@ -866,7 +867,7 @@ mod tests {
         assert_eq!(reason, Reason::RoomEnded);
     }
 
-    /// Without this answer a `/30` member whose turn dials the page may never host for it.
+    /// A `/30` member hosts for the page a turn sooner when its own dial is answered.
     #[tokio::test]
     async fn a_searching_page_tells_a_member_that_it_does_not_host() {
         let heard = Heard::default();

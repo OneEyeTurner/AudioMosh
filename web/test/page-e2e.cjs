@@ -5,7 +5,11 @@
 //   RELAY_BIN=<iroh-relay> RELAY_CONFIG=<relay.toml> [SHOTS=<folder for screenshots>] \
 //   node page-e2e.cjs [check ...]
 //
-const { chromium } = require('playwright');
+// OLD_MOSH=<mosh from 48d86c1, before `audiomosh/31`, with the same patch> adds the checks against
+// an older app. KNOCK=1 adds the knock check: MOSH must then ask before it admits when KNOCK is set
+// in its environment, which takes one more patch of a scratch build. BROWSER=firefox runs in
+// Firefox, with a PipeWire that has only null sinks.
+const playwright = require('playwright');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -13,7 +17,8 @@ const os = require('node:os');
 const path = require('node:path');
 const assert = require('node:assert');
 
-const { SITE, MOSH, CA, RELAY_BIN, RELAY_CONFIG, SHOTS, RELAY = 'https://localhost:3443/' } = process.env;
+const { SITE, MOSH, OLD_MOSH, CA, RELAY_BIN, RELAY_CONFIG, SHOTS, RELAY = 'https://localhost:3443/', BROWSER = 'chromium' } = process.env;
+const engine = playwright[BROWSER];
 for (const [k, v] of Object.entries({ SITE, MOSH, CA, RELAY_BIN, RELAY_CONFIG })) {
   if (!v) throw new Error(`set ${k}`);
 }
@@ -56,9 +61,9 @@ function start(cmd, args, env, stdin = '') {
   return p;
 }
 
-function mosh(args, stdin) {
+function mosh(args, stdin, { bin = MOSH, env = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mosh-e2e-'));
-  return start(MOSH, args, {
+  return start(bin, args, {
     PATH: process.env.PATH,
     HOME: dir,
     XDG_CONFIG_HOME: dir,
@@ -66,12 +71,12 @@ function mosh(args, stdin) {
     NO_PROXY: 'localhost,127.0.0.1',
     MOSH_SPIKE_RELAY: RELAY,
     MOSH_SPIKE_RELAY_CA: CA,
-    ...(process.env.KNOCK ? { KNOCK: process.env.KNOCK } : {}),
+    ...env,
   }, stdin);
 }
 
-async function host(extra = []) {
-  const h = mosh(['host', '--name', 'host', '--output', 'none', '--publish', 'tone:440', ...extra]);
+async function host(how) {
+  const h = mosh(['host', '--name', 'host', '--output', 'none', '--publish', 'tone:440'], '', how);
   await until('a ticket', () => h.ticket);
   return h;
 }
@@ -96,6 +101,11 @@ function serve() {
 
 function probe() {
   window.violations = [];
+  window.statuses = [];
+  new MutationObserver(() => {
+    const now = document.getElementById('status')?.textContent;
+    if (now && now !== window.statuses.at(-1)) window.statuses.push(now);
+  }).observe(document, { subtree: true, childList: true, characterData: true });
   document.addEventListener('securitypolicyviolation', (e) => window.violations.push(`${e.effectiveDirective} ${e.blockedURI}`));
   const connect = AudioNode.prototype.connect;
   AudioNode.prototype.connect = function (to, ...rest) {
@@ -124,9 +134,10 @@ function probe() {
   const server = await serve();
   const relay = start(RELAY_BIN, ['--config-path', RELAY_CONFIG], process.env);
   await until('the relay', () => fetch('http://127.0.0.1:3340/').then(() => true, () => false));
-  const browser = await chromium.launch({ args: ['--ignore-certificate-errors'] });
+  const browser = await engine.launch(BROWSER === 'chromium' ? { args: ['--ignore-certificate-errors'] } : {});
+  say(BROWSER, browser.version());
   const consoleLines = [];
-  const context = await browser.newContext({ viewport: { width: 520, height: 900 }, deviceScaleFactor: 2, colorScheme: 'dark' });
+  const context = await browser.newContext({ viewport: { width: 520, height: 900 }, deviceScaleFactor: 2, colorScheme: 'dark', ignoreHTTPSErrors: true });
   await context.addInitScript(probe);
 
   async function visit(ticket, at = 'localhost', query = `?relay=${RELAY}`) {
@@ -311,7 +322,10 @@ function probe() {
   });
 
   await check('csp', async () => {
-    const strict = await chromium.launch({ args: ['--host-resolver-rules=MAP *.iroh.link 127.0.0.2, MAP *.iroh.link. 127.0.0.2, MAP evil.example 127.0.0.2', '--no-proxy-server'] });
+    // Every name resolves to this machine, so nothing leaves it.
+    const strict = await engine.launch(BROWSER === 'chromium'
+      ? { args: ['--host-resolver-rules=MAP *.iroh.link 127.0.0.2, MAP *.iroh.link. 127.0.0.2, MAP evil.example 127.0.0.2', '--no-proxy-server'] }
+      : { firefoxUserPrefs: { 'network.dns.forceResolve': '127.0.0.2', 'network.proxy.type': 0 } });
     const page = await strict.newPage();
     await page.addInitScript(probe);
     await page.goto(`http://localhost:${PORT}/join/`);
@@ -334,15 +348,64 @@ function probe() {
     assert(got.violations.every((v) => v.includes('evil.example')));
   });
 
-  // KNOCK: for a `mosh` patched to ask before it admits.
+  if (OLD_MOSH) {
+    await check('old host', async () => {
+      const h = await host({ bin: OLD_MOSH });
+      const page = await visit(h.ticket);
+      await join(page);
+      await saying(page, /needs a newer version of AudioMosh/);
+      say(' ', await status(page));
+      assert(!(await page.isVisible('#join')) && !(await page.isVisible('#leave')));
+      assert.strictEqual(h.log().filter((l) => l.text.includes('web tester')).length, 0);
+      await shot(page, '6-old-host.png');
+    });
+
+    await check('fail-over to an older member', async () => {
+      const h = await host();
+      const page = await visit(h.ticket);
+      await join(page);
+      await until('audio', async () => (await counters(page)).decoded >= 50);
+      const ann = mosh(['join', '-', '--name', 'ann', '--output', 'none', '--publish', 'tone:660'], `${h.ticket}\n`, { bin: OLD_MOSH });
+      await until('ann', () => ann.log().some((l) => l.text.startsWith('joined as')));
+      await sleep(2000);
+      const killed = Date.now();
+      await h.stop('SIGKILL');
+      await until('ann to host', async () => (await page.textContent('#host')) === 'ann is hosting.', 70000);
+      const inRoom = Date.now() - killed;
+      await until('its share', async () => Math.abs((await page.evaluate(() => window.played())).hz - 660) <= 7, 30000);
+      const statuses = await page.evaluate(() => window.statuses);
+      say(`  ann hosting ${inRoom} ms after the kill, its 660 Hz playing after ${Date.now() - killed} ms`);
+      say('  statuses:', JSON.stringify(statuses));
+      say('  ann:', ann.log(killed).filter((l) => /hosting|Lost|Reconnect/.test(l.text)).map((l) => l.text).join(' | '));
+      assert(statuses.some((s) => s.includes('Looking for the room')));
+      assert.strictEqual(await status(page), 'You are in the room.');
+      assert(ann.log(killed).some((l) => l.text.includes('"ann" is hosting now')));
+    });
+  }
+
   if (process.env.KNOCK) {
     await check('knock', async () => {
-      const h = await host();
+      const h = await host({ env: { KNOCK: '1' } });
+      const cancels = () => h.log().filter((l) => l.text.includes('knock cancelled, 0 still waiting')).length;
       const page = await visit(h.ticket);
       await join(page);
       await saying(page, /Waiting for the host/);
       say(' ', await status(page));
+      assert(await page.isVisible('#leave'));
       await shot(page, '5-knocking.png');
+      let before = Date.now();
+      await page.click('#leave');
+      await until('the host to drop the knock', () => cancels() === 1);
+      say(`  Leave while knocking: the host dropped the knock after ${Date.now() - before} ms`);
+      await saying(page, /^You left the room\.$/);
+      assert(await page.isVisible('#join') && !(await page.isVisible('#leave')));
+
+      await page.click('#join-button');
+      await saying(page, /Waiting for the host/);
+      before = Date.now();
+      await page.goto('about:blank');
+      await until('the host to drop the knock again', () => cancels() === 2);
+      say(`  pagehide while knocking: dropped after ${Date.now() - before} ms`);
     });
   }
 
