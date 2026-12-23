@@ -1,15 +1,11 @@
-// End-to-end checks of the listener in headless Chromium, against real `mosh` hosts and guests
-// through a local iroh relay. Every share is mosh's own test tone and every output is `none`, and
-// mosh gets an empty XDG_RUNTIME_DIR, so nothing can reach a sound device.
-//
 //   ../build.sh
 //   MOSH=<mosh built with the web listener spike's mosh-spike-relay.patch> CA=<ca.der> \
 //   RELAY_BIN=<iroh-relay> RELAY_CONFIG=<relay.toml> RELAY=https://localhost:3443/ \
 //   node e2e.cjs [check ...]
 //
-// OLD_HOST=1 says MOSH predates `audiomosh/31`, so no host hears that the page only listens.
+// OLD_HOST=1 says MOSH predates `audiomosh/31`, so the page refuses to join its room.
 //
-// Serves ../ itself on localhost:8765. Needs Playwright with Chromium. Tickets are never printed.
+// Serves ../ itself on localhost:8765. Needs Playwright with Chromium.
 const { chromium } = require('playwright');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
@@ -28,6 +24,7 @@ const redact = (s) => String(s).replace(/mosh2[a-z0-9]{8,}/gi, 'mosh2…');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const say = (...a) => console.log(redact(a.join(' ')));
 const running = new Set();
+const key = (member, source) => member * 256 + source;
 
 async function until(what, test, ms = 20000) {
   const end = Date.now() + ms;
@@ -62,7 +59,7 @@ function start(cmd, args, env, stdin) {
   return p;
 }
 
-function mosh(args, stdin) {
+function mosh(args, stdin, relay = RELAY) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mosh-e2e-'));
   return start(MOSH, args, {
     PATH: process.env.PATH,
@@ -70,13 +67,13 @@ function mosh(args, stdin) {
     XDG_CONFIG_HOME: dir,
     XDG_RUNTIME_DIR: dir,
     NO_PROXY: 'localhost,127.0.0.1',
-    MOSH_SPIKE_RELAY: RELAY,
+    MOSH_SPIKE_RELAY: relay,
     MOSH_SPIKE_RELAY_CA: CA,
   }, stdin);
 }
 
-async function host(extra = [], hz = 440) {
-  const h = mosh(['host', '--name', 'host', '--output', 'none', '--publish', `tone:${hz}`, ...extra]);
+async function host(extra = [], hz = 440, relay = RELAY) {
+  const h = mosh(['host', '--name', 'host', '--output', 'none', '--publish', `tone:${hz}`, ...extra], undefined, relay);
   await until('a ticket', () => h.ticket);
   return h;
 }
@@ -109,19 +106,26 @@ const checks = {
   async join(page) {
     const h = await host();
     const t0 = Date.now();
-    assert.deepStrictEqual(await join(page, h.ticket), { ok: true, keyBytes: 32 });
+    if (process.env.OLD_HOST) {
+      assert.deepStrictEqual(await join(page, h.ticket), { ok: false, error: 'refused' });
+      const ended = (await events(page)).at(-1);
+      say('  events:', sequence(await events(page), t0));
+      assert.match(ended.detail, /newer version of AudioMosh/);
+      await h.stop();
+      return;
+    }
+    assert.deepStrictEqual(await join(page, h.ticket), { ok: true });
     say(`  resolved after ${Date.now() - t0} ms`);
-    await listening(page, 0, 250);
+    await listening(page, key(0, 0), 250);
     const seen = await events(page);
     say('  events:', sequence(seen, t0));
     const room = seen.findLast((e) => e.type === 'room');
     say('  members:', JSON.stringify(room.members.map(({ avatar, ...m }) => m)));
     say('  avatar:', JSON.stringify(room.members[1].avatar));
     say('  stage:', JSON.stringify(room.stage));
-    const told = !process.env.OLD_HOST;
-    assert.strictEqual(room.members.find((m) => m.name === 'web').listenOnly, told);
+    assert.strictEqual(room.members.find((m) => m.name === 'web').listenOnly, true);
     say('  audio:', JSON.stringify(await audio(page)));
-    const heard = await tone(page, 0);
+    const heard = await tone(page, key(0, 0));
     say('  decoded:', JSON.stringify(heard));
     assert(Math.abs(heard.hz - 440) <= 5 && heard.peak > 0.05);
     say('  host log:', h.log().find((l) => l.text.includes('"web"')).text);
@@ -139,9 +143,9 @@ const checks = {
     const after = await events(page);
     say('  events:', sequence(after.slice(-1), before));
     assert.strictEqual(after.at(-1).reason, 'left');
-    const frames = (await audio(page))[0].frames;
+    const frames = (await audio(page))[key(0, 0)].frames;
     await sleep(500);
-    assert.strictEqual((await audio(page))[0].frames, frames, 'no audio after ended');
+    assert.strictEqual((await audio(page))[key(0, 0)].frames, frames, 'no audio after ended');
     await h.stop();
   },
 
@@ -171,10 +175,9 @@ const checks = {
   },
 
   async ended(page) {
-    // The only other member leaves: the host has nobody to hand to.
     const h = await host();
     assert((await join(page, h.ticket)).ok);
-    await listening(page, 0, 20);
+    await listening(page, key(0, 0), 20);
     let t0 = Date.now();
     await h.stop('SIGINT');
     await event(page, 'ended', (e) => e.type === 'ended');
@@ -209,7 +212,7 @@ const checks = {
   async lost(page) {
     const h = await host();
     assert((await join(page, h.ticket)).ok);
-    await listening(page, 0, 20);
+    await listening(page, key(0, 0), 20);
     const t0 = Date.now();
     await h.stop('SIGKILL');
     await event(page, 'ended', (e) => e.type === 'ended', 90000);
@@ -217,12 +220,11 @@ const checks = {
     assert.strictEqual((await events(page)).at(-1).reason, 'lost');
   },
 
-  // Last: it stops the relay.
   async down(page, relay) {
     const h = await host();
     await relay.stop('SIGKILL');
     const t0 = Date.now();
-    const got = await join(page, h.ticket);
+    const got = await join(page, h.ticket, [url]);
     say(`  relay down: ${JSON.stringify(got)} after ${Date.now() - t0} ms`,
       sequence(await events(page), t0));
     assert.deepStrictEqual(got, { ok: false, error: 'relay' });
@@ -234,20 +236,19 @@ async function migrate(page, signal) {
   const h = await host();
   const g = await guest(h.ticket, 'app', 660);
   assert((await join(page, h.ticket)).ok);
-  await listening(page, 0);
-  say('  before:', JSON.stringify(await tone(page, 0)), 'from member 0');
+  await listening(page, key(0, 0));
+  say('  before:', JSON.stringify(await tone(page, key(0, 0))), 'from member 0');
   const t0 = Date.now();
   await h.stop(signal);
   const room = await event(page, 'the new host', (e) => e.t >= t0 && e.type === 'room' && e.host === 1, 80000);
-  // The new host's own share is member 1, source 0.
-  await until('audio from the new host', async () => (await audio(page, room.t))[256]?.frames >= 100);
+  await until('audio from the new host', async () => (await audio(page, room.t))[key(1, 0)]?.frames >= 100);
   const seen = await events(page);
   say('  events:', sequence(seen.filter((e) => e.t >= t0), t0));
-  const old = (await audio(page))[0];
-  const now = (await audio(page, room.t))[256];
+  const old = (await audio(page))[key(0, 0)];
+  const now = (await audio(page, room.t))[key(1, 0)];
   say(`  last frame of the old host at ${old.lastT - t0} ms, first of the new at ${now.firstT - t0} ms`);
   say('  audio:', JSON.stringify(await audio(page)));
-  const heard = await tone(page, 256);
+  const heard = await tone(page, key(1, 0));
   say('  after:', JSON.stringify(heard), 'from member 1');
   assert(Math.abs(heard.hz - 660) <= 7 && heard.peak > 0.05);
   assert(seen.some((e) => e.t >= t0 && e.type === 'searching'));
@@ -256,6 +257,19 @@ async function migrate(page, signal) {
   await page.evaluate(() => window.api.leave());
   await event(page, 'ended', (e) => e.type === 'ended');
   await g.stop();
+}
+
+/** A second relay, on the ports after the first one's. */
+async function ownRelay() {
+  const config = fs.readFileSync(RELAY_CONFIG, 'utf8')
+    .replace('127.0.0.1:3340', '127.0.0.1:3350')
+    .replace('127.0.0.1:3443', '127.0.0.1:3453')
+    .replace(/relay_urls = .*/, 'relay_urls = ["https://localhost:3453/"]');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mosh-e2e-')), 'relay.toml');
+  fs.writeFileSync(file, config);
+  const relay = start(RELAY_BIN, ['--config-path', file], process.env);
+  await until('the second relay', () => fetch('http://127.0.0.1:3350/').then(() => true, () => false));
+  return { url: 'https://localhost:3453/', relay };
 }
 
 function serve() {
@@ -274,7 +288,7 @@ function serve() {
 
 (async () => {
   const wanted = process.argv.slice(2);
-  const names = wanted.length ? wanted : Object.keys(checks);
+  const names = wanted.length ? wanted : process.env.OLD_HOST ? ['join'] : Object.keys(checks);
   const server = await serve();
   const relay = start(RELAY_BIN, ['--config-path', RELAY_CONFIG], process.env);
   await until('the relay', () => fetch('http://127.0.0.1:3340/').then(() => true, () => false));
@@ -289,7 +303,7 @@ function serve() {
     try {
       await page.goto(`http://localhost:${PORT}/test/`);
       await page.waitForFunction(() => window.ready);
-      await checks[name](page, relay);
+      await checks[name](page);
       say(`PASS ${name}`);
     } catch (e) {
       failed++;

@@ -1,14 +1,10 @@
-// "Listen in the browser" end to end in headless Chromium: the invite page as the Pages workflow
-// stages it, against real `mosh` hosts through a local iroh relay. Every share is mosh's own test
-// tone, every mosh output is `none` with an empty XDG_RUNTIME_DIR, and Playwright mutes Chromium,
-// so nothing can reach a sound device. Tickets are never printed.
+// Playwright mutes headless Chromium, so the page plays to no speaker.
 //
 //   SITE=<folder with join/index.html and join/listen/ from ../build.sh> \
 //   MOSH=<mosh built with the spike's mosh-spike-relay.patch> CA=<ca.der> \
 //   RELAY_BIN=<iroh-relay> RELAY_CONFIG=<relay.toml> [SHOTS=<folder for screenshots>] \
 //   node page-e2e.cjs [check ...]
 //
-// The served copy of the page may also connect to the local relay, which the real CSP refuses.
 const { chromium } = require('playwright');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
@@ -80,7 +76,6 @@ async function host(extra = []) {
   return h;
 }
 
-/** `widen` lets the served page reach the local relay. */
 function serve() {
   const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.wasm': 'application/wasm' };
   const local = RELAY.replace(/\/$/, '');
@@ -99,7 +94,6 @@ function serve() {
   return new Promise((r) => server.listen(PORT, '0.0.0.0', () => r(server)));
 }
 
-/** Records CSP violations, and taps what the player puts out into an analyser. */
 function probe() {
   window.violations = [];
   document.addEventListener('securitypolicyviolation', (e) => window.violations.push(`${e.effectiveDirective} ${e.blockedURI}`));
@@ -112,7 +106,6 @@ function probe() {
     }
     return connect.call(this, to, ...rest);
   };
-  /** The pitch and level of the last 0.68 s of what played. */
   window.played = () => {
     if (!window.tap) return null;
     const x = new Float32Array(window.tap.fftSize);
@@ -204,12 +197,11 @@ function probe() {
     say('  host log:', latency.text);
     await shot(page, '3-playing.png');
 
-    // The room as the host sends it, read by a second guest that leaves at once.
     const members = await page.evaluate(async ([ticket, relay]) => {
       const { default: init, Listener } = await import('/join/listen/mosh_listener.js');
       await init();
       let room;
-      const second = await Listener.join(ticket, 'second', new Uint8Array(0), [relay], (e) => { room ??= e.type === 'room' ? e : undefined; }, () => {});
+      const second = await Listener.join(ticket, 'second', new Uint8Array(0), [relay], (e) => { room ??= e.type === 'room' ? e : undefined; }, () => {}, new Promise(() => {}));
       second.leave();
       return room.members.map(({ name, listenOnly }) => ({ name, listenOnly }));
     }, [h.ticket, RELAY]);
@@ -238,7 +230,6 @@ function probe() {
     await saying(page, /^You left the room\.$/);
     assert(await page.isVisible('#join') && !(await page.isVisible('#room')) && !(await page.isVisible('#leave')));
 
-    // The same page joins again, then goes away: `pagehide` leaves.
     await page.click('#join-button');
     await until('audio again', async () => (await counters(page)).decoded >= 50);
     const closed = Date.now();
@@ -289,7 +280,6 @@ function probe() {
     await h.stop('SIGKILL');
     await taken.close();
 
-    // A new host: the last one now knows this key, and would let it in on any token.
     h = await host();
 
     const at = h.ticket.length - 8;
@@ -302,7 +292,6 @@ function probe() {
 
   await check('relay override', async () => {
     const h = await host();
-    // 127.0.0.2 is this machine, but not a name the override is read on.
     const page = await visit(h.ticket, '127.0.0.2');
     await join(page);
     await saying(page, /relay/);
@@ -322,7 +311,6 @@ function probe() {
   });
 
   await check('csp', async () => {
-    // The page as deployed, with no override: every default relay is allowed, others are not.
     const strict = await chromium.launch({ args: ['--host-resolver-rules=MAP *.iroh.link 127.0.0.2, MAP *.iroh.link. 127.0.0.2, MAP evil.example 127.0.0.2', '--no-proxy-server'] });
     const page = await strict.newPage();
     await page.addInitScript(probe);

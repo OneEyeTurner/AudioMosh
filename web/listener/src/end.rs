@@ -1,6 +1,3 @@
-//! Why the page's time in a room ended, or did not: each case means what it means to the app's
-//! guest (`mosh-engine`'s `guest.rs`).
-
 use iroh::endpoint::{ConnectionError, TransportErrorCode};
 use mosh_core::ids::MemberIdx;
 use mosh_core::migrate::Answer;
@@ -14,22 +11,26 @@ use mosh_core::wire::{
 const NO_ALPN: u8 = 120;
 
 const CLOSED: &str = "The host closed the connection.";
+const REPLACED: &str = "Another join from this device took over.";
 
-/// What the `ended` event says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Reason {
     Left,
     Kicked,
     RoomEnded,
-    /// Any refusal without a reason of its own, with a sentence for the person.
-    Refused(String),
+    /// Any refusal without a reason of its own. `again`: the same invite may work on another try.
+    Refused {
+        sentence: String,
+        again: bool,
+    },
     InviteExpired,
     InviteUsedUp,
     InviteUnknown,
     NotAdmitted,
     Lost,
-    /// No relay the page allows leads to the host, or the relay could not be reached.
-    Relay,
+    Relay {
+        again: bool,
+    },
 }
 
 impl Reason {
@@ -38,42 +39,71 @@ impl Reason {
             Reason::Left => "left",
             Reason::Kicked => "kicked",
             Reason::RoomEnded => "room-ended",
-            Reason::Refused(_) => "refused",
+            Reason::Refused { .. } => "refused",
             Reason::InviteExpired => "invite-expired",
             Reason::InviteUsedUp => "invite-used-up",
             Reason::InviteUnknown => "invite-unknown",
             Reason::NotAdmitted => "not-admitted",
             Reason::Lost => "lost",
-            Reason::Relay => "relay",
+            Reason::Relay { .. } => "relay",
         }
     }
 
-    pub(crate) fn refused(detail: impl Into<String>) -> Reason {
-        Reason::Refused(detail.into())
+    /// Whether the same invite may work on another try, at once or under another name.
+    pub(crate) fn again(&self) -> bool {
+        match self {
+            Reason::Left | Reason::NotAdmitted | Reason::Lost => true,
+            Reason::Refused { again, .. } | Reason::Relay { again } => *again,
+            Reason::Kicked
+            | Reason::RoomEnded
+            | Reason::InviteExpired
+            | Reason::InviteUsedUp
+            | Reason::InviteUnknown => false,
+        }
     }
 
-    /// What the host's `Rejected` to a join says.
+    /// `words` may lack a capital and a full stop, as `Reject`'s do.
+    pub(crate) fn refused(words: impl Into<String>, again: bool) -> Reason {
+        let words = words.into();
+        let mut chars = words.chars();
+        let mut sentence: String = chars
+            .next()
+            .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect());
+        if !sentence.ends_with('.') {
+            sentence.push('.');
+        }
+        Reason::Refused { sentence, again }
+    }
+
     fn of_reject(r: &Reject) -> Reason {
         match r {
             Reject::InviteExpired => Reason::InviteExpired,
             Reject::InviteUsedUp => Reason::InviteUsedUp,
             Reject::NotAdmitted => Reason::NotAdmitted,
-            other => Reason::refused(other.to_string()),
+            other => Reason::refused(
+                other.to_string(),
+                matches!(
+                    other,
+                    Reject::RoomFull
+                        | Reject::BadName
+                        | Reject::NameTaken
+                        | Reject::KnockTimeout
+                        | Reject::TooManyKnocks
+                ),
+            ),
         }
     }
 }
 
-/// How one dial of a host failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DialError {
     Rejected(Reject),
-    /// The far end closed with this application code before its Welcome.
     Closed(u64),
-    /// The far end refuses connections: it is a guest, not a host.
     Refused,
     OtherVersion,
     KnockUnanswered,
-    /// No answer, a failed handshake, or an answer out of turn.
+    /// The host answered, with what a join cannot take.
+    OutOfTurn,
     Failed,
 }
 
@@ -95,7 +125,6 @@ impl DialError {
         }
     }
 
-    /// What the first join's failure tells the person. A search only asks for [`Self::answer`].
     pub(crate) fn reason(&self) -> Reason {
         let code = |c: u32| u64::from(c);
         match self {
@@ -103,21 +132,24 @@ impl DialError {
             DialError::Closed(c) if *c == code(CLOSE_UNKNOWN_INVITE) => Reason::InviteUnknown,
             DialError::Closed(c) if *c == code(CLOSE_KICKED) => Reason::Kicked,
             DialError::Closed(c) if *c == code(CLOSE_ROOM_ENDED) => Reason::RoomEnded,
-            DialError::Closed(c) if *c == code(CLOSE_REPLACED) => {
-                Reason::refused("Another join from this device took over.")
-            }
+            DialError::Closed(c) if *c == code(CLOSE_REPLACED) => Reason::refused(REPLACED, true),
             DialError::Closed(c) if *c == code(CLOSE_MOVED) => {
-                Reason::refused("The host changed. Ask for a new link.")
+                Reason::refused("The host changed. Ask for a new link.", false)
             }
-            DialError::Closed(c) if *c == code(CLOSE_PROTOCOL) => Reason::refused(CLOSED),
-            DialError::Refused => {
-                Reason::refused("That device is not hosting a room now. Ask for a new link.")
+            DialError::Closed(c) if *c == code(CLOSE_PROTOCOL) => Reason::refused(CLOSED, true),
+            DialError::Refused => Reason::refused(
+                "That device is not hosting a room now. Ask for a new link.",
+                false,
+            ),
+            DialError::OtherVersion => Reason::refused(
+                "The host needs a newer version of AudioMosh. Ask your friend to update it and \
+                 send a new link.",
+                false,
+            ),
+            DialError::KnockUnanswered => {
+                Reason::refused("The host did not answer. Try again.", true)
             }
-            DialError::OtherVersion => {
-                Reason::refused("The host runs another version of AudioMosh.")
-            }
-            DialError::KnockUnanswered => Reason::refused("The host did not answer. Try again."),
-            DialError::Closed(_) | DialError::Failed => Reason::Lost,
+            DialError::Closed(_) | DialError::OutOfTurn | DialError::Failed => Reason::Lost,
         }
     }
 
@@ -130,20 +162,13 @@ impl DialError {
     }
 }
 
-/// What the loss of the host's connection means.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Loss {
     Over(Reason),
-    /// The host handed the room to this member.
     Moved(MemberIdx),
-    /// The host is gone: search for the room.
     Lost,
 }
 
-/// What a failed connection means to member `me`, which last trusted `trusted`, from why it
-/// closed. A close that names a new host other than `me` is a hand-off. A host that ended the
-/// room, removed us or refused us says so with its code. Anything else, a timeout above all,
-/// means the host is gone.
 pub(crate) fn loss(close: Option<&ConnectionError>, trusted: &RoomState, me: MemberIdx) -> Loss {
     let Some(ConnectionError::ApplicationClosed(c)) = close else {
         return Loss::Lost;
@@ -154,7 +179,11 @@ pub(crate) fn loss(close: Option<&ConnectionError>, trusted: &RoomState, me: Mem
         && let [to] = c.reason[..]
     {
         let to = MemberIdx(to);
-        if to != me && to != trusted.host && trusted.members.contains_key(&to) {
+        // Only a host before `/31` hands the page the room, when no app member is left to take it.
+        if to == me {
+            return Loss::Over(Reason::RoomEnded);
+        }
+        if to != trusted.host && trusted.members.contains_key(&to) {
             return Loss::Moved(to);
         }
     }
@@ -165,9 +194,9 @@ pub(crate) fn loss(close: Option<&ConnectionError>, trusted: &RoomState, me: Mem
     } else if is(CLOSE_ROOM_ENDED) {
         Loss::Over(Reason::RoomEnded)
     } else if is(CLOSE_REPLACED) {
-        Loss::Over(Reason::refused("Another join from this device took over."))
+        Loss::Over(Reason::refused(REPLACED, true))
     } else if is(CLOSE_PROTOCOL) {
-        Loss::Over(Reason::refused(CLOSED))
+        Loss::Over(Reason::refused(CLOSED, true))
     } else {
         Loss::Lost
     }
@@ -187,7 +216,6 @@ mod tests {
         })
     }
 
-    /// Member 0 hosts, members 1 and 2 are guests.
     fn room() -> RoomState {
         let mut s = RoomState::default();
         for i in 0..3 {
@@ -213,7 +241,7 @@ mod tests {
         assert_eq!(of(CLOSE_KICKED, b"kicked"), Loss::Over(Reason::Kicked));
         assert_eq!(of(CLOSE_ROOM_ENDED, b""), Loss::Over(Reason::RoomEnded));
         for code in [CLOSE_PROTOCOL, CLOSE_REPLACED] {
-            let Loss::Over(Reason::Refused(_)) = of(code, b"") else {
+            let Loss::Over(Reason::Refused { again: true, .. }) = of(code, b"") else {
                 panic!("code {code}");
             };
         }
@@ -230,7 +258,11 @@ mod tests {
         let s = room();
         let moved = |reason| loss(Some(&closed(CLOSE_MOVED, reason)), &s, MemberIdx(2));
         assert_eq!(moved(&[1]), Loss::Moved(MemberIdx(1)));
-        assert_eq!(moved(&[2]), Loss::Lost, "the page cannot host");
+        assert_eq!(
+            moved(&[2]),
+            Loss::Over(Reason::RoomEnded),
+            "handed to the page, which cannot host"
+        );
         assert_eq!(moved(&[0]), Loss::Lost, "already the host");
         assert_eq!(moved(&[9]), Loss::Lost, "no such member");
         assert_eq!(moved(b""), Loss::Lost, "a host that stepped down");
@@ -242,16 +274,25 @@ mod tests {
         assert_eq!(name(Reject::InviteExpired), "invite-expired");
         assert_eq!(name(Reject::InviteUsedUp), "invite-used-up");
         assert_eq!(name(Reject::NotAdmitted), "not-admitted");
+        let said = |r: Reject| match DialError::Rejected(r).reason() {
+            Reason::Refused { sentence, again } => (sentence, again),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(said(Reject::RoomFull), ("Room is full.".into(), true));
+        assert_eq!(
+            said(Reject::InviteRevoked),
+            (
+                "The host turned this invite off. Ask for a new link.".into(),
+                false
+            )
+        );
         for r in [
-            Reject::InviteRevoked,
-            Reject::RoomFull,
             Reject::BadName,
             Reject::NameTaken,
             Reject::KnockTimeout,
             Reject::TooManyKnocks,
         ] {
-            let text = r.to_string();
-            assert_eq!(DialError::Rejected(r).reason(), Reason::Refused(text));
+            assert!(said(r).1);
         }
         let unknown = DialError::of_connection(&closed(CLOSE_UNKNOWN_INVITE, b""));
         assert_eq!(unknown.reason(), Reason::InviteUnknown);

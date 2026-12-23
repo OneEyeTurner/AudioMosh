@@ -1,5 +1,3 @@
-//! What the page hears, as the plain objects `on_event` gets.
-
 use mosh_core::ids::{MemberIdx, StreamKey};
 use mosh_core::room::RoomState;
 use serde_json::{Value, json};
@@ -28,9 +26,13 @@ impl Event<'_> {
             Event::Room(state, me) => room(state, me),
             Event::Searching => json!({ "type": "searching" }),
             Event::Ended(reason) => {
-                let mut event = json!({ "type": "ended", "reason": reason.name() });
-                if let Reason::Refused(detail) = reason {
-                    event["detail"] = json!(detail);
+                let mut event = json!({
+                    "type": "ended",
+                    "reason": reason.name(),
+                    "again": reason.again(),
+                });
+                if let Reason::Refused { sentence, .. } = reason {
+                    event["detail"] = json!(sentence);
                 }
                 event
             }
@@ -38,7 +40,7 @@ impl Event<'_> {
     }
 }
 
-/// The room's members and stage. Every name came from a peer, so the page shows it as text only.
+/// Every name came from a peer, so the page shows it as text only.
 fn room(s: &RoomState, me: MemberIdx) -> Value {
     let members: Vec<Value> = s
         .members
@@ -47,7 +49,6 @@ fn room(s: &RoomState, me: MemberIdx) -> Value {
             json!({
                 "idx": idx.0,
                 "name": m.name,
-                // The app's shape: named options (`app/src-tauri/src/view.rs`).
                 "avatar": m.avatar,
                 "listenOnly": m.listen_only,
                 "away": m.is_away(),
@@ -128,11 +129,11 @@ mod tests {
     fn only_a_refusal_carries_detail() {
         assert_eq!(
             Event::Ended(&Reason::Kicked).to_json(),
-            json!({ "type": "ended", "reason": "kicked" })
+            json!({ "type": "ended", "reason": "kicked", "again": false })
         );
         assert_eq!(
-            Event::Ended(&Reason::refused("room is full")).to_json(),
-            json!({ "type": "ended", "reason": "refused", "detail": "room is full" })
+            Event::Ended(&Reason::refused("room is full", true)).to_json(),
+            json!({ "type": "ended", "reason": "refused", "again": true, "detail": "Room is full." })
         );
     }
 }

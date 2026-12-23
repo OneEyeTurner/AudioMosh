@@ -1,6 +1,3 @@
-//! Joining a room, listening in it, and finding it again: the app's guest (`mosh-engine`'s
-//! `guest.rs` and `search.rs`) less everything a member does but listen.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -9,8 +6,8 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use iroh::endpoint::{
-    ConnectOptions, Connection, ConnectionError, IdleTimeout, QuicTransportConfig, RecvStream,
-    SendStream, presets,
+    ConnectOptions, Connection, ConnectionError, IdleTimeout, Incoming, QuicTransportConfig,
+    RecvStream, SendStream, presets,
 };
 use iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, SecretKey};
 use mosh_core::avatar::Avatar;
@@ -18,10 +15,10 @@ use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, StreamKey};
 use mosh_core::invite::{InviteToken, KNOCK_TIMEOUT_MS};
 use mosh_core::latency;
 use mosh_core::migrate::{Answer, DIAL_MS, Search, accepts};
-use mosh_core::room::{Profile, RoomState, move_host};
+use mosh_core::room::{Profile, Reject, RoomState, move_host};
 use mosh_core::wire::{
-    ALPN, ALPNS, CLOSE_LEFT, FrameDecoder, GuestMsg, HostMsg, Version, encode_frame_for,
-    parse_datagram, valid_addr,
+    ALPN, ALPNS, CLOSE_LEFT, CLOSE_PROTOCOL, CLOSE_UNKNOWN_INVITE, FrameDecoder, GuestMsg, HostMsg,
+    ON_KEY, Version, encode_frame_for, parse_datagram, valid_addr,
 };
 use n0_future::time::{Instant, interval, sleep_until, timeout};
 use tokio::sync::watch;
@@ -32,24 +29,21 @@ use crate::{relay, ticket};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
-/// The host's own knock timeout, and a margin so that the host's `KnockTimeout` arrives first.
+/// The margin lets the host's `KnockTimeout` arrive first.
 const KNOCK_WAIT: Duration = Duration::from_millis(KNOCK_TIMEOUT_MS + 10_000);
-/// How long to wait to learn the close code of a connection whose control stream ended.
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
-/// How soon a member that did not answer is dialed again within its turn.
 const RETRY: Duration = Duration::from_millis(250);
-/// The token a member brings back to its room: it is let in on its key.
-const ON_KEY: InviteToken = InviteToken([0; 16]);
-/// No delay said: the page has not told one.
-const NO_DELAY: u32 = u32::MAX;
+const DELAY_NOT_TOLD: u32 = u32::MAX;
+/// A first join speaks only to a host that reads `listen_only`. An older one would put the page
+/// in its line to host the room. A search speaks every version, because the member it finds may
+/// be older.
+const FIRST_JOIN: Version = Version::V31;
 
-/// The page's two callbacks.
 pub(crate) trait Page {
     fn event(&self, event: Event<'_>);
     fn audio(&self, key: u32, seq: u32, payload: &[u8]);
 }
 
-/// What the page's handle shares with the task that runs the room.
 pub(crate) struct Control {
     left: watch::Sender<bool>,
     conn: Mutex<Option<Connection>>,
@@ -61,7 +55,7 @@ impl Control {
         Control {
             left: watch::Sender::new(false),
             conn: Mutex::new(None),
-            own_delay: AtomicU32::new(NO_DELAY),
+            own_delay: AtomicU32::new(DELAY_NOT_TOLD),
         }
     }
 
@@ -78,7 +72,6 @@ impl Control {
         self.own_delay.store(ms, Ordering::Relaxed);
     }
 
-    /// Closes now, so the host hears it even when the page goes away right after.
     pub(crate) fn leave(&self) {
         self.left.send_replace(true);
         if let Some(conn) = &*self.conn() {
@@ -87,7 +80,6 @@ impl Control {
     }
 }
 
-/// A connection to a host that welcomed us.
 struct Link {
     conn: Connection,
     send: SendStream,
@@ -106,21 +98,22 @@ pub(crate) struct Session<P> {
     control: Arc<Control>,
 }
 
-/// A session the host welcomed, ready to [`Welcomed::run`].
 pub(crate) struct Welcomed<P> {
     session: Session<P>,
     link: Link,
 }
 
-/// Joins the room in `invite` as `name`, only listening, with the identity `key`, or a new one
-/// when it is empty. Nothing connects unless the ticket's relay is one of `relays`. Every failure
-/// reaches the page as `ended` before it is returned.
+/// Joins the room in `invite` as `name`, with the identity `key`, or a new one when it is empty.
+/// Nothing connects unless the ticket's relay is one of `relays`. `cancel` leaves the join, also
+/// while the host has not answered a knock. Every failure reaches the page as `ended` before it
+/// is returned.
 pub(crate) async fn join<P: Page>(
     invite: &str,
     name: String,
     key: &[u8],
     relays: &[String],
     page: P,
+    cancel: impl Future<Output = ()>,
 ) -> Result<Welcomed<P>, Reason> {
     let fail = |page: &P, reason: Reason| {
         page.event(Event::Ended(&reason));
@@ -128,27 +121,33 @@ pub(crate) async fn join<P: Page>(
     };
     let ticket = match ticket::parse_invite(invite) {
         Ok(ticket) => ticket,
-        Err(e) => return fail(&page, Reason::refused(e.to_string())),
+        Err(e) => return fail(&page, Reason::refused(e.to_string(), false)),
     };
     let secret = match <[u8; 32]>::try_from(key) {
         Ok(bytes) => SecretKey::from_bytes(&bytes),
         Err(_) if key.is_empty() => SecretKey::generate(),
-        Err(_) => return fail(&page, Reason::refused("The identity must be 32 bytes.")),
+        Err(_) => {
+            return fail(
+                &page,
+                Reason::refused("The identity must be 32 bytes.", false),
+            );
+        }
     };
     let relays = relay::parse(relays);
     let Some(addr) = relay::ticket_addr(&ticket.addr, &relays) else {
-        return fail(&page, Reason::Relay);
+        return fail(&page, Reason::Relay { again: false });
     };
     let bound = Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Custom(
             relays.iter().cloned().collect::<RelayMap>(),
         ))
         .secret_key(secret)
+        .alpns(ALPNS.iter().map(|a| a.to_vec()).collect())
         .transport_config(transport())
         .bind()
         .await;
     let Ok(endpoint) = bound else {
-        return fail(&page, Reason::Relay);
+        return fail(&page, Reason::Relay { again: true });
     };
     let session = Session {
         endpoint,
@@ -157,53 +156,56 @@ pub(crate) async fn join<P: Page>(
         page,
         control: Arc::new(Control::new()),
     };
-    enter(session, addr, ticket.invite).await
+    enter(session, addr, ticket.invite, cancel).await
 }
 
-/// Joins the host at `addr` with `session`'s endpoint.
 async fn enter<P: Page>(
     session: Session<P>,
     addr: EndpointAddr,
     invite: InviteToken,
+    cancel: impl Future<Output = ()>,
 ) -> Result<Welcomed<P>, Reason> {
     let knocking = || session.page.event(Event::Knocking);
-    let dialed = dial(
+    let dialing = dial(
         &session.endpoint,
         addr,
         invite,
         session.me_as.clone(),
+        FIRST_JOIN,
         CONNECT_TIMEOUT,
         knocking,
-    )
-    .await;
-    match dialed {
-        Ok(link) => {
+    );
+    // Losing the race drops the dial, which closes its connection as a leave.
+    let dialed = tokio::select! {
+        biased;
+        () = cancel => None,
+        dialed = dialing => Some(dialed),
+    };
+    let reason = match dialed {
+        Some(Ok(link)) => {
             *session.control.conn() = Some(link.conn.clone());
             session.page.event(Event::Joined(link.me));
             session.page.event(Event::Room(&link.state, link.me));
-            Ok(Welcomed { session, link })
+            return Ok(Welcomed { session, link });
         }
-        Err(e) => {
+        Some(Err(e)) => {
             // A home relay that connects shows the relay is not what failed.
             let online = n0_future::future::poll_once(session.endpoint.online())
                 .await
                 .is_some();
-            let reason = match e {
-                DialError::Failed if !online => Reason::Relay,
+            match e {
+                DialError::Failed if !online => Reason::Relay { again: true },
                 e => e.reason(),
-            };
-            session.endpoint.close().await;
-            session.page.event(Event::Ended(&reason));
-            Err(reason)
+            }
         }
-    }
+        None => Reason::Left,
+    };
+    session.endpoint.close().await;
+    session.page.event(Event::Ended(&reason));
+    Err(reason)
 }
 
 impl<P: Page> Welcomed<P> {
-    pub(crate) fn key(&self) -> [u8; 32] {
-        self.session.endpoint.secret_key().to_bytes()
-    }
-
     pub(crate) fn control(&self) -> Arc<Control> {
         self.session.control.clone()
     }
@@ -212,46 +214,47 @@ impl<P: Page> Welcomed<P> {
     /// endpoint.
     pub(crate) async fn run(self) {
         let Welcomed { session, link } = self;
-        let mut left = session.control.left.subscribe();
-        let reason = tokio::select! {
-            biased;
-            _ = async { let _ = left.wait_for(|l| *l).await; } => Reason::Left,
-            reason = session.follow(link) => reason,
-        };
-        // A leave from inside a callback may have come after the last look.
-        let reason = if session.control.has_left() {
-            Reason::Left
-        } else {
-            reason
-        };
+        let reason = session.follow(link).await;
         session.page.event(Event::Ended(&reason));
         session.endpoint.close().await;
     }
 }
 
 impl<P: Page> Session<P> {
-    /// Nothing but `ended` reaches a page that left.
-    fn emit(&self, event: Event<'_>) {
+    fn tell_unless_left(&self, event: Event<'_>) {
         if !self.control.has_left() {
             self.page.event(event);
         }
     }
 
-    async fn follow(&self, mut link: Link) -> Reason {
+    /// Follows the room from host to host until it is over for the page, and says why.
+    async fn follow(&self, link: Link) -> Reason {
+        let mut left = self.control.left.subscribe();
+        let reason = tokio::select! {
+            biased;
+            _ = async { let _ = left.wait_for(|l| *l).await; } => Reason::Left,
+            reason = self.rooms(link) => reason,
+        };
+        // A leave from inside a callback may have come after the last look.
+        if self.control.has_left() {
+            Reason::Left
+        } else {
+            reason
+        }
+    }
+
+    async fn rooms(&self, mut link: Link) -> Reason {
         loop {
             let me = link.me;
             let mut trusted = link.state.clone();
             let loss = self.listen(link, &mut trusted).await;
-            // Whatever ended it, as the app's guest does: a connection that still stands would
-            // keep the page in the room. This does nothing after a leave or a `moved`.
+            // A connection that still stands would keep the page in the room.
             if let Some(conn) = self.control.conn().take() {
                 conn.close(0u32.into(), b"bye");
             }
             let handed_off = match loss {
                 Loss::Over(reason) => return reason,
                 Loss::Moved(to) => {
-                    // A guest that read the close before the hand-off state names the new host
-                    // itself.
                     if trusted.host != to {
                         let _ = move_host(&mut trusted, to);
                     }
@@ -259,18 +262,18 @@ impl<P: Page> Session<P> {
                 }
                 Loss::Lost => false,
             };
-            self.emit(Event::Searching);
+            self.tell_unless_left(Event::Searching);
             let Some(found) = self.search(&trusted, me, handed_off).await else {
                 return Reason::Lost;
             };
             link = found;
             *self.control.conn() = Some(link.conn.clone());
-            self.emit(Event::Room(&link.state, link.me));
+            self.tell_unless_left(Event::Room(&link.state, link.me));
         }
     }
 
     /// Listens to one host until the connection is lost or says the room is over. `trusted`
-    /// follows the host's states.
+    /// follows the host's states, and never names the page as host.
     async fn listen(&self, link: Link, trusted: &mut RoomState) -> Loss {
         let Link {
             conn,
@@ -291,14 +294,15 @@ impl<P: Page> Session<P> {
         loop {
             tokio::select! {
                 msg = read(&mut recv, &mut dec) => match msg {
+                    Ok(Some(HostMsg::State(state))) if state.host == me => {
+                        // An older host that leaves with no app member left hands the page the
+                        // room, then closes with `CLOSE_MOVED`. A newer one never does.
+                        if version >= Version::V31 {
+                            return Loss::Over(Reason::Lost);
+                        }
+                    }
                     Ok(Some(HostMsg::State(state))) => {
                         if state.host != trusted.host {
-                            // A host before `audiomosh/31` may name us. Any close but `moved`
-                            // tells it we did not take the room, and it takes it back.
-                            if state.host == me {
-                                conn.close(0u32.into(), b"bye");
-                                return Loss::Lost;
-                            }
                             // Closing tells the old host that the hand-off was read.
                             conn.close(0u32.into(), b"moved");
                             let to = state.host;
@@ -306,7 +310,7 @@ impl<P: Page> Session<P> {
                             return Loss::Moved(to);
                         }
                         *trusted = state;
-                        self.emit(Event::Room(trusted, me));
+                        self.tell_unless_left(Event::Room(trusted, me));
                         let keys = stage_keys(trusted);
                         if keys != subscribed {
                             subscribed = keys;
@@ -350,15 +354,14 @@ impl<P: Page> Session<P> {
                         return lost(trusted);
                     }
                 }
-                // Guests serve nothing, so a dial from another member is refused at once, which
-                // tells a searching member that a host is alive.
+                // A refusal tells a searching member that a host is alive.
                 Some(incoming) = self.endpoint.accept() => incoming.refuse(),
             }
         }
     }
 
-    /// Looks for the room as `mosh-engine`'s `search.rs` does, but never hosts: the page is not
-    /// in the line. `None` when the search ran out of time.
+    /// Looks for the room as the app's guest does, but never hosts. `None` when the search ran
+    /// out of time.
     async fn search(&self, trusted: &RoomState, me: MemberIdx, handed_off: bool) -> Option<Link> {
         let started = Instant::now();
         let now = || started.elapsed().as_millis() as u64;
@@ -367,7 +370,9 @@ impl<P: Page> Session<P> {
             false => Search::new(trusted, me, 0),
         };
         let my_key = PeerId(*self.endpoint.id().as_bytes());
+        let members: BTreeSet<PeerId> = trusted.members.values().map(|m| m.peer).collect();
         let mut dials = FuturesUnordered::new();
+        let mut answers = FuturesUnordered::new();
         let mut dialing: BTreeSet<MemberIdx> = BTreeSet::new();
         let mut retry_at: BTreeMap<MemberIdx, Instant> = BTreeMap::new();
         loop {
@@ -392,7 +397,15 @@ impl<P: Page> Session<P> {
                 let me_as = self.me_as.clone();
                 dials.push(async move {
                     let connect = Duration::from_millis(DIAL_MS);
-                    let dialed = dial(&self.endpoint, addr, ON_KEY, me_as, connect, || {});
+                    let dialed = dial(
+                        &self.endpoint,
+                        addr,
+                        ON_KEY,
+                        me_as,
+                        Version::V20,
+                        connect,
+                        || {},
+                    );
                     let r = timeout(connect, dialed).await;
                     (who, r.unwrap_or(Err(DialError::Failed)))
                 });
@@ -420,20 +433,44 @@ impl<P: Page> Session<P> {
                         Err(e) => search.answer(who, e.answer(), now()),
                     }
                 }
-                // Unanswered, not refused: a refusal would say a host is alive.
-                Some(incoming) = self.endpoint.accept() => incoming.ignore(),
+                Some(incoming) = self.endpoint.accept() => {
+                    answers.push(timeout(CONNECT_TIMEOUT, not_hosting(incoming, &members)));
+                }
+                Some(_) = answers.next() => {}
                 _ = sleep_until(wake) => {}
             }
         }
     }
 }
 
+/// Tells a member that dials the searching page that the page does not host, as the app's
+/// searcher does. A `/30` member behind which the page stands dials it in turn, and while that
+/// dial is unanswered it may not host for the page's own dial.
+async fn not_hosting(incoming: Incoming, members: &BTreeSet<PeerId>) {
+    let Ok(accepting) = incoming.accept() else {
+        return;
+    };
+    let Ok(conn) = accepting.await else { return };
+    if !members.contains(&PeerId(*conn.remote_id().as_bytes())) {
+        conn.close(CLOSE_UNKNOWN_INVITE.into(), b"");
+        return;
+    }
+    let version = Version::from_alpn(conn.alpn()).unwrap_or(Version::V20);
+    let answer = HostMsg::Rejected(Reject::NotHosting);
+    if let Ok((mut send, _recv)) = conn.accept_bi().await
+        && let Some(frame) = encode_frame_for(&answer, version)
+        && send.write_all(&frame).await.is_ok()
+    {
+        let _ = send.finish();
+        let _ = timeout(CLOSE_WAIT, conn.closed()).await;
+    }
+    conn.close(CLOSE_PROTOCOL.into(), b"");
+}
+
 fn stage_keys(state: &RoomState) -> Vec<StreamKey> {
     state.stage.iter().map(|seat| seat.key).collect()
 }
 
-/// Closes a join's connection as a leave when the join fails or is dropped. The host may have
-/// let the page in already, and any other close would keep it in the room as away.
 struct LeaveOnDrop(Option<Connection>);
 
 impl Drop for LeaveOnDrop {
@@ -444,18 +481,19 @@ impl Drop for LeaveOnDrop {
     }
 }
 
-/// Joins the host at `addr`: connect within `connect_timeout`, send `Hello`, and wait for the
-/// answer. `knocking` hears when the host puts us in its waiting list.
 async fn dial(
     endpoint: &Endpoint,
     addr: EndpointAddr,
     invite: InviteToken,
     me_as: Profile,
+    oldest: Version,
     connect_timeout: Duration,
     knocking: impl FnOnce(),
 ) -> Result<Link, DialError> {
-    let older = ALPNS.iter().filter(|a| **a != ALPN).map(|a| a.to_vec());
-    let options = ConnectOptions::new().with_additional_alpns(older.collect());
+    let older = ALPNS
+        .iter()
+        .filter(|a| **a != ALPN && Version::from_alpn(a) >= Some(oldest));
+    let options = ConnectOptions::new().with_additional_alpns(older.map(|a| a.to_vec()).collect());
     let connecting = async {
         let connecting = endpoint
             .connect_with_opts(addr, ALPN, options)
@@ -468,7 +506,6 @@ async fn dial(
         .map_err(|_| DialError::Failed)??;
     let version = Version::from_alpn(conn.alpn()).unwrap_or(Version::V20);
     let mut leave = LeaveOnDrop(Some(conn.clone()));
-    // Taken once the connection is up, so the endpoint has found its home relay.
     let hint = own_hint(endpoint);
     let mut deadline = Instant::now() + WELCOME_TIMEOUT;
     let opened = timeout(WELCOME_TIMEOUT, async {
@@ -498,7 +535,9 @@ async fn dial(
             }),
         };
         match next {
-            Ok(Some(HostMsg::Welcome { you, state })) if state.members.contains_key(&you) => {
+            Ok(Some(HostMsg::Welcome { you, state }))
+                if state.members.contains_key(&you) && state.host != you =>
+            {
                 leave.0 = None;
                 return Ok(Link {
                     conn,
@@ -517,13 +556,12 @@ async fn dial(
                     knocking();
                 }
             }
-            Ok(Some(_)) => return Err(DialError::Failed),
+            Ok(Some(_)) => return Err(DialError::OutOfTurn),
             Ok(None) | Err(()) => return Err(why_closed(&conn).await),
         }
     }
 }
 
-/// The connection error inside a failed connect.
 fn dial_error(e: &(dyn std::error::Error + 'static)) -> DialError {
     std::iter::successors(Some(e), |e| e.source())
         .find_map(|e| e.downcast_ref::<ConnectionError>())
@@ -536,7 +574,6 @@ async fn why_closed(conn: &Connection) -> DialError {
         .map_or(DialError::Failed, |e| DialError::of_connection(&e))
 }
 
-/// The page's home relay, and nothing else, as an app member says it.
 fn own_hint(endpoint: &Endpoint) -> PeerAddr {
     let hint = PeerAddr {
         relay: endpoint.addr().relay_urls().next().map(|u| u.to_string()),
@@ -549,7 +586,6 @@ fn own_hint(endpoint: &Endpoint) -> PeerAddr {
     }
 }
 
-/// Writes `msg` as the host's version reads it, or nothing when that version does not know it.
 async fn write(send: &mut SendStream, msg: &GuestMsg, version: Version) -> Result<(), ()> {
     match encode_frame_for(msg, version) {
         Some(frame) => send.write_all(&frame).await.map_err(|_| ()),
@@ -557,7 +593,7 @@ async fn write(send: &mut SendStream, msg: &GuestMsg, version: Version) -> Resul
     }
 }
 
-/// The next message, or `None` at the end of the stream. Cancel safe.
+/// Cancel safe, as noq's `RecvStream::read` is.
 async fn read(
     recv: &mut RecvStream,
     dec: &mut FrameDecoder<HostMsg>,
@@ -574,8 +610,6 @@ async fn read(
     }
 }
 
-/// The limits and timeouts of `mosh-engine`'s `net.rs`: the host counts a guest it has not heard
-/// from for 9 s as gone.
 fn transport() -> QuicTransportConfig {
     const WINDOW: u32 = 320 * 1024;
     QuicTransportConfig::builder()
@@ -596,8 +630,9 @@ mod tests {
     use super::*;
     use crate::ticket::RoomTicket;
     use mosh_core::room::join as add_member;
-    use mosh_core::wire::ALPN_30;
+    use mosh_core::wire::{ALPN_30, CLOSE_MOVED};
     use std::cell::RefCell;
+    use std::future::pending;
 
     #[derive(Default)]
     struct Heard(RefCell<Vec<serde_json::Value>>);
@@ -613,7 +648,8 @@ mod tests {
     /// The join fails on the first poll, so it needs no runtime, no relay and no network.
     fn refused_at_once(invite: &str, relays: &[String]) -> (Reason, Vec<serde_json::Value>) {
         let heard = Heard::default();
-        let joined = n0_future::future::block_on(join(invite, "web".into(), &[], relays, &heard));
+        let joined =
+            n0_future::future::block_on(join(invite, "web".into(), &[], relays, &heard, pending()));
         let Err(reason) = joined else {
             panic!("joined");
         };
@@ -637,7 +673,7 @@ mod tests {
     /// The page's session over loopback, and what it heard.
     async fn dialing(heard: &Heard) -> Session<&Heard> {
         Session {
-            endpoint: endpoint(&[]).await,
+            endpoint: endpoint(&ALPNS).await,
             me_as: Profile::listener("web", Avatar::default()),
             relays: Vec::new(),
             page: heard,
@@ -689,11 +725,11 @@ mod tests {
         let host = endpoint(&[ALPN_30]).await;
         let heard = Heard::default();
         let session = dialing(&heard).await;
-        let entering = enter(session, local_addr(&host), ON_KEY);
+        let entering = enter(session, local_addr(&host), ON_KEY, pending());
         let accepting = async { host.accept().await.unwrap().await };
         let (entered, accepted) = within(async { tokio::join!(entering, accepting) }).await;
         assert!(accepted.is_err(), "the handshake fails");
-        let Err(Reason::Refused(sentence)) = entered else {
+        let Err(Reason::Refused { sentence, .. }) = entered else {
             panic!("not refused");
         };
         assert!(
@@ -708,7 +744,7 @@ mod tests {
         let heard = Heard::default();
         let session = dialing(&heard).await;
         let entering = async {
-            match enter(session, local_addr(&host), ON_KEY).await {
+            match enter(session, local_addr(&host), ON_KEY, pending()).await {
                 Ok(welcomed) => {
                     welcomed.run().await;
                     None
@@ -737,7 +773,7 @@ mod tests {
         let heard = Heard::default();
         let session = dialing(&heard).await;
         let entering = async {
-            let welcomed = enter(session, local_addr(&host), ON_KEY).await;
+            let welcomed = enter(session, local_addr(&host), ON_KEY, pending()).await;
             welcomed.unwrap().run().await;
         };
         let hosting = async {
@@ -758,6 +794,117 @@ mod tests {
         assert_eq!(heard.0.borrow().last().unwrap()["reason"], "lost");
     }
 
+    #[tokio::test]
+    async fn leaving_while_knocking_closes_as_a_leave() {
+        let host = endpoint(&[ALPN]).await;
+        let heard = Heard::default();
+        let session = dialing(&heard).await;
+        let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
+        let cancelled = async {
+            let _ = cancelled.await;
+        };
+        let entering = enter(session, local_addr(&host), ON_KEY, cancelled);
+        let hosting = async {
+            let (conn, mut send, _recv, version) = hello(&host).await;
+            say(&mut send, &HostMsg::Knocking, version).await;
+            while heard.0.borrow().is_empty() {
+                n0_future::time::sleep(Duration::from_millis(10)).await;
+            }
+            cancel.send(()).unwrap();
+            conn.closed().await
+        };
+        let (entered, closed) = within(async { tokio::join!(entering, hosting) }).await;
+        assert!(matches!(entered, Err(Reason::Left)));
+        let ConnectionError::ApplicationClosed(c) = closed else {
+            panic!("{closed:?}");
+        };
+        assert_eq!(c.error_code, CLOSE_LEFT.into());
+        assert_eq!(names(&heard), ["knocking", "ended"]);
+    }
+
+    /// A `/30` host that leaves with no app member left names the page, which it cannot know only
+    /// listens, and closes with `CLOSE_MOVED`.
+    #[tokio::test]
+    async fn an_older_host_that_hands_the_page_the_room_ends_it() {
+        let host = endpoint(&[ALPN_30]).await;
+        let heard = Heard::default();
+        let session = dialing(&heard).await;
+        let entering = async {
+            let addr = local_addr(&host);
+            let me_as = session.me_as.clone();
+            let oldest = Version::V20;
+            let dialed = dial(
+                &session.endpoint,
+                addr,
+                ON_KEY,
+                me_as,
+                oldest,
+                CONNECT_TIMEOUT,
+                || {},
+            );
+            let link = dialed.await.unwrap();
+            *session.control.conn() = Some(link.conn.clone());
+            session.follow(link).await
+        };
+        let hosting = async {
+            let (conn, mut send, _recv, version) = hello(&host).await;
+            let mut state = two();
+            let you = MemberIdx(1);
+            let welcome = HostMsg::Welcome {
+                you,
+                state: state.clone(),
+            };
+            say(&mut send, &welcome, version).await;
+            state.host = you;
+            state.term += 1;
+            say(&mut send, &HostMsg::State(state), version).await;
+            n0_future::time::sleep(Duration::from_millis(300)).await;
+            conn.close(CLOSE_MOVED.into(), &[you.0]);
+            conn.closed().await
+        };
+        let (reason, _) = within(async { tokio::join!(entering, hosting) }).await;
+        assert_eq!(reason, Reason::RoomEnded);
+    }
+
+    /// Without this answer a `/30` member whose turn dials the page may never host for it.
+    #[tokio::test]
+    async fn a_searching_page_tells_a_member_that_it_does_not_host() {
+        let heard = Heard::default();
+        let session = dialing(&heard).await;
+        let ann = endpoint(&[]).await;
+        let mut trusted = RoomState::default();
+        for (key, name) in [
+            (PeerId([9; 32]), "host"),
+            (PeerId(*ann.id().as_bytes()), "ann"),
+            (PeerId(*session.endpoint.id().as_bytes()), "web"),
+        ] {
+            add_member(&mut trusted, key, name.into(), PeerAddr::default()).unwrap();
+        }
+        let dialing = async {
+            let conn = ann.connect(local_addr(&session.endpoint), ALPN_30).await;
+            let conn = conn.unwrap();
+            let (mut send, mut recv) = conn.open_bi().await.unwrap();
+            let hello = GuestMsg::Hello {
+                invite: ON_KEY,
+                name: "ann".into(),
+                addr: PeerAddr::default(),
+                avatar: Avatar::default(),
+                listen_only: false,
+            };
+            write(&mut send, &hello, Version::V30).await.unwrap();
+            let mut dec = FrameDecoder::<HostMsg>::speaking(Version::V30);
+            read(&mut recv, &mut dec).await
+        };
+        let answer = within(async {
+            tokio::select! {
+                answer = dialing => answer,
+                _ = session.search(&trusted, MemberIdx(2), false) => panic!("the search ended"),
+            }
+        })
+        .await;
+        assert_eq!(answer, Ok(Some(HostMsg::Rejected(Reject::NotHosting))));
+    }
+
     #[test]
     fn a_ticket_whose_relay_is_not_listed_fails_before_any_connection() {
         let host = SecretKey::from_bytes(&[5; 32]).public();
@@ -768,10 +915,10 @@ mod tests {
         };
         let listed = ["https://relay.example.net/".to_owned()];
         let (reason, events) = refused_at_once(&ticket.to_string(), &listed);
-        assert_eq!(reason, Reason::Relay);
+        assert_eq!(reason, Reason::Relay { again: false });
         assert_eq!(
             events,
-            [serde_json::json!({ "type": "ended", "reason": "relay" })]
+            [serde_json::json!({ "type": "ended", "reason": "relay", "again": false })]
         );
     }
 
@@ -780,7 +927,7 @@ mod tests {
         let (reason, _) = refused_at_once("mosh2secretjunk", &[]);
         assert_eq!(
             reason,
-            Reason::refused("That is not a valid AudioMosh invite.")
+            Reason::refused("That is not a valid AudioMosh invite.", false)
         );
     }
 }

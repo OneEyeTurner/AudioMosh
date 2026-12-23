@@ -1,14 +1,7 @@
-// The invite page's listener. `join.js` imports this when the friend presses "Listen in the
-// browser" and hands it the ticket. The ticket stays in memory: it goes to the guest in
-// `mosh_listener.js` and nowhere else. The guest joins the room, this decodes each Opus frame with
-// WebCodecs, and `player-worklet.js` plays it.
-
 const IDENTITY = 'audiomosh.web.identity';
 const NAME = 'audiomosh.web.name';
 const OPUS = { codec: 'opus', sampleRate: 48000, numberOfChannels: 2 };
 const FRAME_US = 20000;
-/** The player's jitter buffer target, `TARGET_FRAMES` in `web/player/src/stream.rs`. */
-const BUFFER_MS = 200;
 const LOCAL = ['localhost', '127.0.0.1'];
 
 const NO_OPUS = "This browser cannot play the room's audio, because it cannot decode Opus. Use a current Chrome, Edge, Firefox or Safari, or get AudioMosh.";
@@ -24,13 +17,6 @@ const ENDED = {
   lost: 'The connection to the room was lost.',
   relay: 'This page could not reach the room through the relay.',
 };
-/** The endings after which the same invite can work again, at once or under another name. */
-const AGAIN = ['left', 'lost', 'relay', 'refused', 'not-admitted'];
-
-/** A refusal's own words, which may lack a capital and a full stop. */
-const sentence = (text) => `${text.charAt(0).toUpperCase()}${text.slice(1).replace(/\.?$/, '.')}`;
-
-/** What the measurement harness reads. It never holds the ticket, the token or the key. */
 const counters = (window.moshListen = {});
 
 function restart() {
@@ -55,7 +41,7 @@ const say = (text) => {
   $('status').textContent = text;
 };
 
-// A browser may refuse storage. Then the name and the identity last as long as the page.
+// A browser may refuse storage, and then localStorage throws.
 const store = {
   get(key) {
     try {
@@ -67,24 +53,23 @@ const store = {
   set(key, value) {
     try {
       localStorage.setItem(key, value);
-    } catch {
-      // Nothing else depends on it.
-    }
+    } catch {}
   },
 };
 
-/** The page's 32-byte key, made on the first join and kept, so a reload is the same member. */
+let pageKey = null;
+
 function identity() {
-  let hex = store.get(IDENTITY);
+  let hex = store.get(IDENTITY) ?? pageKey;
   if (!/^[0-9a-f]{64}$/.test(hex ?? '')) {
     const bytes = crypto.getRandomValues(new Uint8Array(32));
     hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
     store.set(IDENTITY, hex);
   }
+  pageKey = hex;
   return Uint8Array.from(hex.match(/../g), (h) => parseInt(h, 16));
 }
 
-/** The relays the guest may dial. A page served from this machine, for tests, may name one. */
 function relays(defaults) {
   const local = LOCAL.includes(location.hostname) && new URLSearchParams(location.search).get('relay');
   return local ? [local] : defaults;
@@ -98,21 +83,23 @@ async function canDecode() {
   }
 }
 
-/** One visit to the room, from the press of Join to `ended`. */
-class Visit {
+export class Visit {
   constructor(context, onEnd) {
     this.context = context;
     this.onEnd = onEnd;
     this.node = null;
     this.listener = null;
     this.over = false;
-    /** The stream keys on stage, and a decoder for each that has sent a frame. */
+    this.bufferMs = 0;
+    this.abort = new AbortController();
+    this.cancelled = new Promise((resolve) => this.abort.signal.addEventListener('abort', resolve, { once: true }));
     this.stage = new Set();
     this.decoders = new Map();
     this.lastSeq = new Map();
   }
 
   async join(ticket, name) {
+    $('leave').hidden = false;
     const [{ default: init, Listener }] = await Promise.all([import('./mosh_listener.js'), this.startPlayer()]);
     await init();
     let listener;
@@ -124,14 +111,15 @@ class Visit {
         relays(Listener.default_relays()),
         (event) => this.event(event),
         (key, seq, payload) => this.audio(key, seq, payload),
+        this.cancelled,
       );
     } catch {
-      // The guest said why with `ended` first.
       return;
     }
     this.listener = listener;
+    // Leave was pressed as the host's welcome arrived.
+    if (this.abort.signal.aborted) listener.leave();
     this.sayDelay();
-    $('leave').hidden = false;
   }
 
   async startPlayer() {
@@ -142,7 +130,11 @@ class Visit {
     this.node = new AudioWorkletNode(this.context, 'mosh-player', { numberOfInputs: 0, outputChannelCount: [2] });
     const ready = new Promise((resolve, reject) => {
       this.node.onprocessorerror = () => reject(new Error('the player failed'));
-      this.node.port.onmessage = ({ data }) => (data.type === 'ready' ? resolve() : this.heard(data));
+      this.node.port.onmessage = ({ data }) => {
+        if (data.type !== 'ready') return this.heard(data);
+        this.bufferMs = data.bufferMs;
+        resolve();
+      };
     });
     this.node.connect(this.context.destination);
     this.post({ type: 'init', wasm }, [wasm]);
@@ -160,7 +152,6 @@ class Visit {
 
   heard(message) {
     if (message.type === 'firstSound') {
-      // From the context's clock to the page's, at the speaker.
       const at = this.context.getOutputTimestamp();
       counters.marks.firstSound ??= at.performanceTime + (message.contextTime - at.contextTime) * 1000;
     } else if (message.type === 'stats') {
@@ -171,10 +162,9 @@ class Visit {
     }
   }
 
-  /** The buffer and the way out, for the host's latency table. The output latency can change. */
   sayDelay() {
     const out = (this.context.baseLatency || 0) + (this.context.outputLatency || 0);
-    this.listener?.set_own_delay(Math.round(BUFFER_MS + out * 1000));
+    this.listener?.set_own_delay(Math.round(this.bufferMs + out * 1000));
   }
 
   event(event) {
@@ -190,23 +180,20 @@ class Visit {
         break;
       case 'searching':
         say('The host left. Looking for the room…');
-        // The next host numbers its frames afresh.
         this.post({ type: 'reset' });
         this.closeDecoders();
         break;
       case 'ended':
-        this.end(ENDED[event.reason] ?? sentence(event.detail), AGAIN.includes(event.reason));
+        this.end(ENDED[event.reason] ?? event.detail, event.again);
         break;
     }
   }
 
   room({ host, members, stage }) {
-    // The player needs the stage before a stream's frames.
     this.post({ type: 'stage', seats: stage.map(({ key, level }) => ({ key, level })) });
     this.stage = new Set(stage.map((seat) => seat.key));
     for (const key of this.decoders.keys()) if (!this.stage.has(key)) this.closeDecoder(key);
     say('You are in the room.');
-    // Every name came from a peer: it goes in as text.
     const hosting = members.find((m) => m.idx === host)?.name ?? '';
     const playing = [...new Set(stage.map((seat) => seat.name))];
     $('host').textContent = `${hosting} is hosting.`;
@@ -228,7 +215,7 @@ class Visit {
   decoder(key) {
     const decoder = new AudioDecoder({
       output: (data) => this.decoded(key, data),
-      // A failed decoder is closed. The stream's next frame makes another.
+      // WebCodecs has closed the decoder by the time it calls error.
       error: () => {
         counters.decodeErrors++;
         this.decoders.delete(key);
@@ -265,6 +252,7 @@ class Visit {
   }
 
   leave() {
+    this.abort.abort();
     this.listener?.leave();
   }
 
@@ -282,7 +270,6 @@ class Visit {
   }
 }
 
-/** Shows the panel. Nothing else loads until the friend presses Join. */
 export async function open(ticket) {
   $('listen').hidden = true;
   $('player').hidden = false;
@@ -297,7 +284,7 @@ export async function open(ticket) {
       $('name').focus();
       return;
     }
-    // Inside the click, which is what lets a browser start audio.
+    // Inside the press: a browser starts audio only within a user activation.
     const context = new AudioContext({ sampleRate: 48000 });
     context.resume();
     restart();
@@ -316,7 +303,6 @@ export async function open(ticket) {
   });
   $('volume').addEventListener('input', () => visit?.setVolume());
   $('leave').addEventListener('click', () => visit?.leave());
-  // Else the host would keep the member as away. `free` would not leave.
   window.addEventListener('pagehide', () => visit?.leave());
   $('name').value = store.get(NAME) ?? '';
   $('join').hidden = false;

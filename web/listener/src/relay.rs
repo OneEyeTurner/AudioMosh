@@ -7,12 +7,10 @@
 use iroh::{EndpointAddr, EndpointId, RelayMode, RelayUrl, TransportAddr};
 use mosh_core::ids::{PeerAddr, PeerId};
 
-/// `url` as the page dials it. `None` for one that is no relay URL.
 fn canonical(url: &RelayUrl) -> Option<RelayUrl> {
     url.signature_canonical()?.parse().ok()
 }
 
-/// n0's public relays, as `iroh`'s N0 preset lists them.
 pub(crate) fn default_relays() -> Vec<String> {
     let urls: Vec<RelayUrl> = RelayMode::Default.relay_map().urls();
     let mut urls: Vec<String> = urls
@@ -24,7 +22,6 @@ pub(crate) fn default_relays() -> Vec<String> {
     urls
 }
 
-/// The page's list, without what is no URL.
 pub(crate) fn parse(relays: &[String]) -> Vec<RelayUrl> {
     relays
         .iter()
@@ -49,10 +46,6 @@ pub(crate) fn ticket_addr(addr: &EndpointAddr, allowed: &[RelayUrl]) -> Option<E
     (!relays.is_empty()).then(|| EndpointAddr::from_parts(addr.id, relays))
 }
 
-/// Where the page dials the member `peer`: the relay its hint names, when the page allows it,
-/// else every relay it allows. A member says no relay when it joined before its endpoint had a
-/// home relay. The app then finds it by key through n0's address lookup, which the page does not
-/// use. `None` when `peer` is no key.
 pub(crate) fn member_addr(
     peer: PeerId,
     hint: &PeerAddr,
