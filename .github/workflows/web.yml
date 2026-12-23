@@ -46,6 +46,16 @@ jobs:
           rustup target add wasm32-unknown-unknown
           version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p}' web/listener/Cargo.lock)
           cargo install wasm-bindgen-cli --locked --version "$version"
-          web/build.sh "$RUNNER_TEMP/listen"
+          mkdir -p "$RUNNER_TEMP/site/join"
+          cp site/join/{index.html,join.js,join.css,icon.png} "$RUNNER_TEMP/site/join/"
+          web/build.sh "$RUNNER_TEMP/site/join/listen"
       - name: Test the built page
-        run: LISTEN_DIR="$RUNNER_TEMP/listen" node --test site/test/join.test.cjs
+        run: LISTEN_DIR="$RUNNER_TEMP/site/join/listen" node --test site/test/join.test.cjs
+      # The invite page as trial.sh serves it, for a trial on a machine without the wasm tools.
+      - if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: listen-page
+          path: ${{ runner.temp }}/site
+          if-no-files-found: error
+          retention-days: 14
