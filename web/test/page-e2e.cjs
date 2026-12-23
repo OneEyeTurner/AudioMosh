@@ -245,7 +245,8 @@ function probe() {
     await until('audio again', async () => (await counters(page)).decoded >= 50);
     const closed = Date.now();
     await page.goto('about:blank');
-    const dropped = await until('the host to drop the page', () => h.log(closed).find((l) => l.text.startsWith('host ') && !l.text.includes('web tester')));
+    // Firefox drops the socket before the close leaves it, so its host waits out the idle timeout.
+    const dropped = await until('the host to drop the page', () => h.log(closed).find((l) => l.text.startsWith('host ') && !l.text.includes('web tester')), BROWSER === 'firefox' ? 60000 : 20000);
     say(`  pagehide: the host dropped the member after ${dropped.t - closed} ms`);
 
     const again = await visit(h.ticket);
@@ -335,8 +336,11 @@ function probe() {
       const relays = Listener.default_relays();
       const urls = [...relays, 'https://evil.example/'].flatMap((r) => [r + 'ping', r.replace('https:', 'wss:') + 'relay']);
       for (const url of urls) {
-        if (url.startsWith('wss:')) new WebSocket(url);
-        else fetch(url, { mode: 'no-cors' }).catch(() => {});
+        // Firefox throws for a blocked WebSocket, and still reports the violation.
+        try {
+          if (url.startsWith('wss:')) new WebSocket(url);
+          else fetch(url, { mode: 'no-cors' }).catch(() => {});
+        } catch {}
       }
       await new Promise((r) => setTimeout(r, 1000));
       return { relays, violations: window.violations };
