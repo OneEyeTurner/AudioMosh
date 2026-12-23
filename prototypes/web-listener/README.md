@@ -1,5 +1,37 @@
 # Web listener spike
 
+## Trial over n0's relays
+
+The shipped page and a native `mosh join` listen to one host through a public relay for 30 s. It needs Linux with PipeWire, WirePlumber, `pw-record`, `jq`, `dbus-run-session`, Python with numpy and Node with Playwright's Chromium (set `NODE_PATH` if Node does not find it). Every sound plays into a null sink. Run from the repository's root, in one shell:
+
+```bash
+RELAY='<relay URL>'        # such as https://use1-1.relay.n0.iroh.link./
+H=$PWD/prototypes/web-listener/harness
+W=$(mktemp -d)
+
+# Build: a `mosh` that can be told its only relay, and the page.
+git worktree add --detach "$W/src"
+git -C "$W/src" apply "$H/mosh-spike-relay.patch"
+cargo build --release -p mosh-cli --manifest-path "$W/src/Cargo.toml" --target-dir "$W/target"
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --locked --version 0.2.130   # the version in web/listener/Cargo.lock
+mkdir -p "$W/site/join" && cp site/join/{index.html,join.js,join.css,icon.png} "$W/site/join/"
+web/build.sh "$W/site/join/listen"
+
+# Serve. The page takes ?relay= on localhost only.
+python3 -m http.server 8080 --bind 127.0.0.1 --directory "$W/site" & SERVER=$!
+
+# Run, in a private PipeWire that stops when the trial ends.
+python3 "$H/make-tone.py" "$W/tone.wav" 60
+XDG_RUNTIME_DIR=$(mktemp -d) MOSH="$W/target/release/mosh" TONE="$W/tone.wav" dbus-run-session -- bash -c '
+  trap "kill \$(jobs -p)" EXIT
+  . "$1/pw-up.sh" "$2/pw.log" >/dev/null && "$1/trial.sh" "$2/trial" 30 "$3"' _ "$H" "$W" "$RELAY"
+kill $SERVER
+echo "$W/trial/metrics.json" && cat "$W/trial/metrics.json"
+```
+
+`$W/trial/ticket.secret` holds the dead room's ticket, so share `metrics.json` and `web.png`, not the folder.
+
 Throwaway code for `docs/design/web-listener.md`. It answers whether a friend can listen to an AudioMosh room from a web page with nothing installed, and measures how it sounds. Nothing here is part of the workspace, the app, the release or CI.
 
 The page that shipped is the invite page (`site/join/`) with `web/`. The harness measures that page. The spike's own page (`src/`, `www/`, `build.sh`) is kept for the design doc's numbers and is no longer measured.
