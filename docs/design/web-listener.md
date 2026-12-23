@@ -113,12 +113,12 @@ The invite page gains a second button under **Open AudioMosh**: **Listen in the 
 
 - The room: who is hosting, and who and what is on stage, with each member's alien.
 - A name field, filled from the last visit, before the first join.
-- **Waiting for the host to let you in** while the host's approval is pending.
+- **Waiting for the host to let you in** while the host's approval is pending, with **Leave** beside it.
 - A volume slider and a level meter.
-- **Leave**, which closes the connection with code 7, so the host drops the member at once rather than after 20 s away.
+- **Leave**, which closes the connection with code 7, so the host drops the member at once rather than after 20 s away. Closing the tab leaves too, except in Firefox, which drops the socket first: its host waits out the idle timeout (28 s measured with Firefox 155).
 - A line under it: "Listen only. To share music, get AudioMosh.", linking to the downloads that are already on the page.
 
-Errors each get one sentence and the downloads: the invite expired or was used up, the host refused, the room ended, the relay could not be reached, or this browser cannot decode Opus.
+Errors each get one sentence and the downloads: the invite expired or was used up, the host refused, the host needs a newer AudioMosh (the page's first join takes `audiomosh/31` and newer only), the room ended, the relay could not be reached, or this browser cannot decode Opus.
 
 Browsers start audio only after a click, so **Listen in the browser** is also the click that creates the `AudioContext`.
 
@@ -150,7 +150,7 @@ WebCrypto cannot keep the key non-extractable, because iroh needs the raw bytes 
 
 The spike joined an unchanged host, and the host treated the page as any guest. Three things still need a change:
 
-- **A member that never shares can still be picked to host.** `succession` lines up every member, and a hand-off or a fail-over can choose the page, which cannot host. A hand-off to it fails and the old host takes the room back. In a fail-over, searchers lose one 4 s turn dialing it. Both follow from `host-migration.md`; neither was tried with the page. The fix is a `listen_only` flag in `Hello`, kept on `Member` and skipped by `succession`, `move_target` and `may_host_next`. That is a new ALPN (`audiomosh/31`), so older apps keep `/30` and simply do not skip the page.
+- **A member that cannot host must not be picked.** `audiomosh/31` added `listen_only` to `Hello` and `Member`, and `succession`, `move_target` and `may_host_next` skip it. A member before `/31` does not read the flag, so the state it gets shows every listener as joined after every app member (ARCHITECTURE.md, Host migration).
 - **The 16-member limit.** A listener takes a member slot like anyone else. For a room of friends 16 is enough, and a separate listener pool would mean a second kind of connection in the host. Keep the limit. The host's upload is the real bound: each listener costs it one more copy of each stream on stage, about 167 kbit/s for one 128 kbit/s stream, measured at the host's connection to the relay.
 - **Untrusted input.** The page sends only messages the host already parses at its boundary, with the same limits. Nothing new reaches the host. The page itself parses the host's frames with `mosh-core`'s decoders. Album art must not reach the page's DOM as raw peer bytes. The page shows no art at first; showing it later means compiling the app's art re-encoder to WebAssembly.
 
