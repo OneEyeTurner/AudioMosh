@@ -109,7 +109,11 @@ The page's time to first sound runs from page load. The app's runs from process 
 
 ## What the page shows and does
 
-The invite page gains a second button under **Open AudioMosh**: **Listen in the browser**. Nothing heavier loads until the friend presses it. The page then shows, in the app's dark palette:
+The invite page gains a second button under **Open AudioMosh**: **Listen in the browser**. Nothing heavier loads until the friend presses it.
+
+<img src="web-listener/listen-button.png" width="260">
+
+The page then shows, in the app's dark palette:
 
 - The room: who is hosting, and who and what is on stage, with each member's alien.
 - A name field, filled from the last visit, before the first join.
@@ -122,7 +126,11 @@ Errors each get one sentence and the downloads: the invite expired or was used u
 
 Browsers start audio only after a click, so **Listen in the browser** is also the click that creates the `AudioContext`.
 
-When the host leaves, the page follows the room to the next host as an app guest does, with the same checks (`mosh_core::migrate::accepts`, which already compiles to WebAssembly). The spike does not do this yet.
+When the host leaves, the page follows the room to the next host as an app guest does, with the same checks (`mosh_core::migrate::accepts`, which compiles to WebAssembly).
+
+Step 2 shows the room as text: who hosts and who is on stage. The aliens come with the room view in step 3. In Chromium, playing, waiting for the host, and refused by an older host:
+
+<img src="web-listener/listen-playing.png" width="260"> <img src="web-listener/listen-knocking.png" width="260"> <img src="web-listener/listen-old-host.png" width="260">
 
 ## The ticket
 
@@ -242,7 +250,7 @@ The invite page reads every token clicked while it is served, which already make
 Each step is one PR:
 
 1. `audiomosh/31`: `listen_only` in `Hello` and `Member`, skipped by `succession`, `move_target` and `may_host_next`. Tests in `mosh-core`.
-2. A `web/` crate and Vite entry: the listener from the spike, with drift control, a Multi-stage mix, `OwnDelay` and host migration, on n0's public relays and with no album art, behind the second button on the invite page. The Pages workflow builds it. The CSP changes in the same PR.
+2. The `web/` crates and the page's script, `web/www/listen.js`: the listener from the spike, with drift control, a Multi-stage mix, `OwnDelay` and host migration, on n0's public relays and with no album art, behind the second button on the invite page. The Pages workflow builds it. The CSP changes in the same PR.
 3. The room view on the page, with the shared Svelte components.
 4. A browser test in CI: headless Chromium joins a `mosh` host through a local relay and hears its tone, as the spike's harness does.
 
