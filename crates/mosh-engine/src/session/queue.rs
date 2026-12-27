@@ -791,7 +791,10 @@ fn play(
     let (mut dbg_n, mut dbg_last) = (0u32, Instant::now());
     eprintln!("DBG play: first frame at {:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap());
     loop {
-        if stopped_before(due, stop) {
+        let dbg_a = Instant::now();
+        let dbg_stopped = stopped_before(due, stop);
+        let dbg_b = Instant::now();
+        if dbg_stopped {
             eprintln!("DBG play: stopped after {dbg_n} frames at {:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap());
             told.tell(room, None);
             return;
@@ -817,6 +820,7 @@ fn play(
             room,
             standing(from + chain.position(), length_ms, chain.effects().speed),
         );
+        let dbg_c = Instant::now();
         // shortcut: an open or read that never returns (a FIFO, a dead network share) holds a
         // skip and `close` until it returns, read on a thread they can abandon if users hit that.
         let mut read = |buf: &mut Vec<f32>| {
@@ -830,13 +834,17 @@ fn play(
         if !chain.frame(&mut read, &mut frame) {
             break;
         }
+        let dbg_d = Instant::now();
         sender
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(&frame, &mut emit);
         dbg_n += 1;
         if dbg_last.elapsed() > Duration::from_millis(60) {
-            eprintln!("DBG play: frame {dbg_n} came {:?} after the one before", dbg_last.elapsed());
+            eprintln!(
+                "DBG play: frame {dbg_n} came {:?} after the one before: asked to wait {:?}, waited {:?}, tell {:?}, read+effects {:?}, encode+send {:?}",
+                dbg_last.elapsed(), due.saturating_duration_since(dbg_a), dbg_b - dbg_a, dbg_c - dbg_b, dbg_d - dbg_c, dbg_d.elapsed()
+            );
         }
         dbg_last = Instant::now();
         due = next_due(due, Instant::now());
