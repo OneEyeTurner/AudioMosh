@@ -2,8 +2,9 @@
 //! and the app. It checks what the real ones check: the PKCE verifier against the challenge the
 //! browser saw, the redirect URI, the bearer token, and the pass request's signature and clock.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use data_encoding::{BASE64URL_NOPAD, HEXLOWER};
 use iroh::{PublicKey, SecretKey, Signature};
@@ -15,15 +16,16 @@ use url::Url;
 
 use super::Config;
 
-pub(super) const CLIENT_ID: &str = "1234";
-pub(super) const CODE: &str = "code-1";
-pub(super) const USER_ID: u64 = 80_351_110_224_678_912;
-pub(super) const AVATAR: &str = "0123456789abcdef0123456789abcdef";
-pub(super) const PNG: &[u8] = b"\x89PNG\r\n\x1a\nstub";
+/// The application the stub knows.
+pub const CLIENT_ID: &str = "1234";
+pub const CODE: &str = "code-1";
+pub const USER_ID: u64 = 80_351_110_224_678_912;
+pub const AVATAR: &str = "0123456789abcdef0123456789abcdef";
+pub const PNG: &[u8] = b"\x89PNG\r\n\x1a\nstub";
 
 /// What the stub does and what it saw.
 #[derive(Default)]
-pub(super) struct Record {
+pub struct Record {
     /// Each `METHOD /path` asked for, in order.
     pub requests: Vec<String>,
     /// The scopes of each address the browser was sent to.
@@ -38,10 +40,15 @@ pub(super) struct Record {
     /// Answers given instead of the real one, by `METHOD /path`: a status, extra header lines
     /// and a body.
     pub instead: HashMap<String, (u16, String, Vec<u8>)>,
+    /// Each `METHOD /path` answered only after [`SLOW`].
+    pub slow: HashSet<String>,
 }
 
+/// How long a slow answer takes.
+pub const SLOW: Duration = Duration::from_millis(300);
+
 #[derive(Clone)]
-pub(super) struct Stub {
+pub struct Stub {
     base: String,
     record: Arc<Mutex<Record>>,
 }
@@ -51,11 +58,11 @@ fn service_key() -> SecretKey {
 }
 
 /// The public half of the key the stub signs passes with.
-pub(super) fn service_public() -> [u8; 32] {
+pub fn service_public() -> [u8; 32] {
     *service_key().public().as_bytes()
 }
 
-pub(super) fn unix_ms() -> u64 {
+pub fn unix_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -199,7 +206,6 @@ impl Record {
     }
 
     fn answer(&mut self, request: &Request) -> Answer {
-        self.requests.push(request.line.clone());
         if let Some(instead) = self.instead.get(&request.line) {
             return instead.clone();
         }
@@ -256,6 +262,14 @@ impl Stub {
                     let Some(request) = read_request(&mut stream).await else {
                         return;
                     };
+                    let slow = {
+                        let mut record = record.lock().unwrap();
+                        record.requests.push(request.line.clone());
+                        record.slow.contains(&request.line)
+                    };
+                    if slow {
+                        tokio::time::sleep(SLOW).await;
+                    }
                     let (status, headers, body) = record.lock().unwrap().answer(&request);
                     let head = format!(
                         "HTTP/1.1 {status} Stub\r\nContent-Length: {}\r\n{headers}\

@@ -6,12 +6,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use mosh_core::discord::{Pkce, Profile, Refusal, Scopes, State, Tokens, authorize_url};
 use mosh_core::friends::Seen;
 use thiserror::Error;
-use tokio::sync::oneshot;
 use tokio::time::{Instant, timeout_at};
 
 use super::loopback::{Answer, Loopback};
 use super::{ApiError, Discord};
-use crate::fetch::redact_urls;
 
 /// How long the user has in the browser.
 const BROWSER_WAIT: Duration = Duration::from_secs(5 * 60);
@@ -26,17 +24,18 @@ pub struct SignedIn {
     pub relationships: Option<Vec<Seen>>,
 }
 
+/// Why a sign-in gave nothing. The app shows the message as it is written.
 #[derive(Debug, Error)]
 pub enum SignInError {
-    /// The app gave up, or the user said no on Discord's page.
-    #[error("Sign-in cancelled.")]
+    /// The user gave up, in the app or on Discord's page.
+    #[error("Sign-in was cancelled.")]
     Cancelled,
     #[error("Discord sign-in took too long. Try again.")]
     TimedOut,
-    #[error("AudioMosh could not wait for Discord's answer on this computer: {0}")]
+    #[error("AudioMosh could not wait for Discord's answer on this computer.")]
     Listen(std::io::Error),
-    #[error("AudioMosh could not open your browser: {0}")]
-    Browser(String),
+    #[error("AudioMosh could not open your browser.")]
+    Browser,
     #[error("Discord refused the sign-in.")]
     Refused,
     #[error(transparent)]
@@ -59,20 +58,8 @@ fn unix_ms() -> u64 {
 impl Discord {
     /// Signs the user in. `open_browser` shows them the address it is given, and is called a
     /// second time when Discord refuses the friends scope, to ask for the profile alone.
-    /// Sending on `cancel`, or dropping it, gives up.
+    /// Dropping the future gives up, and closes the listener.
     pub async fn sign_in(
-        &self,
-        open_browser: impl FnMut(&str) -> Result<(), String>,
-        cancel: oneshot::Receiver<()>,
-    ) -> Result<SignedIn, SignInError> {
-        tokio::select! {
-            biased;
-            _ = cancel => Err(SignInError::Cancelled),
-            signed_in = self.flow(open_browser) => signed_in,
-        }
-    }
-
-    async fn flow(
         &self,
         mut open_browser: impl FnMut(&str) -> Result<(), String>,
     ) -> Result<SignedIn, SignInError> {
@@ -116,7 +103,7 @@ impl Discord {
         let state = State::new(rand::random());
         let pkce = Pkce::new(rand::random());
         let url = authorize_url(&self.config.client_id, &redirect_uri, scopes, &state, &pkce);
-        open_browser(&url).map_err(|e| SignInError::Browser(redact_urls(&e)))?;
+        open_browser(&url).map_err(|_| SignInError::Browser)?;
         let answer = timeout_at(deadline, loopback.wait(state))
             .await
             .map_err(|_| SignInError::TimedOut)?;

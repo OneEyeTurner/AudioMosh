@@ -23,7 +23,7 @@ pub use oauth::{
 pub use pass_service::{MAX_PASS_ANSWER_BYTES, PassRefusal, parse_pass_answer, pass_request_body};
 pub use schedule::{
     FRIENDS_GAP_MS, PASS_RENEW_AHEAD_MS, TOKEN_REFRESH_AHEAD_MS, friends_due, pass_due,
-    pass_in_date, retry_after_ms, token_due,
+    pass_in_date, retry_after_ms, token_due, wait_over,
 };
 pub use token::{
     AccessToken, MAX_ANSWER_BYTES, MAX_TOKEN_CHARS, Profile, RefreshToken, Scopes, Tokens,

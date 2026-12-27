@@ -38,6 +38,13 @@ pub fn friends_due(last_ms: Option<u64>, now_ms: u64) -> bool {
     })
 }
 
+/// Whether a wait until `after_ms` is over. No wait here is longer than an hour, so one that
+/// looks longer means the clock was set back, and it is over too: the user who sets a wrong
+/// clock right must not wait it out.
+pub fn wait_over(after_ms: u64, now_ms: u64) -> bool {
+    now_ms >= after_ms || after_ms - now_ms > MAX_RETRY_MS
+}
+
 /// How long to wait after the `failures`th failure in a row: 1 minute, then double, up to an
 /// hour.
 pub fn retry_after_ms(failures: u32) -> u64 {
@@ -79,6 +86,15 @@ mod tests {
         assert!(!friends_due(Some(NOW), NOW + FRIENDS_GAP_MS - 1));
         assert!(friends_due(Some(NOW), NOW + FRIENDS_GAP_MS));
         assert!(friends_due(Some(NOW), NOW - 1), "the clock went back");
+    }
+
+    #[test]
+    fn a_wait_ends_on_time_or_when_the_clock_is_set_back() {
+        assert!(!wait_over(NOW, NOW - 1));
+        assert!(wait_over(NOW, NOW));
+        assert!(!wait_over(NOW + MAX_RETRY_MS, NOW));
+        assert!(wait_over(NOW + MAX_RETRY_MS + 1, NOW), "set back");
+        assert!(wait_over(0, NOW));
     }
 
     #[test]

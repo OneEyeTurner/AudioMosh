@@ -1,11 +1,14 @@
 //! Sign-in from end to end, against the stub.
 
+use std::time::Duration;
+
 use iroh::SecretKey;
 use mosh_core::discord::{Account, PassRefusal, Scopes};
 use mosh_core::friends::{AvatarHash, FriendId};
 use mosh_core::ids::PeerId;
 use mosh_core::pass::{KeyId, ServiceKey};
-use tokio::sync::oneshot;
+use tokio::net::TcpStream;
+use url::Url;
 
 use super::stub::{AVATAR, CODE, PNG, Stub, USER_ID, service_public, unix_ms};
 use super::{ApiError, Discord, MAX_AVATAR_BYTES, SignInError, SignedIn};
@@ -19,8 +22,7 @@ fn client(stub: &Stub) -> Discord {
 
 /// Signs in with a browser that answers each opening with the next of `queries`.
 async fn sign_in(stub: &Stub, queries: &[&str]) -> Result<SignedIn, SignInError> {
-    let (_keep, cancel) = oneshot::channel();
-    client(stub).sign_in(stub.browser(queries), cancel).await
+    client(stub).sign_in(stub.browser(queries)).await
 }
 
 fn device() -> (SecretKey, PeerId) {
@@ -146,16 +148,27 @@ async fn a_code_discord_does_not_take_fails_the_sign_in_without_saying_it() {
 }
 
 #[tokio::test]
-async fn cancel_ends_a_sign_in_that_waits_for_the_browser() {
+async fn a_dropped_sign_in_stops_listening() {
     let stub = Stub::start().await;
-    let (cancel, cancelled) = oneshot::channel();
     let discord = client(&stub);
-    let waiting = discord.sign_in(stub.browser(&[]), cancelled);
-    let (result, ()) = tokio::join!(waiting, async {
-        tokio::task::yield_now().await;
-        cancel.send(()).unwrap();
+    let mut browser = stub.browser(&[]);
+    let mut port = None;
+    let waiting = discord.sign_in(|address| {
+        let address = Url::parse(address).unwrap();
+        let (_, back) = address
+            .query_pairs()
+            .find(|(k, _)| k == "redirect_uri")
+            .unwrap();
+        port = Url::parse(&back).unwrap().port();
+        browser(address.as_str())
     });
-    assert!(matches!(result, Err(SignInError::Cancelled)), "{result:?}");
+    let gave_up = tokio::time::timeout(Duration::from_millis(100), waiting).await;
+    assert!(gave_up.is_err(), "it was waiting for the browser");
+    let after = TcpStream::connect(("127.0.0.1", port.unwrap())).await;
+    assert_eq!(
+        after.unwrap_err().kind(),
+        std::io::ErrorKind::ConnectionRefused
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -171,20 +184,11 @@ async fn a_browser_that_never_comes_back_times_out_after_five_minutes() {
 #[tokio::test]
 async fn a_browser_that_does_not_open_says_so_without_the_address() {
     let stub = Stub::start().await;
-    let (_keep, cancel) = oneshot::channel();
     let failed = client(&stub)
-        .sign_in(|url| Err(format!("no handler for {url}")), cancel)
+        .sign_in(|url| Err(format!("no handler for {url}")))
         .await
         .unwrap_err();
-    let text = failed.to_string();
-    assert!(
-        text.starts_with("AudioMosh could not open your browser"),
-        "{text}"
-    );
-    assert!(
-        !text.contains("state=") && !text.contains("code_challenge"),
-        "{text}"
-    );
+    assert_eq!(failed.to_string(), "AudioMosh could not open your browser.");
 }
 
 #[tokio::test]

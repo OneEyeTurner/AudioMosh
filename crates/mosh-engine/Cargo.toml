@@ -6,11 +6,16 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# A stand-in for Discord and the pass service on 127.0.0.1, for the app's sign-in tests.
+test-stub = []
+
 [dependencies]
 mosh-core.workspace = true
 mosh-audio.workspace = true
 iroh.workspace = true
-tokio = { workspace = true, features = ["process", "io-util", "fs"] }
+# `net` for Discord sign-in's loopback listener. iroh enables it already.
+tokio = { workspace = true, features = ["process", "io-util", "fs", "net"] }
 bytes.workspace = true
 anyhow.workspace = true
 data-encoding.workspace = true

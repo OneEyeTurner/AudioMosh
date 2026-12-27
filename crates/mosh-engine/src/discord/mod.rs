@@ -7,8 +7,8 @@
 mod api;
 mod loopback;
 mod sign_in;
-#[cfg(test)]
-mod stub;
+#[cfg(any(test, feature = "test-stub"))]
+pub mod stub;
 #[cfg(test)]
 mod tests;
 
@@ -55,20 +55,21 @@ impl Config {
     }
 }
 
-/// Why a call to Discord gave nothing.
+/// Why a call to Discord gave nothing. The app shows the message as it is written.
 #[derive(Debug, Error)]
 pub enum ApiError {
-    #[error("AudioMosh could not reach Discord: {0}")]
+    /// The cause, for a log. It holds no link and no token.
+    #[error("AudioMosh could not reach Discord. Check your connection, then try again.")]
     Network(String),
-    #[error("Discord answered {0}.")]
+    #[error("Discord answered with error {0}. Try again later.")]
     Status(u16),
     #[error("AudioMosh could not read Discord's answer.")]
     Unreadable,
     /// 401 or 403: the access token does not work, or does not cover this.
-    #[error("Discord no longer accepts this sign-in.")]
+    #[error("Discord no longer accepts this sign-in. Sign in again.")]
     Unauthorized,
     /// The refresh token or the code is used up or withdrawn. Only a new sign-in helps.
-    #[error("Discord no longer accepts this sign-in.")]
+    #[error("Discord did not accept the sign-in. Try again.")]
     InvalidGrant,
 }
 
