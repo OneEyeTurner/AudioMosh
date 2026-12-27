@@ -117,6 +117,8 @@ struct Shared {
     /// Who the lobby last saw. Empty without a link.
     seen: watch::Sender<Vec<Seen>>,
     view: watch::Sender<FriendsView>,
+    /// Held while a new view is kept and told, so the page hears them in the order kept.
+    telling: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -150,7 +152,18 @@ struct Linked {
 
 struct Open {
     lobby: Lobby,
-    showing: JoinHandle<()>,
+    /// Runs [`show_lobby`]. None once it has ended.
+    showing: Option<JoinHandle<()>>,
+}
+
+impl Open {
+    /// Ends the task that shows what the lobby sees, and waits until it has.
+    async fn stop_showing(&mut self) {
+        if let Some(showing) = self.showing.take() {
+            showing.abort();
+            let _ = showing.await;
+        }
+    }
 }
 
 impl Rail {
@@ -165,6 +178,7 @@ impl Rail {
             friends: watch::Sender::default(),
             seen: watch::Sender::default(),
             view: watch::Sender::default(),
+            telling: Mutex::default(),
         }))
     }
 
@@ -187,7 +201,7 @@ impl Rail {
     }
 
     /// Shuts the lobby before a room binds this device's key, and keeps it shut until the hold
-    /// drops. Returns once the lobby's endpoint is closed.
+    /// drops. Returns once [`Lobby::close`] has.
     pub async fn hold(&self) -> RoomHold {
         self.0.holds.fetch_add(1, SeqCst);
         // Made before the wait, so a caller that gives up still releases it.
@@ -292,6 +306,10 @@ impl Rail {
         if let Some(linked) = held.linked.take() {
             linked.link.revoke();
             linked.learning.abort();
+            // Before the rail goes off, so nothing shows this link's friends after it has.
+            if let Some(open) = &mut held.lobby {
+                open.stop_showing().await;
+            }
             self.0.seen.send_replace(Vec::new());
             self.0.show(FriendsView::Off);
         }
@@ -352,7 +370,10 @@ impl Rail {
             Ok(lobby) => {
                 self.0.seen.send_replace(Vec::new());
                 let showing = spawn(show_lobby(Arc::downgrade(&self.0), lobby.seen()));
-                held.lobby = Some(Open { lobby, showing });
+                held.lobby = Some(Open {
+                    lobby,
+                    showing: Some(showing),
+                });
             }
             // The error can name an address. The next reconcile tries again.
             Err(_) => eprintln!("friends: the lobby did not open"),
@@ -360,18 +381,18 @@ impl Rail {
     }
 }
 
-/// Stops the lobby and waits until its endpoint is closed.
+/// Stops the lobby and closes its endpoint, as [`Lobby::close`] does.
 async fn close_lobby(held: &mut Held) {
-    let Some(open) = held.lobby.take() else {
+    let Some(mut open) = held.lobby.take() else {
         return;
     };
-    open.showing.abort();
-    let _ = open.showing.await;
+    open.stop_showing().await;
     open.lobby.close().await;
 }
 
 impl Shared {
     fn show(&self, view: FriendsView) {
+        let _telling = self.telling.lock().unwrap_or_else(PoisonError::into_inner);
         if self
             .view
             .send_if_modified(|held| replace(held, view.clone()))

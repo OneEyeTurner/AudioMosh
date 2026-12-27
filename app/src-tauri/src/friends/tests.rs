@@ -45,12 +45,16 @@ struct Told {
     hints: Mutex<HashMap<PeerId, PeerAddr>>,
     noted: Mutex<Vec<(u64, PeerId)>>,
     shown: watch::Sender<FriendsView>,
+    /// Every view told, in order.
+    views: Mutex<Vec<FriendsView>>,
     /// How far ahead the rail's clock runs.
     later_ms: AtomicU64,
     /// One permit for each picture that may load.
     pictures: Option<Arc<Semaphore>>,
     pictures_out: AtomicUsize,
     pictures_asked: Mutex<Vec<u64>>,
+    /// Set: telling the page of friends takes a while, and says here that it has begun.
+    slow_show: Option<watch::Sender<bool>>,
 }
 
 struct Fake {
@@ -102,7 +106,14 @@ impl World for Fake {
     }
 
     fn show(&self, view: &FriendsView) {
+        if let Some(begun) = &self.told.slow_show
+            && *view != FriendsView::Off
+        {
+            begun.send_replace(true);
+            std::thread::sleep(Duration::from_millis(200));
+        }
         self.told.shown.send_replace(view.clone());
+        self.told.views.lock().unwrap().push(view.clone());
     }
 
     fn now_ms(&self) -> u64 {
@@ -392,6 +403,29 @@ async fn signing_out_drops_the_link_and_the_rail_goes_off() {
     assert_eq!(me.lobby().await, None);
     assert_eq!(me.rail.view(), FriendsView::Off);
     assert_eq!(*me.told.shown.borrow(), FriendsView::Off);
+}
+
+#[tokio::test]
+async fn signing_out_while_the_page_is_told_of_friends_still_ends_off() {
+    let begun = watch::Sender::new(false);
+    let me = Me::with(Told {
+        slow_show: Some(begun.clone()),
+        ..Told::default()
+    });
+    me.sign_in().await;
+    let mut begun = begun.subscribe();
+    let telling = begun.wait_for(|begun| *begun);
+    tokio::time::timeout(WAIT, telling).await.unwrap().unwrap();
+
+    *me.told.pass.lock().unwrap() = None;
+    me.rail.reconcile().await;
+    // Past the time a slow word takes to land.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(me.rail.view(), FriendsView::Off);
+    let views = me.told.views.lock().unwrap();
+    let off = views.iter().position(|v| *v == FriendsView::Off);
+    let after = &views[off.expect("told off")..];
+    assert!(after.iter().all(|v| *v == FriendsView::Off), "{views:?}");
 }
 
 #[tokio::test]
