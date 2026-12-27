@@ -27,17 +27,22 @@ const open = [
 ];
 
 /** Four friends in three rooms, and `idle` of the twelve who only have AudioMosh open. Miro's room
- * has a host who is not a friend. */
+ * has a host who is not a friend, and Dot's is full. */
 export function friends(idle = 4): FriendsView {
   return {
     kind: "friends",
     rooms: [
-      { host: "b1", hostName: "Bix", friends: [bix, cleo], count: 5, cap: 16 },
-      { host: "a7", hostName: null, friends: [miro], count: 2, cap: 8 },
-      { host: "d0", hostName: "Dot", friends: [dot], count: 16, cap: 16 },
+      { key: "b1", hostName: "Bix", friends: [bix, cleo], count: 5, cap: 16, canJoin: true },
+      { key: "a7", hostName: null, friends: [miro], count: 2, cap: 8, canJoin: false },
+      { key: "d0", hostName: "Dot", friends: [dot], count: 16, cap: 16, canJoin: false },
     ],
     open: open.slice(0, idle),
   };
+}
+
+/** Bix hosts and lets no friend walk in. */
+export function closedRoom(): FriendsView {
+  return { kind: "friends", rooms: [{ key: "b1", hostName: "Bix", friends: [bix, cleo], count: 5, cap: 16, canJoin: false }], open: [] };
 }
 
 export function nobodyInARoom(): FriendsView {

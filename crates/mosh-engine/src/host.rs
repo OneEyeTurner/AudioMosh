@@ -1711,7 +1711,10 @@ impl Actor {
             {
                 Err(r) => r.into(),
                 Ok(Door::Rejoin) => {
-                    self.add(peer, me(name), verified, addr, Line { conn, ctrl }, None)
+                    let line = Line { conn, ctrl };
+                    let answer = self.add(peer, me(name), verified, addr, line, None);
+                    self.friend_here(&answer, verified, peer);
+                    answer
                 }
                 Ok(Door::Friend) => {
                     let line = Line { conn, ctrl };
@@ -1724,14 +1727,12 @@ impl Actor {
                     }
                     answer
                 }
-                Ok(Door::Join(id)) => self.add(
-                    peer,
-                    me(name),
-                    verified,
-                    addr,
-                    Line { conn, ctrl },
-                    Some(id),
-                ),
+                Ok(Door::Join(id)) => {
+                    let line = Line { conn, ctrl };
+                    let answer = self.add(peer, me(name), verified, addr, line, Some(id));
+                    self.friend_here(&answer, verified, peer);
+                    answer
+                }
                 Ok(Door::Knock(id)) => match self.gate.knock(peer, name, id, now) {
                     Err(r) => r.into(),
                     Ok((knock, replaced)) => {
@@ -1759,6 +1760,16 @@ impl Actor {
         // The handshake task waits for this answer, so it is gone only if it panicked.
         if let Err(answer) = reply.send(answer) {
             self.undo(answer);
+        }
+    }
+
+    /// Says [`RoomEvent::FriendHere`] for a guest with a checked pass that the room took.
+    fn friend_here(&self, answer: &Answer, pass: Option<VerifiedPass>, device: PeerId) {
+        if let (Answer::Joined(..), Some(pass)) = (answer, pass) {
+            let _ = self.events.try_send(RoomEvent::FriendHere {
+                discord: pass.discord(),
+                device,
+            });
         }
     }
 
@@ -1790,6 +1801,7 @@ impl Actor {
             },
             Some(knock.invite),
         );
+        self.friend_here(&answer, w.verified, knock.peer);
         match &answer {
             Answer::Rejected(reason) => {
                 let _ = self.events.try_send(RoomEvent::AdmitFailed {

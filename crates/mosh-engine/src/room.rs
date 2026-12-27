@@ -291,6 +291,14 @@ pub enum RoomEvent {
         discord: DiscordId,
         device: PeerId,
     },
+    /// Host only: a guest whose checked pass names `discord` came in through a link or back into
+    /// the room, from `device`, the key its connection proved. The account need not be a friend of
+    /// the host: the app keeps the device only for an account on its friends list. A friend who
+    /// walks in says [`RoomEvent::FriendJoined`] instead.
+    FriendHere {
+        discord: DiscordId,
+        device: PeerId,
+    },
     Kicked,
     /// The host ended the room for everyone, so there is no room to come back to.
     Ended,

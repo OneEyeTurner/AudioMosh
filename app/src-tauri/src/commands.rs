@@ -34,6 +34,7 @@ use tauri::async_runtime::{JoinHandle, spawn, spawn_blocking};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{Mutex, oneshot, watch};
 
+use crate::friends::{Rail, RoomHold};
 use crate::handoff::{self, HandoffView, PolicyName, SupportByKind};
 use crate::library::{Kept, Library};
 use crate::recent::{self, Recent, Visit};
@@ -63,6 +64,8 @@ pub struct Active {
     tasks: Vec<JoinHandle<()>>,
     /// The link being fetched. Dropping it, as leaving the room does, cancels the fetch.
     fetch: Option<Fetching>,
+    /// Keeps the lobby shut while the room's endpoint is up. `None` only in tests.
+    hold: Option<RoomHold>,
 }
 
 struct Fetching {
@@ -284,10 +287,21 @@ fn me(app: &AppHandle, name: String) -> Profile {
 }
 
 /// The pass this device holds while it is signed in with Discord, for every room it hosts or
-/// joins. A room that is open keeps the pass it started with: a pass renewed or dropped
-/// meanwhile reaches the next room.
+/// joins. An open room takes a newer one, or none, with [`apply_pass`].
 fn stored_pass(app: &AppHandle) -> Option<Pass> {
     app.try_state::<crate::discord::DiscordStore>()?.pass()
+}
+
+/// Gives the open room the stored pass, so it joins a new host as who is signed in now. Like
+/// [`apply_default_gain`], it runs on its own and reads the pass once it holds the room.
+pub(crate) fn apply_pass(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        if let Some(a) = state.0.lock().await.as_ref() {
+            a.session.room().set_pass(stored_pass(&app));
+        }
+    });
 }
 
 /// Presses a media key on the share on stage. The answer comes as `room://pressed`.
@@ -498,18 +512,31 @@ pub(crate) fn identity_path(app: &AppHandle) -> Res<PathBuf> {
     Ok(dir.join(mosh_engine::IDENTITY_FILE))
 }
 
-async fn endpoint(app: &AppHandle) -> Res<mosh_engine::Endpoint> {
+/// This device's endpoint for a room, and the hold that keeps the lobby shut until it has closed.
+/// The app binds this device's key for a room nowhere else.
+async fn endpoint(app: &AppHandle) -> Res<(mosh_engine::Endpoint, RoomHold)> {
     let path = identity_path(app)?;
     let key = blocking(move || load_or_create_identity(&path))
         .await?
         .map_err(err)?;
-    bind(key, Relays::Default).await.map_err(err)
+    let mut hold = app.state::<Rail>().hold().await;
+    let endpoint = bind(key, Relays::Default).await.map_err(err)?;
+    let room = endpoint.clone();
+    hold.until(async move {
+        // `closed` resolves when a close starts. The key is free once it has ended.
+        room.closed().await;
+        while !room.is_closed() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    Ok((endpoint, hold))
 }
 
 async fn enter(
     app: &AppHandle,
     slot: &mut Option<Active>,
     room: Room,
+    hold: RoomHold,
     device: Option<String>,
 ) -> Res<Joined> {
     let out = output(device)?;
@@ -525,6 +552,8 @@ async fn enter(
     }
     // The room shows this member's looks from its first moment, and a new host hears them again.
     send_looks(&saved, &session);
+    // The pass may have been renewed or dropped while a join waited.
+    session.room().set_pass(stored_pass(app));
     let room = with_links(
         room_view(
             &session.room().state().borrow(),
@@ -556,6 +585,7 @@ async fn enter(
         watcher,
         tasks,
         fetch: None,
+        hold: Some(hold),
     });
     Ok(Joined { room })
 }
@@ -578,8 +608,9 @@ pub async fn host_room(
         return Err("You are already in a room.".into());
     }
     let me = me(&app, name);
-    let room = Room::host(endpoint(&app).await?, me).await.map_err(err)?;
-    enter(&app, &mut slot, room, output).await
+    let (endpoint, hold) = endpoint(&app).await?;
+    let room = Room::host(endpoint, me).await.map_err(err)?;
+    enter(&app, &mut slot, room, hold, output).await
 }
 
 #[tauri::command]
@@ -634,6 +665,30 @@ pub async fn rejoin_room(
     join(&app, &state, &joining, door, name, output).await
 }
 
+/// What a room on the rail says once it is not there to walk into.
+const SHUT_ROOM: &str = "That room is no longer open to you.";
+
+/// Walks into a friend's room from the rail, with no link and no knock. `room` names it as the
+/// rail does: the host's device stays in Rust.
+#[tauri::command]
+pub async fn join_friend_room(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    joining: State<'_, Joining>,
+    rail: State<'_, Rail>,
+    room: String,
+    name: String,
+    output: Option<String>,
+) -> Result<Joined, JoinFailed> {
+    let name = self::name(&name)?;
+    // Read before the join takes its hold, which shuts the lobby.
+    let ticket = rail
+        .door(&room)
+        .and_then(mosh_engine::RoomTicket::on_key)
+        .ok_or_else(|| String::from(SHUT_ROOM))?;
+    join(&app, &state, &joining, Door::Friend(&ticket), name, output).await
+}
+
 /// Stops the join that is connecting or knocking. The host drops the knock at once.
 #[tauri::command]
 pub fn cancel_join(joining: State<'_, Joining>) {
@@ -646,9 +701,11 @@ struct Knocking {
     device: String,
 }
 
-/// How a join gets in: through an invite, or back into a recent room on this device's key.
+/// How a join gets in: through an invite, into a friend's room on its host's key, or back into a
+/// recent room on this device's key.
 enum Door<'a> {
     Ticket(&'a mosh_engine::RoomTicket),
+    Friend(&'a mosh_engine::RoomTicket),
     Back(RoomId, Vec<Contact>),
 }
 
@@ -668,7 +725,8 @@ async fn join(
     if or_cancel(state.0.lock(), &mut cancelled).await?.is_some() {
         return Err(String::from("You are already in a room.").into());
     }
-    let endpoint = endpoint(app).await?;
+    // The hold drops with a join that fails, once its endpoint has closed.
+    let (endpoint, hold) = endpoint(app).await?;
     let me = me(app, name);
     let room = match door {
         Door::Ticket(ticket) => {
@@ -676,7 +734,11 @@ async fn join(
             let on_knock = move || {
                 let _ = app.emit("room://knocking", Knocking { device });
             };
-            join_or_cancel(endpoint, ticket, me, on_knock, cancelled).await?
+            join_or_cancel(endpoint, ticket, me, on_knock, cancelled, join_failed).await?
+        }
+        // A walk-in never knocks: the host lets it in or closes.
+        Door::Friend(ticket) => {
+            join_or_cancel(endpoint, ticket, me, || (), cancelled, walk_in_failed).await?
         }
         Door::Back(id, contacts) => {
             let back = Room::rejoin(endpoint, id, &contacts, me);
@@ -695,7 +757,7 @@ async fn join(
         room.leave().await;
         return Err(String::from(CANCELLED).into());
     }
-    match open_pending(joining, id, enter(app, &mut slot, room, output)).await? {
+    match open_pending(joining, id, enter(app, &mut slot, room, hold, output)).await? {
         Some(joined) => Ok(joined),
         None => {
             if let Some(a) = slot.take() {
@@ -825,13 +887,14 @@ impl Drop for Unregister<'_> {
 
 /// Joins through `ticket`, calling `on_knock` once the host puts the join in its waiting list,
 /// until `cancel` fires. Dropping the join closes its endpoint, so the host drops the knock at
-/// once.
+/// once. `failed` words what went wrong.
 async fn join_or_cancel(
     endpoint: mosh_engine::Endpoint,
     ticket: &mosh_engine::RoomTicket,
     me: Profile,
     on_knock: impl FnOnce(),
     mut cancel: oneshot::Receiver<()>,
+    failed: fn(anyhow::Error) -> JoinFailed,
 ) -> Result<Room, JoinFailed> {
     let (knocking, mut knocked) = oneshot::channel();
     let join = Room::join_knocking(endpoint, ticket, me, Some(knocking));
@@ -839,7 +902,7 @@ async fn join_or_cancel(
     let mut on_knock = Some(on_knock);
     loop {
         tokio::select! {
-            joined = &mut join => return joined.map_err(join_failed),
+            joined = &mut join => return joined.map_err(failed),
             Ok(()) = &mut knocked, if on_knock.is_some() => {
                 if let Some(f) = on_knock.take() {
                     f();
@@ -891,6 +954,21 @@ fn join_failed(e: anyhow::Error) -> JoinFailed {
         knock_again: matches!(e.downcast_ref::<Reject>(), Some(Reject::KnockTimeout)),
         message: join_error(e),
     }
+}
+
+/// A walk-in that failed. A transport error can name the host's key or addresses, which the page
+/// never had, so none goes through.
+fn walk_in_failed(e: anyhow::Error) -> JoinFailed {
+    let message = if let Some(r) = e.downcast_ref::<Reject>() {
+        reject_text(r)
+    } else if mosh_engine::turned_away(&e) {
+        "That room is not letting friends walk in right now. Ask for an invite link.".into()
+    } else if mosh_engine::runs_another_version(&e) {
+        "That room runs another version of AudioMosh.".into()
+    } else {
+        "Could not reach that room. Try again in a moment.".into()
+    };
+    message.into()
 }
 
 /// What a reloaded UI needs to pick the room up again.
@@ -953,6 +1031,8 @@ async fn close_active(a: Active) {
     }
     // Together, so the app's exit budget covers both: the restores take milliseconds.
     tokio::join!(a.handoff.close(), Session::close_shared(a.session));
+    // Only now, with the room closed, may the lobby open again.
+    drop(a.hold);
 }
 
 /// Leaves the room without touching the recent rooms, as tests do.
@@ -1260,6 +1340,9 @@ fn forward(
                     }
                     Some(RoomEvent::FriendJoined { discord, device }) => {
                         crate::friends_door::joined(&app, discord, device);
+                    }
+                    Some(RoomEvent::FriendHere { discord, device }) => {
+                        crate::friends_door::here(&app, discord, device);
                     }
                     Some(RoomEvent::Reconnecting) => {
                         let _ = app.emit("room://reconnecting", true);
@@ -2264,7 +2347,7 @@ mod tests {
                 let _ = knocked_tx.send(());
             };
             let ep = ep().await.unwrap();
-            join_or_cancel(ep, &ticket, "ann".into(), on_knock, cancelled)
+            join_or_cancel(ep, &ticket, "ann".into(), on_knock, cancelled, join_failed)
                 .await
                 .map(|_| ())
         });
@@ -2285,12 +2368,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_walk_in_that_fails_says_so_without_naming_the_host() {
+        let walk_in = async |door: &mosh_engine::RoomTicket| {
+            let (_cancel, cancelled) = oneshot::channel();
+            let ep = ep().await.unwrap();
+            let knock = || panic!("a walk-in never knocks");
+            let joined = join_or_cancel(ep, door, "bix".into(), knock, cancelled, walk_in_failed);
+            let joined = tokio::time::timeout(WAIT, joined)
+                .await
+                .expect("the walk-in ended");
+            joined.err().expect("no walk-in").message
+        };
+        // A host that lets nobody walk in closes on the key without a word.
+        let (_host, ticket) = ask_host().await;
+        let shut = mosh_engine::RoomTicket {
+            invite: mosh_core::invite::InviteToken([0; 16]),
+            ..ticket
+        };
+        assert_eq!(
+            walk_in(&shut).await,
+            "That room is not letting friends walk in right now. Ask for an invite link."
+        );
+        // Nobody there: the transport's own words name the key, and are not passed on.
+        let gone = PeerId(*mosh_engine::SecretKey::generate().public().as_bytes());
+        assert_eq!(
+            walk_in(&mosh_engine::RoomTicket::on_key(gone).unwrap()).await,
+            "Could not reach that room. Try again in a moment."
+        );
+    }
+
+    #[tokio::test]
     async fn an_admitted_knock_joins() {
         let (host, ticket) = ask_host().await;
         let (_cancel, cancelled) = oneshot::channel();
         let join = tokio::spawn(async move {
             let ep = ep().await.unwrap();
-            join_or_cancel(ep, &ticket, "ann".into(), || {}, cancelled).await
+            join_or_cancel(ep, &ticket, "ann".into(), || {}, cancelled, join_failed).await
         });
         let mut gate = host.gate().unwrap();
         let knock = tokio::time::timeout(WAIT, gate.wait_for(|g| !g.knocks.is_empty()))
@@ -2582,6 +2695,7 @@ mod tests {
             watcher,
             tasks: Vec::new(),
             fetch: None,
+            hold: None,
         });
         (host, state)
     }

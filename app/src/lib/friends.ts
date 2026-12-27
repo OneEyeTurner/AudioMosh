@@ -5,6 +5,7 @@
 export interface FriendSeen {
   key: string;
   name: string;
+  /** Empty when the app does not know it. */
   handle: string;
   /** A `data:` URL. */
   picture: string | null;
@@ -12,12 +13,14 @@ export interface FriendSeen {
 
 /** A room at least one friend is in. */
 export interface FriendRoom {
-  /** The host's device key in hex: the room's key and what Join dials. */
-  host: string;
+  /** An opaque key of the room: what lists and Join name it by. */
+  key: string;
   /** Null when the host is not a friend who answered. */
   hostName: string | null;
   count: number;
   cap: number;
+  /** The host is a friend who answered and says you may walk in. */
+  canJoin: boolean;
   friends: FriendSeen[];
 }
 
@@ -45,6 +48,12 @@ export function roomLabel(room: FriendRoom): string {
 }
 
 export const isFull = (room: FriendRoom) => room.count >= room.cap;
+
+/** What a room's card offers: Join, that it is full, or that only an invite link gets in. */
+export function door(room: FriendRoom): "join" | "full" | "link" {
+  if (isFull(room)) return "full";
+  return room.canJoin ? "join" : "link";
+}
 
 export const moreLabel = (hidden: number) => `Show ${hidden} more ${hidden === 1 ? "friend" : "friends"}`;
 

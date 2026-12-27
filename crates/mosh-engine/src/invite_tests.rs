@@ -599,6 +599,8 @@ async fn a_friend_walks_in_with_no_link_and_nobody_else_does() {
         "{event:?}"
     );
     assert!(host.gate().unwrap().borrow().knocks.is_empty());
+    let more = tokio::time::timeout(Duration::from_millis(200), host.next_event()).await;
+    assert!(more.is_err(), "the friend door says one event: {more:?}");
 
     let refused = |why: String| assert!(why.contains("did not accept this invite"), "{why}");
     // No pass.
@@ -858,6 +860,60 @@ async fn a_friend_in_the_room_cannot_be_invited() {
     let laptop = Friend::new(&service, bix.discord);
     let why = message(laptop.dial(peer(&ada.key), &at, "bix 2").await);
     assert!(why.contains("did not accept this invite"), "{why}");
+}
+
+async fn next_event(host: &Room) -> Option<RoomEvent> {
+    tokio::time::timeout(WAIT, host.next_event()).await.unwrap()
+}
+
+/// The app keeps a friend's device from any way in, not only the friend door, which has its own
+/// event. A link join, a rejoin on the device key and an admitted knock each say it once.
+#[tokio::test]
+async fn a_guest_with_a_checked_pass_is_announced_when_it_comes_in_by_a_link() {
+    let (_clock, c) = TestClock::new();
+    let service = Service::new();
+    let host = friends_host(c, &service, None).await;
+    let here = |event: Option<RoomEvent>, from: PeerId| {
+        assert!(
+            matches!(event, Some(RoomEvent::FriendHere { discord, device })
+                if discord.get() == BIX && device == from),
+            "{event:?}"
+        );
+    };
+
+    let (_, open) = invite(&host, InvitePolicy::OPEN).await;
+    let key = SecretKey::generate();
+    let bix = signed_in("bix", service.pass_for(BIX, peer(&key), WEEK));
+    let room = join_as(&key, &open, bix.clone()).await.unwrap();
+    here(next_event(&host).await, peer(&key));
+
+    let state = room.state().borrow().clone();
+    let contacts = crate::Contact::of_room(&state);
+    room.leave().await;
+    wait_state(&host, |s| s.members.len() == 1).await;
+    let _back = Room::rejoin(endpoint(&key).await, state.id, &contacts, bix)
+        .await
+        .unwrap();
+    here(next_event(&host).await, peer(&key));
+
+    let (_, asking) = invite(&host, ASK).await;
+    let second = SecretKey::generate();
+    let pass = service.pass_for(BIX, peer(&second), WEEK);
+    let k = knock_as(&host, &second, &asking, signed_in("bix too", pass)).await;
+    host.admit(k.knock).unwrap();
+    let _second = finish(k).await.unwrap();
+    here(next_event(&host).await, peer(&second));
+
+    // No pass, and the friend's pass copied to another device, say nothing.
+    let _eve = join(&SecretKey::generate(), &open, "eve").await.unwrap();
+    let stolen = service.pass_for(BIX, peer(&key), WEEK);
+    let _cy = join_as(&SecretKey::generate(), &open, signed_in("cy", stolen))
+        .await
+        .unwrap();
+    wait_state(&host, |s| s.members.len() == 5).await;
+    // The host says it before it answers a join, so anything those two raised is queued by now.
+    let quiet = tokio::time::timeout(Duration::from_millis(200), host.next_event()).await;
+    assert!(quiet.is_err(), "{quiet:?}");
 }
 
 /// The address of a host, read from a link it makes, then turned off again.

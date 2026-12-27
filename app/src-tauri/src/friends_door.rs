@@ -1,5 +1,6 @@
 //! Friends can walk in: hands the host's gate the Discord ids of its friends while the setting
-//! is on and the host has signed in, and nothing otherwise. See `docs/design/discord-friends.md`.
+//! is on and the host has signed in, and nothing otherwise, and tells the friend link to answer
+//! the same. See `docs/design/discord-friends.md`.
 
 use std::sync::Arc;
 
@@ -11,6 +12,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::watch;
 
 use crate::discord::DiscordStore;
+use crate::friends::Rail;
 
 /// What decides who walks in, kept for the whole run of the app: the setting, and the friends
 /// list of the signed-in account.
@@ -51,19 +53,34 @@ fn walk_in_list(walk_in: bool, friends: Option<&[u64]>) -> Option<Vec<u64>> {
 /// change, as the setting, the sign-in and the list change. A new host's gate starts with none.
 pub async fn follow(app: AppHandle, session: Arc<Session>) {
     let door = app.state::<FriendsDoor>();
+    let rail = app.state::<Rail>().inner().clone();
+    let room = rail.next_room();
     follow_room(
         session.room(),
         door.walk_in.subscribe(),
         door.friends.subscribe(),
+        move |open| rail.set_walk_in_open(room, open),
     )
     .await;
 }
 
+/// Says `false` to `walk_in_open` when the follow ends, as leaving the room ends it.
+struct Told<F: FnMut(bool)>(F);
+
+impl<F: FnMut(bool)> Drop for Told<F> {
+    fn drop(&mut self) {
+        (self.0)(false);
+    }
+}
+
+/// `walk_in_open` hears `true` exactly while this member hosts and its gate holds a friends list.
 async fn follow_room(
     room: &Room,
     mut walk_in: watch::Receiver<bool>,
     mut friends: watch::Receiver<Option<Arc<[u64]>>>,
+    walk_in_open: impl FnMut(bool),
 ) {
+    let mut told = Told(walk_in_open);
     let mut gate = room.gate_watch();
     // What the gate of this hosting term holds.
     let mut handed: Option<Option<Vec<u64>>> = None;
@@ -78,6 +95,8 @@ async fn follow_room(
         } else {
             handed = None;
         }
+        // After the gate holds it, so a friend is never told it may walk in before it may.
+        (told.0)(matches!(handed, Some(Some(_))));
         let changed = tokio::select! {
             r = gate.changed() => r,
             r = walk_in.changed() => r,
@@ -104,8 +123,8 @@ pub fn sync(app: &AppHandle) {
     door.set_friends(friends.map(|list| list.iter().map(|friend| friend.id.get()).collect()));
 }
 
-/// A friend walked into the room this member hosts, from a device its friends list had never
-/// seen. `name` is the friend's Discord name from this member's own list, never the name the
+/// A friend walked into the room this member hosts, from a device it had never had in a room
+/// it hosts. Asking over the friend link does not count. `name` is the friend's Discord name from this member's own list, never the name the
 /// peer chose.
 #[derive(Serialize, Clone)]
 struct NewDevice {
@@ -113,16 +132,73 @@ struct NewDevice {
 }
 
 /// The host heard that a friend walked in: notes the device in the friends list, and tells the
-/// host when it is new.
+/// host when no room of its own has had it before.
 pub fn joined(app: &AppHandle, discord: DiscordId, device: PeerId) {
     if let Some(name) = app.state::<DiscordStore>().note_device(discord, device) {
         let _ = app.emit("room://friend-new-device", NewDevice { name });
+        Rail::sync(app);
+    }
+}
+
+/// A guest with a checked pass came in by a link or back into the room: keeps the device if its
+/// account is on the friends list, so the two can see each other from the lobby. The host hears
+/// nothing of it: the new-device notice is for [`joined`] alone, and this vouches for the device.
+pub fn here(app: &AppHandle, discord: DiscordId, device: PeerId) {
+    // `Some` for a device new to the host's rooms, which the rail's book may not hold yet.
+    if app
+        .state::<DiscordStore>()
+        .note_device(discord, device)
+        .is_some()
+    {
+        Rail::sync(app);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use mosh_engine::{Relays, SecretKey, bind};
+
     use super::*;
+
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    #[tokio::test]
+    async fn walk_in_is_told_open_only_while_the_gate_holds_a_friends_list() {
+        let endpoint = bind(SecretKey::generate(), Relays::Disabled).await.unwrap();
+        let room = Room::host(endpoint, "host".into()).await.unwrap();
+        let walk_in = watch::Sender::new(false);
+        let friends = watch::Sender::new(None::<Arc<[u64]>>);
+        let told = watch::Sender::new(false);
+        let mut heard = told.subscribe();
+        let follow = follow_room(&room, walk_in.subscribe(), friends.subscribe(), |open| {
+            told.send_replace(open);
+        });
+        let script = async {
+            let mut next = async |want: bool| {
+                let heard = heard.wait_for(|open| *open == want);
+                tokio::time::timeout(WAIT, heard).await.unwrap().unwrap();
+            };
+            // The setting alone, or the list alone, opens nothing.
+            walk_in.send_replace(true);
+            next(false).await;
+            friends.send_replace(Some(Arc::from([1u64])));
+            next(true).await;
+            walk_in.send_replace(false);
+            next(false).await;
+            walk_in.send_replace(true);
+            next(true).await;
+            friends.send_replace(None);
+            next(false).await;
+            friends.send_replace(Some(Arc::from([1u64])));
+            next(true).await;
+        };
+        // Ending the follow, as leaving the room does, says closed.
+        tokio::select! {
+            () = follow => panic!("the follow runs while the room does"),
+            () = script => {}
+        }
+        assert!(!*told.borrow());
+    }
 
     #[test]
     fn the_gate_gets_friends_only_with_the_setting_on_and_someone_signed_in() {

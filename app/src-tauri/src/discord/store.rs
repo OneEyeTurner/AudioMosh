@@ -289,9 +289,9 @@ impl DiscordStore {
         held.map(|_| inner.friends.clone())
     }
 
-    /// Remembers that the friend `discord` came from `device`, and saves the list. Gives their
-    /// name when the device is new for them, and None otherwise or where [`Self::friends`] is
-    /// None.
+    /// Remembers that the friend `discord` was in a room this app hosts, on `device`, and saves
+    /// the list. Gives their name when the host has not had that device in a room before, heard
+    /// over the friend link or not, and None otherwise or where [`Self::friends`] is None.
     pub fn note_device(&self, discord: DiscordId, device: PeerId) -> Option<String> {
         let mut inner = self.lock();
         inner.state.held().filter(|s| s.friends_listed)?;
@@ -300,6 +300,17 @@ impl DiscordStore {
         }
         self.files.save_friends(&inner.friends);
         inner.friends.get(discord).map(|friend| friend.name.clone())
+    }
+
+    /// Remembers that the friend `discord` asked over the friend link from `device`, and saves
+    /// the list. It vouches for nothing: [`Self::note_device`] still names the friend the first
+    /// time that device is in a room.
+    pub fn note_heard(&self, discord: DiscordId, device: PeerId) {
+        let mut inner = self.lock();
+        let listed = inner.state.held().is_some_and(|s| s.friends_listed);
+        if listed && inner.friends.note_heard(discord, device) {
+            self.files.save_friends(&inner.friends);
+        }
     }
 
     /// What a call to a server needs of the signed-in account, with the epoch it was read in.
@@ -693,10 +704,6 @@ impl DiscordStore {
     /// friend by the id of a checked pass, and the hash is the one Discord's own list gave, so
     /// nothing a peer sends chooses what is fetched. None for someone who is not on the list,
     /// has no picture, or whose picture did not load.
-    #[expect(
-        dead_code,
-        reason = "the friends rail and the invite rows are separate changes"
-    )]
     pub async fn friend_picture(&self, friend: DiscordId) -> Option<String> {
         let (key, epoch) = {
             let inner = self.lock();

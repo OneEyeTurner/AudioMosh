@@ -278,6 +278,88 @@ async fn a_host_and_its_guest_answer_from_inside_the_room() {
     }
 }
 
+/// What the app does: the lobby closes, a room binds the same key, and the same link answers.
+#[tokio::test]
+async fn a_member_that_closed_its_lobby_to_join_answers_a_third_friend_from_the_room() {
+    let (ada, bix, cy) = (person(ADA), person(BIX), person(CY));
+    let host_ep = ada.endpoint().await;
+    let host = Room::host(host_ep, "ada".into()).await.unwrap();
+    let (_, ticket) = host.invite(InvitePolicy::OPEN, None).await.unwrap();
+    bix.knows(&[(&cy, PeerAddr::default())]);
+    let lobby = bix.lobby().await;
+    lobby.close().await;
+
+    let guest_ep = bix.endpoint().await;
+    let guest_at = hint(&guest_ep);
+    let _guest = Room::join(guest_ep, &ticket, "bix".into()).await.unwrap();
+    wait_state(&host, |s| s.members.len() == 2).await;
+
+    let ask = Msg::Ask { pass: cy.pass }.to_bytes();
+    let answer = raw_ask(&cy.endpoint().await, dial(bix.device, &guest_at), &ask).await;
+    let room = Some(RoomNow {
+        host: HostTag::of(ada.device, cy.device),
+        headcount: 2,
+        capacity: 16,
+        walk_in: WalkIn::AskHost,
+    });
+    assert_eq!(
+        Msg::parse(&answer.unwrap()),
+        Ok(Msg::Answer {
+            pass: bix.pass,
+            room
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_revoked_link_answers_nobody_while_silent_connections_hold_it() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    ada.knows(&[(&bix, PeerAddr::default())]);
+    let host_ep = ada.endpoint().await;
+    let at = hint(&host_ep);
+    let _room = Room::host(host_ep, "ada".into()).await.unwrap();
+    let ask = Msg::Ask { pass: bix.pass }.to_bytes();
+    let from = bix.endpoint().await;
+    assert!(raw_ask(&from, dial(ada.device, &at), &ask).await.is_some());
+
+    // Each connection that has not asked yet holds the link for seconds. Signing out must not
+    // wait for them.
+    let _held = [
+        silent(dial(ada.device, &at)).await,
+        silent(dial(ada.device, &at)).await,
+    ];
+    ada.link.revoke();
+    assert_eq!(raw_ask(&from, dial(ada.device, &at), &ask).await, None);
+    // A new sign-in answers again.
+    let again = FriendLink::new(pinned(), ada.pass, ada.device).unwrap();
+    let mut book = FriendBook::default();
+    book.note_device(BIX, bix.device, PeerAddr::default());
+    again.set_book(book);
+    let asker = bix.endpoint().await;
+    assert!(raw_ask(&asker, dial(ada.device, &at), &ask).await.is_some());
+}
+
+#[tokio::test]
+async fn closing_the_lobby_does_not_wait_on_an_ask_to_a_friend_who_is_away() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    // An address nobody answers on.
+    let nowhere = hint(&bind(SecretKey::generate(), Relays::Disabled).await.unwrap());
+    ada.knows(&[(&bix, nowhere)]);
+    let lobby = ada.lobby().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let began = std::time::Instant::now();
+    lobby.close().await;
+    assert!(
+        began.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        began.elapsed()
+    );
+    // The key is free for a room at once.
+    let _room = Room::host(ada.endpoint().await, "ada".into())
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn a_room_without_a_friend_link_answers_nobody() {
     let ada = person(ADA);

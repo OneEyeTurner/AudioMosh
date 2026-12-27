@@ -27,6 +27,7 @@ pub mod tools;
 mod wav;
 
 pub use friend::{FriendBook, FriendLink, Lobby, POLL_EVERY, test_pass};
+pub use guest::{runs_another_version, turned_away};
 pub use host::{CLOSE_LEFT, CLOSE_MOVED, CLOSE_ROOM_ENDED, GateView};
 pub use iroh::{Endpoint, SecretKey};
 pub use looks::LooksTable;

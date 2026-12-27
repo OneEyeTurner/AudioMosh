@@ -134,7 +134,7 @@
       {#if store.lobbyNotice}<p class="notice" role="status" data-testid="lobby-notice">{store.lobbyNotice}{#if store.lobbyDetail}: <bdi>{store.lobbyDetail}</bdi>{/if}</p>{/if}
     </form>
   </div>
-  <FriendsRail view={store.friends} onjoin={(host) => void store.joinFriend(host)} />
+  <FriendsRail view={store.friends} onjoin={(room) => void store.joinFriend(room)} />
   {#if updater.version}<p class="version muted" data-testid="app-version">Version {updater.version}</p>{/if}
 </div>
 

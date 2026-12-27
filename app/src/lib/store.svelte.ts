@@ -801,7 +801,10 @@ class RoomStore {
     await this.#loadInbox();
   }
 
-  joinFriend = (host: string) => this.#enter(() => api.joinFriendRoom(host), false);
+  joinFriend = (room: string) => {
+    const name = this.name.trim();
+    return this.#enter((out) => api.joinFriendRoom(room, name, out), false);
+  };
   /** Invites a friend to the room. False when the invite did not go. */
   async inviteFriend(id: string): Promise<boolean> {
     try {

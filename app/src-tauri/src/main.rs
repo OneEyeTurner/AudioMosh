@@ -51,6 +51,7 @@ macro_rules! handler {
             commands::join_room,
             commands::join_invite,
             commands::rejoin_room,
+            commands::join_friend_room,
             recent::recent_rooms,
             recent::take_resume,
             recent::prepare_restart,
@@ -198,6 +199,12 @@ fn main() {
             library::setup(app.handle());
             handoff::setup(app.handle());
             recent::setup(app.handle());
+            // Before the account loads, which tells the rail what it holds.
+            app.manage(friends::Rail::new(
+                friends::App(app.handle().clone()),
+                mosh_core::pass::SERVICE_KEYS.to_vec(),
+                mosh_engine::Relays::Default,
+            ));
             discord::commands::setup(app.handle());
             // A link that launched the app. An argument that is not valid Unicode is no link.
             let args: Vec<String> = std::env::args_os()
@@ -247,15 +254,22 @@ fn main() {
                 app.state::<commands::Joining>().cancel();
                 let state = app.state::<commands::AppState>();
                 let presence = app.try_state::<presence::Presence>();
+                let rail = app.try_state::<friends::Rail>();
                 tauri::async_runtime::block_on(async {
                     let room =
                         tokio::time::timeout(EXIT_WAIT, commands::close_room_on_exit(app, &state));
+                    // Shut first, so a room that closes does not open the lobby again.
+                    let lobby = async {
+                        if let Some(rail) = &rail {
+                            let _ = tokio::time::timeout(EXIT_WAIT, rail.close()).await;
+                        }
+                    };
                     let discord = async {
                         if let Some(p) = presence {
                             let _ = tokio::time::timeout(PRESENCE_WAIT, p.close()).await;
                         }
                     };
-                    let _ = tokio::join!(room, discord);
+                    let _ = tokio::join!(lobby, room, discord);
                 });
             }
         });
