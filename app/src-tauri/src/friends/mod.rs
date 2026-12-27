@@ -44,8 +44,8 @@ pub trait World: Send + Sync + 'static {
     fn friends(&self) -> Option<Friends>;
     /// This device's key.
     fn device(&self) -> Option<SecretKey>;
-    /// Keeps a device a friend proved.
-    fn note_device(&self, discord: DiscordId, device: PeerId);
+    /// Keeps a device a friend proved by asking. It vouches for nothing.
+    fn note_heard(&self, discord: DiscordId, device: PeerId);
     /// A friend's picture as a `data:` URL.
     fn picture(&self, friend: DiscordId) -> BoxFuture<Option<String>>;
     /// The view changed.
@@ -78,9 +78,9 @@ impl World for App {
         mosh_engine::load_or_create_identity(&path).ok()
     }
 
-    fn note_device(&self, discord: DiscordId, device: PeerId) {
+    fn note_heard(&self, discord: DiscordId, device: PeerId) {
         if let Some(store) = self.0.try_state::<DiscordStore>() {
-            store.note_device(discord, device);
+            store.note_heard(discord, device);
         }
     }
 
@@ -140,7 +140,8 @@ struct Held {
 struct Linked {
     pass: Pass,
     link: FriendLink,
-    /// The friends last handed to the link, with the devices it learned since.
+    /// What [`book_of`] made of the list last handed to the link, with the devices it learned
+    /// since.
     book: FriendBook,
     learning: JoinHandle<()>,
     #[cfg(test)]
@@ -388,12 +389,13 @@ fn replace<T: PartialEq>(held: &mut T, new: T) -> bool {
     changed
 }
 
-/// The book for `friends`: every friend, at each device seen for them.
+/// The book for `friends`: every friend, at each device seen for them. The book keeps the last
+/// noted of each friend's, so the heard go first and a flood of them pushes out no vouched one.
 fn book_of(friends: &Friends, world: &dyn World) -> FriendBook {
     let mut book = FriendBook::default();
     for friend in friends.iter() {
         book.befriend(friend.id.get());
-        for &device in friend.devices() {
+        for &device in friend.heard().iter().chain(friend.devices()) {
             book.note_device(friend.id.get(), device, world.hint(device));
         }
     }
@@ -412,12 +414,17 @@ async fn learn(rail: Weak<Shared>, mut learned: broadcast::Receiver<(DiscordId, 
         let Some(rail) = rail.upgrade() else { return };
         // With the state held, so no reconcile reads the list between the save and the book.
         let mut held = rail.state.lock().await;
-        rail.world.note_device(discord, device);
+        let mut friends = rail.world.friends().unwrap_or_default();
+        rail.world.note_heard(discord, device);
         if let Some(linked) = &mut held.linked {
-            let hint = rail.world.hint(device);
             // A book handed over since the link learned the device may lack it.
-            linked.link.keep(discord, device, hint.clone());
-            linked.book.note_device(discord.get(), device, hint);
+            linked.link.keep(discord, device, rail.world.hint(device));
+            // The remembered book becomes what the list reads as with the device in it, so the
+            // device alone starts no round of asks. A change not yet handed over still differs.
+            if linked.book == book_of(&friends, &*rail.world) {
+                friends.note_heard(discord, device);
+                linked.book = book_of(&friends, &*rail.world);
+            }
         }
     }
 }

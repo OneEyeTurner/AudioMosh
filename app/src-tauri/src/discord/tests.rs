@@ -780,13 +780,28 @@ async fn a_friends_new_device_is_saved_and_named_once() {
     let pass = store.pass().unwrap();
     let discord = pass.verify(&keys, &me, unix_ms()).unwrap().discord();
 
+    // Heard over the friend link first, as before a walk-in from the rail.
     let device = PeerId([3; 32]);
+    store.note_heard(discord, device);
+    let text = std::fs::read_to_string(folder.0.join("friends.json")).unwrap();
+    let kept = Friends::parse(&text).unwrap();
+    let friend = kept.get(discord).unwrap();
+    assert_eq!((friend.devices(), friend.heard()), (&[][..], &[device][..]));
+
+    // The walk-in is still news, once, after a restart too.
+    let store = folder.store(&stub);
     assert_eq!(store.note_device(discord, device), Some("bix".into()));
     assert_eq!(store.note_device(discord, device), None, "seen already");
     let text = std::fs::read_to_string(folder.0.join("friends.json")).unwrap();
     let kept = Friends::parse(&text).unwrap();
-    assert_eq!(kept.get(discord).unwrap().devices(), [device]);
+    let friend = kept.get(discord).unwrap();
+    assert_eq!((friend.devices(), friend.heard()), (&[device][..], &[][..]));
     assert_eq!(store.friends(), Some(kept));
+    store.note_heard(discord, device);
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join("friends.json")).unwrap(),
+        text
+    );
 
     // Withheld, there are no friends to name.
     stub.record()
@@ -795,11 +810,13 @@ async fn a_friends_new_device_is_saved_and_named_once() {
     store.refresh(unix_ms() + FRIENDS_GAP_MS).await;
     assert_eq!(store.friends(), None);
     assert_eq!(store.note_device(discord, PeerId([4; 32])), None);
+    store.note_heard(discord, PeerId([4; 32]));
     assert!(store.pass().is_some());
 
     store.sign_out().await;
     assert_eq!((store.pass(), store.friends()), (None, None));
     assert_eq!(store.note_device(discord, PeerId([5; 32])), None);
+    store.note_heard(discord, PeerId([5; 32]));
     assert!(!folder.has("friends.json"));
 }
 
@@ -821,6 +838,7 @@ async fn a_device_of_someone_who_is_no_friend_is_not_kept() {
     let before = std::fs::read(folder.0.join("friends.json")).unwrap();
 
     assert_eq!(store.note_device(discord, PeerId([3; 32])), None);
+    store.note_heard(discord, PeerId([3; 32]));
     assert_eq!(
         std::fs::read(folder.0.join("friends.json")).unwrap(),
         before

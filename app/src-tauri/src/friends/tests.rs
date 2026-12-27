@@ -72,14 +72,14 @@ impl World for Fake {
     }
 
     /// As the store does: the device joins the friend's entry in the list.
-    fn note_device(&self, discord: DiscordId, device: PeerId) {
+    fn note_heard(&self, discord: DiscordId, device: PeerId) {
         self.told
             .noted
             .lock()
             .unwrap()
             .push((discord.get(), device));
         if let Some(friends) = &mut *self.told.friends.lock().unwrap() {
-            friends.note_device(discord, device);
+            friends.note_heard(discord, device);
         }
     }
 
@@ -184,14 +184,15 @@ impl Me {
     }
 }
 
+fn hex(device: &PeerId) -> String {
+    device.0.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn list(friends: &[(u64, &str, &[PeerId])]) -> Friends {
     let friends: Vec<_> = friends
         .iter()
         .map(|(id, name, devices)| {
-            let devices: Vec<String> = devices
-                .iter()
-                .map(|d| d.0.iter().map(|b| format!("{b:02x}")).collect())
-                .collect();
+            let devices: Vec<String> = devices.iter().map(hex).collect();
             serde_json::json!({ "id": id.to_string(), "name": name, "devices": devices })
         })
         .collect();
@@ -264,6 +265,37 @@ fn the_book_holds_every_friend_and_each_device_with_where_to_dial_it() {
     want.note_device(BIX, second, PeerAddr::default());
     assert_eq!(book_of(&friends, &world), want);
     assert_eq!(book_of(&Friends::default(), &world), FriendBook::default());
+}
+
+#[test]
+fn the_book_keeps_a_friends_vouched_devices_over_the_heard_ones() {
+    let world = Fake {
+        key: SecretKey::generate(),
+        told: Arc::default(),
+    };
+    let device = |n: u8| device_of(&SecretKey::from_bytes(&[n; 32]));
+    let vouched: Vec<PeerId> = (1..=8).map(device).collect();
+    let file = |heard: &[PeerId]| {
+        let entry = serde_json::json!({
+            "id": BIX.to_string(),
+            "devices": vouched.iter().map(hex).collect::<Vec<_>>(),
+            "heard": heard.iter().map(hex).collect::<Vec<_>>(),
+        });
+        Friends::parse(&serde_json::json!({ "friends": [entry] }).to_string()).unwrap()
+    };
+
+    let mut want = FriendBook::default();
+    for &device in &vouched {
+        want.note_device(BIX, device, PeerAddr::default());
+    }
+    assert_eq!(book_of(&file(&[device(9), device(10)]), &world), want);
+    // With room for it, a heard device is asked too.
+    let few = list(&[(BIX, "Bix", &vouched[..1])]);
+    let mut heard = few.clone();
+    let pass = pass_for(BIX, device(9));
+    let discord = pass.verify(&pinned(), &device(9), unix_ms()).unwrap();
+    assert!(heard.note_heard(discord.discord(), device(9)));
+    assert_ne!(book_of(&heard, &world), book_of(&few, &world));
 }
 
 #[tokio::test]
@@ -433,7 +465,9 @@ async fn a_device_a_friend_proves_is_kept_without_starting_a_round_of_asks() {
         .lock()
         .unwrap()
         .insert(device_of(&bix), hint(&bix_at));
-    me.befriend(&[(BIX, "Bix", &[])]).await;
+    // A device from an earlier room, so the list reads the new one ahead of it.
+    let old = device_of(&SecretKey::generate());
+    me.befriend(&[(BIX, "Bix", &[old])]).await;
     me.sign_in().await;
     let handed = me.books_handed().await;
     let at = me.opens().await;
@@ -449,13 +483,20 @@ async fn a_device_a_friend_proves_is_kept_without_starting_a_round_of_asks() {
     };
     tokio::time::timeout(WAIT, kept).await.unwrap();
     assert_eq!(*me.told.noted.lock().unwrap(), [(BIX, device_of(&bix))]);
+    // Asking vouches for nothing: the host is still to be told of a walk-in from this device.
+    let checked = pass.verify(&pinned(), &device_of(&bix), unix_ms()).unwrap();
+    let mut friends = me.told.friends.lock().unwrap().clone().unwrap();
+    let entry = friends.get(checked.discord()).unwrap();
+    assert_eq!(entry.heard(), [device_of(&bix)]);
+    assert_eq!(entry.devices(), [old]);
+    assert!(friends.note_device(checked.discord(), device_of(&bix)));
     // The next tick reads the list, which holds the device now.
     me.rail.reconcile().await;
     assert_eq!(me.books_handed().await, handed);
     assert!(next_ask(&bix_at, Duration::from_secs(1)).await.is_none());
 
     // A change the user made does start a round, and it reaches the learned device.
-    me.befriend(&[(BIX, "Bix", &[device_of(&bix)]), (CY, "Cy", &[])])
+    me.befriend(&[(BIX, "Bix", &[old, device_of(&bix)]), (CY, "Cy", &[])])
         .await;
     assert_eq!(me.books_handed().await, handed + 1);
     assert!(next_ask(&bix_at, WAIT).await.is_some());

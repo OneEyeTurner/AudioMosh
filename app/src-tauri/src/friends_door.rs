@@ -123,8 +123,8 @@ pub fn sync(app: &AppHandle) {
     door.set_friends(friends.map(|list| list.iter().map(|friend| friend.id.get()).collect()));
 }
 
-/// A friend walked into the room this member hosts, from a device its friends list had never
-/// seen. `name` is the friend's Discord name from this member's own list, never the name the
+/// A friend walked into the room this member hosts, from a device it had never had in a room
+/// it hosts. Asking over the friend link does not count. `name` is the friend's Discord name from this member's own list, never the name the
 /// peer chose.
 #[derive(Serialize, Clone)]
 struct NewDevice {
@@ -132,7 +132,7 @@ struct NewDevice {
 }
 
 /// The host heard that a friend walked in: notes the device in the friends list, and tells the
-/// host when it is new.
+/// host when no room of its own has had it before.
 pub fn joined(app: &AppHandle, discord: DiscordId, device: PeerId) {
     if let Some(name) = app.state::<DiscordStore>().note_device(discord, device) {
         let _ = app.emit("room://friend-new-device", NewDevice { name });
@@ -142,9 +142,9 @@ pub fn joined(app: &AppHandle, discord: DiscordId, device: PeerId) {
 
 /// A guest with a checked pass came in by a link or back into the room: keeps the device if its
 /// account is on the friends list, so the two can see each other from the lobby. The host hears
-/// nothing of it: the new-device notice is for [`joined`] alone.
+/// nothing of it: the new-device notice is for [`joined`] alone, and this vouches for the device.
 pub fn here(app: &AppHandle, discord: DiscordId, device: PeerId) {
-    // `Some` for a friend's new device, which the rail's book does not hold yet.
+    // `Some` for a device new to the host's rooms, which the rail's book may not hold yet.
     if app
         .state::<DiscordStore>()
         .note_device(discord, device)
