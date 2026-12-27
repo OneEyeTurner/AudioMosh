@@ -56,7 +56,7 @@ These landed after P36 or beside the plan, each with its own design doc where on
 
 | Feature | Merged as | Design |
 |---|---|---|
-| The invite page on `audiomosh.party`, beside the GitHub address | this PR | `docs/design/invites.md`, "The page on audiomosh.party" |
+| The invite page on `audiomosh.party`, beside the GitHub address | #284 | `docs/design/invites.md`, "The page on audiomosh.party" |
 | Stage hand-off: pause or mute the shared app while someone else is on stage | #36, #106, #149 | `docs/design/stage-handoff.md` |
 | Host migration and transfer host | #49, #52, #155 | `docs/design/host-migration.md` |
 | Discord Rich Presence | #41, #50 | `docs/discord.md` |
