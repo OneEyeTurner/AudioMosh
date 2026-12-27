@@ -2,6 +2,7 @@
 
 use mosh_core::friend::{HostTag, Invite, SeenRoom};
 use mosh_core::friend_invite::{INVITE_TTL_MS, Pending};
+use mosh_core::invite::InvitePolicy;
 use tokio::sync::mpsc;
 
 use super::*;
@@ -367,4 +368,37 @@ async fn nothing_is_invitable_once_the_rooms_follow_stops() {
     follow.abort();
     let _ = follow.await;
     assert_eq!(said.invitable(), None);
+}
+
+#[tokio::test]
+async fn a_host_that_hands_the_room_off_stops_asking_its_friends() {
+    let me = Me::new();
+    let _hold = me.rail.hold().await;
+    let room = Room::host(endpoint(&me.key).await, "ada".into())
+        .await
+        .unwrap();
+    let (_, ticket) = room.invite(InvitePolicy::OPEN, None).await.unwrap();
+    let guest = endpoint(&SecretKey::generate()).await;
+    let guest = Room::join(guest, &ticket, "cy".into()).await.unwrap();
+    let mut state = room.state();
+    let both = state.wait_for(|s| s.members.len() == 2);
+    tokio::time::timeout(WAIT, both).await.unwrap().unwrap();
+    me.sign_in().await;
+
+    let (tx, mut said) = mpsc::unbounded_channel::<Option<InviteFriendsView>>();
+    let follow = follow_invitable(&room, &me.rail, move |view| {
+        let _ = tx.send(view.clone());
+    });
+    let script = async {
+        until(&mut said, Option::is_some).await;
+        let mut asking = room.friends_seen().expect("signed in");
+        room.transfer(guest.me()).await.unwrap();
+        until(&mut said, Option::is_none).await;
+        let ended = tokio::time::timeout(WAIT, asking.wait_for(|_| false)).await;
+        assert!(ended.expect("the asking ended").is_err());
+    };
+    tokio::select! {
+        () = follow => panic!("the follow runs while the room does"),
+        () = script => {}
+    }
 }

@@ -306,6 +306,11 @@ pub(super) async fn follow_invitable(
             link.is_some()
         };
         let hosting = gate_now.hosting && room.is_host();
+        if !hosting {
+            // A member that handed the room off has nobody to invite.
+            room.stop_asking_friends();
+            seen = None;
+        }
         if hosting && linked && seen.is_none() {
             seen = room.friends_seen();
         }
