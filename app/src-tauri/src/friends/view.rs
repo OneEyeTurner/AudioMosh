@@ -123,7 +123,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// A face's key: a hash of the Discord id with a salt of this run, so the page holds nothing it
 /// could turn back into the id.
-fn face_key(discord: DiscordId) -> String {
+pub(super) fn face_key(discord: DiscordId) -> String {
     static SALT: LazyLock<[u8; 32]> = LazyLock::new(rand::random);
     let hash = Sha256::new()
         .chain_update(*SALT)
@@ -133,7 +133,7 @@ fn face_key(discord: DiscordId) -> String {
 }
 
 /// The name the list gives, or a stand-in when Discord's was unreadable.
-fn name_of(friend: Option<&Friend>) -> String {
+pub(super) fn name_of(friend: Option<&Friend>) -> String {
     let name = friend.map_or("", |f| f.name.as_str());
     match name {
         "" => "A friend".into(),

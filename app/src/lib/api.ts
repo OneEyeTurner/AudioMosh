@@ -321,6 +321,10 @@ export const chooseInvite = (id: number) => call<InboxView>("choose_invite", { i
 export const forgetInvite = () => call<void>("forget_invite");
 /** Sends a friend an invite to the room I host. `id` is the friend's key from `inviteFriends`. */
 export const inviteFriend = (id: string) => call<void>("invite_friend", { id });
+/** What `friends://invitable` last said, for a page that reloaded in a room. */
+export const invitableFriends = () => call<InviteFriendsView | null>("invitable_friends");
+/** What `friends://invites` last said, for a page that loaded after it. */
+export const friendInvites = () => call<FriendInviteView[]>("friend_invites");
 /** Joins the room `id`, the friend who invited me, is hosting. */
 export const joinFriendInvite = (id: string, name: string, output: string | null) =>
   callJoin("join_friend_invite", { id, name, output });

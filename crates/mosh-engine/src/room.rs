@@ -1477,6 +1477,13 @@ impl Room {
         Some(asking.insert(current).seen.clone())
     }
 
+    /// Ends the asking [`Room::friends_seen`] started, and its watches. For a member that stops
+    /// hosting, who has nobody to invite.
+    pub fn stop_asking_friends(&self) {
+        let mut asking = self.friends_seen.lock().unwrap_or_else(|e| e.into_inner());
+        *asking = None;
+    }
+
     /// Host only: the devices the host admitted by hand in earlier rooms, as the app saved
     /// them. They skip the knock through a live invite. Returns once the gate view shows the
     /// list, so a view read after it is never older.

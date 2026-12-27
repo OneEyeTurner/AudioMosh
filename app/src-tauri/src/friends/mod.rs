@@ -5,6 +5,7 @@
 //! moves to what the inputs want: a link exactly while the pass checks out for this device, and
 //! the lobby open exactly while there is a link and no room.
 
+pub mod invites;
 mod view;
 
 #[cfg(test)]
@@ -123,7 +124,7 @@ struct Shared {
 
 #[derive(Default)]
 struct Now {
-    link: Option<FriendLink>,
+    link: watch::Sender<Option<FriendLink>>,
     walk_in: bool,
     /// The room whose word `walk_in` is. A room that hosted before it has no say any more.
     walk_in_room: u64,
@@ -222,12 +223,8 @@ impl Rail {
     }
 
     /// The link held now.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "invites over the friend link are a later change")
-    )]
     pub fn link(&self) -> Option<FriendLink> {
-        self.now().link.clone()
+        self.now().link.borrow().clone()
     }
 
     /// Names the next room that will say whether friends may walk in. An older room's word, such
@@ -247,7 +244,7 @@ impl Rail {
         }
         now.walk_in_room = room;
         now.walk_in = open;
-        if let Some(link) = &now.link {
+        if let Some(link) = &*now.link.borrow() {
             link.set_walk_in_open(open);
         }
     }
@@ -284,9 +281,9 @@ impl Rail {
             return;
         };
         {
-            let mut now = self.now();
+            let now = self.now();
             link.set_walk_in_open(now.walk_in);
-            now.link = Some(link.clone());
+            now.link.send_replace(Some(link.clone()));
         }
         let learning = spawn(learn(Arc::downgrade(&self.0), link.learned()));
         held.linked = Some(Linked {
@@ -302,7 +299,9 @@ impl Rail {
     async fn unlink(&self, held: &mut Held) {
         // Before the wait for the lobby to close: a signed-out app answers nobody and shows
         // no rail from this moment.
-        self.now().link = None;
+        self.now()
+            .link
+            .send_if_modified(|link| link.take().is_some());
         if let Some(linked) = held.linked.take() {
             linked.link.revoke();
             linked.learning.abort();
