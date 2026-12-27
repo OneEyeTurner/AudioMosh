@@ -137,3 +137,31 @@ The pass service is live at `api.audiomosh.party` (`services/api/README.md`). If
 4. **Cancel.** Click **Sign in with Discord**, then **Cancel** in AudioMosh. The button comes back at once.
 5. **Profile only.** When Discord gives no friends list, **Account** says so and offers **Ask Discord again**. If you cannot make Discord withhold the list, the Storybook story **Screens, Discord settings, Profile Only** shows the screen.
 6. **A friend's account.** Ask a friend who does not own the application to sign in on their computer. Discord says `relationships.read` needs its approval, and until this check it has been tried with the owner's account only. Their friends count must show.
+
+## Friends in the lobby
+
+While you are signed in and your pass is in date, the lobby shows a slim rail of your Discord friends who have AudioMosh open. A friend in a room shows as that room, with its headcount. **Join** shows when the room's host is your friend, has **Friends can walk in** on, and counts you as a friend. Join takes you into the room with no link and no knock. A room you cannot walk into says **Ask for an invite link to join.**
+
+### Who shows
+
+- Only friends who answered in the last few minutes. A friend whose app is closed does not show. Discord gives no online status, and no server holds one: your app asks each friend's app directly, about once a minute, while your lobby is open.
+- Only friends whose AudioMosh your app has met. Your app learns a friend's device when that friend walks into a room you host, or when their app asks yours. Two friends who never shared a room do not see each other yet.
+- The rail is off while you are signed out, while your pass is out of date, and while you are in a room. In a room your app still answers friends who ask, so they see your room.
+
+Names and pictures in the rail are the ones Discord gave for your friends list. A friend's app cannot change them.
+
+### Check friends by hand
+
+Nobody has run this with two real accounts. The automated tests use test keys on one machine. It takes two people, A and B, each on the development build, both signed in, friends with each other on Discord.
+
+1. **Settings.** On both computers, **Settings**, **Discord**, **Account** shows the account and a friends count that includes the other person. **Friends can walk in** is on for A.
+2. **First contact.** A hosts a room and sends B an invite link. B joins through the link. Both names show the verified mark. Both leave the room.
+3. **Open in the lobby.** Both sit in the lobby. Within two minutes each rail shows the other's picture, and its card says **Has AudioMosh open**. If only one side shows, wait one more minute: the other side learns the device from the first ask.
+4. **A room shows.** A hosts a room. Within a minute B's rail shows **A's room** with **1 of** the room's size and **Join**.
+5. **Walk in.** B presses **Join**. B is in the room with no knock on A's side. A's room lists B with the verified mark.
+6. **Back to the lobby.** B leaves. Within a minute B's rail shows A's room again.
+7. **Setting off.** A turns **Friends can walk in** off. Within a minute B's rail shows A's room with **Ask for an invite link to join.** and no Join.
+8. **Sign out.** B signs out in Settings. B's rail goes away at once. A's rail drops B within three minutes.
+9. **A stranger.** Optional, with a third person C who is signed in and is not A's friend on Discord: C never shows in A's rail, and A never shows in C's.
+
+If a step fails, note the step and the time, and send both computers' logs. The logs hold no pass, token or Discord id.
