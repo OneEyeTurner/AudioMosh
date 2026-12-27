@@ -35,4 +35,6 @@ On 2026-12-27, in a Linux container with no Discord and no browser, with SDK 1.1
 - Sign-in by code needs **Public Client** on: without it Discord answers `invalid_client`. With it, `discord.com/api/v10/oauth2/device/authorize` returns a code to approve at `discord.com/activate`.
 - The consent screen for `openid sdk.social_layer_presence` asks for more than the feature needs. It lists: access your profile information; manage your Discord friends list and blocked users; access your friends list and their online status; update your activity status; send and receive game invites; update your profile with your application activity. The scope is one bundle, so none of these can be left out. The owner declined it on 2026-12-27.
 
-Not yet run: the sign-in itself, the friends list and presence. Those need a real Discord account to approve that screen.
+- Plain sign-in, with no SDK, works end to end. A sign-in by code for the scope `identify` shows one permission ("Access your username, avatar, and banner"). With that token, `GET /users/@me` returns the id, username, display name and avatar, and `GET /oauth2/@me` names the application the token was issued to, which is the check a pass service needs. The friends list answers 401. The SDK accepts the token, connects, then disconnects with error 4004. The token was revoked afterwards (HTTP 200).
+
+Not yet run with the SDK: the sign-in itself, the friends list and presence. Those need a real Discord account to approve that screen.
