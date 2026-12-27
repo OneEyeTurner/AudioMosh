@@ -19,9 +19,9 @@ On the AudioMosh application's OAuth2 page:
 DISCORD_SDK_DIR=/path/to/sdk cargo run
 ```
 
-It opens Discord, or a browser when Discord is not running, and asks you to approve AudioMosh. Then it prints who signed in, how many friends you have, how many are online and how many are in AudioMosh, the first three friends' names, and how many servers you are in. It ends with `SPIKE OK`. It never prints a token.
+It opens Discord, or a browser when Discord is not running, and asks you to approve AudioMosh. Then it prints who signed in, how many friends you have, how many are online and how many are in AudioMosh, and how many servers you are in. It ends with `SPIKE OK`. It never prints a token.
 
-`cargo run -- --load-only` stops after loading the SDK. `SPIKE_LOG=1` adds the SDK's own log lines; those include the sign-in URL, so do not paste them anywhere public.
+`cargo run -- --load-only` stops after loading the SDK. `--names` also prints the first three friends' names. `--device` asks the SDK for a sign-in by code; with no Discord running and no display it shows no code. `SPIKE_TOKEN_FILE=<file>` skips sign-in and uses the access token in that file. `SPIKE_LOG=1` adds the SDK's own log lines; those include the sign-in URL, so do not paste them anywhere public.
 
 ## Found so far
 
@@ -31,4 +31,8 @@ On 2026-12-27, in a Linux container with no Discord and no browser, with SDK 1.1
 - With no Discord running it starts a loopback web server and tries to open a browser at `discord.com/oauth2/authorize` with the scopes `openid sdk.social_layer_presence`.
 - The debug library is 213 MB, 37 MB stripped. A release must ship the release library.
 
-Not yet run: the sign-in itself, the friends list and presence. Those need a real Discord account.
+- The SDK talks to `gaming-sdk.com`, and posts usage analytics to a `science` endpoint there beside each request.
+- Sign-in by code needs **Public Client** on: without it Discord answers `invalid_client`. With it, `discord.com/api/v10/oauth2/device/authorize` returns a code to approve at `discord.com/activate`.
+- The consent screen for `openid sdk.social_layer_presence` asks for more than the feature needs. It lists: access your profile information; manage your Discord friends list and blocked users; access your friends list and their online status; update your activity status; send and receive game invites; update your profile with your application activity. The scope is one bundle, so none of these can be left out. The owner declined it on 2026-12-27.
+
+Not yet run: the sign-in itself, the friends list and presence. Those need a real Discord account to approve that screen.

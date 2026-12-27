@@ -62,7 +62,7 @@ unsafe extern "C" fn on_status(st: Discord_Client_Status, err: Discord_Client_Er
     unsafe {
         let mut me = Discord_UserHandle { opaque: std::ptr::null_mut() };
         if Discord_Client_GetCurrentUserV2(ctx.client, &mut me) {
-            println!("signed in as {} (id {})", take(|o| Discord_UserHandle_DisplayName(&mut me, o)), Discord_UserHandle_Id(&mut me));
+            println!("signed in as {}", take(|o| Discord_UserHandle_DisplayName(&mut me, o)));
             Discord_UserHandle_Drop(&mut me);
         }
         let mut rel = Discord_RelationshipHandleSpan { ptr: std::ptr::null_mut(), size: 0 };
@@ -88,8 +88,7 @@ unsafe extern "C" fn on_status(st: Discord_Client_Status, err: Discord_Client_Er
                 here += 1;
                 Discord_Activity_Drop(&mut act);
             }
-            // Names of the first few only, so a run can be pasted without a whole friends list.
-            if friends <= 3 {
+            if std::env::args().any(|a| a == "--names") && friends <= 3 {
                 println!("  friend: {} status {status} in-AudioMosh {in_app}", take(|o| Discord_UserHandle_DisplayName(&mut u, o)));
             }
             Discord_UserHandle_Drop(&mut u);
@@ -158,16 +157,32 @@ fn main() {
         Discord_AuthorizationArgs_SetClientId(&mut args, APP_ID);
         Discord_AuthorizationArgs_SetScopes(&mut args, s(&scopes));
         Discord_AuthorizationArgs_SetCodeChallenge(&mut args, &mut challenge);
-        println!("opening Discord or a browser to sign in...");
-        Discord_Client_Authorize(client, &mut args, Some(on_code), None, ctx as *mut c_void);
+        if let Some(path) = std::env::var_os("SPIKE_TOKEN_FILE") {
+            // A file holding only an access token, from a sign-in by code done outside the SDK.
+            let token = std::fs::read_to_string(path).expect("token file");
+            println!("using a token from a file ({} chars)", token.trim().len());
+            Discord_Client_UpdateToken(client, Discord_AuthorizationTokenType_Bearer, s(token.trim()), Some(on_updated), None, ctx as *mut c_void);
+        } else if std::env::args().any(|a| a == "--device") {
+            // Sign-in by code, for a machine with no browser: the SDK prints or shows a code to
+            // approve at discord.com/activate from any other device.
+            let mut dargs = Discord_DeviceAuthorizationArgs { opaque: std::ptr::null_mut() };
+            Discord_DeviceAuthorizationArgs_Init(&mut dargs);
+            Discord_DeviceAuthorizationArgs_SetClientId(&mut dargs, APP_ID);
+            Discord_DeviceAuthorizationArgs_SetScopes(&mut dargs, s(&scopes));
+            println!("asking Discord for a sign-in code...");
+            Discord_Client_GetTokenFromDevice(client, &mut dargs, Some(on_token), None, ctx as *mut c_void);
+        } else {
+            println!("opening Discord or a browser to sign in...");
+            Discord_Client_Authorize(client, &mut args, Some(on_code), None, ctx as *mut c_void);
+        }
 
         let start = Instant::now();
-        while !DONE.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(180) {
+        while !DONE.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(600) {
             Discord_RunCallbacks();
             std::thread::sleep(Duration::from_millis(10));
         }
         if !DONE.load(Ordering::SeqCst) {
-            println!("TIMEOUT after 180 s");
+            println!("TIMEOUT after 600 s");
         }
     }
 }
