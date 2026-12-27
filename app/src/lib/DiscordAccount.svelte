@@ -87,7 +87,7 @@
   .discord:hover:not(:disabled) { background: #4752c4; }
   .who { display: flex; align-items: center; gap: 12px; }
   .face { flex: none; border-radius: 50%; object-fit: cover; }
-  .initial { display: grid; place-items: center; width: 40px; height: 40px; background: var(--surface-2); font-size: 17px; font-weight: 600; }
+  .initial { display: grid; place-items: center; width: 40px; height: 40px; background: var(--control); font-size: 17px; font-weight: 600; }
   .names { display: flex; flex-direction: column; min-width: 0; flex: 1; }
   .names b { font-size: 14px; }
   .said { display: flex; align-items: center; gap: 12px; }
