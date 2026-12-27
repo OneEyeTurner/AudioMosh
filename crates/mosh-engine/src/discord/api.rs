@@ -19,6 +19,16 @@ use super::{ApiError, Discord, REQUEST_TIMEOUT, REVOKE_TIMEOUT, network};
 pub const MAX_AVATAR_BYTES: usize = 256 * 1024;
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
+/// What became of a read of the friends list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Relationships {
+    Listed(Vec<Seen>),
+    /// The scope was not granted, or Discord answered 401 or 403.
+    Withheld,
+    /// Discord was out of reach, or its answer did not read. A later read may give the list.
+    Failed,
+}
+
 /// The body, at most `max` bytes of it.
 async fn read(mut response: reqwest::Response, max: usize) -> Result<Vec<u8>, ApiError> {
     let mut body = Vec::new();
@@ -135,7 +145,19 @@ impl Discord {
         Profile::parse_answer(&body).ok_or(ApiError::Unreadable)
     }
 
-    pub async fn relationships(&self, token: &AccessToken) -> Result<Vec<Seen>, ApiError> {
+    /// The friends list, as far as `tokens` get it.
+    pub async fn friends_list(&self, tokens: &Tokens) -> Relationships {
+        if !tokens.scopes.relationships {
+            return Relationships::Withheld;
+        }
+        match self.relationships(&tokens.access).await {
+            Ok(list) => Relationships::Listed(list),
+            Err(ApiError::Unauthorized) => Relationships::Withheld,
+            Err(_) => Relationships::Failed,
+        }
+    }
+
+    pub(super) async fn relationships(&self, token: &AccessToken) -> Result<Vec<Seen>, ApiError> {
         let body = self
             .get("/users/@me/relationships", token, MAX_RELATIONSHIPS_BYTES)
             .await?;

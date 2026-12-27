@@ -12,7 +12,9 @@ use mosh_core::discord::{
 };
 use mosh_core::friends::{FriendId, Friends};
 use mosh_core::pass::Pass;
-use mosh_engine::discord::{ApiError, Config, Discord, SignInError, SignedIn as Granted};
+use mosh_engine::discord::{
+    ApiError, Config, Discord, Relationships, SignInError, SignedIn as Granted,
+};
 use mosh_engine::load_or_create_identity;
 use tauri::async_runtime::spawn_blocking;
 use tokio::sync::oneshot;
@@ -55,7 +57,7 @@ impl Retry {
 /// A signed-in account and what is known about it beyond its file.
 struct SignedIn {
     account: Account,
-    /// Whether Discord gives this sign-in the friends list.
+    /// Whether Discord gives this sign-in the friends list, read yet or not.
     friends_listed: bool,
     /// Why the last ask for a pass gave none.
     pass_refused: Option<PassRefusal>,
@@ -80,6 +82,13 @@ impl SignedIn {
             picture_fetch: Retry::default(),
             read_at_ms,
         })
+    }
+
+    /// An account read back from its file. The scope says whether there is a list until a read
+    /// says otherwise.
+    fn loaded(account: Account) -> Box<Self> {
+        let listed = account.tokens.scopes.relationships;
+        Self::new(account, listed, None)
     }
 
     /// Takes the answer to an ask for a pass. The caller saves the account.
@@ -214,11 +223,7 @@ impl DiscordStore {
         emit: impl Fn(&DiscordAccount) + Send + Sync + 'static,
     ) -> Self {
         let (state, friends) = match files.load() {
-            Some((account, friends)) => {
-                let listed = account.tokens.scopes.relationships && friends.fetched_at_ms() > 0;
-                let signed_in = SignedIn::new(account, listed, None);
-                (State::SignedIn(signed_in), friends)
-            }
+            Some((account, friends)) => (State::SignedIn(SignedIn::loaded(account)), friends),
             None => (State::SignedOut, Friends::default()),
         };
         Self {
@@ -416,22 +421,28 @@ impl DiscordStore {
         let replaced = before.as_ref().map(|before| before.account.profile.id);
         if replaced.is_some_and(|id| id != account.profile.id) {
             inner.friends = Friends::default();
+            self.files.delete_friends();
         }
-        let listed = granted.relationships.is_some();
-        inner.friends = match granted.relationships {
-            Some(list) => inner.friends.refreshed(list, now_ms),
-            None => Friends::default(),
-        };
-        let mut signed_in = SignedIn::new(account, listed, listed.then_some(now_ms));
+        let listed = granted.relationships != Relationships::Withheld;
+        // A list that was not read is due at once.
+        let read = matches!(granted.relationships, Relationships::Listed(_));
+        let mut signed_in = SignedIn::new(account, listed, read.then_some(now_ms));
         signed_in.got_pass(pass, now_ms);
         if let Some(picture) = picture {
             signed_in.got_picture(picture, now_ms);
         }
         self.files.save_account(&signed_in.account);
-        if listed {
-            self.files.save_friends(&inner.friends);
-        } else {
-            self.files.delete_friends();
+        match granted.relationships {
+            Relationships::Listed(list) => {
+                inner.friends = inner.friends.refreshed(list, now_ms);
+                self.files.save_friends(&inner.friends);
+            }
+            Relationships::Withheld => {
+                inner.friends = Friends::default();
+                self.files.delete_friends();
+            }
+            // What is cached stays.
+            Relationships::Failed => {}
         }
         inner.state = State::SignedIn(signed_in);
         Ok(before)
@@ -628,10 +639,7 @@ impl DiscordStore {
             held = renewed;
             profile = client.profile(&held.access).await;
         }
-        let friends = match held.scopes.relationships {
-            true => Some(client.relationships(&held.access).await),
-            false => None,
-        };
+        let friends = client.friends_list(&held).await;
         self.apply(epoch, |s, kept| {
             if let Ok(profile) = profile {
                 if profile.avatar != s.account.profile.avatar {
@@ -642,15 +650,15 @@ impl DiscordStore {
                 self.files.save_account(&s.account);
             }
             match friends {
-                Some(Ok(list)) => {
+                Relationships::Listed(list) => {
                     *kept = kept.refreshed(list, now_ms);
                     s.friends_listed = true;
                     self.files.save_friends(kept);
                 }
                 // Discord withholds the list. The cache stays for when it gives it again.
-                Some(Err(ApiError::Unauthorized)) | None => s.friends_listed = false,
+                Relationships::Withheld => s.friends_listed = false,
                 // Out of reach: what was known still holds.
-                Some(Err(_)) => {}
+                Relationships::Failed => {}
             }
         });
     }

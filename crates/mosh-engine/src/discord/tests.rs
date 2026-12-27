@@ -11,7 +11,7 @@ use tokio::net::TcpStream;
 use url::Url;
 
 use super::stub::{AVATAR, CODE, PNG, Stub, USER_ID, service_public, unix_ms};
-use super::{ApiError, Discord, MAX_AVATAR_BYTES, SignInError, SignedIn};
+use super::{ApiError, Discord, MAX_AVATAR_BYTES, Relationships, SignInError, SignedIn};
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 const APPROVE: &str = "code=code-1";
@@ -47,7 +47,9 @@ async fn a_sign_in_gives_the_profile_the_friends_and_a_pass_to_keep() {
     assert!(signed.tokens.expires_at_ms > unix_ms() + 6 * DAY_MS);
     assert_eq!(signed.profile.handle, "ada.static");
     assert_eq!(signed.profile.name, "Ada");
-    let friends = signed.relationships.clone().unwrap();
+    let Relationships::Listed(friends) = &signed.relationships else {
+        panic!("{:?}", signed.relationships);
+    };
     let names: Vec<_> = friends.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, ["bix", "cy"]);
 
@@ -96,7 +98,7 @@ async fn a_refused_friends_scope_asks_again_for_the_profile_alone() {
         ["identify relationships.read", "identify"]
     );
     assert_eq!(signed.tokens.scopes, Scopes::IDENTIFY);
-    assert_eq!(signed.relationships, None);
+    assert_eq!(signed.relationships, Relationships::Withheld);
     let asked_friends = stub
         .record()
         .requests
@@ -124,14 +126,20 @@ async fn saying_no_cancels_and_any_other_refusal_fails() {
 
 #[tokio::test]
 async fn an_unreadable_friends_list_does_not_fail_the_sign_in() {
-    for status in [401, 403, 500] {
+    // A 200 with no list in it is an answer that does not read.
+    for (status, want) in [
+        (401, Relationships::Withheld),
+        (403, Relationships::Withheld),
+        (500, Relationships::Failed),
+        (200, Relationships::Failed),
+    ] {
         let stub = Stub::start().await;
         stub.record().instead.insert(
             "GET /api/users/@me/relationships".into(),
             denied(status, "no"),
         );
         let signed = sign_in(&stub, &[APPROVE]).await.unwrap();
-        assert_eq!(signed.relationships, None, "{status}");
+        assert_eq!(signed.relationships, want, "{status}");
         assert_eq!(signed.profile.name, "Ada");
     }
 }

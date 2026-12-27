@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { friendsLine, initial } from "./account.ts";
 
 test("the friends count reads as a sentence", () => {
-  assert.equal(friendsLine(0), "0 friends on Discord");
+  assert.equal(friendsLine(0), "No friends from Discord yet");
   assert.equal(friendsLine(1), "1 friend on Discord");
   assert.equal(friendsLine(37), "37 friends on Discord");
 });

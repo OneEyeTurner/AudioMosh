@@ -4,12 +4,11 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mosh_core::discord::{Pkce, Profile, Refusal, Scopes, State, Tokens, authorize_url};
-use mosh_core::friends::Seen;
 use thiserror::Error;
 use tokio::time::{Instant, timeout_at};
 
 use super::loopback::{Answer, Loopback};
-use super::{ApiError, Discord};
+use super::{ApiError, Discord, Relationships};
 
 /// How long the user has in the browser.
 const BROWSER_WAIT: Duration = Duration::from_secs(5 * 60);
@@ -19,9 +18,7 @@ const BROWSER_WAIT: Duration = Duration::from_secs(5 * 60);
 pub struct SignedIn {
     pub tokens: Tokens,
     pub profile: Profile,
-    /// The friends list, or None when Discord gave none: the scope was not granted, or the read
-    /// failed.
-    pub relationships: Option<Vec<Seen>>,
+    pub relationships: Relationships,
 }
 
 /// Why a sign-in gave nothing. The app shows the message as it is written.
@@ -79,11 +76,7 @@ impl Discord {
             .exchange(&code, &approved.redirect_uri, &approved.pkce, unix_ms())
             .await?;
         let profile = self.profile(&tokens.access).await?;
-        let relationships = if tokens.scopes.relationships {
-            self.relationships(&tokens.access).await.ok()
-        } else {
-            None
-        };
+        let relationships = self.friends_list(&tokens).await;
         Ok(SignedIn {
             tokens,
             profile,

@@ -18,7 +18,7 @@ use thiserror::Error;
 
 use crate::fetch::http::{net_text, tls_client};
 
-pub use api::MAX_AVATAR_BYTES;
+pub use api::{MAX_AVATAR_BYTES, Relationships};
 pub use sign_in::{SignInError, SignedIn};
 
 /// Where the app asks for a pass.

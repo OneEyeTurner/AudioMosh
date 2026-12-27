@@ -571,3 +571,46 @@ async fn a_token_renewed_while_discord_is_asked_again_stays_with_the_account() {
     assert_eq!(kept.tokens.refresh.expose(), "refresh-2");
     assert!(stub.record().revoked.is_empty());
 }
+
+#[tokio::test]
+async fn a_friends_list_that_cannot_be_read_is_read_when_the_lobby_next_opens() {
+    let stub = Stub::start().await;
+    stub.record()
+        .instead
+        .insert(FRIENDS.into(), down(500, "no"));
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    // Not the profile alone: Discord did not withhold the list.
+    let account = sign_in(&store, &stub).await;
+    assert_eq!(signed_in(account).0, Some(0));
+    assert!(!folder.has("friends.json"));
+    let restarted = folder.store(&stub);
+    assert_eq!(signed_in(restarted.show(unix_ms())).0, Some(0));
+
+    // With no wait of five minutes.
+    stub.record().instead.clear();
+    let account = store.refresh(unix_ms()).await;
+    assert_eq!(signed_in(account).0, Some(2));
+    assert!(folder.has("friends.json"));
+}
+
+#[tokio::test]
+async fn a_friends_list_that_cannot_be_read_keeps_the_cached_one() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    sign_in(&store, &stub).await;
+    stub.record()
+        .instead
+        .insert(FRIENDS.into(), down(403, "no"));
+    let account = store.refresh(unix_ms() + FRIENDS_GAP_MS).await;
+    assert_eq!(signed_in(account).0, None);
+
+    stub.record()
+        .instead
+        .insert(FRIENDS.into(), down(500, "no"));
+    let account = sign_in(&store, &stub).await;
+    assert_eq!(signed_in(account).0, Some(2));
+    let kept = std::fs::read_to_string(folder.0.join("friends.json")).unwrap();
+    assert_eq!(Friends::parse(&kept).unwrap().len(), 2);
+}
