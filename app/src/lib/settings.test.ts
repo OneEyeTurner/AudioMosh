@@ -100,6 +100,7 @@ test("the defaults match the Rust defaults", () => {
     stageVisual: "haloRibbons",
     discordPresence: false,
     discordJoin: false,
+    friendsWalkIn: true,
     // `Settings::default()`. A first run and a reset draw a random alien instead.
     avatar: DEFAULT_AVATAR,
     saucer: null,

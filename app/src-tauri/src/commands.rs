@@ -1258,6 +1258,9 @@ fn forward(
                     Some(RoomEvent::Loved { name, title }) => {
                         let _ = app.emit("room://loved", Loved { name, title });
                     }
+                    Some(RoomEvent::FriendJoined { discord, device }) => {
+                        crate::friends_door::joined(&app, discord, device);
+                    }
                     Some(RoomEvent::Reconnecting) => {
                         let _ = app.emit("room://reconnecting", true);
                     }
@@ -1331,8 +1334,9 @@ fn forward(
         }
     });
     let gate = spawn(crate::invites::follow(app.clone(), session.clone()));
+    let friends = spawn(crate::friends_door::follow(app.clone(), session.clone()));
     let levels = crate::levels::follow(app, session);
-    vec![state, events, stopped, gate, levels]
+    vec![state, events, stopped, gate, friends, levels]
 }
 
 #[derive(Deserialize)]

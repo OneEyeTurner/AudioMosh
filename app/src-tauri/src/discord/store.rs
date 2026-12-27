@@ -282,10 +282,7 @@ impl DiscordStore {
         self.lock().state.held()?.account.pass
     }
 
-    // Nothing calls the next two yet. #286 does.
-
     /// The Discord friends. None when signed out or while Discord withholds the list.
-    #[allow(dead_code)]
     pub fn friends(&self) -> Option<Friends> {
         let inner = self.lock();
         let held = inner.state.held().filter(|s| s.friends_listed);
@@ -295,7 +292,6 @@ impl DiscordStore {
     /// Remembers that the friend `discord` came from `device`, and saves the list. Gives their
     /// name when the device is new for them, and None otherwise or where [`Self::friends`] is
     /// None.
-    #[allow(dead_code)]
     pub fn note_device(&self, discord: DiscordId, device: PeerId) -> Option<String> {
         let mut inner = self.lock();
         inner.state.held().filter(|s| s.friends_listed)?;

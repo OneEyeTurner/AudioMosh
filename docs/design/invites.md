@@ -135,6 +135,24 @@ Identity in a room is the iroh endpoint key, which the QUIC handshake proves. Th
 
 All three end with the room, and each holds at most 256 devices, the oldest forgotten first. A full admitted set forgets a device the host did not vouch for before one it did, so throwaway keys from an open link cannot push out friends. A determined troll makes a new key, so these sets only stop the easy path. Approval and revocation stop the rest.
 
+### 9. Friends walk in
+
+Added with Discord sign-in (`discord-friends.md`, Part 2). It ends two rules above for one kind of guest: "a known friend cannot drop in on a room uninvited", and "the Discord invite always asks".
+
+A guest may bring a pass: the pass service's signed word that a Discord account holds the guest's device key. The host checks it offline against the connection's own key. While the host has signed in and its setting **Friends can walk in** is on (the default), the gate holds the Discord ids of the host's friends, and a guest whose pass names one of them:
+
+| The friend | Gets |
+|---|---|
+| Brings no link, or a dead one, or the Discord join code | In, with no knock |
+| Brings a live link that lets it join with no knock | In through that link, as anyone: the use is counted and the device admitted |
+| Arrives when the room has 16 members | `RoomFull` at once. A guest who must knock still learns it only after Admit |
+| Was kicked, on this device or another that proved the same account | Does not walk in, on any device, until the host admits a knock from a device that had proved the account when it knocked. That card says "was kicked". Through a link each device is treated as any device: the kicked one knocks |
+| Was denied in the last 10 minutes, on this device or another that proved the account | Does not walk in, on any device, for those 10 minutes |
+
+Everything else is as before, for the friend and for everyone: no other rule reads the pass, an expired or forged pass counts as none, and a pass copied to another device proves nothing. So a kick binds an account at the friend door alone. A kicked friend who signs out is one more device with a link, as a kicked person with a new key always was, and a friend who only ever came through links without a pass leaves no account to bind. A friend who walks in is not marked admitted, so turning the setting off stops them coming back once they have left; a member stays until kicked. The end of a friendship takes effect when the app next reads the list from Discord, at sign-in and when the lobby opens (at most once in five minutes), so someone unfriended while a room is open can still walk into that room: kick them. **Turn off all links** does not stop friends. A host that takes over a room uses its own friends list and starts with no kicks, as it starts with none for devices.
+
+What it costs: whoever holds the pass service's key can make a pass for any account and walk into rooms whose hosts let friends in. The host's app keeps the device keys it has seen for each friend and says "Bix joined from a new device" when one is new.
+
 ### 7. Shorter tickets: no
 
 iroh can publish an endpoint's address to n0's DNS and pkarr servers, so a ticket could shrink to the 32-byte endpoint id plus the token, about 80 characters. We keep the full address:
@@ -211,7 +229,7 @@ Handshake rules kept: `Hello` within 4 s, at most 64 connections waiting for the
 
 The handshake task reads the `Hello` under the 4 s deadline, as today. Still under that deadline, and still evictable, it checks the connection against a read-only door list that the actor publishes whenever the gate or the members change. The list holds every token the table holds, with whether its invite is revoked or used up and when it expires; the devices that may rejoin now, each with when that ends (members and devices the host vouched for never end, the others end when their link expires, is turned off or is pruned); and the devices denied in the last 10 minutes. The token is compared against every token in constant time, and the checks run in this order:
 
-1. A device that may rejoin now passes, whatever token it brings.
+1. A device that may rejoin now passes, whatever token it brings. So does a guest whose checked pass names a friend of the host while friends walk in (decision 9): the list holds no kicks, so the gate settles it.
 2. A token that matches nothing is closed with code 1, no message, exactly where a bad secret is closed today.
 3. A token whose invite is revoked, used up, or expired by the list's clock gets that `Rejected`.
 4. A denied device gets `NotAdmitted`.
@@ -223,6 +241,7 @@ None of the refused reach the actor's command queue, which members' intents also
 - **Refused** (`InviteExpired`, `InviteRevoked`, `InviteUsedUp`, `TooManyKnocks`, `NotAdmitted` for a device denied in the last 10 minutes, or `BadName`). Send `Rejected` with the reason, then close.
 - **Join.** A member, an admitted device the host vouched for, an admitted device whose link has not expired or been turned off, a known device through a live invite, or a live invite without approval and a device that was not kicked. Run `room::join` as today, which may refuse with `RoomFull` or `NameTaken`. On success the gate counts the use and marks the device admitted.
 - **Knock.** Send `Knocking`, add the knock, and keep the handshake task waiting for the actor's answer.
+- **Friend** (decision 9). Run `room::join` with no invite. Nothing is counted and no device is marked admitted. A full room is refused with `RoomFull` before `room::join` runs.
 
 The host's own key never gets in, as today. A device that is a member right now never knocks: it is admitted, so it rejoins and replaces its old connection, as today.
 

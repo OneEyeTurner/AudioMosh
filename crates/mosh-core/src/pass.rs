@@ -172,6 +172,18 @@ impl VerifiedPass {
     }
 }
 
+#[cfg(test)]
+impl VerifiedPass {
+    /// A pass as [`Pass::verify`] would return it, for the tests of the rules that read one.
+    pub(crate) fn for_test(discord: u64, device: PeerId, expires_at_ms: u64) -> Self {
+        Self {
+            discord: DiscordId(discord),
+            device,
+            expires_at_ms,
+        }
+    }
+}
+
 impl Pass {
     /// Reads the fixed layout. Refuses any other length, so there are no trailing bytes.
     pub fn parse(bytes: &[u8]) -> Result<Self, PassError> {

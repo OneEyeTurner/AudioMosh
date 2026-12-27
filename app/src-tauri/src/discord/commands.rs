@@ -25,14 +25,18 @@ pub fn setup(app: &AppHandle) {
         identity_path(app).ok(),
         move |account| {
             let _ = page.emit("discord-account", account);
+            crate::friends_door::sync(&page);
         },
     ));
+    crate::friends_door::sync(app);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let store = app.state::<DiscordStore>();
         loop {
             store.upkeep(unix_ms()).await;
             store.tell_changes(unix_ms());
+            // A friends list can change with nothing the page shows changing.
+            crate::friends_door::sync(&app);
             tokio::time::sleep(TICK).await;
         }
     });
@@ -54,7 +58,9 @@ pub async fn discord_sign_in(
             .open_url(url, None::<&str>)
             .map_err(|e| e.to_string())
     };
-    store.sign_in(open).await
+    let account = store.sign_in(open).await;
+    crate::friends_door::sync(&app);
+    account
 }
 
 #[tauri::command]
@@ -63,11 +69,23 @@ pub fn discord_cancel_sign_in(store: State<'_, DiscordStore>) {
 }
 
 #[tauri::command]
-pub async fn discord_sign_out(store: State<'_, DiscordStore>) -> Res<DiscordAccount> {
-    Ok(store.sign_out().await)
+pub async fn discord_sign_out(
+    app: AppHandle,
+    store: State<'_, DiscordStore>,
+) -> Res<DiscordAccount> {
+    let account = store.sign_out().await;
+    crate::friends_door::sync(&app);
+    Ok(account)
 }
 
 #[tauri::command]
-pub async fn discord_refresh(store: State<'_, DiscordStore>) -> Res<DiscordAccount> {
-    Ok(store.refresh(unix_ms()).await)
+pub async fn discord_refresh(
+    app: AppHandle,
+    store: State<'_, DiscordStore>,
+) -> Res<DiscordAccount> {
+    // A refresh can sign the account out, or change its list, and tell the page only by its
+    // answer. The gate must hear of it now, not at the next tick.
+    let account = store.refresh(unix_ms()).await;
+    crate::friends_door::sync(&app);
+    Ok(account)
 }

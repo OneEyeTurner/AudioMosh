@@ -23,7 +23,7 @@ use mosh_core::invite::{Gate, InviteId, InvitePolicy, InviteToken, KnockId};
 use mosh_core::latency::{self, Delay};
 use mosh_core::looks::Looks;
 use mosh_core::love::{self, Loves, Play};
-use mosh_core::pass::{Pass, SERVICE_KEYS, ServiceKey, VerifiedPass};
+use mosh_core::pass::{DiscordId, Pass, SERVICE_KEYS, ServiceKey, VerifiedPass};
 use mosh_core::playing::{self, Playing, Shown};
 use mosh_core::progress::{self, Progress};
 use mosh_core::remote::{Desk, MediaAction, MediaResult, Remote};
@@ -280,6 +280,12 @@ pub enum RoomEvent {
     AdmitFailed {
         name: String,
         reason: Reject,
+    },
+    /// Host only: a friend walked in on their pass, with no invite and no knock, from `device`.
+    /// The app names the friend from its own list and says so when the device is new.
+    FriendJoined {
+        discord: DiscordId,
+        device: PeerId,
     },
     Kicked,
     /// The host ended the room for everyone, so there is no room to come back to.
@@ -1410,6 +1416,16 @@ impl Room {
         let (done, shown) = oneshot::channel();
         self.host_cmd(HostCmd::SetKnown { devices, done })?;
         Ok(shown.await?)
+    }
+
+    /// Host only: who walks in. `Some` with the Discord ids of the host's friends while "Friends
+    /// can walk in" is on and the host has signed in: a guest whose checked pass names one of
+    /// them joins with no invite and no knock. `None` turns that off. Returns once the door
+    /// holds the list. A member that takes over the room starts with `None`.
+    pub async fn set_friends(&self, friends: Option<Vec<u64>>) -> Result<()> {
+        let (done, held) = oneshot::channel();
+        self.host_cmd(HostCmd::SetFriends { friends, done })?;
+        Ok(held.await?)
     }
 
     /// Host only: the invites, the guests waiting and the known devices. `None` on a guest. A

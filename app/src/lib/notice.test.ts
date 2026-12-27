@@ -2,7 +2,11 @@
 // syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hostChangedText, iso, lovedText } from "./notice.ts";
+import { hostChangedText, iso, lovedText, newDeviceText } from "./notice.ts";
+
+test("a friend on a device the host has not seen is named by its Discord name", () => {
+  assert.equal(newDeviceText("Bix"), `${iso("Bix")} joined from a new device`);
+});
 
 test("a hand-off names who left and who hosts now", () => {
   const text = hostChangedText({ from: "Ada", to: "Bo", toMe: false, how: "left" });

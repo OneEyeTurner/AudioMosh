@@ -60,3 +60,6 @@ export interface Loved {
 
 /** "Ada loved Night Drive", both isolated: the name is a peer's, the title a player's. */
 export const lovedText = (e: Loved) => `${iso(e.name)} loved ${iso(e.title)}`;
+
+/** "Bix joined from a new device". The name is the friend's Discord name, from Discord's list. */
+export const newDeviceText = (name: string) => `${iso(name)} joined from a new device`;

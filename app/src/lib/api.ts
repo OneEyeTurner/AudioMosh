@@ -475,6 +475,8 @@ export interface RoomEvents {
   knocking(device: string): void;
   /** Another member favorited my song on stage. */
   loved(e: Loved): void;
+  /** Host only: a friend walked in from a device this computer's friends list had not seen. */
+  friendNewDevice(name: string): void;
   /** The answer to a media key this window pressed. */
   pressed(e: PressedEvent): void;
   /** A bubble or a reaction the room showed, as this member's settings let it show. */
@@ -499,6 +501,7 @@ export async function subscribe(h: RoomEvents): Promise<() => void> {
     listen<GateUi>("invites://gate", (e) => h.gate(e.payload)),
     listen<{ device: string }>("room://knocking", (e) => h.knocking(e.payload.device)),
     listen<Loved>("room://loved", (e) => h.loved(e.payload)),
+    listen<{ name: string }>("room://friend-new-device", (e) => h.friendNewDevice(e.payload.name)),
     listen<PressedEvent>("room://pressed", (e) => h.pressed(e.payload)),
     listen<BubbleView>("room://bubble", (e) => h.bubble(e.payload)),
     listen<DiscordAccount>("discord-account", (e) => h.discordAccount(e.payload)),
