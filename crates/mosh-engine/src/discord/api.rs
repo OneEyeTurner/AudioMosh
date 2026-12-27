@@ -17,7 +17,8 @@ use super::{ApiError, Discord, REQUEST_TIMEOUT, REVOKE_TIMEOUT, network};
 
 /// The most bytes of a profile picture. A 64 pixel PNG takes under 20 KiB.
 pub const MAX_AVATAR_BYTES: usize = 256 * 1024;
-const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+/// A picture that takes longer is given up on.
+const AVATAR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// What became of a read of the friends list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,7 +168,9 @@ impl Discord {
             .ok_or(ApiError::Unreadable)
     }
 
-    /// The bytes of a profile picture, a PNG of 64 pixels. Sends no token.
+    /// A profile picture of 64 pixels, as a PNG this app encoded and never the bytes Discord
+    /// sent. Only a `200` that says `image/png`, of at most [`MAX_AVATAR_BYTES`], is read. Sends
+    /// no token. [`crate::discord_picture::picture`] keeps what this returns.
     pub async fn avatar(&self, id: FriendId, hash: &AvatarHash) -> Result<Vec<u8>, ApiError> {
         let response = self
             .http
@@ -177,18 +180,27 @@ impl Discord {
                 id.get(),
                 hash.as_str()
             ))
-            .timeout(REQUEST_TIMEOUT)
+            .timeout(AVATAR_TIMEOUT)
             .send()
             .await
             .map_err(network)?;
         if response.status().as_u16() != 200 {
             return Err(ApiError::Status(response.status().as_u16()));
         }
-        let bytes = read(response, MAX_AVATAR_BYTES).await?;
-        if !bytes.starts_with(PNG_SIGNATURE) {
+        let is_png = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|t| t.split(';').next())
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case("image/png"));
+        let too_long = response
+            .content_length()
+            .is_some_and(|n| n > MAX_AVATAR_BYTES as u64);
+        if !is_png || too_long {
             return Err(ApiError::Unreadable);
         }
-        Ok(bytes)
+        let bytes = read(response, MAX_AVATAR_BYTES).await?;
+        crate::discord_picture::reencode(&bytes).ok_or(ApiError::Unreadable)
     }
 
     /// Asks the pass service to vouch that the account behind `token` holds `device`'s key,

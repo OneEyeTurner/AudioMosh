@@ -11,7 +11,7 @@ use mosh_engine::discord::stub::{CODE, SLOW, Stub, USER_ID, service_public, unix
 use mosh_engine::load_or_create_identity;
 
 use super::view::notice;
-use super::{DiscordAccount, DiscordStore, Files};
+use super::{DiscordAccount, DiscordStore, Files, Pictures};
 
 const HOUR_MS: u64 = 60 * 60 * 1000;
 const DAY_MS: u64 = 24 * HOUR_MS;
@@ -54,6 +54,7 @@ impl Folder {
         let store = DiscordStore::load(
             stub.config(),
             self.files(),
+            Pictures::over(Some(self.0.join("pictures"))),
             Some(self.0.join("identity.key")),
             move |account| page.lock().unwrap().push(account.clone()),
         );
@@ -62,6 +63,20 @@ impl Folder {
 
     fn account(&self) -> Option<Account> {
         Account::parse(&std::fs::read_to_string(self.0.join("discord.json")).ok()?)
+    }
+
+    /// How many pictures the cache holds.
+    fn pictures(&self) -> usize {
+        std::fs::read_dir(self.0.join("pictures")).map_or(0, |d| {
+            d.filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".png")
+            })
+            .count()
+        })
     }
 
     fn has(&self, name: &str) -> bool {
@@ -786,4 +801,84 @@ async fn a_friends_new_device_is_saved_and_named_once() {
     assert_eq!((store.pass(), store.friends()), (None, None));
     assert_eq!(store.note_device(discord, PeerId([5; 32])), None);
     assert!(!folder.has("friends.json"));
+}
+
+const AVATAR_LINE: &str = "GET /cdn/avatars/";
+
+fn avatars_asked(stub: &Stub) -> usize {
+    let asked = |r: &&String| r.starts_with(AVATAR_LINE);
+    stub.record().requests.iter().filter(asked).count()
+}
+
+#[tokio::test]
+async fn the_picture_is_cached_across_a_restart_and_a_sign_out_deletes_it() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    let account = sign_in(&folder.store(&stub), &stub).await;
+    assert_eq!((avatars_asked(&stub), folder.pictures()), (1, 1));
+
+    // The next start reads the picture from the cache: Discord's CDN is not asked again.
+    let again = folder.store(&stub);
+    again.upkeep(unix_ms()).await;
+    assert_eq!(again.show(unix_ms()), account);
+    assert_eq!(avatars_asked(&stub), 1);
+
+    again.sign_out().await;
+    assert_eq!(folder.pictures(), 0);
+}
+
+#[tokio::test]
+async fn a_sign_in_without_a_friends_list_keeps_the_picture() {
+    let stub = Stub::start().await;
+    stub.record()
+        .instead
+        .insert(FRIENDS.into(), down(403, "forbidden"));
+    let folder = Folder::new();
+    let account = sign_in(&folder.store(&stub), &stub).await;
+    assert_eq!(signed_in(account).0, None, "the profile alone");
+    assert_eq!(folder.pictures(), 1);
+}
+
+#[tokio::test]
+async fn a_refresh_discord_will_not_take_deletes_the_picture() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    sign_in(&store, &stub).await;
+    assert_eq!(folder.pictures(), 1);
+    stub.record()
+        .instead
+        .insert(TOKEN.into(), down(400, "invalid_grant"));
+    store.upkeep(unix_ms() + 7 * DAY_MS).await;
+    assert_eq!(store.show(unix_ms()), DiscordAccount::SignedOut);
+    assert_eq!(folder.pictures(), 0);
+}
+
+#[tokio::test]
+async fn a_picture_that_arrives_after_a_sign_out_is_not_kept() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    sign_in(&folder.store(&stub), &stub).await;
+    // A start with an empty cache, and a CDN that takes its time.
+    std::fs::remove_dir_all(folder.0.join("pictures")).unwrap();
+    let line = stub
+        .record()
+        .requests
+        .iter()
+        .find(|r| r.starts_with(AVATAR_LINE))
+        .unwrap()
+        .clone();
+    stub.record().slow.insert(line);
+    let store = Arc::new(folder.store(&stub));
+    let upkeep = tokio::spawn({
+        let store = store.clone();
+        async move { store.upkeep(unix_ms()).await }
+    });
+    while avatars_asked(&stub) < 2 {
+        tokio::task::yield_now().await;
+    }
+    store.sign_out().await;
+    upkeep.await.unwrap();
+    assert_eq!(store.show(unix_ms()), DiscordAccount::SignedOut);
+    assert_eq!(folder.pictures(), 0);
 }
