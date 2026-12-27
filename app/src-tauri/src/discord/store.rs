@@ -12,7 +12,8 @@ use mosh_core::discord::{
     pass_in_date, retry_after_ms, token_due, wait_over,
 };
 use mosh_core::friends::{FriendId, Friends};
-use mosh_core::pass::Pass;
+use mosh_core::ids::PeerId;
+use mosh_core::pass::{DiscordId, Pass};
 use mosh_engine::discord::{
     ApiError, Config, Discord, Relationships, SignInError, SignedIn as Granted,
 };
@@ -272,6 +273,36 @@ impl DiscordStore {
             account
         };
         (self.emit)(&account);
+    }
+
+    // Nothing on this branch calls the next three. #286 and #287 do.
+
+    /// The pass held, in date or not. None when signed out or none was had.
+    #[allow(dead_code)]
+    pub fn pass(&self) -> Option<Pass> {
+        self.lock().state.held()?.account.pass
+    }
+
+    /// The Discord friends. None when signed out or while Discord withholds the list.
+    #[allow(dead_code)]
+    pub fn friends(&self) -> Option<Friends> {
+        let inner = self.lock();
+        let held = inner.state.held().filter(|s| s.friends_listed);
+        held.map(|_| inner.friends.clone())
+    }
+
+    /// Remembers that the friend `discord` came from `device`, and saves the list. Gives their
+    /// name when the device is new for them, and None otherwise or where [`Self::friends`] is
+    /// None.
+    #[allow(dead_code)]
+    pub fn note_device(&self, discord: DiscordId, device: PeerId) -> Option<String> {
+        let mut inner = self.lock();
+        inner.state.held().filter(|s| s.friends_listed)?;
+        if !inner.friends.note_device(discord, device) {
+            return None;
+        }
+        self.files.save_friends(&inner.friends);
+        inner.friends.get(discord).map(|friend| friend.name.clone())
     }
 
     /// What a call to a server needs of the signed-in account, with the epoch it was read in.

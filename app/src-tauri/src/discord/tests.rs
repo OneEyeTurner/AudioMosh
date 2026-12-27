@@ -5,7 +5,10 @@ use std::sync::{Arc, Mutex};
 
 use mosh_core::discord::{Account, FRIENDS_GAP_MS, PassRefusal};
 use mosh_core::friends::Friends;
-use mosh_engine::discord::stub::{CODE, SLOW, Stub, unix_ms};
+use mosh_core::ids::PeerId;
+use mosh_core::pass::{KeyId, ServiceKey};
+use mosh_engine::discord::stub::{CODE, SLOW, Stub, USER_ID, service_public, unix_ms};
+use mosh_engine::load_or_create_identity;
 
 use super::view::notice;
 use super::{DiscordAccount, DiscordStore, Files};
@@ -739,4 +742,48 @@ async fn a_device_key_that_does_not_read_is_not_blamed_on_the_service() {
     let local = Some(notice(PassRefusal::Local));
     assert_eq!(signed_in(account), (Some(2), false, local));
     assert_eq!(asked(&stub, PASS), 0);
+}
+
+#[tokio::test]
+async fn a_friends_new_device_is_saved_and_named_once() {
+    let stub = Stub::start().await;
+    // The stub signs passes for one account, so that account is the friend here.
+    let friend = serde_json::json!({ "id": USER_ID.to_string(), "username": "bix" });
+    stub.record().instead.insert(
+        FRIENDS.into(),
+        ok(serde_json::json!([{ "type": 1, "user": friend }])),
+    );
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    sign_in(&store, &stub).await;
+    let key = load_or_create_identity(&folder.0.join("identity.key")).unwrap();
+    let me = PeerId(*key.public().as_bytes());
+    let keys = [ServiceKey {
+        id: KeyId(1),
+        public: service_public(),
+    }];
+    let pass = store.pass().unwrap();
+    let discord = pass.verify(&keys, &me, unix_ms()).unwrap().discord();
+
+    let device = PeerId([3; 32]);
+    assert_eq!(store.note_device(discord, device), Some("bix".into()));
+    assert_eq!(store.note_device(discord, device), None, "seen already");
+    let text = std::fs::read_to_string(folder.0.join("friends.json")).unwrap();
+    let kept = Friends::parse(&text).unwrap();
+    assert_eq!(kept.get(discord).unwrap().devices(), [device]);
+    assert_eq!(store.friends(), Some(kept));
+
+    // Withheld, there are no friends to name.
+    stub.record()
+        .instead
+        .insert(FRIENDS.into(), down(403, "no"));
+    store.refresh(unix_ms() + FRIENDS_GAP_MS).await;
+    assert_eq!(store.friends(), None);
+    assert_eq!(store.note_device(discord, PeerId([4; 32])), None);
+    assert!(store.pass().is_some());
+
+    store.sign_out().await;
+    assert_eq!((store.pass(), store.friends()), (None, None));
+    assert_eq!(store.note_device(discord, PeerId([5; 32])), None);
+    assert!(!folder.has("friends.json"));
 }
