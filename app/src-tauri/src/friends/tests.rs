@@ -229,9 +229,7 @@ async fn ask(from: &Endpoint, to: EndpointAddr, pass: Pass) -> Option<Msg> {
         conn.close(0u32.into(), b"");
         Msg::parse(bytes.get(2..)?).ok()
     };
-    tokio::time::timeout(Duration::from_secs(2), asked)
-        .await
-        .ok()?
+    tokio::time::timeout(WAIT, asked).await.ok()?
 }
 
 /// The pass a friend of this app hears back when it asks the lobby.
@@ -243,6 +241,29 @@ async fn answered_with(me: &Me, friend: &SecretKey, discord: u64) -> Option<Pass
         Msg::Answer { pass, .. } => Some(pass),
         Msg::Ask { .. } => None,
     }
+}
+
+#[test]
+fn the_book_holds_every_friend_and_each_device_with_where_to_dial_it() {
+    let told = Arc::new(Told::default());
+    let [first, second] = [1, 2].map(|n| device_of(&SecretKey::from_bytes(&[n; 32])));
+    let at = PeerAddr {
+        relay: None,
+        direct: vec!["127.0.0.1:9".parse().unwrap()],
+    };
+    told.hints.lock().unwrap().insert(first, at.clone());
+    let world = Fake {
+        key: SecretKey::generate(),
+        told,
+    };
+    let friends = list(&[(BIX, "Bix", &[first, second]), (CY, "Cy", &[])]);
+
+    let mut want = FriendBook::default();
+    want.befriend(CY);
+    want.note_device(BIX, first, at);
+    want.note_device(BIX, second, PeerAddr::default());
+    assert_eq!(book_of(&friends, &world), want);
+    assert_eq!(book_of(&Friends::default(), &world), FriendBook::default());
 }
 
 #[tokio::test]
@@ -275,7 +296,9 @@ async fn a_hold_returns_with_the_lobby_shut_and_the_key_free_for_a_room() {
     let hold = me.rail.hold().await;
     assert_eq!(me.lobby().await, None);
     // Nothing answers where the lobby was, and a room binds the same key.
-    assert!(ask(&asker, dial(me.device(), &at), pass).await.is_none());
+    let after = ask(&asker, dial(me.device(), &at), pass);
+    let after = tokio::time::timeout(Duration::from_secs(1), after).await;
+    assert!(!matches!(after, Ok(Some(_))), "the lobby still answers");
     let room = Room::host(endpoint(&me.key).await, "ada".into())
         .await
         .unwrap();
