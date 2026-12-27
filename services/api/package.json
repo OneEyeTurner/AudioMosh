@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "keygen": "node scripts/keygen.ts",
     "vectors": "node scripts/vectors.ts",
+    "probe": "node scripts/probe.ts",
     "dev": "wrangler dev"
   },
   "devDependencies": {

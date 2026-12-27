@@ -1,0 +1,79 @@
+# Deploys the pass service (services/api) to api.audiomosh.party. The Worker holds the key that
+# signs every pass, and a deploy can read that key, so this workflow and services/api are part of
+# the trusted base: actions are pinned by commit, and only the two steps that need the Cloudflare
+# token see it.
+name: api-deploy
+
+on:
+  push:
+    branches: [main]
+    paths: ["services/api/**", ".github/workflows/api-deploy.yml"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: api-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: api deploy
+    # Only main is reviewed. A dispatch from another branch does nothing, but a dispatch runs the
+    # workflow file from its own branch, which could drop this line. The binding rule is the
+    # cloudflare-api environment's deployment branch rule, which must allow main only: the token
+    # is that environment's secret, so no other branch can read it.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    environment:
+      name: cloudflare-api
+      url: https://api.audiomosh.party/healthz
+    defaults:
+      run:
+        working-directory: services/api
+    steps:
+      # Until the owner adds the token, the job passes without doing anything.
+      - name: Check for the token
+        id: token
+        working-directory: .
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_API_TOKEN }}
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ]; then echo "set=true" >> "$GITHUB_OUTPUT"; else echo "No CLOUDFLARE_WORKERS_API_TOKEN secret in the cloudflare-api environment: skipped."; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.token.outputs.set == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        if: steps.token.outputs.set == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: services/api/package-lock.json
+      - name: Test what is about to be deployed
+        if: steps.token.outputs.set == 'true'
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+      # Wrangler comes from the lockfile. A deploy keeps the Worker's secrets as they are.
+      - name: Deploy
+        if: steps.token.outputs.set == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: c992d675ce2586f55498aabaa0c882a5
+        run: npx wrangler deploy
+      # The first deploy waits for the custom domain's DNS record and certificate. The probe then
+      # asks for a pass with a wrong signature and with a junk token, and needs the documented
+      # refusals. A service with no signing key yet passes with a warning.
+      - name: Check that the service answers
+        if: steps.token.outputs.set == 'true'
+        run: |
+          for attempt in $(seq 1 30); do
+            if curl --silent --fail --max-time 10 --output /dev/null https://api.audiomosh.party/healthz; then break; fi
+            sleep 10
+          done
+          npm run --silent probe -- --unkeyed

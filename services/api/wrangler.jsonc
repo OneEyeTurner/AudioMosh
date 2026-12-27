@@ -3,9 +3,9 @@
   "name": "audiomosh-api",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
-  // Not deployed yet. The first deploy turns this on, which attaches api.audiomosh.party to the
-  // Worker as its custom domain (README.md, Deploy).
-  // "routes": [{ "pattern": "api.audiomosh.party", "custom_domain": true }],
+  // api.audiomosh.party is the Worker's custom domain, so its DNS record exists only while the
+  // Worker does. .github/workflows/api-deploy.yml deploys from main (README.md, Deploy).
+  "routes": [{ "pattern": "api.audiomosh.party", "custom_domain": true }],
   "workers_dev": false,
   // The service logs nothing, and nothing collects what it might.
   "observability": { "enabled": false },
