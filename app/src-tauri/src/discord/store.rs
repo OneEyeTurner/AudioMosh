@@ -443,14 +443,18 @@ impl DiscordStore {
             }
         };
         let before = inner.state.take();
+        let same = before
+            .as_ref()
+            .filter(|before| before.account.profile.id == granted.profile.id);
         let account = Account {
             tokens: granted.tokens,
             profile: granted.profile,
-            pass: None,
+            // The same person on the same device: a pass in hand stays good if no new one came.
+            pass: same.and_then(|before| before.account.pass),
         };
-        // What was cached for another account is not this one's.
-        let replaced = before.as_ref().map(|before| before.account.profile.id);
-        if replaced.is_some_and(|id| id != account.profile.id) {
+        // What was cached for another account, or left by a sign-in that no longer reads, is not
+        // this one's.
+        if same.is_none() {
             inner.friends = Friends::default();
             self.files.delete_friends();
         }
