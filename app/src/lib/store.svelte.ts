@@ -101,6 +101,9 @@ class RoomStore {
   /** When a card last came or went. */
   #friendInvitesAt = 0;
   #friendInviteTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Invite events since the page loaded, so a slower query never overwrites one. */
+  #inviteEvents = 0;
+  #invitableEvents = 0;
   /** Rooms this device can go back to on its key, the newest first. */
   recent = $state<RecentRoom[]>([]);
   friends = $state.raw<FriendsView>({ kind: "off" });
@@ -360,9 +363,11 @@ class RoomStore {
       },
       // Like the songs, a room may send its friends before the join returns. Leaving clears them.
       inviteFriends: (view) => {
+        this.#invitableEvents++;
         this.inviteFriends = view;
       },
       friendInvites: (invites) => {
+        this.#inviteEvents++;
         this.#heardInvites = invites;
         this.#settleFriendInvites();
       },
@@ -443,6 +448,7 @@ class RoomStore {
       this.friends = view;
     });
     void this.#loadFriends();
+    void this.#loadFriendInvites();
     // A link that launched the app arrived before this page listened.
     void this.#loadInbox();
     // A drag only counts in a room or the library, and only when it carries files: text dragged
@@ -482,6 +488,7 @@ class RoomStore {
       this.songs = songsByKey(r.playing);
       this.progress = progressByKey(r.progress, performance.now());
       this.#openRoom(r);
+      void this.#loadInvitable();
       // A link the old page was fetching has no progress or Cancel here, so stop it.
       api.cancelUrl().catch(() => {});
     }, this.#fail);
@@ -521,6 +528,29 @@ class RoomStore {
       if (this.#friendEvents === seen) this.friends = view;
     } catch {
       // The rail stays off, and the lobby works without it.
+    }
+  }
+
+  async #loadFriendInvites() {
+    const seen = this.#inviteEvents;
+    try {
+      const invites = await api.friendInvites();
+      if (this.#inviteEvents !== seen) return;
+      this.#heardInvites = invites;
+      this.#settleFriendInvites();
+    } catch {
+      // No card until the next change.
+    }
+  }
+
+  async #loadInvitable() {
+    const seen = this.#invitableEvents;
+    const room = this.#rooms;
+    try {
+      const view = await api.invitableFriends();
+      if (this.#invitableEvents === seen && this.#rooms === room && this.phase === "room") this.inviteFriends = view;
+    } catch {
+      // The invite panel lists no friends until the next change.
     }
   }
 

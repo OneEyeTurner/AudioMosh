@@ -145,6 +145,8 @@ const commands: Record<string, (args: Args) => unknown> = {
   friends_view: () => world.friends,
   rejoin_room: join,
   invite_friend: ({ id }) => inviteFriend(id),
+  invitable_friends: () => world.events["friends://invitable"] ?? null,
+  friend_invites: () => world.events["friends://invites"] ?? [],
   join_friend_invite: ({ id }) => {
     dropFriendInvite(id);
     return opened();
