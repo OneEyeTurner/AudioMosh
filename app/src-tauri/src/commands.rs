@@ -521,7 +521,14 @@ async fn endpoint(app: &AppHandle) -> Res<(mosh_engine::Endpoint, RoomHold)> {
         .map_err(err)?;
     let mut hold = app.state::<Rail>().hold().await;
     let endpoint = bind(key, Relays::Default).await.map_err(err)?;
-    hold.until(endpoint.closed());
+    let room = endpoint.clone();
+    hold.until(async move {
+        // `closed` resolves when a close starts. The key is free once it has ended.
+        room.closed().await;
+        while !room.is_closed() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
     Ok((endpoint, hold))
 }
 

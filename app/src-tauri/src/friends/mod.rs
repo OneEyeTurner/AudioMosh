@@ -285,12 +285,16 @@ impl Rail {
     }
 
     async fn unlink(&self, held: &mut Held) {
-        close_lobby(held).await;
+        // Before the wait for the lobby to close: a signed-out app answers nobody and shows
+        // no rail from this moment.
         self.now().link = None;
         if let Some(linked) = held.linked.take() {
+            linked.link.revoke();
             linked.learning.abort();
+            self.0.seen.send_replace(Vec::new());
+            self.0.show(FriendsView::Off);
         }
-        self.0.seen.send_replace(Vec::new());
+        close_lobby(held).await;
     }
 
     async fn device(&self, held: &mut Held) -> Option<PeerId> {
@@ -411,6 +415,8 @@ async fn learn(rail: Weak<Shared>, mut learned: broadcast::Receiver<(DiscordId, 
         rail.world.note_device(discord, device);
         if let Some(linked) = &mut held.linked {
             let hint = rail.world.hint(device);
+            // A book handed over since the link learned the device may lack it.
+            linked.link.keep(discord, device, hint.clone());
             linked.book.note_device(discord.get(), device, hint);
         }
     }

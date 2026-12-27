@@ -312,6 +312,55 @@ async fn a_member_that_closed_its_lobby_to_join_answers_a_third_friend_from_the_
 }
 
 #[tokio::test]
+async fn a_revoked_link_answers_nobody_while_silent_connections_hold_it() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    ada.knows(&[(&bix, PeerAddr::default())]);
+    let host_ep = ada.endpoint().await;
+    let at = hint(&host_ep);
+    let _room = Room::host(host_ep, "ada".into()).await.unwrap();
+    let ask = Msg::Ask { pass: bix.pass }.to_bytes();
+    let from = bix.endpoint().await;
+    assert!(raw_ask(&from, dial(ada.device, &at), &ask).await.is_some());
+
+    // Each connection that has not asked yet holds the link for seconds. Signing out must not
+    // wait for them.
+    let _held = [
+        silent(dial(ada.device, &at)).await,
+        silent(dial(ada.device, &at)).await,
+    ];
+    ada.link.revoke();
+    assert_eq!(raw_ask(&from, dial(ada.device, &at), &ask).await, None);
+    // A new sign-in answers again.
+    let again = FriendLink::new(pinned(), ada.pass, ada.device).unwrap();
+    let mut book = FriendBook::default();
+    book.note_device(BIX, bix.device, PeerAddr::default());
+    again.set_book(book);
+    let asker = bix.endpoint().await;
+    assert!(raw_ask(&asker, dial(ada.device, &at), &ask).await.is_some());
+}
+
+#[tokio::test]
+async fn closing_the_lobby_does_not_wait_on_an_ask_to_a_friend_who_is_away() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    // An address nobody answers on.
+    let nowhere = hint(&bind(SecretKey::generate(), Relays::Disabled).await.unwrap());
+    ada.knows(&[(&bix, nowhere)]);
+    let lobby = ada.lobby().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let began = std::time::Instant::now();
+    lobby.close().await;
+    assert!(
+        began.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        began.elapsed()
+    );
+    // The key is free for a room at once.
+    let _room = Room::host(ada.endpoint().await, "ada".into())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn a_room_without_a_friend_link_answers_nobody() {
     let ada = person(ADA);
     let (room, _) = host().await;

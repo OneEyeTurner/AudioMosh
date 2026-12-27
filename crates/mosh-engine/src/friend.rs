@@ -41,6 +41,8 @@ const ASK_DEADLINE: Duration = Duration::from_secs(6);
 const SERVE_DEADLINE: Duration = crate::host::HELLO_DEADLINE;
 /// How long the answerer waits for the asker to close after the answer is written.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
+/// How long [`Lobby::close`] lets its endpoint close gracefully.
+const CLOSE_GRACE: Duration = Duration::from_millis(300);
 /// Asks from devices in the book that this app answers at once. One more is dropped unanswered.
 const MAX_SERVING: usize = 32;
 /// The same for devices the book does not hold, which anyone can mint: a friend's new device
@@ -114,6 +116,9 @@ struct Inner {
     serving: Arc<Semaphore>,
     serving_unknown: Arc<Semaphore>,
     walk_in_open: AtomicBool,
+    /// Set by [`FriendLink::revoke`]. A connection being served holds this link for seconds, so
+    /// dropping the app's handles alone would not stop it answering.
+    revoked: AtomicBool,
     learned: broadcast::Sender<(DiscordId, PeerId)>,
     invites: invite::Invites,
 }
@@ -156,11 +161,36 @@ impl FriendLink {
             serving: Arc::new(Semaphore::new(MAX_SERVING)),
             serving_unknown: Arc::new(Semaphore::new(MAX_SERVING_UNKNOWN)),
             walk_in_open: AtomicBool::new(false),
+            revoked: AtomicBool::new(false),
             learned: broadcast::Sender::new(64),
             invites: Default::default(),
         });
         local(device, |l| l.link = Arc::downgrade(&inner));
         Ok(Self(inner))
+    }
+
+    /// Stops this link for good, at once: no endpoint of this device answers on it again, and an
+    /// answer not yet written is not sent. The app calls it when the account signs out or its
+    /// pass is replaced or runs out.
+    pub fn revoke(&self) {
+        self.0.revoked.store(true, Relaxed);
+        local(self.0.device, |l| {
+            if std::ptr::eq(l.link.as_ptr(), Arc::as_ptr(&self.0)) {
+                l.link = Weak::new();
+            }
+        });
+    }
+
+    fn revoked(&self) -> bool {
+        self.0.revoked.load(Relaxed)
+    }
+
+    /// Notes a device of a friend that the app holds, without starting a round of asks. A book
+    /// the app set since this link learned the device may lack it.
+    pub fn keep(&self, discord: DiscordId, device: PeerId, hint: PeerAddr) {
+        self.0
+            .book
+            .send_if_modified(|b| b.knows(discord) && b.note_device(discord.get(), device, hint));
     }
 
     /// Replaces the friends this link answers and asks.
@@ -223,6 +253,9 @@ impl FriendLink {
     async fn answer(&self, conn: &Connection, mut send: SendStream, frame: &[u8]) -> Option<()> {
         let peer = PeerId(*conn.remote_id().as_bytes());
         // An invite gets no frame back, so it takes no answer slot.
+        if self.revoked() {
+            return None;
+        }
         if let Ok(Msg::Invite { .. }) = Msg::parse(frame) {
             return self.receive_invite(frame, peer);
         }
@@ -233,6 +266,9 @@ impl FriendLink {
         let _slot = slots.clone().try_acquire_owned().ok()?;
         let is_friend = |id| self.0.book.borrow().knows(id);
         let asker = hear_ask(frame, &peer, &self.0.keys, is_friend, unix_ms()).ok()?;
+        if self.revoked() {
+            return None;
+        }
         self.learn(asker.discord(), peer);
         let answer = Msg::Answer {
             pass: self.0.pass,
@@ -315,13 +351,19 @@ impl Drop for InRoom {
     }
 }
 
+/// The link that answers for this device, unless it was revoked.
+fn live(me: PeerId) -> Option<FriendLink> {
+    let link = local(me, |l| l.link.upgrade()).map(FriendLink)?;
+    (!link.revoked()).then_some(link)
+}
+
 /// Takes a friend-link connection off a room's accept path and has it answered. `Some` hands
 /// back a connection that is the room's own. The caller bounds the wait for the handshake, as it
 /// does for a room connection.
 pub(crate) async fn sort(me: PeerId, mut accepting: Accepting) -> Option<Accepting> {
     match accepting.alpn().await {
         Ok(alpn) if alpn == ALPN => {
-            let link = local(me, |l| l.link.upgrade()).map(FriendLink);
+            let link = live(me);
             if let Some(link) = link {
                 tokio::spawn(async move { link.serve(accepting).await });
             }
@@ -335,7 +377,7 @@ pub(crate) async fn sort(me: PeerId, mut accepting: Accepting) -> Option<Accepti
 /// refused. Without a friend link nothing is accepted at all, as before there was one.
 pub(crate) fn answer_or_refuse(endpoint: &Endpoint, incoming: iroh::endpoint::Incoming) {
     let me = PeerId(*endpoint.id().as_bytes());
-    let Some(link) = local(me, |l| l.link.upgrade()).map(FriendLink) else {
+    let Some(link) = live(me) else {
         return incoming.refuse();
     };
     let Ok(evicted) = link.0.pending.lock().map(|mut p| p.take()) else {
@@ -391,12 +433,15 @@ impl Lobby {
         crate::addr::own_hint(&self.endpoint)
     }
 
-    /// Stops asking and answering, and frees this device's key for a room's endpoint.
-    pub async fn close(self) {
-        for task in &self.tasks {
+    /// Stops asking and answering, and frees this device's key for a room's endpoint. An ask to
+    /// a friend who is away would keep a graceful close waiting for seconds, and the lobby has
+    /// nothing to flush, so after [`CLOSE_GRACE`] the endpoint is dropped, which ends it at once.
+    pub async fn close(mut self) {
+        for task in &mut self.tasks {
             task.abort();
+            let _ = task.await;
         }
-        self.endpoint.close().await;
+        let _ = tokio::time::timeout(CLOSE_GRACE, self.endpoint.close()).await;
     }
 }
 
