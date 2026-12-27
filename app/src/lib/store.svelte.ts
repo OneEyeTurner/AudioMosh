@@ -22,7 +22,7 @@ import {
 } from "./bubbles";
 import type { RecentRoom } from "./recent";
 import type { FriendsView } from "./friends";
-import type { FriendInviteView, InviteFriendsView } from "./friendInvites";
+import { settleFriendCards, type FriendInviteView, type InviteFriendsView } from "./friendInvites";
 import type { LibraryEntry } from "./library";
 import { favoriteIndex, librarySong, loveKey, lovedSong, matchingKeys, stageSong, type FavoriteView, type StageSong } from "./favorites";
 import { Cheers } from "./fans";
@@ -94,10 +94,13 @@ class RoomStore {
   inbox = $state<InboxView>(EMPTY_INBOX);
   /** The friends the invite panel can invite, or null when not signed in with Discord. */
   inviteFriends = $state<InviteFriendsView | null>(null);
-  /** The invites friends sent this lobby. */
+  /** The invites friends sent this lobby whose cards show: the ones not yet run out. */
   friendInvites = $state<FriendInviteView[]>([]);
+  /** The invites as Rust last said them. */
+  #heardInvites: FriendInviteView[] = [];
   /** When a card last came or went. */
   #friendInvitesAt = 0;
+  #friendInviteTimer: ReturnType<typeof setTimeout> | undefined;
   /** Rooms this device can go back to on its key, the newest first. */
   recent = $state<RecentRoom[]>([]);
   friends = $state.raw<FriendsView>({ kind: "off" });
@@ -360,9 +363,8 @@ class RoomStore {
         this.inviteFriends = view;
       },
       friendInvites: (invites) => {
-        const ids = (list: FriendInviteView[]) => JSON.stringify(list.map((i) => i.from.key));
-        if (ids(invites) !== ids(this.friendInvites)) this.#friendInvitesAt = Date.now();
-        this.friendInvites = invites;
+        this.#heardInvites = invites;
+        this.#settleFriendInvites();
       },
       knocking: (device) => {
         if (this.phase === "connecting") this.knocking = device;
@@ -1167,6 +1169,17 @@ class RoomStore {
     clearTimeout(this.#cardTimer);
     const wait = nextSettle(next, now);
     if (wait !== null) this.#cardTimer = setTimeout(() => this.#settleCards(), wait + 10);
+  }
+
+  /** The one place that says which invite cards show, so every change to them holds off a click.
+   * It looks again when the next invite runs out. */
+  #settleFriendInvites() {
+    const now = Date.now();
+    const { cards, moved, waitMs } = settleFriendCards(this.#heardInvites, this.friendInvites, now);
+    this.friendInvites = cards;
+    if (moved) this.#friendInvitesAt = now;
+    clearTimeout(this.#friendInviteTimer);
+    if (waitMs !== null) this.#friendInviteTimer = setTimeout(() => this.#settleFriendInvites(), waitMs);
   }
 
   /** **Copy invite link**, **New link** and the panel's copy buttons. Rust writes the link to

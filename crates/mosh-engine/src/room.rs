@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -38,8 +38,9 @@ use mosh_core::wire::{
     AudioHeader, GuestMsg, MAX_MEMBERS, MAX_SUBSCRIPTIONS, Version, encode_datagram,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::JoinHandle;
 
+use crate::friend::Asking;
 use crate::guest::{Connected, GuestEnd, HostClosed, OtherVersion, host_key};
 use crate::host::{
     AWAY_GRACE, Actor, Clock, Exit, GateView, Greeted, HostCmd, LOCAL_SESSION, wall_clock,
@@ -552,7 +553,7 @@ pub struct Room {
     /// The driver's endpoint, for what this device says on the friend link from the room.
     endpoint: Endpoint,
     /// The asking behind [`Room::friends_seen`], once something has asked for it.
-    friends_seen: OnceLock<(watch::Receiver<Vec<Seen>>, JoinSet<()>)>,
+    friends_seen: Mutex<Option<Asking>>,
     state: watch::Receiver<RoomState>,
     /// What each share plays, as the host shows it to the room.
     playing: watch::Receiver<Shown>,
@@ -764,7 +765,7 @@ impl Room {
             shared,
             peer,
             endpoint,
-            friends_seen: OnceLock::new(),
+            friends_seen: Mutex::default(),
             state: state_rx,
             playing: playing_rx,
             progress: progress_rx,
@@ -1419,7 +1420,8 @@ impl Room {
     }
 
     /// Host only: invites the Discord friend `friend` on every device this app knows of theirs,
-    /// and notes them in [`GateView::invited`]. `Ok` once one device took the frame.
+    /// and notes them in [`GateView::invited`]. `Ok` once one device took the frame; when none
+    /// did, the note is taken back.
     pub async fn invite_friend(&self, friend: DiscordId) -> Result<()> {
         if !self.is_host() {
             bail!("only the host can do that");
@@ -1441,22 +1443,22 @@ impl Room {
         };
         let sent = link.send_invite_to_friend(&self.endpoint, &devices, invite);
         if !sent.await {
+            // A room that closed or changed hands meanwhile has no note left to take back.
+            let _ = self.host_cmd(HostCmd::UninviteFriend(friend));
             bail!("could not reach this friend");
         }
         Ok(())
     }
 
-    /// The friends who answered from this room, asked as a lobby asks them, for as long as the
-    /// room lives. `None` without a friend link. Call it inside the tokio runtime.
+    /// The friends who answered from this room, asked as a lobby asks them, while the room and
+    /// the friend link both live. `None` without a friend link. After a new sign-in, call it
+    /// again: it asks from the new link and the old watch ends. Call it inside the tokio runtime.
     pub fn friends_seen(&self) -> Option<watch::Receiver<Vec<Seen>>> {
-        if let Some((seen, _)) = self.friends_seen.get() {
-            return Some(seen.clone());
-        }
         let link = FriendLink::of(self.peer)?;
-        let (seen, _) = self
-            .friends_seen
-            .get_or_init(|| link.ask_on(self.endpoint.clone()));
-        Some(seen.clone())
+        let mut asking = self.friends_seen.lock().unwrap_or_else(|e| e.into_inner());
+        let current = asking.take().filter(|a| a.asks_for(&link));
+        let current = current.unwrap_or_else(|| link.ask_on(self.endpoint.clone()));
+        Some(asking.insert(current).seen.clone())
     }
 
     /// Host only: the devices the host admitted by hand in earlier rooms, as the app saved

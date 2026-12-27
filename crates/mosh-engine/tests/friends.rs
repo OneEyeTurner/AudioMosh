@@ -621,3 +621,90 @@ async fn only_a_signed_in_host_invites_a_friend() {
     let invite = shown[0].invite;
     assert_eq!((shown[0].host, invite.headcount), (bix.device, 2));
 }
+
+#[tokio::test]
+async fn an_invite_that_could_not_be_sent_lists_nobody() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let (room, _) = hosted_by(&ada).await;
+    // Bix's only device, with nowhere to dial it.
+    ada.knows(&[(&bix, PeerAddr::default())]);
+
+    let failed = room.invite_friend(id(&bix)).await.unwrap_err();
+    assert!(failed.to_string().contains("could not reach"), "{failed}");
+
+    // Answered after every command before it, so the view is as new as the failure.
+    room.set_known(Vec::new()).await.unwrap();
+    assert_eq!(room.gate_watch().borrow().invited, []);
+}
+
+#[tokio::test]
+async fn a_rooms_asking_does_not_keep_a_dropped_friend_link_answering() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let (room, room_at) = hosted_by(&ada).await;
+    // A device that never answers, so the room's first round is still out when the link drops.
+    let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let silent_at = PeerAddr {
+        relay: None,
+        direct: vec![silent.local_addr().unwrap()],
+    };
+    let mut book = FriendBook::default();
+    book.befriend(BIX);
+    book.note_device(CY, person(CY).device, silent_at);
+    ada.link.set_book(book);
+    room.friends_seen().expect("Ada is signed in");
+    let mut packet = [0; 2048];
+    let dialed = silent.recv_from(&mut packet);
+    tokio::time::timeout(WAIT, dialed).await.unwrap().unwrap();
+
+    let to = dial(ada.device, &room_at);
+    let ask = Msg::Ask { pass: bix.pass }.to_bytes();
+    let endpoint = bix.endpoint().await;
+    assert!(raw_ask(&endpoint, to.clone(), &ask).await.is_some());
+
+    drop(ada.link);
+    assert_eq!(raw_ask(&endpoint, to, &ask).await, None);
+    assert!(room.friends_seen().is_none());
+}
+
+#[tokio::test]
+async fn a_room_asks_from_the_new_friend_link_after_a_new_sign_in() {
+    let (ada, bix, cy) = (person(ADA), person(BIX), person(CY));
+    let (room, _) = hosted_by(&ada).await;
+    let (bix_lobby, cy_lobby) = (bix.lobby().await, cy.lobby().await);
+    bix.knows(&[(&ada, PeerAddr::default())]);
+    cy.knows(&[(&ada, PeerAddr::default())]);
+    ada.knows(&[(&bix, bix_lobby.hint())]);
+    let mut before = room.friends_seen().expect("Ada is signed in");
+    seen_when(&mut before, |s| !s.is_empty()).await;
+
+    drop(ada.link);
+    let link = FriendLink::new(pinned(), ada.pass, ada.device).unwrap();
+    let mut book = FriendBook::default();
+    book.note_device(CY, cy.device, cy_lobby.hint());
+    link.set_book(book);
+
+    let mut after = room.friends_seen().expect("Ada is signed in again");
+    let saw = seen_when(&mut after, |s| !s.is_empty()).await;
+    assert_eq!(
+        saw.iter().map(|f| f.device).collect::<Vec<_>>(),
+        [cy.device]
+    );
+    // The old watch ends, so nobody waits on the old friends.
+    let ended = tokio::time::timeout(WAIT, before.wait_for(|_| false)).await;
+    assert!(ended.expect("the old watch ended").is_err());
+}
+
+#[tokio::test]
+async fn unfriending_takes_the_friends_invite_away() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let bix_lobby = bix.lobby().await;
+    bix.knows(&[(&ada, PeerAddr::default())]);
+    let to = dial(bix.device, &bix_lobby.hint());
+    let invites = bix.link.invites();
+    raw_ask(&ada.endpoint().await, to, &invite_frame(&ada, 1)).await;
+    assert_eq!(invites.borrow().len(), 1);
+
+    bix.knows(&[]);
+    assert!(invites.borrow().is_empty());
+    assert_eq!(bix.link.take_invite(id(&ada)), None);
+}

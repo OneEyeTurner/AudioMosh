@@ -9,7 +9,6 @@
   import FavoritesButton from "./FavoritesButton.svelte";
   import FriendsRail from "./FriendsRail.svelte";
   import { clock } from "./invite";
-  import { liveFriendInvites } from "./friendInvites";
   import FriendInviteCard from "./FriendInviteCard.svelte";
   import { decode } from "./look";
   import { company } from "./recent";
@@ -21,14 +20,6 @@
   const busy = $derived(store.phase === "connecting" || installing);
 
   onMount(() => void store.refreshDiscord());
-
-  // An invite runs out without a word from Rust, so the cards look at the clock.
-  let now = $state(Date.now());
-  const friendInvites = $derived(liveFriendInvites(store.friendInvites, now));
-  onMount(() => {
-    const t = setInterval(() => (now = Date.now()), 5000);
-    return () => clearInterval(t);
-  });
 
   function changeAlien() {
     store.settingsAt = "alien";
@@ -101,7 +92,7 @@
         </div>
       {/if}
 
-      {#each friendInvites as invite (invite.from.key)}
+      {#each store.friendInvites as invite (invite.from.key)}
         <FriendInviteCard {invite} {busy} />
       {/each}
 

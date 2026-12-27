@@ -117,6 +117,11 @@ impl Inbox {
         }
     }
 
+    /// Forgets everyone `is_friend` refuses: their invite and their rate history.
+    pub fn retain(&mut self, is_friend: impl Fn(DiscordId) -> bool) {
+        self.senders.retain(|s| is_friend(s.from));
+    }
+
     /// Removes the invites into `host`'s room, for when that room has closed.
     pub fn withdraw(&mut self, host: &PeerId) {
         for sender in &mut self.senders {
@@ -171,8 +176,8 @@ impl Invited {
             .any(|g| g.friend == friend && now_ms < g.expires_at_ms)
     }
 
-    /// Forgets `friend`'s invite, now that they are in.
-    pub fn joined(&mut self, friend: DiscordId) {
+    /// Forgets `friend`'s invite: they are in, or it never reached them.
+    pub fn forget(&mut self, friend: DiscordId) {
         self.guests.retain(|g| g.friend != friend);
     }
 
@@ -311,6 +316,22 @@ mod tests {
     }
 
     #[test]
+    fn retain_drops_the_invite_and_the_history_of_an_unfriended_sender() {
+        let mut inbox = Inbox::default();
+        let (one, two) = (friend(1), friend(2));
+        for _ in 0..MAX_INVITES_PER_WINDOW {
+            inbox.receive(&one, INVITE, NOW).unwrap();
+        }
+        inbox.receive(&two, INVITE, NOW).unwrap();
+
+        inbox.retain(|who| who != one.discord());
+        assert_eq!(senders(&inbox, NOW), [two.discord()]);
+        assert_eq!(inbox.take(one.discord(), NOW), None);
+        // Friends again, they start with a clean slate.
+        assert_eq!(inbox.receive(&one, INVITE, NOW), Ok(()));
+    }
+
+    #[test]
     fn withdraw_removes_the_invites_into_one_room() {
         let mut inbox = Inbox::default();
         let (one, two) = (friend(1), friend(2));
@@ -375,11 +396,11 @@ mod tests {
     }
 
     #[test]
-    fn a_friend_who_joined_is_forgotten() {
+    fn a_forgotten_friend_is_no_longer_admitted() {
         let mut invited = Invited::default();
         invited.invite(id(1), NOW);
         invited.invite(id(2), NOW);
-        invited.joined(id(1));
+        invited.forget(id(1));
         assert!(!invited.admits(id(1), NOW));
         assert_eq!(invited.pending(NOW), [id(2)]);
     }

@@ -12,7 +12,11 @@ export interface FriendInviteView { from: FriendSeen; count: number; cap: number
 /** Where a friend who is in another room is. */
 export const inRoomLine = (host: string) => `In ${iso(host)}'s room`;
 
-/** The invites still live at `now`. Rust may say nothing when one runs out. */
-export function liveFriendInvites(invites: FriendInviteView[], now: number): FriendInviteView[] {
-  return invites.filter((i) => i.expiresMs > now);
+/** The cards that show at `now`: Rust may say nothing when an invite runs out. `moved` when a card
+ * came, went or changed place since `shown`, and `waitMs` until the next one runs out. */
+export function settleFriendCards(invites: FriendInviteView[], shown: FriendInviteView[], now: number) {
+  const cards = invites.filter((i) => i.expiresMs > now);
+  const moved = cards.length !== shown.length || cards.some((c, i) => c.from.key !== shown[i].from.key);
+  const waitMs = cards.length ? Math.min(...cards.map((c) => c.expiresMs)) - now : null;
+  return { cards, moved, waitMs };
 }

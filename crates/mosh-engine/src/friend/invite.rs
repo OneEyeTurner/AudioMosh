@@ -16,6 +16,21 @@ use super::{
     ASK_DEADLINE, CLOSE_WAIT, FriendLink, Inner, local, mono_ms, poll, unix_ms, write_frame,
 };
 
+/// The lobby's asking, run on a room's endpoint. Dropping it stops it. It does not keep its link
+/// alive: it ends when the link does.
+pub(crate) struct Asking {
+    link: Weak<Inner>,
+    pub(crate) seen: watch::Receiver<Vec<Seen>>,
+    _task: JoinSet<()>,
+}
+
+impl Asking {
+    /// Whether this asks from `link`, and not from one that came before it.
+    pub(crate) fn asks_for(&self, link: &FriendLink) -> bool {
+        std::ptr::eq(self.link.as_ptr(), Arc::as_ptr(&link.0))
+    }
+}
+
 /// The invites a link holds. Their times are on [`mono_ms`], so a change to the system clock
 /// moves no invite's end.
 #[derive(Default)]
@@ -111,12 +126,23 @@ impl FriendLink {
         book.friends.get(&friend.get()).cloned().unwrap_or_default()
     }
 
-    /// Runs the lobby's asking on a room's `endpoint`. Dropping the set stops it.
-    pub(crate) fn ask_on(&self, endpoint: Endpoint) -> (watch::Receiver<Vec<Seen>>, JoinSet<()>) {
+    /// Runs the lobby's asking on a room's `endpoint`.
+    pub(crate) fn ask_on(&self, endpoint: Endpoint) -> Asking {
         let (tx, seen) = watch::channel(Vec::new());
+        let link = Arc::downgrade(&self.0);
         let mut task = JoinSet::new();
-        task.spawn(poll(endpoint, self.clone(), tx));
-        (seen, task)
+        task.spawn(poll(endpoint, link.clone(), tx));
+        Asking {
+            link,
+            seen,
+            _task: task,
+        }
+    }
+
+    /// Drops what the inbox holds from anyone the book no longer counts as a friend.
+    pub(super) fn drop_unfriended(&self) {
+        let is_friend = |id| self.0.book.borrow().knows(id);
+        self.with_inbox(|inbox, _| inbox.retain(is_friend));
     }
 
     /// The receiver's whole handling of one invite frame from `peer`. No frame goes back.

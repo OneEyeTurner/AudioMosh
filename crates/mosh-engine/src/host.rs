@@ -198,6 +198,8 @@ pub(crate) enum HostCmd {
     Arrive(Arrival),
     /// The host invited this friend from Discord.
     InviteFriend(DiscordId),
+    /// That invite could not be sent.
+    UninviteFriend(DiscordId),
     /// The handshake task of a knock gave up: its guest left or its connection closed.
     CancelKnock(KnockId),
     Intent {
@@ -1172,6 +1174,10 @@ impl Actor {
             HostCmd::Arrive(a) => self.arrive(a),
             HostCmd::InviteFriend(friend) => {
                 self.invited.invite(friend, (self.clock)());
+                self.gate_dirty = true;
+            }
+            HostCmd::UninviteFriend(friend) => {
+                self.invited.forget(friend);
                 self.gate_dirty = true;
             }
             HostCmd::CancelKnock(id) => {
