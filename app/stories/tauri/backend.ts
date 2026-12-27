@@ -1,0 +1,198 @@
+// The Rust side as Storybook plays it: a world of canned answers, a table of the commands the app
+// invokes, and the events Rust would emit. A command with no entry rejects and is listed in
+// `unhandled`, which `smoke.mjs` reads.
+import { action } from "storybook/actions";
+import type { Intent } from "../../src/lib/api";
+import { BARS } from "../../src/lib/levels";
+import { defaultWorld, type World } from "../fixtures/world";
+
+export let world: World = defaultWorld();
+
+type Listener = (event: { event: string; id: number; payload: unknown }) => void;
+const listeners = new Map<string, Set<Listener>>();
+export const unhandled: string[] = [];
+
+const logInvoke = action("invoke");
+let started = performance.now();
+let levels: ReturnType<typeof setInterval> | undefined;
+
+export function reset(next: World = defaultWorld()) {
+  world = next;
+  unhandled.length = 0;
+  listeners.clear();
+  setLevels(false);
+  started = performance.now();
+  for (const key of Object.keys(localStorage)) if (key.startsWith("audiomosh.")) localStorage.removeItem(key);
+}
+
+export function emit(event: string, payload: unknown) {
+  for (const f of listeners.get(event) ?? []) f({ event, id: 0, payload: structuredClone(payload) });
+}
+
+export function listen(event: string, f: Listener): () => void {
+  const set = listeners.get(event) ?? new Set();
+  listeners.set(event, set.add(f));
+  // What the room had already said by the time the page listens.
+  const sticky = world.events[event];
+  if (sticky !== undefined) queueMicrotask(() => set.has(f) && f({ event, id: 0, payload: structuredClone(sticky) }));
+  return () => set.delete(f);
+}
+
+/** A 120 bpm kick under a moving spectrum while the page asks for levels, so the stage visuals
+ * and the saucers have something to move to. */
+function setLevels(on: boolean) {
+  clearInterval(levels);
+  levels = undefined;
+  if (!on) return;
+  let n = 0;
+  levels = setInterval(() => {
+    n++;
+    const kick = Math.exp(-(n % 15) / 3);
+    const bands = Array.from({ length: BARS }, (_, i) => Math.round(i < 2 ? 40 + 210 * kick : 90 + 60 * Math.sin(n / 7 + i * 1.3) + 40 * kick));
+    emit("stage://levels", [...bands, Math.floor(n / 15) % 256]);
+  }, 1000 / 30);
+}
+
+/** 50 packets a second each way, which is what makes the stage read as playing. */
+function stats() {
+  const sent = world.sounding ? Math.round((performance.now() - started) / 20) : 0;
+  return {
+    packetsSent: sent,
+    packetsReceived: sent,
+    underruns: 0,
+    streams: (world.room?.room.seats ?? []).map((s) => ({ ...s.key, received: sent, lost: 0, late: 0, underruns: 0, errorMs: 0 })),
+    drops: { malformed: 0, unpublished: 0, rateLimited: 0, sendFailed: 0, localFull: 0, intentsRateLimited: 0, bubblesHushed: 0 },
+  };
+}
+
+function roomIntent(intent: Intent) {
+  // Only the mode, so the mode picker works. Every other intent is logged and changes nothing.
+  if (!world.room || intent.kind !== "setMode") return;
+  const room = world.room.room;
+  room.mode = { kind: intent.mode };
+  room.turns = null;
+  room.epoch++;
+  emit("room://state", room);
+}
+
+const opened = () => ({ room: world.joinRoom });
+
+function join() {
+  if (world.join === "knock") {
+    queueMicrotask(() => emit("room://knocking", { device: "K7Q2-9F4M" }));
+    return new Promise(() => {});
+  }
+  return opened();
+}
+
+/** Every command `app/src` invokes. `smoke.mjs` fails when one is missing here. */
+type Args = Record<string, any>;
+const commands: Record<string, (args: Args) => unknown> = {
+  app_info: () => world.info,
+  discord_share: () => world.info.discordShare,
+  list_apps: () => world.apps,
+  list_input_devices: () => world.inputs,
+  list_output_devices: () => world.outputs,
+  current_room: () => world.room,
+  host_room: opened,
+  join_room: join,
+  join_invite: join,
+  rejoin_room: join,
+  cancel_join: () => {},
+  recent_rooms: () => world.recent,
+  take_resume: () => null,
+  prepare_restart: () => {},
+  before_relaunch: () => {},
+  copy_invite: () => ({ id: 1, expiresMs: Date.now() + 3_600_000, approval: true, onePerson: false, discord: false }),
+  copy_invite_again: () => ({ id: 1, expiresMs: null, approval: true, onePerson: false, discord: false }),
+  revoke_invite: () => {},
+  revoke_all_invites: () => {},
+  set_invite_approval: () => {},
+  admit_knock: () => {},
+  deny_knock: () => {},
+  forget_known: () => {},
+  invite_gate: () => world.gate,
+  pending_invite: () => world.inbox,
+  choose_invite: () => world.inbox,
+  forget_invite: () => void (world.inbox = { pending: null, offered: null, version: world.inbox.version + 1 }),
+  leave_room: () => void (world.room = null),
+  share: () => 7,
+  set_show_playing: () => {},
+  seek_queue: () => {},
+  set_handoff: () => {},
+  set_stage_levels: ({ on }) => setLevels(on),
+  stop_share: () => {},
+  set_menu: () => {},
+  set_stage_level: ({ level }) => void (world.settings.stageLevel = level),
+  set_output: () => {},
+  room_intent: ({ intent }) => roomIntent(intent),
+  press: () => {},
+  kick: () => {},
+  transfer_host: () => {},
+  stats,
+  enqueue_files: () => [],
+  enqueue_url: () => "A queued link",
+  cancel_url: () => {},
+  search_youtube: () => world.hits,
+  cancel_search: () => {},
+  search_thumbnail: () => null,
+  url_support: () => world.tools,
+  tools_status: () => world.tools,
+  install_tools: () => world.tools,
+  cancel_tools: () => {},
+  update_tools: () => ({ tools: world.tools, message: "Both are up to date.", failed: false }),
+  remove_tools: () => world.tools,
+  update_info: () => ({ blocker: world.update ? null : "this is Storybook" }),
+  check_update: () => ({
+    channel: world.settings.updateChannel,
+    update: world.update && { rid: 1, currentVersion: "1.0.0", version: world.update, rawJson: {}, toStable: false },
+  }),
+  library_list: () => world.library,
+  library_add_files: () => ({ failed: [], library: world.library }),
+  library_remove: ({ ids }) => {
+    const entries = world.library.entries.filter((e) => !ids.includes(e.id));
+    return (world.library = { ...world.library, entries, generation: world.library.generation + 1 });
+  },
+  library_queue: () => [],
+  keep_queued: () => world.library,
+  favorites: () => ({ favorites: world.favorites, notice: null }),
+  add_favorite: () => ({ favorites: world.favorites, cover: null }),
+  add_library_favorite: () => ({ favorites: world.favorites, cover: null }),
+  remove_favorites: ({ keys }) => (world.favorites = world.favorites.filter((f) => !keys.includes(f.key))),
+  favorite_covers: () => world.covers,
+  queue_favorite: () => "A favorite",
+  open_favorite_link: () => {},
+  copy_favorites: ({ keys }) => keys.length,
+  undo_remove_favorites: () => world.favorites,
+  forget_removed_favorites: () => {},
+  set_loves_current: () => {},
+  get_settings: () => ({ settings: world.settings, notice: null }),
+  set_settings: ({ settings }) => (world.settings = settings),
+  reset_settings: () => (world.settings = defaultWorld().settings),
+  open_page: () => {},
+  say: () => {},
+  temper_preview: () => ({ shares: { excited: 0.4, chill: 0.3, smug: 0.2, weird: 0.1 }, line: { text: "New song! Recalibrating my antennae.", feeling: "excited" } }),
+  react: () => {},
+};
+
+/** Polled every second or so, so logging them would bury everything else. */
+const QUIET = new Set(["stats", "discord_share"]);
+
+export async function invoke(cmd: string, args: Args = {}): Promise<unknown> {
+  // As over the real bridge: plain JSON both ways.
+  const plain: Args = JSON.parse(JSON.stringify(args));
+  // A ticket typed into a story stays out of the log, as it does in the app's own.
+  if (!QUIET.has(cmd)) logInvoke(cmd, "ticket" in plain ? { ...plain, ticket: "<redacted>" } : plain);
+  const handler = Object.hasOwn(commands, cmd) ? commands[cmd] : undefined;
+  if (!handler) {
+    unhandled.push(cmd);
+    const message = `Storybook mock: no handler for command "${cmd}" (stories/tauri/backend.ts)`;
+    console.warn(message);
+    throw new Error(message);
+  }
+  const answer = await handler(plain);
+  return answer === undefined ? undefined : structuredClone(answer);
+}
+
+// For `smoke.mjs`.
+Object.assign(window, { __tauriMock: { unhandled, commands: Object.keys(commands), emit } });
