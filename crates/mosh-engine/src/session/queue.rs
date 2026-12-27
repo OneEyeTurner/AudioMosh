@@ -541,6 +541,7 @@ async fn run(
             && !matches!(&head, Head::Play(t) if p.plays(t))
         {
             if let Some(p) = playing.take() {
+                eprintln!("DBG queue: retire at {:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap());
                 retire(p.worker).await;
             }
             continue; // the room may have moved on while the thread stopped
@@ -571,6 +572,7 @@ async fn run(
                 room.intent(t.give_up());
             }
             Head::Play(t) if label.as_deref() != Some(&t.label) => {
+                eprintln!("DBG queue: publish at {:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap());
                 room.intent(Intent::Publish(
                     SourceId::QUEUE,
                     SourceInfo {
@@ -603,6 +605,7 @@ async fn run(
                 label = None;
             }
             Head::Play(t) => {
+                eprintln!("DBG queue: spawn at {:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap());
                 t.file.playing();
                 let (r, sender, sent) = (room.clone(), sender.clone(), sent.clone());
                 let unplayable = Arc::new(AtomicBool::new(false));
@@ -634,6 +637,7 @@ async fn run(
             Head::Orphan => {}
             Head::NotMine => {
                 if label.take().is_some() {
+                    eprintln!("DBG queue: unpublish at {:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap());
                     room.intent(Intent::Unpublish(SourceId::QUEUE));
                 }
             }
@@ -758,7 +762,9 @@ fn play(
     // shortcut: a skip or `close` that comes during the measure waits for it, under a second for
     // a four-minute track. Check `stop` between chunks if users queue files that take longer to
     // read.
+    let t0 = Instant::now();
     let gain = track.gain();
+    eprintln!("DBG play: gain {gain} took {:?}", t0.elapsed());
     let started = Instant::now();
     let mut emit = |seq: u32, payload: &[u8]| {
         room.send_audio(SourceId::QUEUE, seq, payload);
@@ -782,8 +788,11 @@ fn play(
     // The track's frame where the chain began: a seek starts a new chain there.
     let mut from = 0;
     let (mut due, mut frame) = (Instant::now(), vec![0.0; FRAME_LEN]);
+    let (mut dbg_n, mut dbg_last) = (0u32, Instant::now());
+    eprintln!("DBG play: first frame at {:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap());
     loop {
         if stopped_before(due, stop) {
+            eprintln!("DBG play: stopped after {dbg_n} frames at {:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap());
             told.tell(room, None);
             return;
         }
@@ -825,8 +834,14 @@ fn play(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(&frame, &mut emit);
+        dbg_n += 1;
+        if dbg_last.elapsed() > Duration::from_millis(60) {
+            eprintln!("DBG play: frame {dbg_n} came {:?} after the one before", dbg_last.elapsed());
+        }
+        dbg_last = Instant::now();
         due = next_due(due, Instant::now());
     }
+    eprintln!("DBG play: file ended after {dbg_n} frames");
     told.tell(room, None);
     let end = Intent::TrackEnded { id, play: n };
     let (next_is_mine, repeats) = after_end(&room.state().borrow(), room.me(), &end);

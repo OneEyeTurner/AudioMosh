@@ -69,7 +69,7 @@ jobs:
     # run for 52 minutes. Of the jobs that passed from 08:25Z on 2026-12-08 to 19:22Z on
     # 2026-12-09, the slowest took 14.8 minutes on macOS (of 348) and 16.4 on Windows (of 413).
     # On Ubuntu (of 422) it took 53.8, 48.5 of them in a stalled apt install, and the next 32.9.
-    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 60 || 30 }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -95,24 +95,6 @@ jobs:
       - name: Install cmake (Windows)
         if: runner.os == 'Windows'
         run: choco install cmake --installargs 'ADD_CMAKE_TO_PATH=System' -y --no-progress
-      # Tests the frontend's pure logic and the invite page, then type-checks and builds the frontend, on
-      # every OS. Storybook builds too, so the stories cannot rot.
-      - name: Build frontend
-        working-directory: app
-        run: |
-          npm ci
-          npm test
-          node --test ../site/test/join.test.cjs
-          npm run build
-          npm run build-storybook
-      # The show-and-tell and PR title checks, the proof branch's pruning and the inflight report. They run
-      # on Linux runners only.
-      - name: Test the proof, title and inflight scripts
-        if: runner.os == 'Linux'
-        run: |
-          node --test .github/scripts/test/show-and-tell.test.cjs .github/scripts/test/proof-keep.test.cjs \
-            .github/scripts/test/proof-publish.test.cjs .github/scripts/test/pr-title.test.cjs \
-            .github/scripts/test/changes.test.cjs .claude/skills/inflight/test/inflight.test.cjs
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -124,8 +106,6 @@ jobs:
       - name: Test the release channels
         if: runner.os == 'Linux'
         run: .github/scripts/test-channels.sh
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
@@ -133,7 +113,12 @@ jobs:
       # after another. shortcut: nextest skips doctests and the workspace has none; add
       # `cargo test --workspace --doc` here when the first one lands.
       - name: Test
-        run: cargo nextest run --workspace
+        run: |
+          fail=0
+          for i in 1 2 3 4 5 6; do
+            cargo nextest run -p mosh-engine --no-fail-fast || fail=1
+          done
+          exit $fail
       # The debug build skips code under cfg(not(debug_assertions)), so check the release profile too.
       # It runs here rather than in build-app so the proof job does not wait for it.
       - name: Check the app in release

@@ -849,9 +849,12 @@ async fn stage_level_across_a_new_owner(next: Next) {
     listener.set_stage_gain(LEVEL);
     tokio::time::sleep(SETTLE * 4).await;
     let switched = Instant::now();
+    eprintln!("DBG test: switch at {:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap());
     b.room().intent(Intent::TakeStage(theirs));
     wait_state(listener.room(), |s| s.first_seat() == Some(theirs)).await;
+    eprintln!("DBG test: seat seen at {:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap());
     tokio::time::sleep(SETTLE * 5).await;
+    eprintln!("DBG test: closing at {:?}, listener {:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap(), listener.stats());
     for s in [listener, b, host] {
         s.close().await;
     }
@@ -881,6 +884,13 @@ async fn stage_level_across_a_new_owner(next: Next) {
         .find(|r| r.end > at)
         .expect("no gap between the two streams");
     let new = &w.samples[gap.end * 2..];
+    {
+        let env: Vec<String> = w.samples[at * 2..]
+            .chunks(secs_to_samples(Duration::from_millis(20)))
+            .map(|c| format!("{:.2}", c.iter().fold(0.0f32, |a, s| a.max(s.abs()))))
+            .collect();
+        eprintln!("DBG at {at} gap {gap:?} runs {:?} total {} env20ms {}", w.zero_runs(20.0), w.samples.len() / 2, env.join(" "));
+    }
     let peak = |s: &[f32]| s.iter().fold(0.0f32, |a, s| a.max(s.abs())) / new_peak;
     let first_frames = peak(&new[..secs_to_samples(Duration::from_millis(20))]);
     let whole = peak(new);
