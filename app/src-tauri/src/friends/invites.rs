@@ -345,6 +345,35 @@ pub(super) async fn follow_invitable(
     }
 }
 
+impl Said {
+    /// What `friends://invitable` last said.
+    pub(super) fn invitable(&self) -> Option<InviteFriendsView> {
+        self.invitable.borrow().clone()
+    }
+}
+
+/// Follows who the host of `room` can invite into `said`, and tells each change. The last view
+/// goes with the follow, however it ends, so no later room's page reads its names and pictures.
+pub(super) async fn keep_invitable(
+    room: &Room,
+    rail: &Rail,
+    said: &Said,
+    mut tell: impl FnMut(&Option<InviteFriendsView>),
+) {
+    struct Forget<'a>(&'a Said);
+    impl Drop for Forget<'_> {
+        fn drop(&mut self) {
+            self.0.invitable.send_replace(None);
+        }
+    }
+    let _forget = Forget(said);
+    follow_invitable(room, rail, |view| {
+        said.invitable.send_replace(view.clone());
+        tell(view);
+    })
+    .await;
+}
+
 /// Starts what feeds `friends://invites`, for the whole run of the app. Call it once the
 /// [`Rail`] is managed.
 pub fn setup(app: &AppHandle) {
@@ -360,8 +389,8 @@ pub fn setup(app: &AppHandle) {
 /// What feeds `friends://invitable` while this member is in the room of `session`.
 pub async fn follow_room(app: AppHandle, session: Arc<Session>) {
     let rail = app.state::<Rail>().inner().clone();
-    follow_invitable(session.room(), &rail, |view| {
-        app.state::<Said>().invitable.send_replace(view.clone());
+    let said = app.state::<Said>();
+    keep_invitable(session.room(), &rail, &said, |view| {
         let _ = app.emit("friends://invitable", view);
     })
     .await;
@@ -404,5 +433,5 @@ pub fn friend_invites(said: State<'_, Said>) -> Vec<FriendInviteView> {
 
 #[tauri::command]
 pub fn invitable_friends(said: State<'_, Said>) -> Option<InviteFriendsView> {
-    said.invitable.borrow().clone()
+    said.invitable()
 }

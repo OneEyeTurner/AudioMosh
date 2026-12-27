@@ -6,8 +6,8 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::friends::invites::{
-    FriendInviteView, InvitableFriend, InviteFriendsView, cards, follow_invitable, follow_invites,
-    invitable, send_invite,
+    FriendInviteView, InvitableFriend, InviteFriendsView, Said, cards, follow_invitable,
+    follow_invites, invitable, keep_invitable, send_invite,
 };
 use crate::friends::view::face_key;
 
@@ -339,4 +339,32 @@ async fn a_host_lists_a_friend_who_comes_with_a_renewed_pass() {
         () = follow => panic!("the follow runs while the room does"),
         () = script => {}
     }
+}
+
+#[tokio::test]
+async fn nothing_is_invitable_once_the_rooms_follow_stops() {
+    let me = Me::new();
+    let _hold = me.rail.hold().await;
+    let room = Room::host(endpoint(&me.key).await, "ada".into())
+        .await
+        .unwrap();
+    me.sign_in().await;
+
+    let said = Arc::new(Said::default());
+    let (tx, mut told) = mpsc::unbounded_channel::<Option<InviteFriendsView>>();
+    let (rail, kept) = (me.rail.clone(), said.clone());
+    let follow = spawn(async move {
+        keep_invitable(&room, &rail, &kept, move |view| {
+            let _ = tx.send(view.clone());
+        })
+        .await;
+    });
+    let view = next(&mut told).await;
+    assert!(view.is_some(), "hosting with a link");
+    assert_eq!(said.invitable(), view);
+
+    // As a room closes: its tasks are aborted.
+    follow.abort();
+    let _ = follow.await;
+    assert_eq!(said.invitable(), None);
 }
