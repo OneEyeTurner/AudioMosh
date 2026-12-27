@@ -3,6 +3,7 @@
 
 mod chatter;
 mod commands;
+mod discord;
 #[cfg(debug_assertions)]
 mod e2e;
 mod favorites;
@@ -114,6 +115,11 @@ macro_rules! handler {
             favorites::undo_remove_favorites,
             favorites::forget_removed_favorites,
             links::open_page,
+            discord::commands::discord_account,
+            discord::commands::discord_sign_in,
+            discord::commands::discord_cancel_sign_in,
+            discord::commands::discord_sign_out,
+            discord::commands::discord_refresh,
             chatter::say,
             chatter::react,
             chatter::temper_preview,
@@ -186,6 +192,7 @@ fn main() {
             library::setup(app.handle());
             handoff::setup(app.handle());
             recent::setup(app.handle());
+            discord::commands::setup(app.handle());
             // A link that launched the app. An argument that is not valid Unicode is no link.
             let args: Vec<String> = std::env::args_os()
                 .map(|a| a.into_string().unwrap_or_default())

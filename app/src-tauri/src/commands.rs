@@ -476,7 +476,7 @@ pub struct Joined {
     room: RoomView,
 }
 
-fn identity_path(app: &AppHandle) -> Res<PathBuf> {
+pub(crate) fn identity_path(app: &AppHandle) -> Res<PathBuf> {
     if let Some(p) = crate::files::identity_override() {
         return Ok(p);
     }
