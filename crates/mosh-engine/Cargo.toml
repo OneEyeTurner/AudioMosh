@@ -42,3 +42,5 @@ rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
 proptest = "1.12.0"
+# A paused clock, to test the sign-in's five-minute limit.
+tokio = { workspace = true, features = ["test-util"] }

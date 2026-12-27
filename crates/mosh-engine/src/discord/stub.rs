@@ -1,0 +1,327 @@
+//! A stand-in for Discord and the pass service on 127.0.0.1, and for the browser between them
+//! and the app. It checks what the real ones check: the PKCE verifier against the challenge the
+//! browser saw, the redirect URI, the bearer token, and the pass request's signature and clock.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use data_encoding::{BASE64URL_NOPAD, HEXLOWER};
+use iroh::{PublicKey, SecretKey, Signature};
+use mosh_core::ids::PeerId;
+use mosh_core::pass::{CLOCK_SKEW_MS, PASS_LIFETIME_MS, request_message};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use url::Url;
+
+use super::Config;
+
+pub(super) const CLIENT_ID: &str = "1234";
+pub(super) const CODE: &str = "code-1";
+pub(super) const USER_ID: u64 = 80_351_110_224_678_912;
+pub(super) const AVATAR: &str = "0123456789abcdef0123456789abcdef";
+pub(super) const PNG: &[u8] = b"\x89PNG\r\n\x1a\nstub";
+
+/// What the stub does and what it saw.
+#[derive(Default)]
+pub(super) struct Record {
+    /// Each `METHOD /path` asked for, in order.
+    pub requests: Vec<String>,
+    /// The scopes of each address the browser was sent to.
+    pub asked: Vec<String>,
+    challenge: String,
+    redirect_uri: String,
+    /// What the next token answer grants.
+    granted: String,
+    /// The pair of tokens that works now, numbered from 1.
+    pub issued: u32,
+    pub revoked: Vec<String>,
+    /// Answers given instead of the real one, by `METHOD /path`: a status, extra header lines
+    /// and a body.
+    pub instead: HashMap<String, (u16, String, Vec<u8>)>,
+}
+
+#[derive(Clone)]
+pub(super) struct Stub {
+    base: String,
+    record: Arc<Mutex<Record>>,
+}
+
+fn service_key() -> SecretKey {
+    SecretKey::from_bytes(&[7; 32])
+}
+
+/// The public half of the key the stub signs passes with.
+pub(super) fn service_public() -> [u8; 32] {
+    *service_key().public().as_bytes()
+}
+
+pub(super) fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+struct Request {
+    line: String,
+    bearer: Option<String>,
+    body: Vec<u8>,
+}
+
+async fn read_request(stream: &mut TcpStream) -> Option<Request> {
+    let mut data = Vec::new();
+    let mut chunk = [0; 1024];
+    let end = loop {
+        if let Some(at) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at + 4;
+        }
+        let n = stream.read(&mut chunk).await.ok().filter(|n| *n > 0)?;
+        data.extend_from_slice(&chunk[..n]);
+    };
+    let head = String::from_utf8(data[..end].to_vec()).ok()?;
+    let header = |name: &str| {
+        head.lines().find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case(name).then(|| v.trim().to_owned())
+        })
+    };
+    let length: usize = header("content-length").map_or(0, |v| v.parse().unwrap());
+    while data.len() < end + length {
+        let n = stream.read(&mut chunk).await.ok().filter(|n| *n > 0)?;
+        data.extend_from_slice(&chunk[..n]);
+    }
+    let mut parts = head.split_whitespace();
+    let (method, target) = (parts.next()?, parts.next()?);
+    let path = target.split('?').next()?;
+    Some(Request {
+        line: format!("{method} {path}"),
+        bearer: header("authorization").and_then(|v| Some(v.strip_prefix("Bearer ")?.to_owned())),
+        body: data[end..].to_vec(),
+    })
+}
+
+type Answer = (u16, String, Vec<u8>);
+
+fn json(status: u16, body: serde_json::Value) -> Answer {
+    (status, String::new(), body.to_string().into_bytes())
+}
+
+impl Record {
+    fn tokens(&mut self) -> Answer {
+        self.issued += 1;
+        json(
+            200,
+            serde_json::json!({
+                "token_type": "Bearer",
+                "access_token": format!("access-{}", self.issued),
+                "refresh_token": format!("refresh-{}", self.issued),
+                "expires_in": 604_800,
+                "scope": self.granted,
+            }),
+        )
+    }
+
+    fn token(&mut self, body: &[u8]) -> Answer {
+        let form: HashMap<String, String> =
+            url::form_urlencoded::parse(body).into_owned().collect();
+        let field = |k: &str| form.get(k).cloned().unwrap_or_default();
+        let ok = field("client_id") == CLIENT_ID
+            && match field("grant_type").as_str() {
+                "authorization_code" => {
+                    let challenge = BASE64URL_NOPAD.encode(
+                        ring::digest::digest(
+                            &ring::digest::SHA256,
+                            field("code_verifier").as_bytes(),
+                        )
+                        .as_ref(),
+                    );
+                    field("code") == CODE
+                        && field("redirect_uri") == self.redirect_uri
+                        && challenge == self.challenge
+                }
+                "refresh_token" => field("refresh_token") == format!("refresh-{}", self.issued),
+                _ => false,
+            };
+        if ok {
+            self.tokens()
+        } else {
+            json(400, serde_json::json!({ "error": "invalid_grant" }))
+        }
+    }
+
+    fn user(&self, bearer: Option<&str>, then: Answer) -> Answer {
+        if bearer == Some(&format!("access-{}", self.issued)) {
+            then
+        } else {
+            json(401, serde_json::json!({ "message": "401: Unauthorized" }))
+        }
+    }
+
+    /// The pass service's checks, then a pass it signs.
+    fn pass(&self, body: &[u8]) -> Answer {
+        let refuse = |status, error: &str| json(status, serde_json::json!({ "error": error }));
+        let body: serde_json::Value = serde_json::from_slice(body).unwrap();
+        let hex = |k: &str| {
+            HEXLOWER
+                .decode(body[k].as_str().unwrap().as_bytes())
+                .unwrap()
+        };
+        let device: [u8; 32] = hex("device_key").try_into().unwrap();
+        let signature = Signature::from_bytes(&hex("signature").try_into().unwrap());
+        let timestamp = body["timestamp_ms"].as_u64().unwrap();
+        if unix_ms().abs_diff(timestamp) > CLOCK_SKEW_MS {
+            return refuse(400, "stale_timestamp");
+        }
+        let message = request_message(&PeerId(device), timestamp);
+        let signed =
+            PublicKey::from_bytes(&device).is_ok_and(|k| k.verify(&message, &signature).is_ok());
+        if !signed {
+            return refuse(401, "bad_signature");
+        }
+        if body["token"].as_str() != Some(&format!("access-{}", self.issued)) {
+            return refuse(401, "discord_refused_token");
+        }
+        let issued = unix_ms();
+        let expires = issued + PASS_LIFETIME_MS;
+        let mut pass = b"audiomosh-pass-v1".to_vec();
+        pass.push(1);
+        pass.extend(1u32.to_be_bytes());
+        pass.extend(USER_ID.to_be_bytes());
+        pass.extend(device);
+        pass.extend(issued.to_be_bytes());
+        pass.extend(expires.to_be_bytes());
+        let signature = service_key().sign(&pass);
+        pass.extend(signature.to_bytes());
+        json(
+            200,
+            serde_json::json!({ "pass": HEXLOWER.encode(&pass), "expires_at_ms": expires }),
+        )
+    }
+
+    fn answer(&mut self, request: &Request) -> Answer {
+        self.requests.push(request.line.clone());
+        if let Some(instead) = self.instead.get(&request.line) {
+            return instead.clone();
+        }
+        let bearer = request.bearer.as_deref();
+        match request.line.as_str() {
+            "POST /api/oauth2/token" => self.token(&request.body),
+            "POST /api/oauth2/token/revoke" => {
+                let form: HashMap<String, String> = url::form_urlencoded::parse(&request.body)
+                    .into_owned()
+                    .collect();
+                self.revoked.push(form["token"].clone());
+                json(200, serde_json::json!({}))
+            }
+            "GET /api/users/@me" => self.user(
+                bearer,
+                json(
+                    200,
+                    serde_json::json!({
+                        "id": USER_ID.to_string(), "username": "ada.static",
+                        "global_name": "Ada", "avatar": AVATAR,
+                    }),
+                ),
+            ),
+            "GET /api/users/@me/relationships" => self.user(
+                bearer,
+                json(
+                    200,
+                    serde_json::json!([
+                        { "id": "11", "type": 1, "user": { "id": "11", "username": "bix" } },
+                        { "id": "12", "type": 1, "user": { "id": "12", "username": "cy" } },
+                        { "id": "13", "type": 2, "user": { "id": "13", "username": "blocked" } },
+                    ]),
+                ),
+            ),
+            line if line == format!("GET /cdn/avatars/{USER_ID}/{AVATAR}.png") => {
+                (200, String::new(), PNG.to_vec())
+            }
+            "POST /v1/pass" => self.pass(&request.body),
+            _ => json(404, serde_json::json!({})),
+        }
+    }
+}
+
+impl Stub {
+    pub async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let record = Arc::new(Mutex::new(Record::default()));
+        let shared = record.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let record = shared.clone();
+                tokio::spawn(async move {
+                    let Some(request) = read_request(&mut stream).await else {
+                        return;
+                    };
+                    let (status, headers, body) = record.lock().unwrap().answer(&request);
+                    let head = format!(
+                        "HTTP/1.1 {status} Stub\r\nContent-Length: {}\r\n{headers}\
+                         Connection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        Self { base, record }
+    }
+
+    pub fn config(&self) -> Config {
+        Config {
+            api: format!("{}/api", self.base),
+            cdn: format!("{}/cdn", self.base),
+            pass_url: format!("{}/v1/pass", self.base),
+            client_id: CLIENT_ID.into(),
+            proxy: false,
+        }
+    }
+
+    pub fn record(&self) -> MutexGuard<'_, Record> {
+        self.record.lock().unwrap()
+    }
+
+    /// A browser that, at its `n`th opening, goes back to the app with `queries[n]` and the
+    /// state. Past the last, it does nothing, as a user who walked away.
+    pub fn browser(&self, queries: &[&str]) -> impl FnMut(&str) -> Result<(), String> + use<> {
+        let mut queries: VecDeque<String> = queries.iter().map(|q| (*q).to_owned()).collect();
+        let stub = self.clone();
+        move |address: &str| {
+            let address = Url::parse(address).unwrap();
+            assert_eq!(address.path(), "/oauth2/authorize");
+            let q: HashMap<String, String> = address.query_pairs().into_owned().collect();
+            assert_eq!(q["response_type"], "code");
+            assert_eq!(q["client_id"], CLIENT_ID);
+            assert_eq!(q["code_challenge_method"], "S256");
+            {
+                let mut record = stub.record();
+                record.asked.push(q["scope"].clone());
+                record.challenge = q["code_challenge"].clone();
+                record.redirect_uri = q["redirect_uri"].clone();
+                record.granted = q["scope"].clone();
+            }
+            let Some(query) = queries.pop_front() else {
+                return Ok(());
+            };
+            let back = Url::parse(&q["redirect_uri"]).unwrap();
+            assert_eq!(back.host_str(), Some("127.0.0.1"));
+            assert_eq!(back.path(), "/callback");
+            let request = format!(
+                "GET /callback?{query}&state={} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                q["state"]
+            );
+            let port = back.port().unwrap();
+            tokio::spawn(async move {
+                let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut page = String::new();
+                stream.read_to_string(&mut page).await.unwrap();
+            });
+            Ok(())
+        }
+    }
+}
