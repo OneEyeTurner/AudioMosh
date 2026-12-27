@@ -1,0 +1,53 @@
+name: chromatic
+
+# Publishes the app's Storybook to Chromatic, where the owner reviews and comments on each story,
+# and takes a picture of each changed story to compare with the last accepted one. Pictures are
+# metered by the month, so this runs as seldom as it can: only on a PR that changes app/, only once
+# the PR is ready for review, and only for the stories the PR's changes reach (onlyChanged).
+# A changed picture never fails the check: the owner accepts or rejects it on Chromatic.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths: ["app/**", ".github/workflows/chromatic.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chromatic-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  chromatic:
+    name: chromatic
+    # A draft is still being pushed to. A PR from a fork gets no secrets.
+    if: ${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CHROMATIC_PROJECT_TOKEN: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
+    steps:
+      # Until the owner adds the token, the job passes without doing anything.
+      - name: Check for the token
+        id: token
+        run: |
+          if [ -n "$CHROMATIC_PROJECT_TOKEN" ]; then echo "set=true" >> "$GITHUB_OUTPUT"; else echo "No CHROMATIC_PROJECT_TOKEN secret: skipped."; fi
+      # Chromatic finds each story's last accepted picture through the branch's history.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.token.outputs.set == 'true'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the app's packages
+        if: steps.token.outputs.set == 'true'
+        working-directory: app
+        run: npm ci
+      - uses: chromaui/action@b89b03bdfe16d94ac5117dde8d322d02d278d9ff # v19.0.3
+        if: steps.token.outputs.set == 'true'
+        with:
+          projectToken: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
+          workingDir: app
+          buildScriptName: build-storybook
+          onlyChanged: true
+          exitZeroOnChanges: true
+          exitOnceUploaded: true

@@ -26,6 +26,14 @@ npm --prefix app install
 npm --prefix app run tauri dev
 ```
 
+Storybook shows the screens and components with no Rust side. `README.md` says how to add a story. CI builds it, so a change to a view type or a Tauri call can break a story or its mock.
+
+```bash
+npm --prefix app run storybook          # http://localhost:6006
+npm --prefix app run build-storybook
+node app/stories/smoke.mjs              # after a build: every story in Chromium, needs Playwright
+```
+
 ## Rules
 
 - Keep `mosh-core` pure. If a rule needs the time, take `now_ms`. If it needs randomness, take the random value as an argument.

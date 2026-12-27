@@ -36,4 +36,26 @@ Paste a link into a room's queue to play it at your turn. Only your computer dow
 
 Open Settings with the gear to set the name the lobby offers, your output device, the volume streams start at, the mode for rooms you host, and the theme, accent color, motion and text size. Settings live in one file in the app's config folder, which dev builds share.
 
+## Storybook
+
+Storybook shows the app's screens and components in a browser, with no Rust build and no real room.
+
+```bash
+npm --prefix app install
+npm --prefix app run storybook          # http://localhost:6006
+npm --prefix app run build-storybook    # static site in app/storybook-static
+```
+
+Stories live in `app/stories/`, never under `app/src`, which ships in the app. The toolbar switches theme and accent.
+
+- **Screens** (`stories/screens/`) mount the real `App.svelte`. Each story is a `World` (`stories/fixtures/world.ts`): what Rust would answer. `stories/fixtures/room.ts` builds rooms. A `play` function clicks to where the story starts.
+- **A new component** gets `stories/components/<name>.stories.ts`. Copy `kind-chip.stories.ts`. A component that takes snippets or needs a parent to sit in gets a small Svelte file in `stories/components/frames/`.
+- **The Tauri mock** (`stories/tauri/`) stands in for every `@tauri-apps` module. `backend.ts` has one handler per command the app invokes. The Actions panel shows each call. A command with no handler rejects and warns, so add a handler when you add a command. `emit(event, payload)` sends what Rust would.
+
+A screen reloads the frame when it follows another screen, because the app's stores keep their state for the life of the page.
+
+`node app/stories/smoke.mjs` opens every story of a built Storybook in Chromium, fails on any error or missing handler, and saves a picture of each. It needs a Playwright installed on your machine; the app does not depend on one. CI builds Storybook and does not run this.
+
+The `chromatic` workflow publishes Storybook to Chromatic, where each story can be commented on and each changed story's picture is compared with the last accepted one. Pictures are metered by the month, so it runs only on a PR that changes `app/`, only once the PR is ready for review, and only for the stories the change reaches. It needs the `CHROMATIC_PROJECT_TOKEN` repository secret and does nothing without it. A changed picture never fails the check: accept or reject it on Chromatic.
+
 Status: early development. See `ARCHITECTURE.md` for the design and `docs/plan.md` for progress.
