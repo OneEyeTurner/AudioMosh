@@ -32,6 +32,7 @@ import { parseLatency } from "./latency";
 import { decode } from "./look";
 import { ADDED_MS, PassingLine } from "./passing";
 import type { DiscordWarning } from "./discord";
+import type { DiscordAccount } from "./account";
 
 /** A button on a toast; the toast closes after it runs. `aria` says what a press does, and is read
  * when the toast renders, so the name follows the room. */
@@ -129,6 +130,12 @@ class RoomStore {
   }
   /** This build can show AudioMosh on a Discord profile. */
   presenceAvailable = $state(false);
+  /** The Discord sign-in, as Rust last said. */
+  discordAccount = $state.raw<DiscordAccount>({ kind: "signedOut" });
+  /** Why the last sign-in or sign-out did not finish, or "". */
+  discordError = $state("");
+  /** Counts news of the account, so a slower reply never overwrites it. */
+  #accountNews = 0;
 
   shares = $state<MyShare[]>([]);
   apps = $state<AppEntry[]>([]);
@@ -396,7 +403,13 @@ class RoomStore {
         } else if (m) this.lobbyError = m.text;
         else if (this.lobbyError === INVALID_LINK) this.lobbyError = "";
       },
+      discordAccount: (a) => this.#setAccount(a),
     });
+    // Not news: the lobby's refresh may be on its way, and its answer is the newer one.
+    const atAccount = this.#accountNews;
+    api.discordAccount().then((a) => {
+      if (atAccount === this.#accountNews) this.discordAccount = a;
+    }, this.#fail);
     // Like the songs, a room may send its board before the join returns. Leaving clears it.
     const offBusy = await api.onBusy((raw) => (this.busy = parseBusy(raw)));
     const offLatency = await api.onLatency((raw) => (this.latency = parseLatency(raw)));
@@ -634,6 +647,50 @@ class RoomStore {
     this.toasts = this.toasts.filter((t) => t.id !== id);
   }
   #fail = (e: unknown) => this.toast(errText(e));
+
+  #setAccount(a: DiscordAccount) {
+    this.#accountNews++;
+    this.discordAccount = a;
+  }
+  /** Waits for the whole sign-in in the browser. */
+  async signInDiscord() {
+    const before = this.discordAccount;
+    this.discordError = "";
+    this.#setAccount({ kind: "signingIn" });
+    try {
+      this.#setAccount(await api.discordSignIn());
+    } catch (e) {
+      // Rust knows what stands after a failure: the account from before, or none.
+      const now = await api.discordAccount().catch(() => before);
+      this.#setAccount(now);
+      this.discordError = errText(e);
+    }
+  }
+  async cancelDiscordSignIn() {
+    try {
+      await api.discordCancelSignIn();
+    } catch (e) {
+      this.discordError = errText(e);
+    }
+  }
+  async signOutDiscord() {
+    this.discordError = "";
+    try {
+      this.#setAccount(await api.discordSignOut());
+    } catch (e) {
+      this.discordError = errText(e);
+    }
+  }
+  /** As the lobby opens. A failure says nothing: the account stays as it was. */
+  async refreshDiscord() {
+    const at = this.#accountNews;
+    try {
+      const a = await api.discordRefresh();
+      if (at === this.#accountNews) this.#setAccount(a);
+    } catch (e) {
+      console.warn("Discord refresh:", errText(e));
+    }
+  }
 
   async refreshOutputs() {
     try {

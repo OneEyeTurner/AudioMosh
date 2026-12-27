@@ -4,6 +4,7 @@
 mod addr;
 pub mod chatter;
 mod ctl;
+pub mod discord;
 #[cfg(test)]
 mod downgrade;
 pub mod fetch;

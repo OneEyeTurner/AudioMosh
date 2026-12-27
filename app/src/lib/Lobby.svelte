@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { store } from "./store.svelte";
   import { updater } from "./updater.svelte";
   import Wordmark from "./Wordmark.svelte";
@@ -15,6 +16,8 @@
   // An installing update restarts the app in a moment, which would cut a new room short.
   const installing = $derived(updater.state.phase.kind === "installing");
   const busy = $derived(store.phase === "connecting" || installing);
+
+  onMount(() => void store.refreshDiscord());
 
   function changeAlien() {
     store.settingsAt = "alien";

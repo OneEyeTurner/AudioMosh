@@ -265,7 +265,7 @@ fn array<const N: usize>(bytes: &[u8]) -> [u8; N] {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use ed25519_dalek::{Signer, SigningKey, Verifier};
     use serde::Deserialize;
 
@@ -308,6 +308,12 @@ mod tests {
 
     fn check(bytes: &[u8], now_ms: u64) -> Result<VerifiedPass, PassError> {
         Pass::parse(bytes)?.verify(&pinned(), &device(), now_ms)
+    }
+
+    /// A checked pass for the Discord account `discord`, for tests that need a [`DiscordId`].
+    pub(crate) fn verified_for(discord: u64) -> VerifiedPass {
+        let pass = Pass { discord, ..fresh() };
+        check(&sign(pass, &service()), NOW).unwrap()
     }
 
     #[test]

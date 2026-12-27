@@ -49,3 +49,5 @@ image = { version = "0.25", default-features = false, features = ["jpeg"] }
 tokio = { workspace = true, features = ["net", "io-util"] }
 # Tickets with addresses, which a join code must not carry.
 iroh.workspace = true
+# The stand-in for Discord and the pass service that the engine's tests use.
+mosh-engine = { workspace = true, features = ["test-stub"] }

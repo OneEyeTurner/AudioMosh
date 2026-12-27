@@ -29,7 +29,7 @@ The owner did this once, for the id above. The steps stay for a new application.
 
 7. Merge that through a PR. The next release shows the setting, and so do dev builds of `main` (Get dev builds in Settings, About, Updates).
 
-The app needs nothing else: no secret, no OAuth, no redirect URL. **Rich Presence Invite Image** is optional: Discord shows it when someone sends an invite to join in a chat. `docs/discord-logo.png` works there too.
+Presence needs nothing else: no secret, no OAuth and no redirect URL. [Sign in with Discord](#sign-in-with-discord) does need OAuth2 settings on the same application, and still no secret. **Rich Presence Invite Image** is optional: Discord shows it when someone sends an invite to join in a chat. `docs/discord-logo.png` works there too.
 
 ## Check by hand
 
@@ -85,3 +85,53 @@ You need two Discord accounts that are friends, on two computers (or one compute
 - In Discord, **User Settings**, **Activity Privacy**: "Share my activity" must be on.
 - A debug build (`npm --prefix app run tauri dev`) prints `discord presence: ...` lines to the terminal when Discord refuses or drops an update. A release build stays silent.
 - Discord takes at most 5 activity updates per 20 s, so AudioMosh sends at most one every 15 s. A change can take that long to show.
+
+## Sign in with Discord
+
+A member can sign in with their Discord account in **Settings**, under **Discord**, **Account**. It is separate from the profile settings above, and each works without the other. Signing in does not change who gets into a room.
+
+### What you see
+
+- Signed out: a **Sign in with Discord** button, and what signing in shares.
+- After the click, your browser opens Discord, which asks you first. AudioMosh says **Waiting for Discord in your browser…** and offers **Cancel**.
+- Signed in: your Discord picture, name and username, the number of friends on Discord, and **Sign out**.
+- If Discord shares your profile and no friends list, AudioMosh says so and offers **Ask Discord again**. You stay signed in as you were unless the new sign-in works.
+- If AudioMosh cannot read the list just then, it reads it when you next open the lobby.
+- A line of text appears when something needs your attention, such as a sign-in service that AudioMosh cannot reach, or a wrong clock.
+
+### What is shared
+
+AudioMosh asks Discord for two things. `identify` gives your user id, username, display name and picture. `relationships.read` gives your friends list, with each friend's id, name and picture. It gives no online status. AudioMosh never sees your password.
+
+### Where it is kept
+
+Two files in the app config folder, beside `identity.key`:
+
+- `discord.json` holds the sign-in: the tokens Discord gave, your profile and your pass. Treat it like a password.
+- `friends.json` holds your friends list.
+
+The token goes only to Discord and to AudioMosh's pass service, `api.audiomosh.party`. The app sends the service the token with this computer's public AudioMosh key, and gets back a pass: a signed note that this Discord account holds that key. The service stores nothing (`services/api/README.md`). No other person in a room gets your token.
+
+### Sign out
+
+Click **Sign out** under **Account**. AudioMosh deletes `discord.json` and `friends.json` and revokes its access at Discord. Discord revokes an application's access for your whole account, so another computer signed in with the same account is signed out too, the next time it renews. If Discord cannot be reached, take the access back yourself: open Discord's **User Settings**, **Authorized Apps**, and remove AudioMosh.
+
+### Developer Portal setup
+
+This is for the application of "Once: create the Discord application" above.
+
+1. Open the application in the Developer Portal, then **OAuth2**.
+2. Under **Redirects**, add `http://127.0.0.1/callback` and save. Discord accepts any port on this address. List loopback addresses only, because the pass service gives a pass to whoever brings a token of this application.
+3. Turn **Public Client** on and save.
+4. Do not create or copy a client secret. The app has none.
+
+### Check sign-in by hand
+
+The pass service must be deployed (`services/api/README.md`). Until then, expect the line that says AudioMosh cannot reach it.
+
+1. **Sign in.** Click **Sign in with Discord** and approve in the browser. AudioMosh shows your picture, name, username and friends count. Restart AudioMosh. You are still signed in.
+2. **Sign out.** Click **Sign out**. The button comes back. Restart AudioMosh. You are still signed out.
+3. **Decline.** Click **Sign in with Discord**, then decline on Discord's page. AudioMosh says why and offers the button again.
+4. **Cancel.** Click **Sign in with Discord**, then **Cancel** in AudioMosh. The button comes back at once.
+5. **Profile only.** When Discord gives no friends list, **Account** says so and offers **Ask Discord again**. If you cannot make Discord withhold the list, the Storybook story **Screens, Discord settings, Profile Only** shows the screen.
+6. **A friend's account.** Ask a friend who does not own the application to sign in on their computer. Discord says `relationships.read` needs its approval, and until this check it has been tried with the owner's account only. Their friends count must show.

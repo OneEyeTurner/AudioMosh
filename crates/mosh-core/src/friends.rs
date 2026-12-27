@@ -1,0 +1,566 @@
+//! Friends: the Discord friends this app knows, as `friends.json` keeps them.
+//!
+//! A friend is a Discord account on the signed-in user's Discord friends list. The app reads the
+//! list from Discord (`GET /users/@me/relationships`, entries of type 1) and caches it in
+//! [`FILE`], so whatever asks "is this person a friend" has an answer while Discord is out of
+//! reach. Each entry may also hold the device keys seen for that person.
+//!
+//! The file is one JSON object. Ids are decimal strings, because a Discord id does not fit a
+//! JSON number, and device keys are 64 lowercase hex characters:
+//!
+//! ```json
+//! {
+//!   "fetchedAtMs": 1800000000000,
+//!   "friends": [
+//!     { "id": "80351110224678912", "name": "Ada", "avatar": "0123456789abcdef0123456789abcdef", "devices": [] }
+//!   ]
+//! }
+//! ```
+//!
+//! `avatar` is left out when the friend has no picture. The file is read entry by entry, so a
+//! bad entry costs only itself, and unknown fields are ignored. Persisted formats only add
+//! fields (ARCHITECTURE.md, Persisted files): a new fact about a friend is a new field.
+//!
+//! A [`FriendId`] says only what a file or Discord's list held. That a peer *is* that account is
+//! said by a [`VerifiedPass`](crate::pass::VerifiedPass) alone: look a friend up with
+//! [`Friends::get`], which takes the pass's [`DiscordId`].
+
+use serde_json::{Map, Value, json};
+
+use crate::ids::PeerId;
+use crate::pass::DiscordId;
+
+/// The file's name in the app's config folder.
+pub const FILE: &str = "friends.json";
+/// The most friends kept. Discord allows an account 1000.
+pub const MAX_FRIENDS: usize = 1000;
+/// The most device keys kept for one friend. A new one past this replaces the oldest.
+pub const MAX_DEVICES: usize = 8;
+/// The most characters of a friend's name. Discord allows a display name 32.
+pub const MAX_NAME_CHARS: usize = 32;
+/// The most bytes read from the file: a full list with the longest entries takes under 1 MiB.
+pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
+/// The most bytes read of Discord's answer to the friends request.
+pub const MAX_RELATIONSHIPS_BYTES: usize = 4 * 1024 * 1024;
+/// A friend relationship in Discord's list. Other types are blocks and pending requests.
+const RELATIONSHIP_FRIEND: u64 = 1;
+
+/// A Discord user id as a file or Discord's own list gave it: never zero. It is not proof that
+/// any peer is that account.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FriendId(u64);
+
+/// Leaves out the id, which is not for logs.
+impl std::fmt::Debug for FriendId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FriendId(..)")
+    }
+}
+
+impl FriendId {
+    /// Reads a Discord id as Discord writes it: plain decimal digits, no sign, not zero.
+    pub fn parse(text: &str) -> Option<Self> {
+        if text.is_empty() || text.len() > 20 || !text.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        text.parse().ok().filter(|id| *id != 0).map(Self)
+    }
+
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// The hash that names a Discord profile picture: 32 lowercase hex characters, with `a_` in
+/// front for an animated one. Nothing else, so it is safe as a path segment of Discord's CDN.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AvatarHash(String);
+
+impl AvatarHash {
+    pub fn parse(text: &str) -> Option<Self> {
+        let hex = text.strip_prefix("a_").unwrap_or(text);
+        let ok = hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        ok.then(|| Self(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// What Discord's list says about one friend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seen {
+    pub id: FriendId,
+    /// The display name, else the username. Empty when neither reads as a name.
+    pub name: String,
+    pub avatar: Option<AvatarHash>,
+}
+
+/// One friend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Friend {
+    pub id: FriendId,
+    /// The last name seen: at most [`MAX_NAME_CHARS`] characters, none a control character. May
+    /// be empty.
+    pub name: String,
+    /// The last picture seen.
+    pub avatar: Option<AvatarHash>,
+    /// The device keys seen for this person, oldest first, at most [`MAX_DEVICES`], each once.
+    devices: Vec<PeerId>,
+}
+
+impl Friend {
+    pub fn devices(&self) -> &[PeerId] {
+        &self.devices
+    }
+}
+
+/// The friends list: at most [`MAX_FRIENDS`], each id once, in id order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Friends {
+    /// When Discord last gave the list, in ms since the Unix epoch. 0 when it never did.
+    fetched_at_ms: u64,
+    list: Vec<Friend>,
+}
+
+/// A name as the list keeps it: trimmed, or empty when it is too long or holds a control
+/// character.
+pub(crate) fn name(text: &str) -> String {
+    let text = text.trim();
+    let ok = text.chars().count() <= MAX_NAME_CHARS && !text.chars().any(char::is_control);
+    if ok { text.to_owned() } else { String::new() }
+}
+
+fn hex(peer: &PeerId) -> String {
+    peer.0.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn peer(text: &str) -> Option<PeerId> {
+    if text.len() != 64 || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    let mut key = [0u8; 32];
+    for (i, b) in key.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(PeerId(key))
+}
+
+fn object(text: &str, max: usize) -> Option<Value> {
+    if text.len() > max {
+        return None;
+    }
+    serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text)).ok()
+}
+
+fn seen(id: Option<&Value>, obj: &Map<String, Value>, names: &[&str]) -> Option<Seen> {
+    let text = |k: &str| obj.get(k).and_then(Value::as_str);
+    Some(Seen {
+        id: FriendId::parse(id?.as_str()?)?,
+        name: names
+            .iter()
+            .map(|k| name(text(k).unwrap_or("")))
+            .find(|n| !n.is_empty())
+            .unwrap_or_default(),
+        avatar: text("avatar").and_then(AvatarHash::parse),
+    })
+}
+
+/// Reads Discord's answer to `GET /users/@me/relationships`: the friends in it, each once, at
+/// most [`MAX_FRIENDS`]. None when the text is over [`MAX_RELATIONSHIPS_BYTES`] or not a JSON
+/// array. An entry that does not read is left out.
+pub fn parse_relationships(text: &str) -> Option<Vec<Seen>> {
+    let Value::Array(entries) = object(text, MAX_RELATIONSHIPS_BYTES)? else {
+        return None;
+    };
+    let mut out: Vec<Seen> = entries
+        .iter()
+        .filter_map(|entry| {
+            let entry = entry.as_object()?;
+            if entry.get("type").and_then(Value::as_u64) != Some(RELATIONSHIP_FRIEND) {
+                return None;
+            }
+            let user = entry.get("user")?.as_object()?;
+            seen(user.get("id"), user, &["global_name", "username"])
+        })
+        .collect();
+    out.sort_by_key(|s| s.id);
+    out.dedup_by_key(|s| s.id);
+    out.truncate(MAX_FRIENDS);
+    Some(out)
+}
+
+impl Friends {
+    /// Reads a friends file. None when the text is over [`MAX_FILE_BYTES`] or not a JSON object.
+    /// An entry without a readable id is left out, and so is a device key that does not read.
+    pub fn parse(text: &str) -> Option<Self> {
+        let Value::Object(obj) = object(text, MAX_FILE_BYTES)? else {
+            return None;
+        };
+        let mut list: Vec<Friend> = obj
+            .get("friends")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|entry| {
+                let entry = entry.as_object()?;
+                let Seen { id, name, avatar } = seen(entry.get("id"), entry, &["name"])?;
+                let mut devices = Vec::new();
+                for key in entry
+                    .get("devices")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    match key.as_str().and_then(peer) {
+                        Some(key) if !devices.contains(&key) && devices.len() < MAX_DEVICES => {
+                            devices.push(key);
+                        }
+                        _ => {}
+                    }
+                }
+                Some(Friend {
+                    id,
+                    name,
+                    avatar,
+                    devices,
+                })
+            })
+            .collect();
+        list.sort_by_key(|f| f.id);
+        list.dedup_by_key(|f| f.id);
+        list.truncate(MAX_FRIENDS);
+        Some(Self {
+            fetched_at_ms: obj.get("fetchedAtMs").and_then(Value::as_u64).unwrap_or(0),
+            list,
+        })
+    }
+
+    /// The file's text. [`Friends::parse`] reads it back as this list.
+    pub fn to_json(&self) -> String {
+        let friends: Vec<Value> = self
+            .list
+            .iter()
+            .map(|f| {
+                let mut entry = Map::new();
+                entry.insert("id".into(), json!(f.id.0.to_string()));
+                entry.insert("name".into(), json!(f.name));
+                if let Some(avatar) = &f.avatar {
+                    entry.insert("avatar".into(), json!(avatar.as_str()));
+                }
+                let devices: Vec<String> = f.devices.iter().map(hex).collect();
+                entry.insert("devices".into(), json!(devices));
+                Value::Object(entry)
+            })
+            .collect();
+        let mut out = Map::new();
+        out.insert("fetchedAtMs".into(), json!(self.fetched_at_ms));
+        out.insert("friends".into(), Value::Array(friends));
+        Value::Object(out).to_string()
+    }
+
+    /// The list after Discord gave `seen` at `now_ms`: exactly the people in `seen`, with their
+    /// new names and pictures. Someone who was already a friend keeps their device keys, and
+    /// someone no longer in Discord's list is gone, device keys and all.
+    pub fn refreshed(&self, mut seen: Vec<Seen>, now_ms: u64) -> Self {
+        seen.sort_by_key(|s| s.id);
+        seen.dedup_by_key(|s| s.id);
+        seen.truncate(MAX_FRIENDS);
+        let list = seen
+            .into_iter()
+            .map(|seen| Friend {
+                id: seen.id,
+                // Anyone can build a `Seen`, so the name takes the rule here too.
+                name: name(&seen.name),
+                avatar: seen.avatar,
+                devices: self
+                    .by_id(seen.id)
+                    .map(|f| f.devices.clone())
+                    .unwrap_or_default(),
+            })
+            .collect();
+        Self {
+            fetched_at_ms: now_ms,
+            list,
+        }
+    }
+
+    /// The friend a checked pass names, if that account is on the list.
+    pub fn get(&self, discord: DiscordId) -> Option<&Friend> {
+        self.by_id(FriendId(discord.get()))
+    }
+
+    fn by_id(&self, id: FriendId) -> Option<&Friend> {
+        self.list
+            .binary_search_by_key(&id, |f| f.id)
+            .ok()
+            .map(|i| &self.list[i])
+    }
+
+    /// Remembers that the friend a checked pass names came from `device`. True when the device
+    /// is new for that friend. False, and nothing changes, for a device already seen or an
+    /// account that is not on the list.
+    pub fn note_device(&mut self, discord: DiscordId, device: PeerId) -> bool {
+        let Ok(i) = self
+            .list
+            .binary_search_by_key(&FriendId(discord.get()), |f| f.id)
+        else {
+            return false;
+        };
+        let devices = &mut self.list[i].devices;
+        if devices.contains(&device) {
+            return false;
+        }
+        if devices.len() == MAX_DEVICES {
+            devices.remove(0);
+        }
+        devices.push(device);
+        true
+    }
+
+    /// The friends, in id order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &Friend> {
+        self.list.iter()
+    }
+
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// When Discord last gave the list. 0 when it never did.
+    pub fn fetched_at_ms(&self) -> u64 {
+        self.fetched_at_ms
+    }
+}
+
+/// The fixed list the downgrade fixture of [`FILE`] is written from.
+#[doc(hidden)]
+pub fn fixture() -> Friends {
+    let seen = vec![
+        Seen {
+            id: FriendId(80351110224678912),
+            name: "Ada".into(),
+            avatar: AvatarHash::parse("a_0123456789abcdef0123456789abcdef"),
+        },
+        Seen {
+            id: FriendId(u64::MAX),
+            name: String::new(),
+            avatar: None,
+        },
+    ];
+    let mut friends = Friends::default().refreshed(seen, 1_800_000_000_000);
+    friends.list[0].devices = vec![PeerId([1; 32]), PeerId([2; 32])];
+    friends
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HASH: &str = "0123456789abcdef0123456789abcdef";
+
+    fn seen(id: u64, name: &str) -> Seen {
+        Seen {
+            id: FriendId(id),
+            name: name.into(),
+            avatar: None,
+        }
+    }
+
+    /// A pass the test service key signed for `discord`, checked, as the gate will hold it.
+    fn discord(id: u64) -> DiscordId {
+        crate::pass::tests::verified_for(id).discord()
+    }
+
+    #[test]
+    fn the_file_reads_back_as_the_list_that_wrote_it() {
+        let friends = fixture();
+        let text = friends.to_json();
+        assert_eq!(Friends::parse(&text), Some(friends.clone()));
+        assert_eq!(
+            text,
+            format!(
+                r#"{{"fetchedAtMs":1800000000000,"friends":[{{"avatar":"a_{HASH}","devices":["{}","{}"],"id":"80351110224678912","name":"Ada"}},{{"devices":[],"id":"18446744073709551615","name":""}}]}}"#,
+                "01".repeat(32),
+                "02".repeat(32)
+            )
+        );
+        assert_eq!(Friends::parse("{}"), Some(Friends::default()));
+    }
+
+    #[test]
+    fn a_file_that_is_no_object_or_too_large_does_not_read() {
+        for text in ["", "[]", "null", "{", "7"] {
+            assert_eq!(Friends::parse(text), None, "{text}");
+        }
+        let large = format!(r#"{{"pad":"{}"}}"#, "x".repeat(MAX_FILE_BYTES));
+        assert_eq!(Friends::parse(&large), None);
+    }
+
+    #[test]
+    fn a_bad_entry_costs_only_itself() {
+        let text = format!(
+            r#"{{"fetchedAtMs":"soon","later":true,"friends":[
+                7, null, {{}}, {{"id":5}}, {{"id":"0"}}, {{"id":"-3"}}, {{"id":"+3"}}, {{"id":"1e3"}},
+                {{"id":"18446744073709551616"}}, {{"id":" 4"}},
+                {{"id":"9","name":"{long}","avatar":"../x","devices":"none"}},
+                {{"id":"3","name":"  Bix\u0007 ","devices":[]}},
+                {{"id":"2","name":" Cy ","avatar":"{HASH}","extra":1,
+                  "devices":["{a}","{a}","zz",4,"{upper}","{b}"]}},
+                {{"id":"2","name":"again"}}
+            ]}}"#,
+            long = "n".repeat(MAX_NAME_CHARS + 1),
+            a = "0a".repeat(32),
+            b = "0b".repeat(32),
+            upper = "0A".repeat(32),
+        );
+        let friends = Friends::parse(&text).unwrap();
+        assert_eq!(friends.fetched_at_ms(), 0);
+        let got: Vec<_> = friends.iter().collect();
+        assert_eq!(got.len(), 3);
+        assert_eq!((got[0].id.get(), got[0].name.as_str()), (2, "Cy"));
+        assert_eq!(got[0].avatar.as_ref().map(AvatarHash::as_str), Some(HASH));
+        assert_eq!(got[0].devices(), [PeerId([0x0a; 32]), PeerId([0x0b; 32])]);
+        assert_eq!((got[1].id.get(), got[1].name.as_str()), (3, ""));
+        assert_eq!(
+            (got[2].id.get(), got[2].name.as_str(), &got[2].avatar),
+            (9, "", &None)
+        );
+    }
+
+    #[test]
+    fn the_file_keeps_at_most_the_limits() {
+        let devices: Vec<String> = (0..=MAX_DEVICES as u8)
+            .map(|i| hex(&PeerId([i; 32])))
+            .collect();
+        let entries: Vec<Value> = (1..=MAX_FRIENDS as u64 + 5)
+            .map(|id| json!({ "id": id.to_string(), "name": "n", "devices": devices }))
+            .collect();
+        let friends = Friends::parse(&json!({ "friends": entries }).to_string()).unwrap();
+        assert_eq!(friends.len(), MAX_FRIENDS);
+        assert!(friends.iter().all(|f| f.devices().len() == MAX_DEVICES));
+        assert!(friends.to_json().len() < MAX_FILE_BYTES / 2);
+    }
+
+    #[test]
+    fn an_avatar_hash_is_hex_and_nothing_else() {
+        assert!(AvatarHash::parse(HASH).is_some());
+        assert!(AvatarHash::parse(&format!("a_{HASH}")).is_some());
+        for bad in [
+            "",
+            "a_",
+            &HASH[1..],
+            &format!("{HASH}0"),
+            &format!("b_{HASH}"),
+            &HASH.to_uppercase(),
+            &format!("../{}", &HASH[3..]),
+            &format!("{}/", &HASH[1..]),
+        ] {
+            assert!(AvatarHash::parse(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn discords_list_keeps_friends_only() {
+        let text = format!(
+            r#"[
+              {{"id":"11","type":1,"nickname":"pal","since":"2020","user":{{"id":"11","username":"ada.static","global_name":"Ada","avatar":"{HASH}"}}}},
+              {{"id":"12","type":1,"user":{{"id":"12","username":"bix","global_name":null,"avatar":null}}}},
+              {{"id":"13","type":2,"user":{{"id":"13","username":"blocked"}}}},
+              {{"id":"14","type":3,"user":{{"id":"14","username":"incoming"}}}},
+              {{"id":"15","type":"1","user":{{"id":"15","username":"wrong type"}}}},
+              {{"id":"16","type":1}},
+              {{"id":"17","type":1,"user":{{"id":17,"username":"number id"}}}},
+              {{"id":"11","type":1,"user":{{"id":"11","username":"twice"}}}},
+              "x"
+            ]"#
+        );
+        let got = parse_relationships(&text).unwrap();
+        assert_eq!(
+            got,
+            [
+                Seen {
+                    id: FriendId(11),
+                    name: "Ada".into(),
+                    avatar: AvatarHash::parse(HASH)
+                },
+                seen(12, "bix"),
+            ]
+        );
+        assert_eq!(parse_relationships("[]"), Some(vec![]));
+        for bad in ["{}", "", r#"{"message":"401: Unauthorized","code":0}"#] {
+            assert_eq!(parse_relationships(bad), None, "{bad}");
+        }
+        let large = format!(r#"["{}"]"#, "x".repeat(MAX_RELATIONSHIPS_BYTES));
+        assert_eq!(parse_relationships(&large), None);
+        let many: Vec<Value> = (1..=MAX_FRIENDS as u64 + 1)
+            .map(|id| json!({ "type": 1, "user": { "id": id.to_string(), "username": "u" } }))
+            .collect();
+        assert_eq!(
+            parse_relationships(&json!(many).to_string()).unwrap().len(),
+            MAX_FRIENDS
+        );
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_devices_of_those_still_friends() {
+        let mut friends = Friends::default().refreshed(vec![seen(2, "Bix"), seen(1, "Ada")], 10);
+        assert!(friends.note_device(discord(1), PeerId([7; 32])));
+        let next = friends.refreshed(
+            vec![seen(3, "Cy"), seen(1, "Ada Static"), seen(1, "twice")],
+            20,
+        );
+        assert_eq!(next.fetched_at_ms(), 20);
+        let got: Vec<_> = next
+            .iter()
+            .map(|f| (f.id.get(), f.name.as_str(), f.devices().len()))
+            .collect();
+        assert_eq!(got, [(1, "Ada Static", 1), (3, "Cy", 0)]);
+        assert!(next.get(discord(2)).is_none());
+        assert_eq!(next.get(discord(3)).map(|f| f.name.as_str()), Some("Cy"));
+    }
+
+    #[test]
+    fn a_refresh_keeps_names_by_the_rule_of_the_file() {
+        let long = "n".repeat(MAX_NAME_CHARS + 1);
+        let given = vec![seen(1, "  Ada "), seen(2, "a\u{7}"), seen(3, &long)];
+        let friends = Friends::default().refreshed(given, 10);
+        let names: Vec<_> = friends.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["Ada", "", ""]);
+        assert_eq!(Friends::parse(&friends.to_json()), Some(friends));
+    }
+
+    #[test]
+    fn a_new_device_past_the_limit_replaces_the_oldest() {
+        let mut friends = Friends::default().refreshed(vec![seen(1, "Ada")], 10);
+        assert!(
+            !friends.note_device(discord(2), PeerId([1; 32])),
+            "not a friend"
+        );
+        for i in 0..MAX_DEVICES as u8 {
+            assert!(friends.note_device(discord(1), PeerId([i; 32])));
+            assert!(
+                !friends.note_device(discord(1), PeerId([i; 32])),
+                "seen already"
+            );
+        }
+        assert!(friends.note_device(discord(1), PeerId([99; 32])));
+        let devices = friends.get(discord(1)).unwrap().devices();
+        assert_eq!(devices.len(), MAX_DEVICES);
+        assert_eq!(
+            (devices[0], devices[MAX_DEVICES - 1]),
+            (PeerId([1; 32]), PeerId([99; 32]))
+        );
+    }
+
+    #[test]
+    fn an_id_never_shows_in_debug() {
+        assert_eq!(format!("{:?}", FriendId(80351110224678912)), "FriendId(..)");
+    }
+}

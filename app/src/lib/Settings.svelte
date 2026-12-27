@@ -5,13 +5,14 @@
   import Icon from "./Icon.svelte";
   import Toasts from "./Toasts.svelte";
   import { trapTab } from "./dialog";
-  import { ENTRY, LABEL, moveTo, opening, shown, type Category } from "./categories";
+  import { CATEGORIES, ENTRY, LABEL, moveTo, opening, type Category } from "./categories";
   import AboutSettings from "./AboutSettings.svelte";
   import AppearanceSettings from "./AppearanceSettings.svelte";
   import AudioSettings from "./AudioSettings.svelte";
   import AvatarMaker from "./AvatarMaker.svelte";
   import MarkPicker from "./MarkPicker.svelte";
   import ChatterSettings from "./ChatterSettings.svelte";
+  import DiscordAccount from "./DiscordAccount.svelte";
   import DiscordReminderSetting from "./DiscordReminderSetting.svelte";
   import FavoritesSettings from "./FavoritesSettings.svelte";
   import HostSettings from "./HostSettings.svelte";
@@ -38,10 +39,6 @@
     about: "info",
   };
 
-  // Presence is hidden while the app id is the placeholder, since it cannot run then. The
-  // reminder is macOS only. With neither, Discord has nothing to show.
-  const discord = $derived(store.presenceAvailable || store.os === "macos");
-  const list = $derived(shown(discord));
   const tab = $derived(store.settingsTab);
 
   // At most 651px wide: the dialog is under 620px, and the list becomes a row of tabs.
@@ -59,7 +56,7 @@
   }
 
   function onTabKeys(e: KeyboardEvent) {
-    const to = moveTo(list, tab, e.key);
+    const to = moveTo(tab, e.key);
     if (!to) return;
     e.preventDefault();
     select(to);
@@ -67,7 +64,7 @@
   }
 
   onMount(() => {
-    store.settingsTab = opening(store.settingsAt, store.settingsTab, list);
+    store.settingsTab = opening(store.settingsAt, store.settingsTab);
     dlg.showModal();
     // showModal focuses the close button, which comes first. The list is where a user starts.
     tabEl(store.settingsTab)?.focus();
@@ -119,7 +116,7 @@
   <div class="rail">
     <h2 id="settings-title">Settings</h2>
     <div role="tablist" aria-label="Settings sections" aria-orientation={narrow ? "horizontal" : "vertical"} class="tabs">
-      {#each list as c (c)}
+      {#each CATEGORIES as c (c)}
         <button
           type="button"
           role="tab"
@@ -198,14 +195,15 @@
         {#if store.settingsReady}<AppearanceSettings />{:else}{@render loading()}{/if}
       </div>
 
-      {#if discord}
-        <div class="panel" role="tabpanel" id="settings-panel-discord" aria-labelledby="settings-tab-discord" data-testid="settings-panel-discord" hidden={tab !== "discord"}>
-          {#if store.settingsReady}
-            {#if store.presenceAvailable}<PresenceSetting />{/if}
-            {#if store.os === "macos"}<DiscordReminderSetting />{/if}
-          {:else}{@render loading()}{/if}
-        </div>
-      {/if}
+      <div class="panel" role="tabpanel" id="settings-panel-discord" aria-labelledby="settings-tab-discord" data-testid="settings-panel-discord" hidden={tab !== "discord"}>
+        {#if store.settingsReady}
+          <DiscordAccount />
+          <!-- Presence is hidden while the app id is the placeholder, since it cannot run then. The
+               reminder is macOS only. -->
+          {#if store.presenceAvailable}<PresenceSetting />{/if}
+          {#if store.os === "macos"}<DiscordReminderSetting />{/if}
+        {:else}{@render loading()}{/if}
+      </div>
 
       <div class="panel" role="tabpanel" id="settings-panel-about" aria-labelledby="settings-tab-about" data-testid="settings-panel-about" hidden={tab !== "about"}>
         <div class="group" role="group" aria-labelledby="settings-group-updates">

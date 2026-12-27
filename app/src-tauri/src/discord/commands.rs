@@ -1,0 +1,72 @@
+//! The Tauri glue: the commands, and the task that keeps the account up in the background. The
+//! page hears `discord-account` when a sign-in ends and when the account changes on its own.
+
+use std::time::Duration;
+
+use mosh_engine::discord::Config;
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_opener::OpenerExt;
+
+use super::store::unix_ms;
+use super::{DiscordAccount, DiscordStore, Files};
+use crate::commands::{Res, identity_path};
+use crate::presence::DISCORD_APP_ID;
+
+/// How often the task looks for something due.
+const TICK: Duration = Duration::from_secs(60);
+
+/// Loads the account and starts its upkeep.
+pub fn setup(app: &AppHandle) {
+    let page = app.clone();
+    app.manage(DiscordStore::load(
+        Config::production(DISCORD_APP_ID),
+        Files::of(app),
+        identity_path(app).ok(),
+        move |account| {
+            let _ = page.emit("discord-account", account);
+        },
+    ));
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let store = app.state::<DiscordStore>();
+        loop {
+            store.upkeep(unix_ms()).await;
+            store.tell_changes(unix_ms());
+            tokio::time::sleep(TICK).await;
+        }
+    });
+}
+
+#[tauri::command]
+pub fn discord_account(store: State<'_, DiscordStore>) -> DiscordAccount {
+    store.show(unix_ms())
+}
+
+/// Resolves when the sign-in ends.
+#[tauri::command]
+pub async fn discord_sign_in(
+    app: AppHandle,
+    store: State<'_, DiscordStore>,
+) -> Res<DiscordAccount> {
+    let open = |url: &str| {
+        app.opener()
+            .open_url(url, None::<&str>)
+            .map_err(|e| e.to_string())
+    };
+    store.sign_in(open).await
+}
+
+#[tauri::command]
+pub fn discord_cancel_sign_in(store: State<'_, DiscordStore>) {
+    store.cancel_sign_in();
+}
+
+#[tauri::command]
+pub async fn discord_sign_out(store: State<'_, DiscordStore>) -> Res<DiscordAccount> {
+    Ok(store.sign_out().await)
+}
+
+#[tauri::command]
+pub async fn discord_refresh(store: State<'_, DiscordStore>) -> Res<DiscordAccount> {
+    Ok(store.refresh(unix_ms()).await)
+}

@@ -1,0 +1,21 @@
+// Settings, open at Discord, for each thing the Account group can show.
+import type { Meta } from "@storybook/svelte-vite";
+import type { DiscordAccount } from "../../src/lib/account";
+import { signedIn } from "../fixtures/discord";
+import { defaultWorld } from "../fixtures/world";
+import Screen from "./Screen.svelte";
+import { click, screen, screenMeta } from "./screen";
+
+const meta = { ...screenMeta, title: "Screens/Discord settings" } satisfies Meta<typeof Screen>;
+export default meta;
+
+const story = (discord: DiscordAccount) =>
+  screen(() => ({ ...defaultWorld(), discord }), click("settings-button", "settings-tab-discord"));
+
+export const SignedOut = story({ kind: "signedOut" });
+export const SigningIn = story({ kind: "signingIn" });
+export const SignedIn = story(signedIn());
+export const SignedInNoPicture = story(signedIn({ name: "Bix", handle: "bix.wav", picture: null, friends: 1 }));
+/** Discord gave the profile and no friends list. */
+export const ProfileOnly = story(signedIn({ friends: null }));
+export const PassNotice = story(signedIn({ pass: false, notice: "AudioMosh's sign-in service is not reachable right now. AudioMosh will try again." }));
