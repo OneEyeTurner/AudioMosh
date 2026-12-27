@@ -1,0 +1,80 @@
+# Publishes the invite page to Cloudflare Pages, which serves it at https://audiomosh.party/join/.
+# pages.yml publishes the same files to GitHub Pages, where every link made so far points. The
+# page reads every invite clicked while it is served, so this workflow, site/ and the Cloudflare
+# token are part of the trusted base: the action is pinned by commit, wrangler and everything it
+# installs are pinned by hash in site/deploy/package-lock.json, and in this workflow only the
+# upload step sees the token (storybook-pages.yml holds the same token more loosely). docs/design/invites.md, "The page on audiomosh.party", has the rules.
+name: site-cloudflare
+
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", ".github/workflows/site-cloudflare.yml"]
+  pull_request:
+    paths: ["site/**", ".github/workflows/site-cloudflare.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-cloudflare-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  site:
+    name: site on cloudflare
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the page
+        run: node --test site/test/join.test.cjs
+      # Only the page's own files and the two files Cloudflare reads, never the tests or the tools.
+      - name: Stage the page
+        run: site/stage.sh cloudflare "$RUNNER_TEMP/site"
+      - name: Install the pinned wrangler
+        working-directory: site/deploy
+        run: npm ci --ignore-scripts
+      # Serves the staged files as Cloudflare Pages would and checks the page, its headers and
+      # that nothing else is served. A PR stops here.
+      - name: Check the staged site
+        working-directory: ${{ runner.temp }}
+        run: |
+          "$GITHUB_WORKSPACE/site/deploy/node_modules/.bin/wrangler" pages dev site --ip 127.0.0.1 --port 8788 > wrangler.log 2>&1 &
+          server=$!
+          for _ in $(seq 30); do curl -fs -o /dev/null http://127.0.0.1:8788/join/ && break; sleep 1; done
+          node "$GITHUB_WORKSPACE/site/test/served.cjs" http://127.0.0.1:8788 || { cat wrangler.log; exit 1; }
+          kill "$server"
+      # Only main is reviewed. A run from another branch uploads nothing here, but a pushed branch
+      # could drop this line, and the token is a repository secret (see the design's residual risk).
+      # Until the owner adds the token, the upload is skipped.
+      - name: Check for the token
+        id: token
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ]; then echo "set=true" >> "$GITHUB_OUTPUT"; else echo "No CLOUDFLARE_API_TOKEN secret: skipped."; fi
+      # Runs in the temp directory, so wrangler finds no functions/ or wrangler.toml to add to the
+      # upload. The branch is the project's production branch, so this is what the domain serves.
+      - name: Upload to Cloudflare Pages
+        if: steps.token.outputs.set == 'true'
+        working-directory: ${{ runner.temp }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: c992d675ce2586f55498aabaa0c882a5
+        run: |
+          "$GITHUB_WORKSPACE/site/deploy/node_modules/.bin/wrangler" pages deploy site --project-name audiomosh-site --branch main --commit-hash "$GITHUB_SHA" --commit-message "site at $GITHUB_SHA" --commit-dirty=true
+      # The domain must serve exactly these files with these headers, not behind a sign-in. The
+      # edge can take a moment to show a new upload.
+      - name: Check audiomosh.party
+        if: steps.token.outputs.set == 'true'
+        run: |
+          for _ in $(seq 12); do
+            node site/test/served.cjs https://audiomosh.party && exit 0
+            sleep 10
+          done
+          exit 1

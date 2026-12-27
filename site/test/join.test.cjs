@@ -111,3 +111,35 @@ test("the script never stores, sends or opens anything on its own", () => {
     assert.ok(!js.includes(api), api);
   }
 });
+
+// audiomosh.party serves the page from Cloudflare Pages, which reads site/_headers.
+test("the headers Cloudflare sends repeat the page's policy and forbid framing", () => {
+  const html = fs.readFileSync(path.join(ROOT, "site/join/index.html"), "utf8");
+  const meta = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html)[1];
+  const headers = fs.readFileSync(path.join(ROOT, "site/_headers"), "utf8");
+  const sent = headers.split("\n").filter((l) => /^\s+\S/.test(l)).map((l) => l.trim());
+  assert.ok(sent.includes("Content-Security-Policy: " + meta + "; frame-ancestors 'none'"));
+  assert.ok(sent.includes("X-Content-Type-Options: nosniff"));
+  assert.ok(sent.includes("Referrer-Policy: no-referrer"));
+  // This header alone would let a script outside /join/ control the invite page.
+  assert.doesNotMatch(headers.replace(/^#.*$/gm, ""), /service-worker-allowed/i);
+});
+
+// The publishing workflows run on Linux, and stage.sh is theirs.
+test("only the page's four files are staged, on either host", { skip: process.platform === "win32" }, () => {
+  const { execFileSync } = require("node:child_process");
+  const os = require("node:os");
+  const list = (dir, at = "") =>
+    fs.readdirSync(path.join(dir, at), { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? list(dir, at + e.name + "/") : [at + e.name]).sort();
+  const page = ["join/icon.png", "join/index.html", "join/join.css", "join/join.js"];
+  for (const [host, extra] of [["github", []], ["cloudflare", ["_headers", "_redirects"]]]) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mosh-site-"));
+    const out = path.join(tmp, "out");
+    const stage = () => execFileSync("bash", [path.join(ROOT, "site/stage.sh"), host, out], { stdio: "pipe" });
+    stage();
+    assert.deepEqual(list(out), [...extra, ...page]);
+    assert.throws(stage, "a directory that exists is refused");
+    fs.rmSync(tmp, { recursive: true });
+  }
+});

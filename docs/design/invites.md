@@ -178,7 +178,7 @@ One parser in `mosh-engine` (`ticket::parse_invite`) handles every input. It tri
 - a bare ticket: `mosh2...`;
 - a deep link: `audiomosh://join/<ticket>` or `audiomosh-dev://join/<ticket>`, with one optional trailing `/`;
 - a page link: `https://oneeyeturner.github.io/AudioMosh/` followed by any path and query, and `#<ticket>` as the fragment;
-- the same on the page's future address: `https://audiomosh.party/join/` followed by any path and query, and `#<ticket>` as the fragment. No subdomain counts, and no page outside `/join/`. The app accepts these links before any are made: it still writes the GitHub address into new links, and the page still lives there.
+- the same on the page's future address: `https://audiomosh.party/join/` followed by any path and query, and `#<ticket>` as the fragment. No subdomain counts, and no page outside `/join/`. The app accepts these links before any are made: it still writes the GitHub address into new links. The page is served at both addresses (see "The page on audiomosh.party").
 
 Scheme and host compare case-insensitively. Anything else, including any other host, a `mosh1` ticket, a ticket with trailing bytes or an address over the bounds above, or a URL with credentials or a port, is refused with a fixed message that quotes no part of the input. The app's join box, the deep-link handler and `mosh join` all use it.
 
@@ -270,7 +270,56 @@ The page reads every token clicked while it is served, so whoever can change it 
 - The workflow pins every action by commit SHA and has only the permissions it needs: `contents: read`, `pages: write` and `id-token: write`.
 - `CODEOWNERS` names the owner for `site/` and all of `.github/`. Branch protection that requires the owner's review would make that binding; that is a repo setting for the owner.
 - The workflow deploys only from `main`, but a manual run uses the workflow file from the branch it runs on, so a pushed branch could drop that check. The `github-pages` environment's deployment branch rule, set to `main` only, is the binding control, and the owner must confirm it.
-- The origin `oneeyeturner.github.io` is shared with every other Pages site on the account. A browser's "always allow this site to open AudioMosh" covers them all. A root user site, served from a repository named `oneeyeturner.github.io`, could install a service worker for the whole origin and serve its own page at `/AudioMosh/join/`. Other project sites cannot, because a service worker controls only the path it is served from. The account has no root site today, and the owner must not create one. The account name must not change either: links already in Discord history would then point at whoever claims it. A custom domain would end all three, later: the owner holds `audiomosh.party`, and the app already accepts links to `https://audiomosh.party/join/` (see "What the join box and the deep link accept"), so links can move there once every friend runs a release that does.
+- The origin `oneeyeturner.github.io` is shared with every other Pages site on the account. A browser's "always allow this site to open AudioMosh" covers them all. A root user site, served from a repository named `oneeyeturner.github.io`, could install a service worker for the whole origin and serve its own page at `/AudioMosh/join/`. Other project sites cannot, because a service worker controls only the path it is served from. The account has no root site today, and the owner must not create one. The account name must not change either: links already in Discord history would then point at whoever claims it. Links to `https://audiomosh.party/join/` end all three for new links, once the app writes them (see "The page on audiomosh.party"). Links already posted keep these three risks for as long as they are valid.
+
+## The page on audiomosh.party
+
+The owner holds `audiomosh.party`, on Cloudflare. The page is served at `https://audiomosh.party/join/` as well as at the GitHub address. The app still writes the GitHub address into every link; "When links move" below says what has to be true before that changes.
+
+### How the page gets onto the domain
+
+| | GitHub Pages custom domain | A second host: Cloudflare Pages at the apex (chosen) |
+|---|---|---|
+| How | Set `audiomosh.party` as the repository's Pages custom domain and point the apex at GitHub. | A Cloudflare Pages project, `audiomosh-site`, takes the same four files and holds the domain. GitHub Pages is left exactly as it is. |
+| New address | `https://audiomosh.party/join/`. A project site with a custom domain is served at the domain's root, so the `/AudioMosh/` prefix goes. | `https://audiomosh.party/join/`. |
+| Old links | GitHub stops serving them and answers `301` to `https://audiomosh.party/join/` (its documented behavior, not tried here). The redirect names no fragment, so the browser carries the ticket to the new address. | Served by GitHub as today. No redirect, and no part of an old link depends on the domain. |
+| If the domain lapses or its DNS is taken | Every link ever posted, old and new, lands on the new holder's page with its ticket. | Only links written after the app switches. Old links never touch the domain. |
+| Response headers | None of ours: GitHub Pages sends no custom headers, so framing stays unforbidden and the CSP stays a meta tag only. | `site/_headers`: the CSP as a real header with `frame-ancestors 'none'`, `nosniff`, no referrer. |
+| Who can publish | The `github-pages` environment's branch rule: `main` only, binding. | Whoever holds the Cloudflare token, a repository secret (see the residual risk below). |
+| Undo | Removing the custom domain brings the old address back, but browsers cache a `301`, and a domain removed from Pages is open to takeover while its DNS still points at GitHub. | Delete the project and its DNS record. Nothing else changed. |
+| Needs the owner | Yes: the Pages setting and domain verification. | No: the workflow and a Pages project. |
+
+We serve from Cloudflare Pages and leave GitHub Pages alone, for the third row. Old links must work forever, and "forever" should not mean "for as long as the domain is renewed and its DNS is ours". With a GitHub custom domain, a lapse hands every invite in Discord history to the next holder. With two hosts, the old address keeps its old trust base (the GitHub account) and the domain adds one only for links that name it. The cost is that the page lives in two places. Both are published from the same commit of `site/` by `site/stage.sh`, which holds the one list of files.
+
+### What is served
+
+`.github/workflows/site-cloudflare.yml` runs when `site/` changes on `main`. It runs the page's tests, stages the four files with `site/_headers` and `site/_redirects`, serves them locally with wrangler and checks them, uploads them to the project's production branch, then runs the same check against `https://audiomosh.party`. A PR that changes `site/` runs everything up to the upload. The check is `site/test/served.cjs`: each file is the repository's file byte for byte, the headers are the ones above, `/join/index.html` and `/join/index.html?dev` reach the page on the same origin with no fragment in the redirect, and no test, tool or other script is served.
+
+- `https://audiomosh.party/join/` is the page. `/join/index.html` and `/join` redirect to it (Cloudflare Pages does that itself). The redirect has no fragment of its own, so the browser keeps the ticket. `/` redirects to `/join/` until there is a landing page.
+- The page is public. It must never sit behind Cloudflare Access: a friend with a link has no account to sign in with. The check fails on any answer but the page.
+- The same files are also reachable at `audiomosh-site.pages.dev`. The app refuses links on that host, and no link is ever written with it.
+- `www.audiomosh.party` serves nothing and has no record. The app refuses it.
+
+### One origin, one publisher
+
+A service worker registered on `https://audiomosh.party` with scope `/` or `/join/` would answer for the invite page and read every ticket. A page can only register a worker script from its own origin, and only for the script's own directory and below, unless the response carries `Service-Worker-Allowed`. So:
+
+- Everything that answers on the apex origin is part of the trusted base, like `site/`. Today that is this one Pages project and Cloudflare's edge, uploaded only by `site-cloudflare.yml`. No Worker route, redirect rule or header rule may be placed on `audiomosh.party/*`. Cloudflare's own edge also answers under `/cdn-cgi/` on every proxied name, and some zone features rewrite HTML or add scripts from there, which `script-src 'self'` allows. Rocket Loader, Email Address Obfuscation, automatic Web Analytics injection and Bot Fight Mode (JavaScript detections) must stay off for the zone. The served check compares the page byte for byte, so a rewrite it is shown fails the upload.
+- Nothing on the apex sends `Service-Worker-Allowed`. A test refuses it in `site/_headers`, and the served check refuses it on every response.
+- No script is served from `/` or `/join/` except `join.js`. The staged list is tested.
+- Anything with its own code goes on its own subdomain, as `storybook.` and `api.` do. Subdomains are other origins and cannot register a worker for the apex. A web listener or a landing page that ships scripts must either live on a subdomain or go through the same review as `site/` and keep its scripts out of `/` and `/join/`.
+- A browser's "always allow this site to open AudioMosh" now covers only what the apex serves.
+
+### Residual risks the domain adds
+
+- **The Cloudflare token.** `CLOUDFLARE_API_TOKEN` is a repository secret with Cloudflare Pages: Edit on the whole account, because the Storybook previews use it from PR branches. Anyone who can push a branch to this repository can write a workflow that uploads any page to `audiomosh-site`. GitHub Pages has a binding rule against that (the environment's branch rule); Cloudflare has none here, and a Cloudflare token cannot be limited to one Pages project. Today only the owner can push. The Storybook job is the wider path: `storybook-pages.yml` holds the token while it runs `npm ci` with install scripts, the Storybook build and an unlocked `npx wrangler`, on every PR branch that touches `app/`, so one bad package in the app's npm tree could take the token with no push access at all. To close it: put the site in a Cloudflare account of its own with a token kept in a GitHub environment limited to `main`, or stop uploading Storybook previews from PR branches and move the one token into such an environment. The owner decides before links move.
+- **The domain.** Whoever controls the registration or the zone serves the page. Auto-renew, a registrar lock and two-factor sign-in on the registrar and on Cloudflare are the controls. DNSSEC and the zone's TLS settings are set with the zone, not here.
+- **Cloudflare sees requests** for the page, as GitHub does for the old address. Neither sees a ticket: it is in the fragment.
+- **wrangler** runs in the upload job and holds the token. It and its dependencies are fixed by hash in `site/deploy/package-lock.json` and installed with their install scripts off.
+
+### When links move
+
+`JOIN_PAGE` in `crates/mosh-engine/src/ticket.rs` still names the GitHub address. A build that does not know the domain refuses a pasted `audiomosh.party` link, though a clicked one works in any build, because the page hands the app a bare `audiomosh://join/` link. `docs/plan.md`, "Next: write audiomosh.party into new links", lists what to change and what must hold first. The GitHub address is never retired: `pages.yml` keeps publishing, and `parse_invite` keeps accepting both.
 
 ## Deep links on each OS
 
@@ -422,11 +471,13 @@ Host migration (`host-migration.md`, section Invites) also changes the wire, twi
 - **Never create a root Pages site**, a repository named `oneeyeturner.github.io`: it could take over the invite page (see "The page").
 - **Limit the `github-pages` environment to `main`**: Settings, Environments, `github-pages`, Deployment branches and tags: Selected branches and tags, with only `main`. GitHub usually sets this up when Pages deploys from Actions; confirm it.
 - **Consider branch protection** on `main` that requires the code owner's review, so the `CODEOWNERS` entry for `site/` binds. Optional, and a repo setting.
+- **Keep `audiomosh.party`**: auto-renew on, a registrar lock, and two-factor sign-in at the registrar and on Cloudflare. Never put a Worker route, a rule or Cloudflare Access on the apex (see "One origin, one publisher").
+- **Decide about the Cloudflare token** before links move to the domain (see "Residual risks the domain adds").
 - **Try a link on each OS**: click a link from Discord with the app closed and again with it open, on Linux (AppImage), macOS (app in Applications) and Windows (installed). Each should open the app with the join form filled and wait for a click.
 
 ## Later
 
 - Persistent rooms with a link that survives a host restart. They need the invite table, or an HMAC key, saved on the host.
 - An OS notification with an Admit button, for hosts in a fullscreen game.
-- A custom domain for the page.
+- Write `audiomosh.party` into new links (`docs/plan.md`, "Next: write audiomosh.party into new links").
 - Hand a link that launches the AppImage to the app on standard input, through a desktop entry that runs `sh` with a here-document and `exec`, so the runtime's helper never sees it. The link must reach `sh` as a positional argument (`sh -c '...' sh %u`, used as `"$1"`), never spliced into the script, or a crafted link would run as a command. It is still in `sh`'s command line for the moment before `exec`. It also needs its own hand-off to a running instance, because the single-instance plugin forwards only arguments.

@@ -1,0 +1,9 @@
+# Cloudflare Pages sends these on audiomosh.party. GitHub Pages cannot send headers, so the page
+# keeps its meta tags too. The last line under /* drops the header Pages adds by default. Never add Service-Worker-Allowed: it would let a script reach /join/.
+/*
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  X-Robots-Tag: noindex
+  ! Access-Control-Allow-Origin

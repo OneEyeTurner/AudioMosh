@@ -1,0 +1,84 @@
+// Checks a served copy of the site against the files in site/, as a browser would see it.
+//   node site/test/served.cjs https://audiomosh.party            the Cloudflare copy, with headers
+//   node site/test/served.cjs https://oneeyeturner.github.io/AudioMosh --github
+// It sends no ticket: a fragment never leaves the browser, so there is none to send.
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const base = (process.argv[2] || "").replace(/\/$/, "");
+const github = process.argv.includes("--github");
+if (!/^https?:\/\//.test(base)) {
+  console.error("usage: served.cjs <base url> [--github]");
+  process.exit(2);
+}
+const origin = new URL(base).origin;
+const prefix = new URL(base + "/").pathname;
+const JOIN = path.join(__dirname, "..", "join");
+const HEADERS = {
+  "content-security-policy":
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+  "x-frame-options": "DENY",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+};
+
+const get = (p) => fetch(base + p, { redirect: "manual" });
+
+/** A 200 whose body is the repo's file, byte for byte. */
+async function serves(p, file, type) {
+  const r = await get(p);
+  assert.equal(r.status, 200, `${p}: status`);
+  assert.match(r.headers.get("content-type") || "", type, `${p}: type`);
+  const body = Buffer.from(await r.arrayBuffer());
+  assert.ok(body.equals(fs.readFileSync(path.join(JOIN, file))), `${p}: is not site/join/${file}`);
+  assert.equal(r.headers.get("service-worker-allowed"), null, `${p}: Service-Worker-Allowed`);
+  assert.equal(r.headers.get("set-cookie"), null, `${p}: sets a cookie`);
+  if (github) return;
+  assert.equal(r.headers.get("access-control-allow-origin"), null, `${p}: Access-Control-Allow-Origin`);
+  for (const [k, v] of Object.entries(HEADERS)) assert.equal(r.headers.get(k), v, `${p}: ${k}`);
+  assert.equal(r.headers.get("x-robots-tag"), "noindex", `${p}: x-robots-tag`);
+}
+
+/** A 200, or a redirect a browser follows to `to` on the same origin. A Location with no
+ * fragment keeps the link's own fragment, so the ticket survives. */
+async function reaches(p, to) {
+  const r = await get(p);
+  if (r.status === 200) return "200";
+  assert.ok([301, 302, 307, 308].includes(r.status), `${p}: status ${r.status}`);
+  const loc = new URL(r.headers.get("location"), base + p);
+  assert.equal(loc.origin, origin, `${p}: leaves the origin`);
+  assert.equal(loc.pathname + loc.search, prefix + to, `${p}: goes to ${loc}`);
+  assert.equal(loc.hash, "", `${p}: the redirect sets a fragment`);
+  return `${r.status} -> ${loc.pathname}${loc.search}`;
+}
+
+async function absent(p) {
+  const r = await get(p);
+  // Any refusal will do: wrangler's local server answers 502 for /_headers where Cloudflare says 404.
+  assert.ok(r.status >= 400, `${p}: status ${r.status}, want a refusal`);
+}
+
+async function main() {
+  await serves("/join/", "index.html", /^text\/html/);
+  await serves("/join/?dev", "index.html", /^text\/html/);
+  await serves("/join/join.js", "join.js", /javascript/);
+  await serves("/join/join.css", "join.css", /^text\/css/);
+  await serves("/join/icon.png", "icon.png", /^image\/png/);
+  const out = {};
+  // The app accepts these spellings of a link, so each must land on the page.
+  out["/join/index.html"] = await reaches("/join/index.html", "join/");
+  out["/join/index.html?dev"] = await reaches("/join/index.html?dev", "join/?dev");
+  if (!github) out["/"] = await reaches("/", "join/");
+  // Nothing but the page's four files: no test, no tool, no script a service worker could be.
+  for (const p of ["/sw.js", "/join/sw.js", "/service-worker.js", "/_headers", "/_redirects", "/stage.sh", "/test/join.test.cjs", "/test/served.cjs", "/deploy/package.json", "/join/join.test.cjs"]) {
+    await absent(p);
+  }
+  console.log(`ok ${base}`, JSON.stringify(out));
+}
+
+main().catch((e) => {
+  console.error(`FAIL ${base}: ${e.message}`);
+  process.exit(1);
+});

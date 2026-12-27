@@ -1,0 +1,8 @@
+{
+  "name": "audiomosh-site-deploy",
+  "private": true,
+  "description": "The pinned wrangler that uploads site/ to Cloudflare Pages. package-lock.json fixes every package by hash.",
+  "devDependencies": {
+    "wrangler": "4.177.0"
+  }
+}
