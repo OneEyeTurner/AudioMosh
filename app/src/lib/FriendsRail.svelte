@@ -6,9 +6,9 @@
   import { MediaQuery } from "svelte/reactivity";
   import FriendFace from "./FriendFace.svelte";
   import Icon from "./Icon.svelte";
-  import { IDLE_SHOWN, fold, isFull, moreLabel, roomLabel, roomTitle, type FriendRoom, type FriendSeen, type FriendsView } from "./friends";
+  import { IDLE_SHOWN, door, fold, isFull, moreLabel, roomLabel, roomTitle, type FriendRoom, type FriendSeen, type FriendsView } from "./friends";
 
-  let { view, onjoin }: { view: FriendsView; onjoin: (host: string) => void } = $props();
+  let { view, onjoin }: { view: FriendsView; onjoin: (room: string) => void } = $props();
 
   let expanded = $state(false);
   const rooms = $derived(view.kind === "friends" ? view.rooms : []);
@@ -25,7 +25,7 @@
   type Card = { kind: "none" } | { kind: "room"; room: FriendRoom } | { kind: "friend"; friend: FriendSeen };
   const card = $derived.by((): Card | null => {
     if (shown === "none") return rooms.length ? null : { kind: "none" };
-    const room = rooms.find((r) => r.host === shown);
+    const room = rooms.find((r) => r.key === shown);
     if (room) return { kind: "room", room };
     const friend = idle.faces.find((f) => f.key === shown);
     return friend ? { kind: "friend", friend } : null;
@@ -74,8 +74,8 @@
 {#if view.kind === "friends"}
   <aside bind:this={rail} class="friends" aria-label="Friends" onpointerleave={() => (pointed = null)}>
     <div bind:this={list} class="list" onscroll={place}>
-      {#each rooms as r (r.host)}
-        <button type="button" class="room" aria-label={roomLabel(r)} data-key={r.host} aria-expanded={shown === r.host} onpointerenter={() => (pointed = r.host)} onclick={() => pin(r.host)}>
+      {#each rooms as r (r.key)}
+        <button type="button" class="room" aria-label={roomLabel(r)} data-key={r.key} aria-expanded={shown === r.key} onpointerenter={() => (pointed = r.key)} onclick={() => pin(r.key)}>
           {#each r.friends.slice(0, 2) as f (f.key)}<FriendFace friend={f} size={36} />{/each}
           <span class="count num" class:full={isFull(r)}>{r.count}/{r.cap}</span>
         </button>
@@ -105,17 +105,22 @@
           {#each r.friends as f (f.key)}
             <span class="person">
               <FriendFace friend={f} size={28} />
-              <span class="names"><b class="trunc"><bdi>{f.name}</bdi></b><span class="muted small trunc"><bdi>{f.handle}</bdi> on Discord</span></span>
+              <span class="names"><b class="trunc"><bdi>{f.name}</bdi></b>{#if f.handle}<span class="muted small trunc"><bdi>{f.handle}</bdi> on Discord</span>{/if}</span>
             </span>
           {/each}
-          <button type="button" class="btn" class:btn-primary={!isFull(r)} disabled={isFull(r)} onclick={() => onjoin(r.host)}>{isFull(r) ? "Room is full" : "Join"}</button>
+          {@const way = door(r)}
+          {#if way === "link"}
+            <span class="muted small">Ask for an invite link to join.</span>
+          {:else}
+            <button type="button" class="btn" class:btn-primary={way === "join"} disabled={way === "full"} onclick={() => onjoin(r.key)}>{way === "full" ? "Room is full" : "Join"}</button>
+          {/if}
         {:else}
           {@const f = card.friend}
           <span class="person">
             <FriendFace friend={f} size={40} />
             <span class="names"><b class="trunc"><bdi>{f.name}</bdi></b><span class="muted small">Has AudioMosh open</span></span>
           </span>
-          <span class="muted small trunc"><bdi>{f.handle}</bdi> on Discord</span>
+          {#if f.handle}<span class="muted small trunc"><bdi>{f.handle}</bdi> on Discord</span>{/if}
         {/if}
       </div>
     {/if}

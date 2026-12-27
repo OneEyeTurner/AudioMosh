@@ -17,5 +17,5 @@ mod view;
 
 pub use files::Files;
 pub use pictures::Pictures;
-pub use store::DiscordStore;
+pub use store::{DiscordStore, unix_ms};
 pub use view::DiscordAccount;

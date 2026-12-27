@@ -34,6 +34,7 @@ use tauri::async_runtime::{JoinHandle, spawn, spawn_blocking};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{Mutex, oneshot, watch};
 
+use crate::friends::{Rail, RoomHold};
 use crate::handoff::{self, HandoffView, PolicyName, SupportByKind};
 use crate::library::{Kept, Library};
 use crate::recent::{self, Recent, Visit};
@@ -63,6 +64,8 @@ pub struct Active {
     tasks: Vec<JoinHandle<()>>,
     /// The link being fetched. Dropping it, as leaving the room does, cancels the fetch.
     fetch: Option<Fetching>,
+    /// Keeps the lobby shut while the room's endpoint is up. `None` only in tests.
+    hold: Option<RoomHold>,
 }
 
 struct Fetching {
@@ -284,10 +287,21 @@ fn me(app: &AppHandle, name: String) -> Profile {
 }
 
 /// The pass this device holds while it is signed in with Discord, for every room it hosts or
-/// joins. A room that is open keeps the pass it started with: a pass renewed or dropped
-/// meanwhile reaches the next room.
+/// joins. An open room takes a newer one, or none, with [`apply_pass`].
 fn stored_pass(app: &AppHandle) -> Option<Pass> {
     app.try_state::<crate::discord::DiscordStore>()?.pass()
+}
+
+/// Gives the open room the stored pass, so it joins a new host as who is signed in now. Like
+/// [`apply_default_gain`], it runs on its own and reads the pass once it holds the room.
+pub(crate) fn apply_pass(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        if let Some(a) = state.0.lock().await.as_ref() {
+            a.session.room().set_pass(stored_pass(&app));
+        }
+    });
 }
 
 /// Presses a media key on the share on stage. The answer comes as `room://pressed`.
@@ -498,18 +512,24 @@ pub(crate) fn identity_path(app: &AppHandle) -> Res<PathBuf> {
     Ok(dir.join(mosh_engine::IDENTITY_FILE))
 }
 
-async fn endpoint(app: &AppHandle) -> Res<mosh_engine::Endpoint> {
+/// This device's endpoint for a room, and the hold that keeps the lobby shut until it has closed.
+/// The app binds this device's key for a room nowhere else.
+async fn endpoint(app: &AppHandle) -> Res<(mosh_engine::Endpoint, RoomHold)> {
     let path = identity_path(app)?;
     let key = blocking(move || load_or_create_identity(&path))
         .await?
         .map_err(err)?;
-    bind(key, Relays::Default).await.map_err(err)
+    let mut hold = app.state::<Rail>().hold().await;
+    let endpoint = bind(key, Relays::Default).await.map_err(err)?;
+    hold.until(endpoint.closed());
+    Ok((endpoint, hold))
 }
 
 async fn enter(
     app: &AppHandle,
     slot: &mut Option<Active>,
     room: Room,
+    hold: RoomHold,
     device: Option<String>,
 ) -> Res<Joined> {
     let out = output(device)?;
@@ -525,6 +545,8 @@ async fn enter(
     }
     // The room shows this member's looks from its first moment, and a new host hears them again.
     send_looks(&saved, &session);
+    // The pass may have been renewed or dropped while a join waited.
+    session.room().set_pass(stored_pass(app));
     let room = with_links(
         room_view(
             &session.room().state().borrow(),
@@ -556,6 +578,7 @@ async fn enter(
         watcher,
         tasks,
         fetch: None,
+        hold: Some(hold),
     });
     Ok(Joined { room })
 }
@@ -578,8 +601,9 @@ pub async fn host_room(
         return Err("You are already in a room.".into());
     }
     let me = me(&app, name);
-    let room = Room::host(endpoint(&app).await?, me).await.map_err(err)?;
-    enter(&app, &mut slot, room, output).await
+    let (endpoint, hold) = endpoint(&app).await?;
+    let room = Room::host(endpoint, me).await.map_err(err)?;
+    enter(&app, &mut slot, room, hold, output).await
 }
 
 #[tauri::command]
@@ -668,7 +692,8 @@ async fn join(
     if or_cancel(state.0.lock(), &mut cancelled).await?.is_some() {
         return Err(String::from("You are already in a room.").into());
     }
-    let endpoint = endpoint(app).await?;
+    // The hold drops with a join that fails, once its endpoint has closed.
+    let (endpoint, hold) = endpoint(app).await?;
     let me = me(app, name);
     let room = match door {
         Door::Ticket(ticket) => {
@@ -695,7 +720,7 @@ async fn join(
         room.leave().await;
         return Err(String::from(CANCELLED).into());
     }
-    match open_pending(joining, id, enter(app, &mut slot, room, output)).await? {
+    match open_pending(joining, id, enter(app, &mut slot, room, hold, output)).await? {
         Some(joined) => Ok(joined),
         None => {
             if let Some(a) = slot.take() {
@@ -953,6 +978,8 @@ async fn close_active(a: Active) {
     }
     // Together, so the app's exit budget covers both: the restores take milliseconds.
     tokio::join!(a.handoff.close(), Session::close_shared(a.session));
+    // Only now, with the room closed, may the lobby open again.
+    drop(a.hold);
 }
 
 /// Leaves the room without touching the recent rooms, as tests do.
@@ -2585,6 +2612,7 @@ mod tests {
             watcher,
             tasks: Vec::new(),
             fetch: None,
+            hold: None,
         });
         (host, state)
     }

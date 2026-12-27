@@ -7,9 +7,9 @@ use mosh_engine::discord::Config;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
-use super::store::unix_ms;
-use super::{DiscordAccount, DiscordStore, Files, Pictures};
+use super::{DiscordAccount, DiscordStore, Files, Pictures, unix_ms};
 use crate::commands::{Res, identity_path};
+use crate::friends::Rail;
 use crate::presence::DISCORD_APP_ID;
 
 /// How often the task looks for something due.
@@ -25,10 +25,10 @@ pub fn setup(app: &AppHandle) {
         identity_path(app).ok(),
         move |account| {
             let _ = page.emit("discord-account", account);
-            crate::friends_door::sync(&page);
+            friends_changed(&page);
         },
     ));
-    crate::friends_door::sync(app);
+    friends_changed(app);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let store = app.state::<DiscordStore>();
@@ -36,10 +36,16 @@ pub fn setup(app: &AppHandle) {
             store.upkeep(unix_ms()).await;
             store.tell_changes(unix_ms());
             // A friends list can change with nothing the page shows changing.
-            crate::friends_door::sync(&app);
+            friends_changed(&app);
             tokio::time::sleep(TICK).await;
         }
     });
+}
+
+/// The account, its pass or its friends list may have changed: the gate and the rail hear it.
+fn friends_changed(app: &AppHandle) {
+    crate::friends_door::sync(app);
+    Rail::sync(app);
 }
 
 #[tauri::command]
@@ -59,7 +65,7 @@ pub async fn discord_sign_in(
             .map_err(|e| e.to_string())
     };
     let account = store.sign_in(open).await;
-    crate::friends_door::sync(&app);
+    friends_changed(&app);
     account
 }
 
@@ -74,7 +80,7 @@ pub async fn discord_sign_out(
     store: State<'_, DiscordStore>,
 ) -> Res<DiscordAccount> {
     let account = store.sign_out().await;
-    crate::friends_door::sync(&app);
+    friends_changed(&app);
     Ok(account)
 }
 
@@ -86,6 +92,6 @@ pub async fn discord_refresh(
     // A refresh can sign the account out, or change its list, and tell the page only by its
     // answer. The gate must hear of it now, not at the next tick.
     let account = store.refresh(unix_ms()).await;
-    crate::friends_door::sync(&app);
+    friends_changed(&app);
     Ok(account)
 }

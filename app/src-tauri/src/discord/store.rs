@@ -693,10 +693,6 @@ impl DiscordStore {
     /// friend by the id of a checked pass, and the hash is the one Discord's own list gave, so
     /// nothing a peer sends chooses what is fetched. None for someone who is not on the list,
     /// has no picture, or whose picture did not load.
-    #[expect(
-        dead_code,
-        reason = "the friends rail and the invite rows are separate changes"
-    )]
     pub async fn friend_picture(&self, friend: DiscordId) -> Option<String> {
         let (key, epoch) = {
             let inner = self.lock();
