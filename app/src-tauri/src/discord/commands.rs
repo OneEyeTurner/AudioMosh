@@ -25,14 +25,18 @@ pub fn setup(app: &AppHandle) {
         identity_path(app).ok(),
         move |account| {
             let _ = page.emit("discord-account", account);
+            crate::friends_door::sync(&page);
         },
     ));
+    crate::friends_door::sync(app);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let store = app.state::<DiscordStore>();
         loop {
             store.upkeep(unix_ms()).await;
             store.tell_changes(unix_ms());
+            // A friends list can change with nothing the page shows changing.
+            crate::friends_door::sync(&app);
             tokio::time::sleep(TICK).await;
         }
     });

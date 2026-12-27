@@ -1,7 +1,7 @@
 //! Friends can walk in: hands the host's gate the Discord ids of its friends while the setting
 //! is on and the host has signed in, and nothing otherwise. See `docs/design/discord-friends.md`.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use mosh_core::ids::PeerId;
 use mosh_core::pass::DiscordId;
@@ -9,6 +9,8 @@ use mosh_engine::{Room, Session};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::watch;
+
+use crate::discord::DiscordStore;
 
 /// What decides who walks in, kept for the whole run of the app: the setting, and the friends
 /// list of the signed-in account.
@@ -18,14 +20,7 @@ pub struct FriendsDoor {
     walk_in: watch::Sender<bool>,
     /// The Discord ids on the friends list. `None` while nobody is signed in.
     friends: watch::Sender<Option<Arc<[u64]>>>,
-    /// The friends list's own record of who walked in.
-    note: Mutex<Option<Note>>,
 }
-
-/// Records that the friend with this checked Discord id walked in from this device, in the
-/// friends list the app keeps. `Some` for an id on the list: the friend's Discord name as the
-/// list has it, and whether the list had never seen the device.
-pub type Note = Box<dyn Fn(DiscordId, PeerId) -> Option<(String, bool)> + Send + Sync>;
 
 impl FriendsDoor {
     pub fn set_walk_in(&self, on: bool) {
@@ -33,15 +28,8 @@ impl FriendsDoor {
             .send_if_modified(|v| std::mem::replace(v, on) != on);
     }
 
-    /// The friends list changed, or the account signed in (`Some`, with the list's ids and its
-    /// record of who walked in) or out (`None`).
-    #[expect(
-        dead_code,
-        reason = "called by the Discord sign-in storage, which lands with #282"
-    )]
-    pub fn set_friends(&self, list: Option<(Vec<u64>, Note)>) {
-        let (friends, note) = list.unzip();
-        *self.note.lock().unwrap_or_else(|e| e.into_inner()) = note;
+    /// The friends list changed, or the account signed in (`Some`) or out (`None`).
+    fn set_friends(&self, friends: Option<Vec<u64>>) {
         let friends: Option<Arc<[u64]>> = friends.map(Into::into);
         self.friends.send_if_modified(|v| {
             let changed = *v != friends;
@@ -98,6 +86,20 @@ async fn follow_room(
     }
 }
 
+/// Reads the signed-in account's friends list into the door. Call it at start and whenever the
+/// account or its list may have changed. A list Discord withholds reads as signed out, and an
+/// empty one lets nobody walk in.
+pub fn sync(app: &AppHandle) {
+    let (Some(door), Some(store)) = (
+        app.try_state::<FriendsDoor>(),
+        app.try_state::<DiscordStore>(),
+    ) else {
+        return;
+    };
+    let friends = store.friends();
+    door.set_friends(friends.map(|list| list.iter().map(|friend| friend.id.get()).collect()));
+}
+
 /// A friend walked into the room this member hosts, from a device its friends list had never
 /// seen. `name` is the friend's Discord name from this member's own list, never the name the
 /// peer chose.
@@ -106,16 +108,10 @@ struct NewDevice {
     name: String,
 }
 
-/// The host heard that a friend walked in: notes the device, and tells the host when it is new.
+/// The host heard that a friend walked in: notes the device in the friends list, and tells the
+/// host when it is new.
 pub fn joined(app: &AppHandle, discord: DiscordId, device: PeerId) {
-    let door = app.state::<FriendsDoor>();
-    let noted = door
-        .note
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .and_then(|note| note(discord, device));
-    if let Some((name, true)) = noted {
+    if let Some(name) = app.state::<DiscordStore>().note_device(discord, device) {
         let _ = app.emit("room://friend-new-device", NewDevice { name });
     }
 }
