@@ -95,7 +95,8 @@ A member can sign in with their Discord account in **Settings**, under **Discord
 - Signed out: a **Sign in with Discord** button, and what signing in shares.
 - After the click, your browser opens Discord, which asks you first. AudioMosh says **Waiting for Discord in your browser…** and offers **Cancel**.
 - Signed in: your Discord picture, name and username, the number of friends on Discord, and **Sign out**.
-- If Discord shares your profile and no friends list, AudioMosh says so and offers **Ask Discord again**.
+- If Discord shares your profile and no friends list, AudioMosh says so and offers **Ask Discord again**. You stay signed in as you were unless the new sign-in works.
+- If AudioMosh cannot read the list just then, it reads it when you next open the lobby.
 - A line of text appears when something needs your attention, such as a sign-in service that AudioMosh cannot reach, or a wrong clock.
 
 ### What is shared
@@ -113,7 +114,7 @@ The token goes only to Discord and to AudioMosh's pass service, `api.audiomosh.p
 
 ### Sign out
 
-Click **Sign out** under **Account**. AudioMosh forgets the sign-in on this computer. To take back the access at Discord too, open Discord's **User Settings**, **Authorized Apps**, and remove AudioMosh.
+Click **Sign out** under **Account**. AudioMosh deletes `discord.json` and `friends.json` and revokes its access at Discord. Discord revokes an application's access for your whole account, so another computer signed in with the same account is signed out too, the next time it renews. If Discord cannot be reached, take the access back yourself: open Discord's **User Settings**, **Authorized Apps**, and remove AudioMosh.
 
 ### Developer Portal setup
 

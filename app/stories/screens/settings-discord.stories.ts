@@ -18,4 +18,4 @@ export const SignedIn = story(signedIn());
 export const SignedInNoPicture = story(signedIn({ name: "Bix", handle: "bix.wav", picture: null, friends: 1 }));
 /** Discord gave the profile and no friends list. */
 export const ProfileOnly = story(signedIn({ friends: null }));
-export const PassNotice = story(signedIn({ pass: false, notice: "AudioMosh cannot reach its sign-in service. It will try again later." }));
+export const PassNotice = story(signedIn({ pass: false, notice: "AudioMosh's sign-in service is not reachable right now. AudioMosh will try again." }));
