@@ -374,6 +374,29 @@ fn array<const N: usize>(bytes: &[u8]) -> [u8; N] {
     bytes.try_into().expect("a slice of the fixed layout")
 }
 
+/// A checked pass for tests elsewhere in the crate, signed and verified as a real one is.
+#[cfg(test)]
+pub(crate) fn test_pass(discord: u64, device: PeerId) -> VerifiedPass {
+    use ed25519_dalek::{Signer, SigningKey};
+
+    let service = SigningKey::from_bytes(&[7; 32]);
+    let mut pass = Pass {
+        key: KeyId(1),
+        discord,
+        device,
+        issued_at_ms: 0,
+        expires_at_ms: PASS_LIFETIME_MS,
+        signature: [0; SIGNATURE_LEN],
+    };
+    pass.signature = service.sign(&pass.signed()).to_bytes();
+    let pinned = ServiceKey {
+        id: pass.key,
+        public: service.verifying_key().to_bytes(),
+    };
+    pass.verify(&[pinned], &device, 0)
+        .expect("a pass for a key someone can hold")
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use ed25519_dalek::{Signer, SigningKey, Verifier};

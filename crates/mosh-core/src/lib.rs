@@ -7,6 +7,7 @@ pub mod chatter;
 pub mod controls;
 pub mod discord;
 pub mod friend;
+pub mod friend_invite;
 pub mod friends;
 pub mod handoff;
 pub mod ids;
