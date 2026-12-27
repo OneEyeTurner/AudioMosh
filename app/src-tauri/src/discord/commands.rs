@@ -8,7 +8,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 use super::store::unix_ms;
-use super::{DiscordAccount, DiscordStore, Files};
+use super::{DiscordAccount, DiscordStore, Files, Pictures};
 use crate::commands::{Res, identity_path};
 use crate::presence::DISCORD_APP_ID;
 
@@ -21,6 +21,7 @@ pub fn setup(app: &AppHandle) {
     app.manage(DiscordStore::load(
         Config::production(DISCORD_APP_ID),
         Files::of(app),
+        Pictures::open(app),
         identity_path(app).ok(),
         move |account| {
             let _ = page.emit("discord-account", account);

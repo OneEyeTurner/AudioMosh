@@ -5,8 +5,6 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use mosh_core::discord::{
     AccessToken, Account, PassRefusal, Profile, RefreshToken, Tokens, friends_due, pass_due,
     pass_in_date, retry_after_ms, token_due, wait_over,
@@ -17,12 +15,13 @@ use mosh_core::pass::{DiscordId, Pass};
 use mosh_engine::discord::{
     ApiError, Config, Discord, Relationships, SignInError, SignedIn as Granted,
 };
+use mosh_engine::discord_picture::PictureKey;
 use mosh_engine::load_or_create_identity;
 use tauri::async_runtime::spawn_blocking;
 use tokio::sync::oneshot;
 
-use super::Files;
 use super::view::{DiscordAccount, notice};
+use super::{Files, Pictures};
 
 /// The least time between two renewals that worked, whatever life the servers give.
 const RENEWAL_GAP_MS: u64 = 60 * 60 * 1000;
@@ -209,6 +208,7 @@ pub struct DiscordStore {
     /// None when this computer cannot set up TLS.
     client: Option<Discord>,
     files: Files,
+    pictures: Pictures,
     /// The device key, which signs the ask for a pass.
     identity: Option<PathBuf>,
     inner: Mutex<Inner>,
@@ -221,6 +221,7 @@ impl DiscordStore {
     pub fn load(
         config: Config,
         files: Files,
+        pictures: Pictures,
         identity: Option<PathBuf>,
         emit: impl Fn(&DiscordAccount) + Send + Sync + 'static,
     ) -> Self {
@@ -231,6 +232,7 @@ impl DiscordStore {
         Self {
             client: Discord::new(config).ok(),
             files,
+            pictures,
             identity,
             inner: Mutex::new(Inner {
                 state,
@@ -345,7 +347,7 @@ impl DiscordStore {
             .client
             .as_ref()
             .ok_or("AudioMosh could not set up a secure connection on this computer.")?;
-        let (epoch, mut cancelled) = {
+        let (epoch, pictures, mut cancelled) = {
             let mut inner = self.lock();
             match &inner.state {
                 State::SigningIn { .. } => {
@@ -364,7 +366,7 @@ impl DiscordStore {
                 before,
             };
             inner.epoch += 1;
-            (inner.epoch, cancelled)
+            (inner.epoch, self.pictures.epoch(), cancelled)
         };
         // Kept outside the flow, so that tokens of a sign-in given up half way are revoked.
         let mut issued = None;
@@ -376,7 +378,7 @@ impl DiscordStore {
                 let now_ms = unix_ms();
                 let (pass, picture) = tokio::join!(
                     self.ask_pass(&granted.tokens.access, now_ms),
-                    self.picture_of(&granted.profile),
+                    self.picture_of(&granted.profile, pictures),
                 );
                 Ok((granted, pass, picture, now_ms))
             };
@@ -485,13 +487,18 @@ impl DiscordStore {
 
     /// Gives up the sign-in that waits, if one does. The account reads at once as it did before.
     pub fn cancel_sign_in(&self) {
-        {
+        let signed_out = {
             let mut inner = self.lock();
             if !matches!(inner.state, State::SigningIn { .. }) {
                 return;
             }
             inner.state.give_up();
             inner.epoch += 1;
+            matches!(inner.state, State::SignedOut)
+        };
+        // A picture the sign-in was loading is not kept. An account that came back keeps its own.
+        if signed_out {
+            self.pictures.forget();
         }
         self.tell();
     }
@@ -512,15 +519,20 @@ impl DiscordStore {
     /// Signs out on this computer and gives back the tokens there were. With `epoch`, only if
     /// nothing signed in or out since.
     fn forget(&self, epoch: Option<u64>) -> Option<Tokens> {
-        let mut inner = self.lock();
-        if epoch.is_some_and(|epoch| epoch != inner.epoch) {
-            return None;
-        }
-        inner.epoch += 1;
-        inner.friends = Friends::default();
-        self.files.delete_account();
-        self.files.delete_friends();
-        inner.state.take().map(|signed_in| signed_in.account.tokens)
+        let tokens = {
+            let mut inner = self.lock();
+            if epoch.is_some_and(|epoch| epoch != inner.epoch) {
+                return None;
+            }
+            inner.epoch += 1;
+            inner.friends = Friends::default();
+            self.files.delete_account();
+            self.files.delete_friends();
+            inner.state.take().map(|signed_in| signed_in.account.tokens)
+        };
+        // Not under the account's lock: this deletes a file for each cached picture.
+        self.pictures.forget();
+        tokens
     }
 
     /// Does whatever is due at `now_ms`: a new token, a new pass, the picture.
@@ -669,22 +681,47 @@ impl DiscordStore {
         });
     }
 
-    /// The profile picture as a `data:` URL. None when the profile has none.
-    async fn picture_of(&self, profile: &Profile) -> Option<Result<String, ApiError>> {
+    /// The profile picture as a `data:` URL. None when the profile has none. `pictures` is
+    /// [`Pictures::epoch`] as it was when the profile was read, under the account's lock.
+    async fn picture_of(
+        &self,
+        profile: &Profile,
+        pictures: u64,
+    ) -> Option<Result<String, ApiError>> {
         let avatar = profile.avatar.as_ref()?;
-        let got = self.client.as_ref()?.avatar(profile.id, avatar).await;
-        Some(got.map(|png| format!("data:image/png;base64,{}", STANDARD.encode(png))))
+        let key = PictureKey::new(profile.id, avatar.clone());
+        let client = self.client.as_ref()?;
+        Some(self.pictures.load(client, &key, pictures).await)
+    }
+
+    /// A friend's picture as a `data:` URL, for a view that shows friends. The caller names the
+    /// friend by the id of a checked pass, and the hash is the one Discord's own list gave, so
+    /// nothing a peer sends chooses what is fetched. None for someone who is not on the list,
+    /// has no picture, or whose picture did not load.
+    #[expect(
+        dead_code,
+        reason = "the friends rail and the invite rows are separate changes"
+    )]
+    pub async fn friend_picture(&self, friend: DiscordId) -> Option<String> {
+        let (key, epoch) = {
+            let inner = self.lock();
+            let friend = inner.friends.get(friend)?;
+            let key = PictureKey::new(friend.id, friend.avatar.clone()?);
+            (key, self.pictures.epoch())
+        };
+        let client = self.client.as_ref()?;
+        self.pictures.load(client, &key, epoch).await.ok()
     }
 
     async fn keep_picture(&self, now_ms: u64) {
         let due = |s: &SignedIn| {
             (s.picture.is_none() && s.picture_fetch.ready(now_ms))
-                .then(|| s.account.profile.clone())
+                .then(|| (s.account.profile.clone(), self.pictures.epoch()))
         };
-        let Some((epoch, profile)) = self.read(due) else {
+        let Some((epoch, (profile, pictures))) = self.read(due) else {
             return;
         };
-        if let Some(got) = self.picture_of(&profile).await {
+        if let Some(got) = self.picture_of(&profile, pictures).await {
             self.apply(epoch, |s, _| s.got_picture(got, now_ms));
         }
     }

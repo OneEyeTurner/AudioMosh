@@ -9,11 +9,13 @@
 
 pub mod commands;
 mod files;
+mod pictures;
 mod store;
 #[cfg(test)]
 mod tests;
 mod view;
 
 pub use files::Files;
+pub use pictures::Pictures;
 pub use store::DiscordStore;
 pub use view::DiscordAccount;

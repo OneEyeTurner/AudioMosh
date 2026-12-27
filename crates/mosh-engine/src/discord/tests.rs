@@ -55,7 +55,13 @@ async fn a_sign_in_gives_the_profile_the_friends_and_a_pass_to_keep() {
 
     let discord = client(&stub);
     let hash = signed.profile.avatar.as_ref().unwrap();
-    assert_eq!(discord.avatar(signed.profile.id, hash).await.unwrap(), PNG);
+    // The app's own encoding of the picture, not the bytes as sent.
+    let picture = discord.avatar(signed.profile.id, hash).await.unwrap();
+    assert_eq!(
+        Some(&picture),
+        crate::discord_picture::reencode(PNG).as_ref()
+    );
+    assert_ne!(picture, PNG);
 
     let (key, peer) = device();
     let pass = discord
@@ -308,14 +314,32 @@ async fn an_answer_too_large_or_not_a_picture_is_refused() {
     let id = FriendId::parse(&USER_ID.to_string()).unwrap();
     let hash = AvatarHash::parse(AVATAR).unwrap();
     let line = format!("GET /cdn/avatars/{USER_ID}/{AVATAR}.png");
+    let png = "Content-Type: image/png\r\n";
     let large = [PNG, &vec![0; MAX_AVATAR_BYTES]].concat();
-    for body in [large, b"<html>".to_vec()] {
+    for (headers, body) in [
+        (png, large),
+        (png, b"<html>".to_vec()),
+        (png, PNG[..PNG.len() / 2].to_vec()),
+        ("Content-Type: text/html\r\n", PNG.to_vec()),
+        ("Content-Type: image/svg+xml\r\n", PNG.to_vec()),
+        ("", PNG.to_vec()),
+    ] {
         stub.record()
             .instead
-            .insert(line.clone(), (200, String::new(), body));
+            .insert(line.clone(), (200, headers.into(), body));
         let got = discord.avatar(id, &hash).await;
-        assert!(matches!(got, Err(ApiError::Unreadable)), "{got:?}");
+        assert!(
+            matches!(got, Err(ApiError::Unreadable)),
+            "{headers}: {got:?}"
+        );
     }
+    // A redirect is refused, and nothing asks where it points.
+    let elsewhere = Stub::start().await;
+    let to = format!("Location: {}/moved.png\r\n", elsewhere.config().cdn);
+    stub.record().instead.insert(line, (302, to, Vec::new()));
+    let got = discord.avatar(id, &hash).await;
+    assert!(matches!(got, Err(ApiError::Status(302))), "{got:?}");
+    assert!(elsewhere.record().requests.is_empty());
     let huge = vec![b' '; 5 * 1024 * 1024];
     stub.record().instead.insert(
         "GET /api/users/@me/relationships".into(),

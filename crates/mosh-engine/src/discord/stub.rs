@@ -21,7 +21,8 @@ pub const CLIENT_ID: &str = "1234";
 pub const CODE: &str = "code-1";
 pub const USER_ID: u64 = 80_351_110_224_678_912;
 pub const AVATAR: &str = "0123456789abcdef0123456789abcdef";
-pub const PNG: &[u8] = b"\x89PNG\r\n\x1a\nstub";
+/// One blurple pixel.
+pub const PNG: &[u8] = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0d\x49\x44\x41\x54\x78\x9c\x63\x88\x48\xfd\xf4\x1f\x00\x05\x77\x02\xaf\x86\x9b\xcb\x5e\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
 
 /// What the stub does and what it saw.
 #[derive(Default)]
@@ -241,7 +242,7 @@ impl Record {
                 ),
             ),
             line if line == format!("GET /cdn/avatars/{USER_ID}/{AVATAR}.png") => {
-                (200, String::new(), PNG.to_vec())
+                (200, "Content-Type: image/png\r\n".into(), PNG.to_vec())
             }
             "POST /v1/pass" => self.pass(&request.body),
             _ => json(404, serde_json::json!({})),

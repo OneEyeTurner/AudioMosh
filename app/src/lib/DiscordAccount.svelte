@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import { friendsLine, initial } from "./account";
+  import { friendsLine } from "./account";
+  import DiscordFace from "./DiscordFace.svelte";
   import { store } from "./store.svelte";
 
   const account = $derived(store.discordAccount);
@@ -43,11 +44,7 @@
 
   {#if account.kind === "signedIn"}
     <div class="who">
-      {#if account.picture}
-        <img class="face" src={account.picture} width="40" height="40" alt="" />
-      {:else}
-        <span class="face initial" aria-hidden="true">{initial(account.name)}</span>
-      {/if}
+      <DiscordFace picture={account.picture} name={account.name} size={40} />
       <span class="names">
         <b class="trunc"><bdi>{account.name}</bdi></b>
         <span class="help trunc"><bdi>{account.handle}</bdi></span>
@@ -88,8 +85,6 @@
   .discord { background: #5865f2; color: #fff; }
   .discord:hover:not(:disabled) { background: #4752c4; }
   .who { display: flex; align-items: center; gap: 12px; }
-  .face { flex: none; border-radius: 50%; object-fit: cover; }
-  .initial { display: grid; place-items: center; width: 40px; height: 40px; background: var(--control); color: var(--text); font-size: 17px; font-weight: 600; }
   .names { display: flex; flex-direction: column; min-width: 0; flex: 1; }
   .names b { font-size: 14px; }
   .said { display: flex; align-items: center; gap: 12px; }
