@@ -11,6 +11,8 @@ serde.workspace = true
 postcard.workspace = true
 thiserror.workspace = true
 unicode-segmentation = "1.13"
+# The pass signature. Already in the tree through iroh.
+ed25519-dalek = { version = "3", default-features = false }
 
 [dev-dependencies]
 proptest = "1.12.0"

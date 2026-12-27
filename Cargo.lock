@@ -3601,6 +3601,7 @@ dependencies = [
 name = "mosh-core"
 version = "0.5.1"
 dependencies = [
+ "ed25519-dalek",
  "postcard",
  "proptest",
  "serde",

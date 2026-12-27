@@ -1,6 +1,6 @@
 # AudioMosh architecture
 
-AudioMosh lets a small group of friends share live audio from their computers into one room while they talk in Discord. There is no bot and no central server. One friend hosts a room, the others join with a ticket string, and audio travels peer to peer over encrypted QUIC.
+AudioMosh lets a small group of friends share live audio from their computers into one room while they talk in Discord. There is no bot, and no server carries a room or its audio. The one service is the pass service, which signs which Discord account holds a device key and stores nothing (see Security, Passes). One friend hosts a room, the others join with a ticket string, and audio travels peer to peer over encrypted QUIC.
 
 This file is the design sketch. Change it in the same PR as any change that departs from it, and record who accepted the change.
 
@@ -50,6 +50,7 @@ crates/mosh-audio   audio I/O: Opus codec, capture, playback, receive pipeline. 
 crates/mosh-engine  networking (iroh endpoint, host router) and the session glue between rooms and audio.
 crates/mosh-cli     headless binary for hosting, joining and recording. The verification driver.
 app/                Tauri app. src-tauri depends on mosh-engine. Commands stay thin.
+services/api        the pass service, a Cloudflare Worker in TypeScript. Outside the cargo workspace and the app.
 ```
 
 `mosh-audio` and the networking half of `mosh-engine` do not depend on each other, so audio and networking build and test apart. `mosh-core` may depend on pure Rust libraries but never on sockets, threads, clocks or devices. Time enters as a `now_ms: u64` argument. That keeps every rule in the core testable without hardware or network.
@@ -178,6 +179,14 @@ pub fn check(table: &[(MemberIdx, Delay)]) -> Result<(), &'static str>;
 // busy: who works in which menu (see Menu presence)
 pub enum Menu { Other, Settings, Library, Share, Invite, Sequencer, Temperament }   // one byte; an unknown byte reads Other
 pub struct Board;                                // busy::Board, the host's board of members at work
+
+// pass: the pass service's signed word that a Discord account holds a device key (see Security, Passes)
+pub struct KeyId(pub u32);                                   // names one of the service's signing keys
+pub struct ServiceKey { pub id: KeyId, pub public: [u8; 32] } // a service public key the app pins
+pub struct Pass { .. }                                       // well-formed, unchecked: Pass::parse(&[u8]); gives no Discord id
+pub struct VerifiedPass { .. }                               // only from Pass::verify(&keys, &device, now_ms); discord(), device(), expires_at_ms()
+pub struct DiscordId(u64);                                   // only inside a VerifiedPass
+pub fn request_message(device: &PeerId, timestamp_ms: u64) -> [u8; REQUEST_LEN]   // what a device signs to ask for a pass
 ```
 
 Only the host changes the mode. A guest's `SetMode` gets `NotHost`, because leaving Queue mode stops the playing track and Open lets anyone take the stage. Only the host sets the heir, and only to another member who is not away and does not only listen, or `BadHeir`.
@@ -697,6 +706,7 @@ One task on the Tauri runtime owns the connection. It connects only while there 
 
 - **Transport.** iroh QUIC uses TLS 1.3 with Ed25519 endpoint keys. Traffic is end-to-end encrypted. Relays forward ciphertext only.
 - **Identity.** Each install keeps one endpoint secret key in the app config directory, so a friend's `PeerId` stays stable across sessions. The `mosh` CLI keeps a second key, `join.key`, for `join`. iroh refuses to connect an endpoint to itself, so a host and a guest on one machine need distinct keys.
+- **Passes.** A peer can claim any Discord id, so a host will believe only a pass: 142 bytes in one fixed layout (`mosh_core::pass`), signed with Ed25519 by the pass service, that name a Discord user id, a device key, an issue time, an expiry and the id of the signing key. `Pass::parse` refuses any other length, domain prefix or version, an expiry at or before the issue time, and a lifetime over 7 days plus 5 minutes. `Pass::verify` then needs a pinned service key with the pass's key id, a strict Ed25519 signature, the device key the caller expects (the connection's own, so a copied pass is useless without that device's key file), and a clock within 5 minutes of the pass's dates. A `VerifiedPass` is the only source of a `DiscordId`. The service (`services/api`, one endpoint, `POST /v1/pass`) takes a Discord access token and the device's signature over `request_message` with a timestamp within 5 minutes of its clock. It asks Discord's `GET /oauth2/@me` whose token it is, refuses a token issued to any application but AudioMosh's or without the `identify` scope, and signs a pass for 7 days. It has no storage and logs nothing, so it knows no users, friends or rooms. A token never goes to a peer. Whoever holds the service's signing key can forge a pass for any Discord id, so the key is a Worker secret, and the key id lets the app pin a new key beside the old one. `services/api/test/vectors/pass.json`, written by the service's signer, is verified by `mosh-core`'s tests, so the two layouts cannot drift. Nothing uses a pass yet: the service is not deployed, the app pins no key, and no frame carries one.
 - **Joining.** A ticket is the host's endpoint address plus one invite's random 128-bit token (see Invites and Tickets). A guest sends the token in `Hello`. Still under the `Hello` deadline, the handshake checks it against the door list, comparing it with every token in constant time: a member or a device that may rejoin passes, a token that matches nothing is closed with code 1 and no message, a dead invite gets `Rejected` with its reason, and a device denied in the last 10 minutes gets `NotAdmitted`. Only a connection that passes reaches the host actor, whose gate decides again: join, knock or refuse. A knock gets `Knocking` and waits, at most 2 minutes, for the host's Admit or Deny; anything the guest sends, or its connection closing, cancels it. Anyone holding a link to a live invite without approval can join, so share it only with the group. A join the room refuses, for example `RoomFull` or `NameTaken`, gets `Rejected` with the reason before the host closes the connection. The host's own key is always closed with code 1.
 - **Handshakes.** A new connection must send `Hello` within 4 s, which leaves room for two lost handshake flights. At most 64 connections can wait for their `Hello` at once. One more evicts the oldest instead of being refused, so idle connections cannot lock out a guest. Residual risk: a flood of more than 64 connections during one guest's handshake can still evict that guest. A slot is taken as soon as the host accepts a connection's first packet, so this costs an attacker one QUIC Initial with a valid TLS ClientHello per connection. One process on loopback made about 1,800 such connections per second, enough to evict every guest whose `Hello` took 100 ms. Anyone who has held a ticket knows the host's address, because it stays the same for each install.
 - **Removal.** The host can kick, an away member too. A kicked member, or one who leaves or breaks the protocol, is removed from the room at once, and one whose connection drops is away for 20 s first, and the host closes its connection 1 s later whether or not `Kicked` arrived. A kick closes with its own close code, so the guest learns it was kicked even when the close arrives first or `Kicked` could not be queued. The close ends every host task that serves the connection.
