@@ -700,7 +700,9 @@ impl Gate {
         if self.accounts.contains(&(peer, account)) {
             return;
         }
-        if self.kicked.contains(&peer) {
+        // Only the host's own kick may push an older one out of a full set: a kicked device
+        // that proves account after account must not flush the kick it is under.
+        if self.kicked.contains(&peer) && self.kicked_accounts.len() < MAX_DEVICES {
             self.kick_account(account);
         }
         if let Some(&until) = self.denied.get(&peer).filter(|until| now < **until) {
@@ -724,7 +726,10 @@ impl Gate {
         self.kicked_accounts.push_back(account);
     }
 
+    /// Shuts `account` out until `until`, or until a later time it is already shut out to.
     fn deny_account(&mut self, account: u64, until: u64) {
+        let held = self.denied_accounts.iter().find(|(id, _)| *id == account);
+        let until = held.map_or(until, |(_, old)| until.max(*old));
         self.denied_accounts.retain(|(id, _)| *id != account);
         if self.denied_accounts.len() >= MAX_DEVICES {
             self.denied_accounts.pop_front();

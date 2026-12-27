@@ -2029,6 +2029,59 @@ fn an_account_first_shown_after_the_kick_or_the_denial_is_bound_too() {
 }
 
 #[test]
+fn an_older_denial_never_shortens_a_newer_one_of_the_same_account() {
+    let mut g = gate_with_friends(&[BIX]);
+    let ask = make(&mut g, 1, ASK);
+    let later = T0 + 9 * 60_000;
+    // Two devices knock signed out and are denied, nine minutes apart.
+    let (k, _) = g.knock(peer(5), "a".into(), ask, T0).unwrap();
+    g.deny(k, T0).unwrap();
+    let (k, _) = g.knock(peer(6), "b".into(), ask, later).unwrap();
+    g.deny(k, later).unwrap();
+    // The later one shows the account first, then the earlier one.
+    for n in [6, 5] {
+        assert_eq!(
+            g.enter(&tok(99), peer(n), Some(&pass(BIX, n)), &[], later),
+            Err(Refusal::Unknown)
+        );
+    }
+    let p = pass(BIX, 8);
+    assert_eq!(
+        g.enter(
+            &tok(99),
+            peer(8),
+            Some(&p),
+            &[],
+            later + DENY_COOLDOWN_MS - 1
+        ),
+        Err(Refusal::Unknown)
+    );
+    assert_eq!(
+        g.enter(&tok(99), peer(8), Some(&p), &[], later + DENY_COOLDOWN_MS),
+        Ok(Door::Friend)
+    );
+}
+
+#[test]
+fn a_kicked_device_cannot_flush_its_kick_by_proving_more_accounts() {
+    let mut g = gate_with_friends(&[BIX]);
+    assert_eq!(
+        g.enter(&tok(99), peer(7), Some(&pass(BIX, 7)), &[], T0),
+        Ok(Door::Friend)
+    );
+    g.joined(peer(7), None);
+    g.kicked(peer(7));
+    for n in 0..2 * MAX_DEVICES as u64 {
+        let other = VerifiedPass::for_test(9_000 + n, peer(7), T0 + WEEK);
+        let _ = g.enter(&tok(99), peer(7), Some(&other), &[], T0);
+    }
+    assert_eq!(
+        g.enter(&tok(99), peer(8), Some(&pass(BIX, 8)), &[], T0),
+        Err(Refusal::Unknown)
+    );
+}
+
+#[test]
 fn a_waiting_guest_cannot_take_back_its_account_before_the_host_denies_it() {
     let mut g = Gate::default();
     let ask = make(&mut g, 1, ASK);

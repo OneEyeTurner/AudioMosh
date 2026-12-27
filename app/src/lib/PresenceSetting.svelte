@@ -28,7 +28,11 @@
   />
   <span>
     <span class="setting-label">Put a Join button on my profile</span>
-    <span class="help">A friend who presses Join walks in, unless you turn off Friends can walk in. Everyone else knocks, and you choose Admit or Deny.</span>
+    {#if store.discordAccount.kind === "signedIn"}
+      <span class="help">A friend who presses Join walks in, unless you turn off Friends can walk in. Everyone else knocks, and you choose Admit or Deny.</span>
+    {:else}
+      <span class="help">Everyone who presses Join knocks, and you choose Admit or Deny.</span>
+    {/if}
     <span class="help">The Join button gives this computer's AudioMosh ID to whoever presses it, which can reveal its network address.</span>
   </span>
 </label>

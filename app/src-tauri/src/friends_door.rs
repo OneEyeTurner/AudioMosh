@@ -20,6 +20,9 @@ pub struct FriendsDoor {
     walk_in: watch::Sender<bool>,
     /// The Discord ids on the friends list. `None` while nobody is signed in.
     friends: watch::Sender<Option<Arc<[u64]>>>,
+    /// Held from reading the account's list to handing it over, so an older reading never
+    /// lands after a newer one.
+    syncing: std::sync::Mutex<()>,
 }
 
 impl FriendsDoor {
@@ -96,6 +99,7 @@ pub fn sync(app: &AppHandle) {
     ) else {
         return;
     };
+    let _one = door.syncing.lock().unwrap_or_else(|e| e.into_inner());
     let friends = store.friends();
     door.set_friends(friends.map(|list| list.iter().map(|friend| friend.id.get()).collect()));
 }
