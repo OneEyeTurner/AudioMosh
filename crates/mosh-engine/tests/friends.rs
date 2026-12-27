@@ -2,14 +2,16 @@
 
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::*;
 use iroh::{EndpointAddr, EndpointId, SecretKey, TransportAddr};
-use mosh_core::friend::{ALPN, ASK_BURST, HostTag, MAX_ASKERS, Msg, RoomNow, Seen, WalkIn};
+use mosh_core::friend::{ALPN, ASK_BURST, HostTag, Invite, MAX_ASKERS, Msg, RoomNow, Seen, WalkIn};
+use mosh_core::friend_invite::{INVITE_TTL_MS, Pending};
 use mosh_core::ids::{PeerAddr, PeerId};
 use mosh_core::invite::InvitePolicy;
-use mosh_core::pass::{KeyId, Pass, ServiceKey};
+use mosh_core::pass::{DiscordId, KeyId, Pass, ServiceKey};
+use mosh_core::wire::MAX_MEMBERS;
 use mosh_engine::{Endpoint, FriendBook, FriendLink, Lobby, Relays, Room, bind, test_pass};
 use tokio::sync::watch;
 
@@ -413,4 +415,209 @@ async fn silent_connections_do_not_keep_a_guest_from_answering_a_friend() {
     }
     let ask = Msg::Ask { pass: ada.pass }.to_bytes();
     assert!(raw_ask(&ada.endpoint().await, to, &ask).await.is_some());
+}
+
+/// The person's Discord id, as their checked pass names it.
+fn id(who: &Person) -> DiscordId {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let checked = who
+        .pass
+        .verify(&pinned(), &who.device, now.as_millis() as u64);
+    checked.unwrap().discord()
+}
+
+/// The bytes of an invite from `host` into a room of `headcount`.
+fn invite_frame(host: &Person, headcount: u8) -> Vec<u8> {
+    let invite = Invite {
+        headcount,
+        capacity: MAX_MEMBERS as u8,
+    };
+    Msg::Invite {
+        pass: host.pass,
+        invite,
+    }
+    .to_bytes()
+}
+
+async fn invites_when(
+    invites: &mut watch::Receiver<Vec<Pending>>,
+    pred: impl Fn(&[Pending]) -> bool,
+) -> Vec<Pending> {
+    let found = invites.wait_for(|i| pred(i));
+    tokio::time::timeout(WAIT, found)
+        .await
+        .expect("the invites matched in time")
+        .unwrap()
+        .clone()
+}
+
+/// A room `host` hosts, and where to dial it.
+async fn hosted_by(host: &Person) -> (Room, PeerAddr) {
+    let endpoint = host.endpoint().await;
+    let at = hint(&endpoint);
+    let room = Room::host(endpoint, "host".into()).await.unwrap();
+    (room, at)
+}
+
+#[tokio::test]
+async fn a_host_invites_a_friend_it_sees_and_the_friends_lobby_shows_it() {
+    let (ada, bix, cy) = (person(ADA), person(BIX), person(CY));
+    let (room, room_at) = hosted_by(&ada).await;
+    let bix_lobby = bix.lobby().await;
+    bix.knows(&[(&ada, room_at)]);
+    ada.knows(&[(&bix, bix_lobby.hint())]);
+
+    let mut seen = room.friends_seen().expect("Ada is signed in");
+    let saw = seen_when(&mut seen, |s| !s.is_empty()).await;
+    assert_eq!(saw[0].discord, id(&bix));
+    room.invite_friend(saw[0].discord).await.unwrap();
+
+    let shown = invites_when(&mut bix.link.invites(), |i| !i.is_empty()).await;
+    let invite = Invite {
+        headcount: 1,
+        capacity: MAX_MEMBERS as u8,
+    };
+    assert_eq!(shown.len(), 1);
+    assert_eq!(
+        (shown[0].from, shown[0].host, shown[0].invite),
+        (id(&ada), ada.device, invite)
+    );
+    let ttl = Duration::from_millis(INVITE_TTL_MS);
+    let left = bix.link.invite_time_left(&shown[0]);
+    assert!(left <= ttl && left > ttl - WAIT, "{left:?}");
+
+    let mut gate = room.gate_watch();
+    let listed = gate.wait_for(|g| !g.invited.is_empty());
+    let listed = tokio::time::timeout(WAIT, listed).await.unwrap().unwrap();
+    assert_eq!(listed.invited, [id(&bix)]);
+    drop(listed);
+
+    assert!(
+        room.invite_friend(id(&cy)).await.is_err(),
+        "no device of Cy's is known"
+    );
+}
+
+#[tokio::test]
+async fn an_invite_from_anyone_but_a_friend_is_never_shown() {
+    let (ada, bix, cy) = (person(ADA), person(BIX), person(CY));
+    let bix_lobby = bix.lobby().await;
+    // Bix counts Ada as a friend and has never seen a device of hers.
+    let mut book = FriendBook::default();
+    book.befriend(ADA);
+    bix.link.set_book(book);
+    let to = dial(bix.device, &bix_lobby.hint());
+    let mut learned = bix.link.learned();
+    let invites = bix.link.invites();
+
+    // Cy's own invite, then Ada's replayed from Cy's device. Neither gets a frame back.
+    let cys = cy.endpoint().await;
+    for frame in [invite_frame(&cy, 1), invite_frame(&ada, 1)] {
+        assert_eq!(raw_ask(&cys, to.clone(), &frame).await, None);
+        assert!(invites.borrow().is_empty());
+    }
+    assert!(
+        learned.try_recv().is_err(),
+        "a stranger's device is not kept"
+    );
+
+    // Ada's from Ada's device shows, and gets no frame back either.
+    let answer = raw_ask(&ada.endpoint().await, to, &invite_frame(&ada, 1)).await;
+    assert_eq!(answer, None);
+    assert_eq!(invites.borrow().len(), 1);
+    assert_eq!(learned.try_recv().unwrap(), (id(&ada), ada.device));
+}
+
+#[tokio::test]
+async fn a_fourth_invite_inside_the_window_changes_nothing() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let bix_lobby = bix.lobby().await;
+    bix.knows(&[(&ada, PeerAddr::default())]);
+    let to = dial(bix.device, &bix_lobby.hint());
+    let mut invites = bix.link.invites();
+    let endpoint = ada.endpoint().await;
+
+    for headcount in 1..=3 {
+        raw_ask(&endpoint, to.clone(), &invite_frame(&ada, headcount)).await;
+        assert_eq!(invites.borrow()[0].invite.headcount, headcount);
+    }
+    let third = invites.borrow_and_update().clone();
+    raw_ask(&endpoint, to, &invite_frame(&ada, 4)).await;
+    assert!(!invites.has_changed().unwrap());
+    assert_eq!(*invites.borrow(), third);
+}
+
+#[tokio::test]
+async fn a_dismissed_invite_is_gone_and_a_taken_one_is_given_once() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let bix_lobby = bix.lobby().await;
+    bix.knows(&[(&ada, PeerAddr::default())]);
+    let to = dial(bix.device, &bix_lobby.hint());
+    let invites = bix.link.invites();
+    let endpoint = ada.endpoint().await;
+    let from = id(&ada);
+
+    raw_ask(&endpoint, to.clone(), &invite_frame(&ada, 1)).await;
+    assert_eq!(invites.borrow().len(), 1);
+    bix.link.dismiss_invite(from);
+    assert!(invites.borrow().is_empty());
+    assert_eq!(bix.link.take_invite(from), None);
+
+    raw_ask(&endpoint, to, &invite_frame(&ada, 1)).await;
+    let taken = bix.link.take_invite(from).map(|p| p.host);
+    assert_eq!(taken, Some(ada.device));
+    assert!(invites.borrow().is_empty());
+    assert_eq!(bix.link.take_invite(from), None);
+}
+
+#[tokio::test]
+async fn an_invite_is_withdrawn_once_its_host_answers_with_no_room() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let (room, room_at) = hosted_by(&ada).await;
+    let bix_lobby = bix.lobby().await;
+    ada.knows(&[(&bix, bix_lobby.hint())]);
+    bix.knows(&[(&ada, room_at.clone())]);
+    room.invite_friend(id(&bix)).await.unwrap();
+    let mut invites = bix.link.invites();
+    invites_when(&mut invites, |i| !i.is_empty()).await;
+
+    // A round that finds Ada still hosting keeps the invite.
+    bix.knows(&[(&ada, room_at)]);
+    let hosting = |s: &[Seen]| s.iter().any(|f| f.room.is_some());
+    seen_when(&mut bix_lobby.seen(), hosting).await;
+    assert_eq!(invites.borrow().len(), 1);
+
+    room.end().await;
+    let ada_lobby = ada.lobby().await;
+    bix.knows(&[(&ada, ada_lobby.hint())]);
+    invites_when(&mut invites, |i| i.is_empty()).await;
+}
+
+#[tokio::test]
+async fn only_a_signed_in_host_invites_a_friend() {
+    let (ada, bix, cy) = (person(ADA), person(BIX), person(CY));
+    let (room, _) = hosted_by(&bix).await;
+    let (_, ticket) = room.invite(InvitePolicy::OPEN, None).await.unwrap();
+    let guest = Room::join(cy.endpoint().await, &ticket, "cy".into())
+        .await
+        .unwrap();
+    let ada_lobby = ada.lobby().await;
+    ada.knows(&[(&bix, PeerAddr::default()), (&cy, PeerAddr::default())]);
+    bix.knows(&[(&ada, ada_lobby.hint())]);
+    cy.knows(&[(&ada, ada_lobby.hint())]);
+    let invites = ada.link.invites();
+
+    let refused = guest.invite_friend(id(&ada)).await.unwrap_err();
+    assert!(refused.to_string().contains("only the host"), "{refused}");
+    let (unsigned, _) = host().await;
+    assert!(unsigned.friends_seen().is_none());
+    assert!(unsigned.invite_friend(id(&ada)).await.is_err());
+    assert!(invites.borrow().is_empty());
+
+    // The same friend, from the host.
+    room.invite_friend(id(&ada)).await.unwrap();
+    let mut invites = ada.link.invites();
+    let shown = invites_when(&mut invites, |i| !i.is_empty()).await;
+    let invite = shown[0].invite;
+    assert_eq!((shown[0].host, invite.headcount), (bix.device, 2));
 }

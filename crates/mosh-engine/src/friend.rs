@@ -27,6 +27,8 @@ use crate::host::Slots;
 use crate::net::{self, Relays};
 use crate::room::Shared;
 
+mod invite;
+
 /// How often the lobby asks each friend's device.
 pub const POLL_EVERY: Duration = Duration::from_secs(60);
 /// A friend who answered stays in the lobby this long, so one lost ask does not hide them.
@@ -112,6 +114,7 @@ struct Inner {
     serving_unknown: Arc<Semaphore>,
     walk_in_open: AtomicBool,
     learned: broadcast::Sender<(DiscordId, PeerId)>,
+    invites: invite::Invites,
 }
 
 /// What this process knows about one device key of its own: the link that answers for it and the
@@ -153,6 +156,7 @@ impl FriendLink {
             serving_unknown: Arc::new(Semaphore::new(MAX_SERVING_UNKNOWN)),
             walk_in_open: AtomicBool::new(false),
             learned: broadcast::Sender::new(64),
+            invites: Default::default(),
         });
         local(device, |l| l.link = Arc::downgrade(&inner));
         Ok(Self(inner))
@@ -216,6 +220,10 @@ impl FriendLink {
 
     async fn answer(&self, conn: &Connection, mut send: SendStream, frame: &[u8]) -> Option<()> {
         let peer = PeerId(*conn.remote_id().as_bytes());
+        // An invite gets no frame back, so it takes no answer slot.
+        if let Ok(Msg::Invite { .. }) = Msg::parse(frame) {
+            return self.receive_invite(frame, peer);
+        }
         let slots = match self.0.book.borrow().holds(peer) {
             true => &self.0.serving,
             false => &self.0.serving_unknown,
@@ -439,6 +447,7 @@ async fn poll(endpoint: Endpoint, link: FriendLink, seen: watch::Sender<Vec<Seen
             tokio::select! {
                 Some(done) = asks.join_next() => {
                     if let Ok(Some(heard)) = done {
+                        link.withdraw_closed(&heard);
                         last.insert(heard.who.device(), (heard, Instant::now()));
                     }
                     show(&mut last);

@@ -1,0 +1,182 @@
+//! Friend invites over the friend link: a host sends one, and a friend's app keeps the ones it
+//! believes. The rules are `mosh_core::friend_invite`.
+
+use std::sync::{Arc, Mutex, Once, Weak};
+use std::time::Duration;
+
+use iroh::{Endpoint, EndpointAddr};
+use mosh_core::friend::{ALPN, Heard, HostTag, Invite, Msg, Seen, hear_invite};
+use mosh_core::friend_invite::{Inbox, Pending};
+use mosh_core::ids::{PeerAddr, PeerId};
+use mosh_core::pass::DiscordId;
+use tokio::sync::watch;
+use tokio::task::JoinSet;
+
+use super::{
+    ASK_DEADLINE, CLOSE_WAIT, FriendLink, Inner, local, mono_ms, poll, unix_ms, write_frame,
+};
+
+/// The invites a link holds. Their times are on [`mono_ms`], so a change to the system clock
+/// moves no invite's end.
+#[derive(Default)]
+pub(super) struct Invites {
+    inbox: Mutex<Inbox>,
+    /// The invites that stand, changed only under `inbox`'s lock.
+    shown: watch::Sender<Vec<Pending>>,
+    expiring: Once,
+}
+
+impl FriendLink {
+    /// The link that answers for `device`, while one is alive.
+    pub(crate) fn of(device: PeerId) -> Option<Self> {
+        local(device, |l| l.link.upgrade()).map(Self)
+    }
+
+    /// The invites friends sent this app that still stand, the one received longest ago first.
+    pub fn invites(&self) -> watch::Receiver<Vec<Pending>> {
+        self.0.invites.shown.subscribe()
+    }
+
+    /// Removes and returns `from`'s invite, to join its room.
+    pub fn take_invite(&self, from: DiscordId) -> Option<Pending> {
+        self.with_inbox(|inbox, now| inbox.take(from, now))
+    }
+
+    /// Removes `from`'s invite, unanswered. The sender is not told.
+    pub fn dismiss_invite(&self, from: DiscordId) {
+        self.with_inbox(|inbox, _| inbox.dismiss(from));
+    }
+
+    /// How long `invite` still stands. Its `expires_at_ms` is on this process's own monotonic
+    /// clock, which means nothing outside the engine.
+    pub fn invite_time_left(&self, invite: &Pending) -> Duration {
+        left(invite.expires_at_ms)
+    }
+
+    /// Sends `invite` to the device at `addr`. `true` once the frame is written: the link has no
+    /// reply, so this does not say that the device shows it.
+    pub async fn send_invite(
+        &self,
+        endpoint: &Endpoint,
+        addr: EndpointAddr,
+        invite: Invite,
+    ) -> bool {
+        let msg = Msg::Invite {
+            pass: self.0.pass,
+            invite,
+        };
+        let sent = async {
+            let conn = endpoint.connect(addr, ALPN).await.ok()?;
+            let (mut send, _recv) = conn.open_bi().await.ok()?;
+            write_frame(&mut send, &msg.to_bytes()).await?;
+            Some(conn)
+        };
+        let Ok(Some(conn)) = tokio::time::timeout(ASK_DEADLINE, sent).await else {
+            return false;
+        };
+        // The device closes once it has read the frame. Closing first could lose it.
+        let _ = tokio::time::timeout(CLOSE_WAIT, conn.closed()).await;
+        conn.close(0u32.into(), b"");
+        true
+    }
+
+    /// Sends `invite` to each of `friend`'s devices at once. `true` as soon as one send wrote
+    /// its frame; the others finish on their own.
+    pub(crate) async fn send_invite_to_friend(
+        &self,
+        endpoint: &Endpoint,
+        devices: &[(PeerId, PeerAddr)],
+        invite: Invite,
+    ) -> bool {
+        let mut sends = JoinSet::new();
+        for (device, hint) in devices {
+            let Some(addr) = crate::addr::dial_addr(endpoint, *device, hint) else {
+                continue;
+            };
+            let (link, endpoint) = (self.clone(), endpoint.clone());
+            sends.spawn(async move { link.send_invite(&endpoint, addr, invite).await });
+        }
+        while let Some(sent) = sends.join_next().await {
+            if matches!(sent, Ok(true)) {
+                sends.detach_all();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The devices the book holds for `friend`.
+    pub(crate) fn devices_of(&self, friend: DiscordId) -> Vec<(PeerId, PeerAddr)> {
+        let book = self.0.book.borrow();
+        book.friends.get(&friend.get()).cloned().unwrap_or_default()
+    }
+
+    /// Runs the lobby's asking on a room's `endpoint`. Dropping the set stops it.
+    pub(crate) fn ask_on(&self, endpoint: Endpoint) -> (watch::Receiver<Vec<Seen>>, JoinSet<()>) {
+        let (tx, seen) = watch::channel(Vec::new());
+        let mut task = JoinSet::new();
+        task.spawn(poll(endpoint, self.clone(), tx));
+        (seen, task)
+    }
+
+    /// The receiver's whole handling of one invite frame from `peer`. No frame goes back.
+    pub(super) fn receive_invite(&self, frame: &[u8], peer: PeerId) -> Option<()> {
+        let is_friend = |id| self.0.book.borrow().knows(id);
+        let (who, invite) = hear_invite(frame, &peer, &self.0.keys, is_friend, unix_ms()).ok()?;
+        self.learn(who.discord(), peer);
+        self.with_inbox(|inbox, now| inbox.receive(&who, invite, now))
+            .ok()?;
+        self.0.invites.expiring.call_once(|| {
+            tokio::spawn(expire(Arc::downgrade(&self.0), self.invites()));
+        });
+        Some(())
+    }
+
+    /// Drops the invite into a room that its host, answering an ask, no longer says it hosts.
+    pub(super) fn withdraw_closed(&self, heard: &Heard) {
+        let device = heard.who.device();
+        // A host names itself in the tag it makes for this app, the asker.
+        let own = HostTag::of(device, self.0.device);
+        if heard.room.is_none_or(|room| room.host != own) {
+            self.with_inbox(|inbox, _| inbox.withdraw(&device));
+        }
+    }
+
+    /// Runs `f` on the inbox at this moment, then shows what stands.
+    fn with_inbox<T>(&self, f: impl FnOnce(&mut Inbox, u64) -> T) -> T {
+        let invites = &self.0.invites;
+        let mut inbox = invites.inbox.lock().unwrap_or_else(|e| e.into_inner());
+        let now = mono_ms();
+        let out = f(&mut inbox, now);
+        let pending = inbox.pending(now);
+        invites.shown.send_if_modified(|shown| {
+            let changed = *shown != pending;
+            *shown = pending;
+            changed
+        });
+        out
+    }
+}
+
+fn left(expires_at_ms: u64) -> Duration {
+    Duration::from_millis(expires_at_ms.saturating_sub(mono_ms()))
+}
+
+/// Takes each invite off the watch when it ends. Stops when the link drops, which drops the
+/// watch's sender.
+async fn expire(link: Weak<Inner>, mut shown: watch::Receiver<Vec<Pending>>) {
+    loop {
+        let next = shown
+            .borrow_and_update()
+            .iter()
+            .map(|p| p.expires_at_ms)
+            .min();
+        tokio::select! {
+            () = tokio::time::sleep(left(next.unwrap_or(0))), if next.is_some() => {
+                let Some(link) = link.upgrade() else { return };
+                FriendLink(link).with_inbox(|_, _| ());
+            }
+            changed = shown.changed() => if changed.is_err() { return },
+        }
+    }
+}

@@ -724,6 +724,7 @@ mod tests {
             ],
             knocks: vec![knock(5, "Ada", 1, false)],
             known: vec![],
+            invited: vec![],
             hosting: true,
         };
         let ui = gate_ui(&view, &[]);
@@ -802,6 +803,7 @@ mod tests {
                 knock(8, "Host", 3, false),
             ],
             known: vec![peer(1), peer(2)],
+            invited: vec![],
             hosting: true,
         };
         let ui = gate_ui(&view, &["Host", "Bo"]);

@@ -10,6 +10,7 @@ use iroh::endpoint::{Accepting, Connection, RecvStream, SendStream};
 use mosh_core::avatar::{Avatar, Pace};
 use mosh_core::busy::{self, Menu};
 use mosh_core::chatter::{Feeling, Floor, Said, Say, feeling_of};
+use mosh_core::friend_invite::Invited;
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
 use mosh_core::invite::{
     Door, DoorList, Gate, InviteError, InviteId, InviteInfo, InvitePolicy, InviteToken, Knock,
@@ -19,7 +20,7 @@ use mosh_core::latency;
 use mosh_core::looks::Looks;
 use mosh_core::love::{self, Fans, Loves, Play};
 use mosh_core::migrate::{accepts_claim, yields};
-use mosh_core::pass::{Pass, ServiceKey, VerifiedPass};
+use mosh_core::pass::{DiscordId, Pass, ServiceKey, VerifiedPass};
 use mosh_core::playing::{self, Board, Playing, Shown};
 use mosh_core::progress::{self, Progress};
 use mosh_core::remote::{Answered, Desk, Forward, MediaAction, MediaResult};
@@ -123,6 +124,9 @@ pub struct GateView {
     /// The devices the host admitted by hand, in this room or an earlier one, for the app to
     /// save.
     pub known: Vec<PeerId>,
+    /// The friends invited from Discord whose invite still stands, the one invited longest ago
+    /// first.
+    pub invited: Vec<DiscordId>,
     /// Set in every view a live host publishes. The empty view left when hosting ends has it
     /// unset, so the app never saves that view's empty `known` as the host's list.
     pub hosting: bool,
@@ -192,6 +196,8 @@ pub(crate) enum Why {
 
 pub(crate) enum HostCmd {
     Arrive(Arrival),
+    /// The host invited this friend from Discord.
+    InviteFriend(DiscordId),
     /// The handshake task of a knock gave up: its guest left or its connection closed.
     CancelKnock(KnockId),
     Intent {
@@ -392,6 +398,8 @@ pub(crate) struct Actor {
     /// What the room's aliens may say. Each host starts its own: bubbles do not outlive it.
     pub floor: Floor,
     pub gate: Gate,
+    /// The friends this host invited. Like its invites, they die with it.
+    pub invited: Invited,
     pub clock: Clock,
     /// The pass service's keys this host believes ([`mosh_core::pass::SERVICE_KEYS`]).
     pub keys: &'static [ServiceKey],
@@ -1106,6 +1114,7 @@ impl Actor {
             invites: self.gate.invites((self.clock)()),
             knocks: self.gate.knocks().to_vec(),
             known: self.gate.known(),
+            invited: self.invited.pending((self.clock)()),
             hosting: true,
         };
         self.gate_view
@@ -1161,6 +1170,10 @@ impl Actor {
     fn handle(&mut self, cmd: HostCmd, now_ms: u64) {
         match cmd {
             HostCmd::Arrive(a) => self.arrive(a),
+            HostCmd::InviteFriend(friend) => {
+                self.invited.invite(friend, (self.clock)());
+                self.gate_dirty = true;
+            }
             HostCmd::CancelKnock(id) => {
                 self.gate.cancel(id);
                 self.waiting.remove(&id);
@@ -3419,6 +3432,7 @@ mod tests {
             looks: Default::default(),
             floor: Floor::new(),
             gate: Gate::default(),
+            invited: Default::default(),
             clock: Arc::new(|| 0),
             keys: &[],
             waiting: Default::default(),
