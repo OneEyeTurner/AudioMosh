@@ -41,7 +41,7 @@ const ASK_DEADLINE: Duration = Duration::from_secs(6);
 const SERVE_DEADLINE: Duration = crate::host::HELLO_DEADLINE;
 /// How long the answerer waits for the asker to close after the answer is written.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
-/// How long [`Lobby::close`] lets its endpoint close gracefully.
+/// How long [`Lobby::close`] waits for its endpoint to close.
 const CLOSE_GRACE: Duration = Duration::from_millis(300);
 /// Asks from devices in the book that this app answers at once. One more is dropped unanswered.
 const MAX_SERVING: usize = 32;
@@ -435,7 +435,8 @@ impl Lobby {
 
     /// Stops asking and answering, and frees this device's key for a room's endpoint. An ask to
     /// a friend who is away would keep a graceful close waiting for seconds, and the lobby has
-    /// nothing to flush, so after [`CLOSE_GRACE`] the endpoint is dropped, which ends it at once.
+    /// nothing to flush, so the wait is bounded at [`CLOSE_GRACE`]. The close then finishes in
+    /// the background, and a room can bind the key meanwhile.
     pub async fn close(mut self) {
         for task in &mut self.tasks {
             task.abort();
