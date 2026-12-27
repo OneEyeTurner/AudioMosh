@@ -84,6 +84,7 @@
           {:else}
             <span class="help">Everyone who presses Join knocks, and you choose Admit or Deny.</span>
           {/if}
+          <span class="help">The Join button gives this computer's AudioMosh ID to whoever presses it, which can reveal its network address.</span>
         </span>
       </label>
       <div class="seen">

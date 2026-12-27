@@ -3,8 +3,8 @@
 import type { Meta } from "@storybook/svelte-vite";
 import { resumed, room } from "../../fixtures/room";
 import { defaultWorld } from "../../fixtures/world";
-import FriendsCards from "./FriendsCards.svelte";
 import { friends, invitable, type FriendsView, type InviteView } from "./friends";
+import FriendsRail from "./FriendsRail.svelte";
 import InviteCard from "./InviteCard.svelte";
 import InviteFriends from "./InviteFriends.svelte";
 import Placed from "./Placed.svelte";
@@ -27,8 +27,8 @@ export const RoomFull = story(invitable([], true));
 export const NoFriendsAvailable = story({ friends: [], full: false });
 
 const list = friends(false) as Extract<FriendsView, { kind: "friends" }>;
-/** The lobby of a friend Bix invited, with friends list B beside it. */
+/** The lobby of a friend Bix invited, with the friends list at the window's edge. */
 export const InvitedInTheLobby = placed([
   spot(InviteCard, { room: list.rooms[0] }, { into: ".lobby .panel", at: { before: ":scope > label.field" } }),
-  spot(FriendsCards, { view: list }, { into: ".lobby .mid", at: "end" }),
+  spot(FriendsRail, { view: list }, { into: ".lobby .mid", at: "end" }),
 ]);

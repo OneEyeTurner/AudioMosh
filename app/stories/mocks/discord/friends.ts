@@ -46,9 +46,19 @@ const cleo = friend("Cleo", "cleopatch", 3, "idle");
 const dot = friend("Dot", "dot.dot", 4, "dnd");
 const miro = friend("Miro", "miro_ok", 7);
 const open = [friend("Echo", "echo.fm", 6, "online", "Playing Star Kiln"), friend("Juno", "junebug", 9, "idle"), friend("Pax", "pax.pax", 11, "dnd", "Watching a stream"), friend("Wren", "wrenly", 12)];
+const more = [
+  friend("Fern", "fern.gully", 13, "online", "Listening to Spotify"),
+  friend("Gus", "gusto", 14, "idle"),
+  friend("Hale", "hale_storm", 15),
+  friend("Ivo", "ivo.ivo", 16, "dnd"),
+  friend("Kit", "kitkit", 17, "online", "Playing Moth Garden"),
+  friend("Lark", "larkspur", 18),
+  friend("Moss", "moss.fm", 19, "idle"),
+  friend("Nell", "nellie", 20, "online", "Watching a stream"),
+];
 
-/** Eight friends: four in three rooms, four with AudioMosh open. */
-export function friends(live: boolean): FriendsView {
+/** Four friends in three rooms, and `idle` of the twelve who only have AudioMosh open. */
+export function friends(live: boolean, idle = open.length): FriendsView {
   return {
     kind: "friends",
     rooms: [
@@ -56,7 +66,7 @@ export function friends(live: boolean): FriendsView {
       { host: "Miro", friends: [miro], count: 2, cap: 8 },
       { host: "Dot", friends: [dot], count: 16, cap: 16 },
     ],
-    open,
+    open: [...open, ...more].slice(0, idle),
     live,
   };
 }

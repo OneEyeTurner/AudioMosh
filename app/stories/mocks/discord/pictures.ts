@@ -31,6 +31,16 @@ const rings = uri(
 const peaks = uri(
   `<rect width="64" height="64" fill="#bae6fd"/><circle cx="47" cy="16" r="6" fill="#fff"/><path d="M0 56l20-30 12 16 10-12 22 26v8H0z" fill="#334155"/><path d="M20 26l6 8-6 2-5-2z" fill="#f8fafc"/>`,
 );
+const moon = uri(
+  `<rect width="64" height="64" fill="#1e293b"/><circle cx="30" cy="30" r="17" fill="#e2e8f0"/><circle cx="38" cy="25" r="15" fill="#1e293b"/><circle cx="48" cy="46" r="2" fill="#e2e8f0"/><circle cx="14" cy="50" r="1.5" fill="#e2e8f0"/>`,
+);
+const waves = uri(
+  `<rect width="64" height="64" fill="#ccfbf1"/><path d="M0 26c8-8 16-8 24 0s16 8 24 0 12-6 16-2v12H0z" fill="#2dd4bf"/><path d="M0 40c8-8 16-8 24 0s16 8 24 0 12-6 16-2v26H0z" fill="#0f766e"/>`,
+);
+const checks = uri(
+  `<rect width="64" height="64" fill="#fafafa"/><path d="M0 0h16v16H0zM32 0h16v16H32zM16 16h16v16H16zM48 16h16v16H48zM0 32h16v16H0zM32 32h16v16H32zM16 48h16v16H16zM48 48h16v16H48z" fill="#7c3aed"/>`,
+);
+const bolt = uri(`<rect width="64" height="64" fill="#facc15"/><path d="M36 8L16 36h13l-3 20 22-30H34z" fill="#18181b"/>`);
 
 /** A picture for each made-up friend, by name. */
 export const PICTURES = {
@@ -39,8 +49,16 @@ export const PICTURES = {
   Cleo: sunset,
   Dot: portrait("#fecdd3", "#8d5a3b", "#1c1917", "#be123c", "bun"),
   Echo: rings,
+  Fern: portrait("#d9f99d", "#a9714b", "#14532d", "#3f6212", "bun"),
+  Gus: bolt,
+  Hale: moon,
+  Ivo: portrait("#e2e8f0", "#f0c8a8", "#111827", "#334155", "crop"),
   Juno: plant,
+  Kit: checks,
+  Lark: portrait("#fed7aa", "#6f4630", "#facc15", "#9a3412", "bob"),
   Miro: portrait("#a7f3d0", "#f1c9a5", "#b45309", "#065f46", "crop"),
+  Moss: waves,
+  Nell: portrait("#ddd6fe", "#e3ad86", "#7f1d1d", "#5b21b6", "bun"),
   Pax: peaks,
   Wren: portrait("#fde68a", "#c98f62", "#f8fafc", "#7c2d12", "crop"),
 };

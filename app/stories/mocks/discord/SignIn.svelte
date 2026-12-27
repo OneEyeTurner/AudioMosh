@@ -1,5 +1,5 @@
 <script lang="ts">
-  // What every friends list shows before sign-in.
+  // What the friends list shows before sign-in.
 </script>
 
 <div class="prompt">
