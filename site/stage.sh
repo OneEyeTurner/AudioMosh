@@ -4,6 +4,8 @@
 set -euo pipefail
 host=$1 out=$2
 here=$(cd "$(dirname "$0")" && pwd)
+# A file already there would be published with the page.
+if [ -e "$out" ]; then echo "stage.sh: $out exists" >&2; exit 2; fi
 mkdir -p "$out/join"
 cp "$here"/join/{index.html,join.js,join.css,icon.png} "$out/join/"
 case $host in

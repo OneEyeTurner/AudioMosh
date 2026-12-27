@@ -470,9 +470,9 @@ Must be true first:
 
 - [ ] A stable release that contains #278 is published (0.5.1 does not; the next one will), and it has been the latest stable release for at least two weeks, so the updater has moved every friend who opens the app. Dev-channel builds had it sooner.
 - [ ] `node site/test/served.cjs https://audiomosh.party` passes, and the last `site-cloudflare` run on `main` is green.
-- [ ] The zone is hardened: Always Use HTTPS, minimum TLS 1.2, SSL Full (strict), DNSSEC. The domain renews by itself and the registrar and Cloudflare accounts use two-factor sign-in.
+- [ ] The zone is hardened: Always Use HTTPS, minimum TLS 1.2, SSL Full (strict), DNSSEC, and Rocket Loader, Email Address Obfuscation, Web Analytics injection and Bot Fight Mode off. The domain renews by itself and the registrar and Cloudflare accounts use two-factor sign-in.
 - [ ] The owner has closed or accepted the Cloudflare token risk in the design ("Residual risks the domain adds").
-- [ ] Nothing but the `audiomosh-site` Pages project answers on `audiomosh.party`.
+- [ ] Nothing but the `audiomosh-site` Pages project answers on `audiomosh.party`: no Worker route and no rule on the apex.
 
 Then, in one PR, `feat(invite): write invite links on audiomosh.party`:
 

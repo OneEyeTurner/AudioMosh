@@ -134,9 +134,12 @@ test("only the page's four files are staged, on either host", { skip: process.pl
       e.isDirectory() ? list(dir, at + e.name + "/") : [at + e.name]).sort();
   const page = ["join/icon.png", "join/index.html", "join/join.css", "join/join.js"];
   for (const [host, extra] of [["github", []], ["cloudflare", ["_headers", "_redirects"]]]) {
-    const out = fs.mkdtempSync(path.join(os.tmpdir(), "mosh-site-"));
-    execFileSync("bash", [path.join(ROOT, "site/stage.sh"), host, out]);
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mosh-site-"));
+    const out = path.join(tmp, "out");
+    const stage = () => execFileSync("bash", [path.join(ROOT, "site/stage.sh"), host, out], { stdio: "pipe" });
+    stage();
     assert.deepEqual(list(out), [...extra, ...page]);
-    fs.rmSync(out, { recursive: true });
+    assert.throws(stage, "a directory that exists is refused");
+    fs.rmSync(tmp, { recursive: true });
   }
 });

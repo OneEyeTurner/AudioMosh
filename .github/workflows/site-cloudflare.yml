@@ -2,8 +2,8 @@
 # pages.yml publishes the same files to GitHub Pages, where every link made so far points. The
 # page reads every invite clicked while it is served, so this workflow, site/ and the Cloudflare
 # token are part of the trusted base: the action is pinned by commit, wrangler and everything it
-# installs are pinned by hash in site/deploy/package-lock.json, and only the upload step sees the
-# token. docs/design/invites.md, "The page on audiomosh.party", has the rules.
+# installs are pinned by hash in site/deploy/package-lock.json, and in this workflow only the
+# upload step sees the token (storybook-pages.yml holds the same token more loosely). docs/design/invites.md, "The page on audiomosh.party", has the rules.
 name: site-cloudflare
 
 on:
