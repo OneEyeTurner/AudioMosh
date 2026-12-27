@@ -1,6 +1,6 @@
 name: api
 
-# Tests the pass service (services/api). It deploys nothing: no job here holds a Cloudflare token.
+# Tests the pass service (services/api). It deploys nothing: api-deploy.yml does, from main.
 # The Rust side of the shared test vectors runs in ci.yml, with mosh-core's tests.
 on:
   push:
