@@ -1,6 +1,6 @@
 # Discord Rich Presence
 
-With the setting "Show AudioMosh on my Discord profile" on, a member's Discord profile shows:
+With the setting "Show my room on my Discord profile" on, a member's Discord profile shows:
 
 - **Moshing with friends**
 - Hosting or Listening, and Live or Queue, for example "Hosting · Live (3 of 16)"
@@ -8,7 +8,7 @@ With the setting "Show AudioMosh on my Discord profile" on, a member's Discord p
 - the AudioMosh logo
 - a **Get AudioMosh** button that opens the latest release. Discord shows buttons to other people only, never on your own profile.
 
-It never shows the room ticket, the room secret, an address, names or track titles. The setting is off until each member turns it on. A host can also turn on **Let Discord friends ask to join** (below), which swaps the button for Discord's own **Ask to Join**. `ARCHITECTURE.md` (Discord Rich Presence) has the design.
+It never shows the room ticket, the room secret, an address, names or track titles. The setting is off until each member turns it on. A host can also turn on **Put a Join button on my profile** (below), which swaps the button for Discord's own join button. Discord words that button, and may show it as **Ask to Join**. `ARCHITECTURE.md` (Discord Rich Presence) has the design.
 
 Presence needs a Discord application. Its id, `1579251998383939636`, is `DISCORD_APP_ID` in `app/src-tauri/src/presence/mod.rs`, so every build shows the setting. A build whose id is not a Discord id hides the setting and never talks to Discord.
 
@@ -35,7 +35,7 @@ Presence needs nothing else: no secret, no OAuth and no redirect URL. [Sign in w
 
 Do this on each OS with the Discord desktop app running and signed in. A second Discord account, or a friend, sees what others see. The web version of Discord has no local socket, so presence needs the desktop app.
 
-1. Open AudioMosh, then **Settings**, and under **Discord** turn on **Show AudioMosh on my Discord profile**.
+1. Open AudioMosh, then **Settings**, and under **Discord** turn on **Show my room on my Discord profile**.
 2. Host a room. Within a few seconds your profile shows "Moshing with friends", "Hosting · Live (1 of 16)", the logo and a timer counting up from 0:00.
 3. Have a friend join. Within about 15 s the count reads 2 of 16, and on the friend's profile (with the setting on) "Listening · Live (2 of 16)".
 4. Switch the room to Queue mode. Within about 15 s the state reads "Hosting · Queue".
@@ -49,9 +49,11 @@ Do this on each OS with the Discord desktop app running and signed in. A second 
 
 Linux: test the Discord `.deb` or `.tar.gz`, and the Flatpak (`com.discordapp.Discord`) if you can. A Snap build is looked for too. The Flatpak socket is found only when the Flatpak shares it in `$XDG_RUNTIME_DIR/app/com.discordapp.Discord/`, as it does by default.
 
-## Let Discord friends ask to join
+## Put a Join button on my profile
 
-Off by default, and only while **Show AudioMosh on my Discord profile** is on. While the member hosts, the app makes an invite labelled `Discord` that always asks first, and puts its **join code** on the profile as Discord's join secret. Discord then shows **Ask to Join** instead of **Get AudioMosh**.
+Before friends could walk in, this setting was **Let Discord friends ask to join**, and everyone who used it knocked. Now a Discord friend of a signed-in host who presses it walks in, unless the host turns off **Friends can walk in**: the join code is the same always-ask invite, and the friend's pass is what skips the knock (`docs/design/invites.md`, decision 9). Everyone else knocks, as described below.
+
+Off by default, and only while **Show my room on my Discord profile** is on. While the member hosts, the app makes an invite labelled `Discord` that always asks first, and puts its **join code** on the profile as Discord's join secret. Discord then shows **Ask to Join** instead of **Get AudioMosh**.
 
 1. A friend clicks **Ask to Join** on the host's profile. Discord asks the host's AudioMosh, which says yes at once: the real gate is the knock.
 2. The friend clicks **Join** in Discord. Discord opens their AudioMosh through `discord-1579251998383939636://`, and hands it the join code over its local socket.
@@ -70,13 +72,13 @@ What Discord gets: the join code alone, which is a `mosh2` ticket with the host'
 
 You need two Discord accounts that are friends, on two computers (or one computer and a friend). Use dev builds of `main` on both: AudioMosh with Get dev builds (from main) ticked in Settings, About, Updates.
 
-1. On the host, turn on **Show AudioMosh on my Discord profile** and **Let Discord friends ask to join**, then host a room.
+1. On the host, turn on **Show my room on my Discord profile** and **Put a Join button on my profile**, then host a room.
 2. On the friend's Discord, open the host's profile. It shows **Ask to Join**, not **Get AudioMosh**. If it shows the button, Discord ignores the join secret: stop and report it.
 3. Click **Ask to Join**. With AudioMosh closed on the friend's computer, Discord shows **Join** after a moment; click it. AudioMosh opens, and the lobby shows "Invite link opened" with a host device fingerprint. Check it against the host's.
 4. Click **Join this room**. The host sees a knock card through `Discord`. Click **Admit**. The friend is in.
 5. Repeat with AudioMosh already open on the friend's computer. The form fills in the open window.
-6. On the host, turn **Let Discord friends ask to join** off. Within a second or two the friend sees **Get AudioMosh** again (or no activity for up to 15 s). A Join clicked from an older Discord message now fails with a turned-off invite.
-   Turn **Show AudioMosh on my Discord profile** off and on again: **Let Discord friends ask to join** is unticked, and the profile shows **Get AudioMosh** until you tick it.
+6. On the host, turn **Put a Join button on my profile** off. Within a second or two the friend sees **Get AudioMosh** again (or no activity for up to 15 s). A Join clicked from an older Discord message now fails with a turned-off invite.
+   Turn **Show my room on my Discord profile** off and on again: **Put a Join button on my profile** is unticked, and the profile shows **Get AudioMosh** until you tick it.
 7. Turn it on, then click **Turn off all links** in the invite panel. The profile drops **Ask to Join**. It comes back only after the setting goes off and on.
 8. Leave the room. The profile clears.
 

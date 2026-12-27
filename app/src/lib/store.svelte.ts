@@ -7,7 +7,7 @@ import { DEFAULT_SETTINGS, hostIntent, hostRule, migrate, type Settings } from "
 import type { Category, Entry } from "./categories";
 import { EMPTY_INBOX, INVALID_LINK, clock, lapseDelay, linkMessage, newer, tooSoon, type InboxView } from "./invite";
 import { DEFAULT_LINK_SETTINGS, EMPTY_GATE, copiedText, nextSettle, settleCards, type GateUi, type LinkSettings, type Slot } from "./invites";
-import { hostChangedText, iso, lovedText } from "./notice";
+import { hostChangedText, iso, lovedText, newDeviceText } from "./notice";
 import { resetToast, turnToast } from "./turns";
 import { claimFor, claimLabel, NO_ENDS, spotlightFreed, type MyEnds } from "./spotlight";
 import { joinOffer, multiNotice, seatMoves, takenOff } from "./join";
@@ -353,6 +353,9 @@ class RoomStore {
       },
       loved: (e) => {
         if (this.phase === "room") this.toast(lovedText(e), "love");
+      },
+      friendNewDevice: (name) => {
+        if (this.phase === "room") this.toast(newDeviceText(name), "info");
       },
       pressed: (e) => {
         const a = answered(this.press, e, performance.now());

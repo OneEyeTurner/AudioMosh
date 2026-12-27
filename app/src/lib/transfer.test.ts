@@ -44,7 +44,7 @@ test("a waiting knock and Ask to Join each add a line before the last", () => {
   const lines = transferConfirmLines("Bo", ["Gus"], true);
   assert.equal(lines.length, 5);
   assert.equal(lines[2], `${iso("Gus")} is waiting to be let in. ${iso("Gus")} will need a new link from ${iso("Bo")}.`);
-  assert.equal(lines[3], "Ask to Join leaves your Discord profile.");
+  assert.equal(lines[3], "The Join button leaves your Discord profile.");
 });
 
 test("several knocks share one line", () => {

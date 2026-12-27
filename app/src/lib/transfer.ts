@@ -24,7 +24,7 @@ export function transferConfirmLines(to: string, waiting: string[], askToJoin: b
   ];
   if (waiting.length === 1) lines.push(`${iso(waiting[0])} is waiting to be let in. ${iso(waiting[0])} will need a new link from ${iso(to)}.`);
   else if (waiting.length > 1) lines.push(`${waiting.length} people are waiting to be let in. They will need a new link from ${iso(to)}.`);
-  if (askToJoin) lines.push("Ask to Join leaves your Discord profile.");
+  if (askToJoin) lines.push("The Join button leaves your Discord profile.");
   lines.push("You stay in the room with your shares and songs.");
   return lines;
 }

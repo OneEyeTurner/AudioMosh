@@ -9,6 +9,7 @@ mod e2e;
 mod favorites;
 mod files;
 mod friends;
+mod friends_door;
 mod handoff;
 mod invite_link;
 mod invites;
@@ -156,6 +157,7 @@ fn main() {
         .manage(commands::AppState::default())
         .manage(commands::Joining::default())
         .manage(invites::ForgetKnown::default())
+        .manage(friends_door::FriendsDoor::default())
         .manage(levels::Wanted::default())
         .manage(lasers::OpenMenu::default())
         .manage(search::Searches::default())
@@ -173,6 +175,8 @@ fn main() {
             {
                 let s = store.get();
                 presence::show(app.handle(), s.discord_presence, s.discord_join);
+                app.state::<friends_door::FriendsDoor>()
+                    .set_walk_in(s.friends_walk_in);
             }
             app.manage(store);
             app.manage(favorites::Favorites::load(

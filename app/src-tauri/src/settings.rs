@@ -905,6 +905,8 @@ pub async fn set_settings(
     crate::commands::apply_room_control(&app);
     crate::lasers::apply_menu_presence(&app);
     crate::presence::show(&app, saved.discord_presence, saved.discord_join);
+    app.state::<crate::friends_door::FriendsDoor>()
+        .set_walk_in(saved.friends_walk_in);
     Ok(saved)
 }
 
@@ -919,6 +921,8 @@ pub async fn reset_settings(app: AppHandle, store: State<'_, SettingsStore>) -> 
     crate::commands::apply_room_control(&app);
     crate::lasers::apply_menu_presence(&app);
     crate::presence::show(&app, saved.discord_presence, saved.discord_join);
+    app.state::<crate::friends_door::FriendsDoor>()
+        .set_walk_in(saved.friends_walk_in);
     Ok(saved)
 }
 
