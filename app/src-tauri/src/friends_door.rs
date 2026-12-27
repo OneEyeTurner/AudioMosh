@@ -54,11 +54,12 @@ fn walk_in_list(walk_in: bool, friends: Option<&[u64]>) -> Option<Vec<u64>> {
 pub async fn follow(app: AppHandle, session: Arc<Session>) {
     let door = app.state::<FriendsDoor>();
     let rail = app.state::<Rail>().inner().clone();
+    let room = rail.next_room();
     follow_room(
         session.room(),
         door.walk_in.subscribe(),
         door.friends.subscribe(),
-        move |open| rail.set_walk_in_open(open),
+        move |open| rail.set_walk_in_open(room, open),
     )
     .await;
 }

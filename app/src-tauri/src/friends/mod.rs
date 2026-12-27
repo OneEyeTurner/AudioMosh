@@ -123,6 +123,9 @@ struct Shared {
 struct Now {
     link: Option<FriendLink>,
     walk_in: bool,
+    /// The room whose word `walk_in` is. A room that hosted before it has no say any more.
+    walk_in_room: u64,
+    rooms: u64,
 }
 
 /// What [`Rail::reconcile`] moves, one caller at a time.
@@ -212,9 +215,22 @@ impl Rail {
         self.now().link.clone()
     }
 
-    /// The host's word that a friend who asks would be let in. A new link starts with it.
-    pub fn set_walk_in_open(&self, open: bool) {
+    /// Names the next room that will say whether friends may walk in. An older room's word, such
+    /// as the "no" its follow says as it ends, then changes nothing.
+    pub fn next_room(&self) -> u64 {
         let mut now = self.now();
+        now.rooms += 1;
+        now.rooms
+    }
+
+    /// The host's word, from the room [`Self::next_room`] named `room`, that a friend who asks
+    /// would be let in. A new link starts with it.
+    pub fn set_walk_in_open(&self, room: u64, open: bool) {
+        let mut now = self.now();
+        if room < now.walk_in_room {
+            return;
+        }
+        now.walk_in_room = room;
         now.walk_in = open;
         if let Some(link) = &now.link {
             link.set_walk_in_open(open);

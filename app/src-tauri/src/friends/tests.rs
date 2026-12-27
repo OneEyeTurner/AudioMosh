@@ -507,7 +507,8 @@ async fn a_new_link_starts_with_the_walk_in_word_and_a_change_reaches_it() {
     let bix = SecretKey::generate();
     me.befriend(&[(BIX, "Bix", &[])]).await;
     // Said before there is any link, as for a member who signs in while hosting.
-    me.rail.set_walk_in_open(true);
+    let first = me.rail.next_room();
+    me.rail.set_walk_in_open(first, true);
     me.sign_in().await;
     // A room on this device's key, as the app hosts one, answers for it.
     let _hold = me.rail.hold().await;
@@ -521,8 +522,13 @@ async fn a_new_link_starts_with_the_walk_in_word_and_a_change_reaches_it() {
         _ => panic!("no answer"),
     };
     assert_eq!(walk_in().await, Some(WalkIn::Yes));
-    me.rail.set_walk_in_open(false);
+    me.rail.set_walk_in_open(first, false);
     assert_eq!(walk_in().await, Some(WalkIn::No));
+    // A room that hosted earlier ends late: its "no" does not shut the room that hosts now.
+    let second = me.rail.next_room();
+    me.rail.set_walk_in_open(second, true);
+    me.rail.set_walk_in_open(first, false);
+    assert_eq!(walk_in().await, Some(WalkIn::Yes));
 }
 
 #[tokio::test]
