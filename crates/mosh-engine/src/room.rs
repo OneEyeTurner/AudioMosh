@@ -1766,7 +1766,6 @@ impl Driver {
             looks: Default::default(),
             floor: Floor::new(),
             gate,
-            invited: Default::default(),
             clock: self.clock.clone(),
             keys: self.keys,
             waiting: Default::default(),

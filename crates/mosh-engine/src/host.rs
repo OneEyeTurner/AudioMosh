@@ -10,7 +10,6 @@ use iroh::endpoint::{Accepting, Connection, RecvStream, SendStream};
 use mosh_core::avatar::{Avatar, Pace};
 use mosh_core::busy::{self, Menu};
 use mosh_core::chatter::{Feeling, Floor, Said, Say, feeling_of};
-use mosh_core::friend_invite::Invited;
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
 use mosh_core::invite::{
     Door, DoorList, Gate, InviteError, InviteId, InviteInfo, InvitePolicy, InviteToken, Knock,
@@ -400,8 +399,6 @@ pub(crate) struct Actor {
     /// What the room's aliens may say. Each host starts its own: bubbles do not outlive it.
     pub floor: Floor,
     pub gate: Gate,
-    /// The friends this host invited. Like its invites, they die with it.
-    pub invited: Invited,
     pub clock: Clock,
     /// The pass service's keys this host believes ([`mosh_core::pass::SERVICE_KEYS`]).
     pub keys: &'static [ServiceKey],
@@ -1116,7 +1113,7 @@ impl Actor {
             invites: self.gate.invites((self.clock)()),
             knocks: self.gate.knocks().to_vec(),
             known: self.gate.known(),
-            invited: self.invited.pending((self.clock)()),
+            invited: self.gate.invited((self.clock)()),
             hosting: true,
         };
         self.gate_view
@@ -1173,11 +1170,11 @@ impl Actor {
         match cmd {
             HostCmd::Arrive(a) => self.arrive(a),
             HostCmd::InviteFriend(friend) => {
-                self.invited.invite(friend, (self.clock)());
+                self.gate.invite_friend(friend, (self.clock)());
                 self.gate_dirty = true;
             }
             HostCmd::UninviteFriend(friend) => {
-                self.invited.forget(friend);
+                self.gate.uninvite_friend(friend);
                 self.gate_dirty = true;
             }
             HostCmd::CancelKnock(id) => {
@@ -3438,7 +3435,6 @@ mod tests {
             looks: Default::default(),
             floor: Floor::new(),
             gate: Gate::default(),
-            invited: Default::default(),
             clock: Arc::new(|| 0),
             keys: &[],
             waiting: Default::default(),

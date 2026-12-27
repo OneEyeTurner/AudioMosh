@@ -142,14 +142,14 @@ impl Inbox {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Guest {
     friend: DiscordId,
     expires_at_ms: u64,
 }
 
 /// The friends a room has invited. It lives and dies with the room.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Invited {
     /// Ordered by last invite, the longest ago first.
     guests: Vec<Guest>,
@@ -171,14 +171,21 @@ impl Invited {
 
     /// Whether the gate lets `friend` in with no link and no knock.
     pub fn admits(&self, friend: DiscordId, now_ms: u64) -> bool {
-        self.guests
-            .iter()
-            .any(|g| g.friend == friend && now_ms < g.expires_at_ms)
+        self.since(friend, now_ms).is_some()
     }
 
-    /// Forgets `friend`'s invite: they are in, or it never reached them.
-    pub fn forget(&mut self, friend: DiscordId) {
-        self.guests.retain(|g| g.friend != friend);
+    /// When the host sent `friend` the invite that stands at `now_ms`.
+    pub fn since(&self, friend: DiscordId, now_ms: u64) -> Option<u64> {
+        self.guests
+            .iter()
+            .find(|g| g.friend == friend && now_ms < g.expires_at_ms)
+            .map(|g| g.expires_at_ms - INVITE_TTL_MS)
+    }
+
+    /// Forgets the invites of everyone `keep` refuses: they are in, the host turned them away
+    /// since, or the invite never reached them.
+    pub fn retain(&mut self, keep: impl Fn(DiscordId) -> bool) {
+        self.guests.retain(|g| keep(g.friend));
     }
 
     /// The friends invited and not yet in, the one invited longest ago first.
@@ -400,7 +407,7 @@ mod tests {
         let mut invited = Invited::default();
         invited.invite(id(1), NOW);
         invited.invite(id(2), NOW);
-        invited.forget(id(1));
+        invited.retain(|friend| friend != id(1));
         assert!(!invited.admits(id(1), NOW));
         assert_eq!(invited.pending(NOW), [id(2)]);
     }
