@@ -1,45 +1,64 @@
+<script lang="ts" module>
+  import type { Component } from "svelte";
+
+  /** One mock component and where in the app it goes. */
+  export interface Placement {
+    /** `spot` checks the props against the component. */
+    Mock: Component<any>;
+    props: Record<string, unknown>;
+    /** A selector for the element the mock goes in. */
+    into: string;
+    /** First or last in it, or before the child `before` selects. */
+    at: "start" | "end" | { before: string };
+    /** Hides what the app shows in that element, so the mock stands in for it. */
+    replace?: boolean;
+  }
+</script>
+
 <script lang="ts">
-  // The real app on the mock backend, with one mock component mounted inside it once the element
-  // `into` names is on the page. Nothing under `app/src` knows the mock is there.
-  import { mount, onMount, unmount, type Component } from "svelte";
+  // The real app on the mock backend, with mock components mounted inside it once the elements
+  // they go in are on the page. Nothing under `app/src` knows the mocks are there.
+  import { mount, onMount, unmount } from "svelte";
   import type { AccentChoice } from "../../../src/lib/settings";
-  import { defaultWorld } from "../../fixtures/world";
+  import { defaultWorld, type World } from "../../fixtures/world";
   import type { Shade } from "../../looks";
   import Screen from "../../screens/Screen.svelte";
 
   interface Props {
     theme: Shade;
     accent: AccentChoice;
-    /** A selector for the element the mock goes in. */
-    into: string;
-    at: "start" | "end";
-    /** Hides what the app shows in that element, so the mock stands in for it. */
-    replace?: boolean;
-    /** `placed` checks the props against the component. */
-    Mock: Component<any>;
-    props: Record<string, unknown>;
+    mocks: Placement[];
+    world?: () => World;
   }
-  let { theme, accent, into, at, replace = false, Mock, props }: Props = $props();
+  let { theme, accent, mocks, world = defaultWorld }: Props = $props();
 
   onMount(() => {
-    let placed: Record<string, unknown> | null = null;
+    // A dialog that closes takes its mock along. The next one it opens gets a new mock.
+    const placed = new Map<Placement, { target: Element; mock: Record<string, unknown> }>();
     const place = () => {
-      const target = document.querySelector(into);
-      if (!target || placed) return;
-      target.classList.toggle("mock-replaces", replace);
-      placed = mount(Mock, { target, anchor: at === "start" ? (target.firstChild ?? undefined) : undefined, props });
+      for (const m of mocks) {
+        const was = placed.get(m);
+        if (was?.target.isConnected) continue;
+        if (was) void unmount(was.mock);
+        placed.delete(m);
+        const target = document.querySelector(m.into);
+        const anchor = m.at === "end" ? undefined : m.at === "start" ? target?.firstChild : target?.querySelector(m.at.before);
+        if (!target || anchor === null) continue;
+        target.classList.toggle("mock-replaces", !!m.replace);
+        placed.set(m, { target, mock: mount(m.Mock, { target, anchor, props: m.props }) });
+      }
     };
     const seen = new MutationObserver(place);
     seen.observe(document.body, { childList: true, subtree: true });
     place();
     return () => {
       seen.disconnect();
-      if (placed) void unmount(placed);
+      for (const { mock } of placed.values()) void unmount(mock);
     };
   });
 </script>
 
-<Screen world={defaultWorld} {theme} {accent} />
+<Screen {world} {theme} {accent} />
 
 <style>
   :global(.mock-replaces > :not(.mock-root)) { display: none !important; }

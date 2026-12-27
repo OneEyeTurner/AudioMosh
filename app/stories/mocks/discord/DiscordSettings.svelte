@@ -1,5 +1,6 @@
 <script lang="ts">
-  // A mock of the Discord category of Settings with sign-in. The boxes tick and nothing else happens.
+  // A mock of the Discord category of Settings with sign-in. It stands in for today's two boxes: one
+  // box is left, and the Join button it shows replaces Ask to join. The boxes tick and nothing else happens.
   import Wordmark from "../../../src/lib/Wordmark.svelte";
   import DiscordFace from "./DiscordFace.svelte";
   import type { Account } from "./friends";
@@ -59,23 +60,30 @@
           {#if !list}
             <span class="help">Needs your Discord friends list.</span>
           {:else if list.live}
-            <span class="help">The lobby shows who is online and what they are doing. Discord gave AudioMosh more access for this, including invites and managing your friends list. AudioMosh never changes your friends list.</span>
+            <span class="help">Friends who have AudioMosh open show their Discord status and what they are doing. Discord gave AudioMosh more access for this, including invites and managing your friends list. AudioMosh never changes your friends list.</span>
             <span class="help">Turning this off stops AudioMosh reading status at once. Friends stay listed either way.</span>
           {:else}
-            <span class="help">See who is online and what they are doing. Friends are listed without this.</span>
+            <span class="help">See the Discord status of friends who have AudioMosh open, and what they are doing. Friends are listed without this.</span>
             <span class="help">When you tick this, Discord asks you for more access, including invites and managing your friends list. Discord offers it only as one bundle. AudioMosh never changes your friends list.</span>
           {/if}
         </span>
       </label>
     </div>
+  {/if}
 
-    <div class="group" role="group" aria-labelledby="mock-discord-profile">
-      <h4 id="mock-discord-profile" class="card-title">Your Discord profile</h4>
+  <div class="group" role="group" aria-labelledby="mock-discord-profile">
+    <h4 id="mock-discord-profile" class="card-title">Your Discord profile</h4>
+    <div class="profile">
       <label class="check">
         <input type="checkbox" checked />
         <span>
           <span class="setting-label">Show my room on my Discord profile</span>
           <span class="help">While you are in a room your profile says Listening to AudioMosh, with a Join button. Friends see how many people are in the room, never names or songs.</span>
+          {#if account.kind === "signedIn"}
+            <span class="help">A friend who presses Join walks in, unless you turn off Friends can walk in. Everyone else knocks, and you choose Admit or Deny.</span>
+          {:else}
+            <span class="help">Everyone who presses Join knocks, and you choose Admit or Deny.</span>
+          {/if}
         </span>
       </label>
       <div class="seen">
@@ -91,15 +99,12 @@
         </div>
       </div>
     </div>
-  {:else}
-    <!-- Signed out, today's two boxes stay as they are, under this heading. -->
-    <h4 class="card-title next">Your Discord profile</h4>
-  {/if}
+  </div>
 </div>
 
 <style>
   .mock-root, .group { display: flex; flex-direction: column; gap: 14px; }
-  .group + .group, .next { margin-top: 12px; }
+  .group + .group { margin-top: 12px; }
   .discord { background: #5865f2; color: #fff; }
   .discord:hover { background: #5865f2; filter: brightness(1.1); }
   .who { display: flex; align-items: center; gap: 12px; }
@@ -111,10 +116,13 @@
   .check input { accent-color: var(--accent-strong); width: 16px; height: 16px; margin: 2px 0 0; flex: none; }
   .check > span { display: flex; flex-direction: column; gap: 2px; }
   .check.off { opacity: 0.55; cursor: default; }
-  .seen { display: flex; flex-direction: column; gap: 6px; margin-left: 26px; }
-  .activity { display: flex; align-items: center; gap: 12px; max-width: 340px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--bg); border: 1px solid var(--border); }
-  .app { flex: none; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 10px; background: var(--surface-2); }
+  /* The box, and beside it what it puts on the profile. */
+  .profile { display: flex; align-items: flex-start; gap: 20px; }
+  .profile .check { flex: 1; min-width: 0; }
+  .seen { flex: none; width: 270px; display: flex; flex-direction: column; gap: 6px; }
+  .activity { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--bg); border: 1px solid var(--border); }
+  .app { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; background: var(--surface-2); }
   .app :global(.text) { display: none; }
-  .kicker { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+  .kicker { font-size: 10px; font-weight: 600; letter-spacing: 0.03em; white-space: nowrap; text-transform: uppercase; color: var(--muted); }
   .join { cursor: default; }
 </style>
