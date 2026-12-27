@@ -514,39 +514,45 @@ impl DiscordStore {
     }
 
     async fn keep_token(&self, now_ms: u64) {
-        let due = |s: &SignedIn| {
-            (token_due(s.account.tokens.expires_at_ms, now_ms) && s.token.ready(now_ms))
-                .then_some(())
-        };
+        let due = |s: &SignedIn| token_due(s.account.tokens.expires_at_ms, now_ms).then_some(());
         if self.read(due).is_some() {
             self.renew_token(now_ms).await;
         }
     }
 
-    /// Trades the refresh token for new tokens. One that Discord no longer takes signs out.
-    /// Only under [`Self::work`].
-    async fn renew_token(&self, now_ms: u64) {
-        let Some(client) = &self.client else { return };
-        let spend = |s: &SignedIn| Some((s.account.tokens.refresh.clone(), s.account.profile.id));
+    /// Trades the refresh token for new tokens, unless the last try says to wait. One that
+    /// Discord no longer takes signs out. True when the account holds new tokens. Only under
+    /// [`Self::work`].
+    async fn renew_token(&self, now_ms: u64) -> bool {
+        let Some(client) = &self.client else {
+            return false;
+        };
+        let spend = |s: &SignedIn| {
+            let ready = s.token.ready(now_ms);
+            ready.then(|| (s.account.tokens.refresh.clone(), s.account.profile.id))
+        };
         let Some((epoch, (refresh, user))) = self.read(spend) else {
-            return;
+            return false;
         };
         match client.refresh(&refresh, now_ms).await {
             Ok(tokens) => {
                 // Signed out or in again while Discord answered, so these are nobody's.
-                if !self.keep_tokens(&refresh, &tokens, now_ms) {
-                    self.discard(&tokens, Some(user)).await;
+                if self.keep_tokens(&refresh, &tokens, now_ms) {
+                    return true;
                 }
+                self.discard(&tokens, Some(user)).await;
             }
             Err(ApiError::InvalidGrant) => {
-                if !self.adopt(epoch, &refresh) {
-                    self.forget(Some(epoch));
+                if self.adopt(epoch, &refresh) {
+                    return true;
                 }
+                self.forget(Some(epoch));
             }
             Err(_) => {
                 self.apply(epoch, |s, _| s.token.failed(now_ms));
             }
         }
+        false
     }
 
     /// Gives the account that holds `spent` the tokens bought with it, and saves them. A
@@ -601,16 +607,16 @@ impl DiscordStore {
             (pass_due(s.account.pass.as_ref(), now_ms) && s.pass.ready(now_ms))
                 .then(|| s.account.tokens.access.clone())
         };
-        let Some((epoch, token)) = self.read(due) else {
+        let Some((mut epoch, token)) = self.read(due) else {
             return;
         };
         let mut got = self.ask_pass(&token, now_ms).await;
         // The service would not take the token: Discord may have withdrawn it.
-        if got == Err(PassRefusal::SignInAgain) {
-            self.renew_token(now_ms).await;
-            let Some((_, token)) = self.read(access) else {
+        if got == Err(PassRefusal::SignInAgain) && self.renew_token(now_ms).await {
+            let Some((renewed, token)) = self.read(access) else {
                 return;
             };
+            epoch = renewed;
             got = self.ask_pass(&token, now_ms).await;
         }
         self.apply(epoch, |s, _| {
@@ -645,18 +651,21 @@ impl DiscordStore {
     async fn read_account(&self, now_ms: u64) {
         let Some(client) = &self.client else { return };
         let tokens = |s: &SignedIn| Some(s.account.tokens.clone());
-        let Some((epoch, mut held)) = self.read(tokens) else {
+        let Some((mut epoch, mut held)) = self.read(tokens) else {
             return;
         };
         let mut profile = client.profile(&held.access).await;
-        if matches!(profile, Err(ApiError::Unauthorized)) {
-            // Withdrawn, or run out. A refresh tells which.
-            self.renew_token(now_ms).await;
-            let Some((_, renewed)) = self.read(tokens) else {
+        // Withdrawn, or run out. A refresh tells which.
+        if matches!(profile, Err(ApiError::Unauthorized)) && self.renew_token(now_ms).await {
+            let Some(renewed) = self.read(tokens) else {
                 return;
             };
-            held = renewed;
+            (epoch, held) = renewed;
             profile = client.profile(&held.access).await;
+        }
+        // A token Discord will not take says nothing, about the friends list least of all.
+        if matches!(profile, Err(ApiError::Unauthorized)) {
+            return;
         }
         let friends = client.friends_list(&held).await;
         self.apply(epoch, |s, kept| {

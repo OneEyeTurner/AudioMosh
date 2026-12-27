@@ -135,7 +135,7 @@ impl Discord {
             .map_err(network)?;
         match response.status().as_u16() {
             200 => read(response, max).await,
-            401 | 403 => Err(ApiError::Unauthorized),
+            401 => Err(ApiError::Unauthorized),
             status => Err(ApiError::Status(status)),
         }
     }
@@ -152,7 +152,7 @@ impl Discord {
         }
         match self.relationships(&tokens.access).await {
             Ok(list) => Relationships::Listed(list),
-            Err(ApiError::Unauthorized) => Relationships::Withheld,
+            Err(ApiError::Unauthorized | ApiError::Status(403)) => Relationships::Withheld,
             Err(_) => Relationships::Failed,
         }
     }

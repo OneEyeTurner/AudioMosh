@@ -65,7 +65,7 @@ pub enum ApiError {
     Status(u16),
     #[error("AudioMosh could not read Discord's answer.")]
     Unreadable,
-    /// 401 or 403: the access token does not work, or does not cover this.
+    /// 401: the access token does not work.
     #[error("Discord no longer accepts this sign-in. Sign in again.")]
     Unauthorized,
     /// The refresh token or the code is used up or withdrawn. Only a new sign-in helps.

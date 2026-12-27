@@ -677,3 +677,54 @@ async fn an_instance_beside_another_takes_its_tokens_and_stays_signed_in() {
         "refresh-3"
     );
 }
+
+#[tokio::test]
+async fn a_403_on_the_profile_spends_no_refresh_token() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    sign_in(&store, &stub).await;
+    stub.record().instead.insert(ME.into(), down(403, "no"));
+
+    let account = store.refresh(unix_ms() + FRIENDS_GAP_MS).await;
+    assert_eq!(asked(&stub, ME), 2);
+    assert_eq!(asked(&stub, TOKEN), 1, "the sign-in's own");
+    assert_eq!(signed_in(account).0, Some(2));
+}
+
+#[tokio::test]
+async fn a_token_discord_will_not_take_is_renewed_once_in_an_hour() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    sign_in(&store, &stub).await;
+    stub.record().instead.insert(ME.into(), down(401, "no"));
+    stub.record()
+        .instead
+        .insert(FRIENDS.into(), down(401, "no"));
+
+    let now = unix_ms();
+    store.refresh(now + FRIENDS_GAP_MS).await;
+    assert_eq!(asked(&stub, TOKEN), 2);
+    let account = store.refresh(now + 2 * FRIENDS_GAP_MS).await;
+    assert_eq!(asked(&stub, TOKEN), 2);
+    // It says nothing of the friends list either.
+    assert_eq!(signed_in(account).0, Some(2));
+}
+
+#[tokio::test]
+async fn a_token_the_pass_service_will_not_take_is_renewed_once_in_an_hour() {
+    let stub = Stub::start().await;
+    stub.record()
+        .instead
+        .insert(PASS.into(), down(401, "discord_refused_token"));
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    sign_in(&store, &stub).await;
+
+    let now = unix_ms();
+    store.upkeep(now + 2 * 60 * 1000).await;
+    assert_eq!((asked(&stub, TOKEN), asked(&stub, PASS)), (2, 3));
+    store.upkeep(now + 5 * 60 * 1000).await;
+    assert_eq!((asked(&stub, TOKEN), asked(&stub, PASS)), (2, 4));
+}
