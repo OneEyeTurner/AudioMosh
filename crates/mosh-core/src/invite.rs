@@ -173,10 +173,10 @@ pub enum Door {
     Rejoin,
     /// Join now through this invite. Call [`Gate::joined`] once `room::join` succeeds.
     Join(InviteId),
-    /// A friend of the host with a checked pass: join now, through no invite, whatever token it
-    /// brings. It uses nothing and is not admitted, so it comes back the same way, through its
-    /// pass, and stops getting in once the host turns the setting off or the pass runs out.
-    /// Call [`Gate::joined`] with `None` once `room::join` succeeds.
+    /// A friend of the host with a checked pass, who brought no invite that lets it join: join
+    /// now, through no invite. It uses nothing and this door admits no device, so the friend
+    /// comes back the same way, through its pass. Call [`Gate::joined`] with `None` once
+    /// `room::join` succeeds.
     Friend,
     /// Knock through this invite and wait for the host.
     Knock(InviteId),
@@ -278,19 +278,25 @@ impl std::fmt::Debug for Friends {
 }
 
 impl Friends {
-    /// Whether `pass` is a friend's, for the device `peer`, in date at `now`. [`Pass::verify`]
-    /// already bound the pass to the connection's key and checked its dates. Both are checked
-    /// again here, because this is the one rule that lets a device in with no invite.
-    ///
-    /// [`Pass::verify`]: crate::pass::Pass::verify
-    fn holds(&self, pass: Option<&VerifiedPass>, peer: &PeerId, now: u64) -> bool {
-        let (Some(friends), Some(pass)) = (&self.0, pass) else {
-            return false;
-        };
-        pass.device() == *peer
-            && now < pass.expires_at_ms().saturating_add(CLOCK_SKEW_MS)
-            && friends.contains(&pass.discord().get())
+    fn lists(&self, account: u64) -> bool {
+        self.0.as_ref().is_some_and(|ids| ids.contains(&account))
     }
+
+    /// Whether `pass` is a friend's, for the device `peer`, in date at `now`.
+    fn holds(&self, pass: Option<&VerifiedPass>, peer: &PeerId, now: u64) -> bool {
+        account(pass, peer, now).is_some_and(|id| self.lists(id))
+    }
+}
+
+/// The Discord account that `pass` proves for the device `peer` at `now`. [`Pass::verify`]
+/// already bound the pass to the connection's key and checked its dates. Both are checked again
+/// here, because a pass is the one thing that lets a device in with no invite.
+///
+/// [`Pass::verify`]: crate::pass::Pass::verify
+fn account(pass: Option<&VerifiedPass>, peer: &PeerId, now: u64) -> Option<u64> {
+    let pass = pass?;
+    (pass.device() == *peer && now < pass.expires_at_ms().saturating_add(CLOCK_SKEW_MS))
+        .then(|| pass.discord().get())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -456,6 +462,13 @@ pub struct Gate {
     /// through a live invite. The host's app keeps them between rooms.
     known: Devices<()>,
     friends: Friends,
+    /// The Discord account each device last proved with a pass, so a kick or a denial of the
+    /// device also binds the account. Members and waiting guests are never forgotten.
+    accounts: Devices<u64>,
+    /// Accounts with a kicked device, oldest first, at most [`MAX_DEVICES`].
+    kicked_accounts: VecDeque<u64>,
+    /// Accounts with a denied device, each with the time it may knock again.
+    denied_accounts: VecDeque<(u64, u64)>,
     /// The highest `now_ms` seen.
     clock: u64,
     next_invite: u32,
@@ -594,17 +607,19 @@ impl Gate {
     /// 1. A member rejoins, and so does an admitted device the host vouched for, or whose
     ///    invite has not expired, been revoked or been pruned, whatever token it brings. A
     ///    used-up invite still counts, so the friend of a one-person link gets back in.
-    /// 2. A friend walks in: `pass` is in date and for this device, its Discord account is on
-    ///    the list of [`Gate::set_friends`], and the device was neither kicked nor denied in the
-    ///    last 10 minutes. It needs no invite and never knocks, whatever token it brings. If
-    ///    the room is full it is refused at once with [`Refusal::Full`].
-    /// 3. The token must be known, and its invite live.
-    /// 4. A device denied in the last 10 minutes is turned away.
-    /// 5. A kicked device knocks, and so does a device the host does not know, through an
-    ///    invite with approval.
+    /// 2. A live invite that lets this device join without a knock is used, pass or no pass.
+    /// 3. Otherwise a friend walks in: `pass` is in date and for this device, its Discord
+    ///    account is on the list of [`Gate::set_friends`], and neither the device nor any
+    ///    device that proved the same account was kicked, or denied in the last 10 minutes. It
+    ///    needs no invite and never knocks. If the room is full it is refused at once with
+    ///    [`Refusal::Full`].
+    /// 4. Otherwise the token must be known, and its invite live.
+    /// 5. A device denied in the last 10 minutes is turned away.
+    /// 6. A kicked device knocks, and so does a device whose pass proves an account with a
+    ///    kicked device, and a device the host does not know through an invite with approval.
     ///
-    /// Rules 3 to 5 do not read `pass`: a kicked or denied friend, and everyone while friends
-    /// do not walk in, gets in exactly as a guest with no pass does.
+    /// Apart from the kicked account in rule 6, which only adds a knock, rules 2 and 4 to 6 do
+    /// not read `pass`: a pass never gets a device in but by rule 3.
     ///
     /// `pass` is the caller's checked pass for this connection, `None` for a guest who brought
     /// none or whose pass failed [`Pass::verify`](crate::pass::Pass::verify).
@@ -622,32 +637,70 @@ impl Gate {
     ) -> Result<Door, Refusal> {
         let now = self.advance(now_ms);
         let found = self.find(token);
+        let account = account(pass, &peer, now);
+        self.note_account(peer, account, members);
         if members.contains(&peer) || self.rejoins(&peer, now) {
             return Ok(Door::Rejoin);
         }
-        if self.friends.holds(pass, &peer, now)
+        let shut_out = account.is_some_and(|id| self.kicked_accounts.contains(&id));
+        let through_invite = self.through_invite(found, &peer, shut_out, now);
+        let walks_in = account
+            .is_some_and(|id| self.friends.lists(id) && !self.is_cooling(id, now))
+            && !shut_out
             && !self.kicked.contains(&peer)
-            && !self.is_denied(&peer, now)
-        {
-            return if members.len() >= MAX_MEMBERS {
-                Err(Refusal::Full)
-            } else {
-                Ok(Door::Friend)
-            };
+            && !self.is_denied(&peer, now);
+        match through_invite {
+            // A usable link is used, so its use is counted and the device is admitted.
+            Ok(Door::Join(id)) => Ok(Door::Join(id)),
+            _ if walks_in && members.len() >= MAX_MEMBERS => Err(Refusal::Full),
+            _ if walks_in => Ok(Door::Friend),
+            other => other,
         }
+    }
+
+    /// Rules 3 to 5 of [`Gate::enter`]. `shut_out`: the device's account has a kicked device.
+    fn through_invite(
+        &self,
+        found: Option<usize>,
+        peer: &PeerId,
+        shut_out: bool,
+        now: u64,
+    ) -> Result<Door, Refusal> {
         let r = &self.records[found.ok_or(Refusal::Unknown)?];
         if let Some(refusal) = Refusal::of(r.status(now)) {
             return Err(refusal);
         }
-        if self.is_denied(&peer, now) {
+        if self.is_denied(peer, now) {
             return Err(Refusal::NotAdmitted);
         }
-        let ask = r.policy.approval && (r.policy.always_ask || !self.known.contains(&peer));
-        if self.kicked.contains(&peer) || ask {
+        let ask = r.policy.approval && (r.policy.always_ask || !self.known.contains(peer));
+        if self.kicked.contains(peer) || shut_out || ask {
             Ok(Door::Knock(r.id))
         } else {
             Ok(Door::Join(r.id))
         }
+    }
+
+    /// Remembers the account `peer` proved just now, or forgets it when it proved none. A full
+    /// set forgets the oldest device that is neither a member nor waiting, so nobody can push
+    /// out the account of a device the host is about to kick or deny.
+    fn note_account(&mut self, peer: PeerId, account: Option<u64>, members: &[PeerId]) {
+        self.accounts.remove(&peer);
+        let Some(id) = account else {
+            return;
+        };
+        if self.accounts.0.len() >= MAX_DEVICES {
+            let held = |p: &PeerId| members.contains(p) || self.knocks.iter().any(|k| k.peer == *p);
+            let i = self.accounts.0.iter().position(|(p, _)| !held(p));
+            self.accounts.0.remove(i.unwrap_or(0));
+        }
+        self.accounts.0.push_back((peer, id));
+    }
+
+    fn is_cooling(&self, account: u64, now: u64) -> bool {
+        self.denied_accounts
+            .iter()
+            .any(|(id, until)| *id == account && now < *until)
     }
 
     /// Adds a knock for `peer` through `invite`, checked in this order: the invite is live,
@@ -727,8 +780,15 @@ impl Gate {
     pub fn deny(&mut self, id: KnockId, now_ms: u64) -> Option<Knock> {
         let now = self.advance(now_ms);
         let knock = self.take_knock(id)?;
-        self.denied
-            .insert(knock.peer, now.saturating_add(DENY_COOLDOWN_MS));
+        let until = now.saturating_add(DENY_COOLDOWN_MS);
+        self.denied.insert(knock.peer, until);
+        if let Some(&account) = self.accounts.get(&knock.peer) {
+            self.denied_accounts.retain(|(id, _)| *id != account);
+            if self.denied_accounts.len() >= MAX_DEVICES {
+                self.denied_accounts.pop_front();
+            }
+            self.denied_accounts.push_back((account, until));
+        }
         Some(knock)
     }
 
@@ -742,6 +802,7 @@ impl Gate {
     pub fn tick(&mut self, now_ms: u64) -> Vec<Knock> {
         let now = self.advance(now_ms);
         self.denied.retain(|_, until| now < *until);
+        self.denied_accounts.retain(|(_, until)| now < *until);
         self.take_knocks(|k| now >= k.deadline_ms)
     }
 
@@ -754,6 +815,9 @@ impl Gate {
     pub fn joined(&mut self, peer: PeerId, via: Option<InviteId>) -> Vec<Knock> {
         let mut gone = self.take_knocks(|k| k.peer == peer);
         self.kicked.remove(&peer);
+        if let Some(&account) = self.accounts.get(&peer) {
+            self.kicked_accounts.retain(|id| *id != account);
+        }
         let vouched = self.known.contains(&peer);
         let before = self.admitted.remove(&peer);
         let fresh = match (before, via) {
@@ -790,11 +854,20 @@ impl Gate {
     }
 
     /// Records that the host kicked `peer`: it is no longer admitted or known, and it must
-    /// knock to come back, even through an invite without approval.
+    /// knock to come back, even through an invite without approval. So must every device that
+    /// proves the Discord account `peer` last proved, until the host admits one of them.
     pub fn kicked(&mut self, peer: PeerId) {
         self.admitted.remove(&peer);
         self.known.remove(&peer);
         self.kicked.insert(peer, ());
+        if let Some(&account) = self.accounts.get(&peer)
+            && !self.kicked_accounts.contains(&account)
+        {
+            if self.kicked_accounts.len() >= MAX_DEVICES {
+                self.kicked_accounts.pop_front();
+            }
+            self.kicked_accounts.push_back(account);
+        }
     }
 
     /// Admits `devices` as if the host had vouched for each, through no invite: they rejoin on

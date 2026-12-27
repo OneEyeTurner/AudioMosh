@@ -1848,6 +1848,10 @@ fn a_kicked_friend_knocks_through_a_link_and_gets_nothing_without_one() {
     let mut g = gate_with_friends(&[BIX]);
     let open = make(&mut g, 1, InvitePolicy::OPEN);
     let p = pass(BIX, 7);
+    assert_eq!(
+        g.enter(&tok(99), peer(7), Some(&p), &[], T0),
+        Ok(Door::Friend)
+    );
     g.joined(peer(7), None);
     g.kicked(peer(7));
     assert_eq!(
@@ -1858,17 +1862,96 @@ fn a_kicked_friend_knocks_through_a_link_and_gets_nothing_without_one() {
         g.enter(&tok(1), peer(7), Some(&p), &[], T0),
         Ok(Door::Knock(open))
     );
-    // A kick is per device, as for everyone: the friend's other computer still walks in.
+    // The kick binds the account: the friend's other computer does not walk in either, and
+    // knocks even through an open link.
+    let other = pass(BIX, 8);
     assert_eq!(
-        g.enter(&tok(99), peer(8), Some(&pass(BIX, 8)), &[], T0),
+        g.enter(&tok(99), peer(8), Some(&other), &[], T0),
+        Err(Refusal::Unknown)
+    );
+    assert_eq!(
+        g.enter(&tok(1), peer(8), Some(&other), &[], T0),
+        Ok(Door::Knock(open))
+    );
+    // Another friend is not touched.
+    g.set_friends(Some(vec![BIX, BIX + 1]));
+    assert_eq!(
+        g.enter(&tok(99), peer(9), Some(&pass(BIX + 1, 9)), &[], T0),
         Ok(Door::Friend)
     );
-    // The host admits the knock, and the mark clears.
+    // The host admits the knock, and the mark clears for the account.
     let (k, _) = g.knock(peer(7), "bix".into(), open, T0).unwrap();
     g.admit(k).unwrap();
     g.joined(peer(7), Some(open));
     assert_eq!(
         g.enter(&tok(99), peer(7), Some(&p), &[], T0),
+        Ok(Door::Rejoin)
+    );
+    assert_eq!(
+        g.enter(&tok(99), peer(8), Some(&other), &[], T0),
+        Ok(Door::Friend)
+    );
+}
+
+#[test]
+fn a_flood_of_passes_does_not_make_the_gate_forget_whose_device_it_kicks() {
+    let mut g = gate_with_friends(&[BIX]);
+    make(&mut g, 1, InvitePolicy::OPEN);
+    let p = pass(BIX, 7);
+    assert_eq!(
+        g.enter(&tok(99), peer(7), Some(&p), &[], T0),
+        Ok(Door::Friend)
+    );
+    g.joined(peer(7), None);
+    // Other signed-in devices arrive, far more than the gate remembers, while 7 is a member.
+    let flood = |n: u16| {
+        PeerId(
+            [[200; 30].as_slice(), &n.to_be_bytes()]
+                .concat()
+                .try_into()
+                .unwrap(),
+        )
+    };
+    for n in 0..2 * MAX_DEVICES as u16 {
+        let stranger = VerifiedPass::for_test(9_000 + u64::from(n), flood(n), T0 + WEEK);
+        let _ = g.enter(&tok(1), flood(n), Some(&stranger), &[peer(7)], T0);
+    }
+    g.kicked(peer(7));
+    assert_eq!(
+        g.enter(&tok(99), peer(8), Some(&pass(BIX, 8)), &[], T0),
+        Err(Refusal::Unknown)
+    );
+}
+
+#[test]
+fn a_friend_with_a_link_that_lets_it_join_uses_the_link() {
+    let mut g = gate_with_friends(&[BIX]);
+    let one = make(&mut g, 1, policy(None, Some(1), false));
+    let p = pass(BIX, 7);
+    assert_eq!(
+        g.enter(&tok(1), peer(7), Some(&p), &[], T0),
+        Ok(Door::Join(one))
+    );
+    g.joined(peer(7), Some(one));
+    // The one-person link is used up, so whoever else holds it gets nothing.
+    assert_eq!(
+        g.enter(&tok(1), peer(8), None, &[], T0),
+        Err(Refusal::UsedUp)
+    );
+    // A known friend through a link with approval is vouched, as with no pass, and so keeps
+    // its way back when friends stop walking in.
+    let ask = make(&mut g, 2, ASK);
+    g.set_known([peer(9)]);
+    let known = pass(BIX, 9);
+    assert_eq!(
+        g.enter(&tok(2), peer(9), Some(&known), &[], T0),
+        Ok(Door::Join(ask))
+    );
+    g.joined(peer(9), Some(ask));
+    g.set_friends(None);
+    assert!(g.retire(ask, T0));
+    assert_eq!(
+        g.enter(&tok(99), peer(9), Some(&known), &[], T0),
         Ok(Door::Rejoin)
     );
 }
@@ -1879,6 +1962,10 @@ fn a_denied_friend_is_turned_away_until_the_cooldown_ends() {
     let ask = make(&mut g, 1, ASK);
     let p = pass(BIX, 7);
     // The host denied this device before its friends list arrived.
+    assert_eq!(
+        g.enter(&tok(1), peer(7), Some(&p), &[], T0),
+        Ok(Door::Knock(ask))
+    );
     let (k, _) = g.knock(peer(7), "bix".into(), ask, T0).unwrap();
     g.deny(k, T0).unwrap();
     g.set_friends(Some(vec![BIX]));
@@ -1890,8 +1977,25 @@ fn a_denied_friend_is_turned_away_until_the_cooldown_ends() {
         g.enter(&tok(1), peer(7), Some(&p), &[], T0),
         Err(Refusal::NotAdmitted)
     );
+    // The denial binds the account for as long: another of its devices does not walk in.
+    let other = pass(BIX, 8);
+    assert_eq!(
+        g.enter(
+            &tok(99),
+            peer(8),
+            Some(&other),
+            &[],
+            T0 + DENY_COOLDOWN_MS - 1
+        ),
+        Err(Refusal::Unknown)
+    );
+    g.tick(T0 + DENY_COOLDOWN_MS);
     assert_eq!(
         g.enter(&tok(99), peer(7), Some(&p), &[], T0 + DENY_COOLDOWN_MS),
+        Ok(Door::Friend)
+    );
+    assert_eq!(
+        g.enter(&tok(99), peer(8), Some(&other), &[], T0 + DENY_COOLDOWN_MS),
         Ok(Door::Friend)
     );
 }
@@ -2036,9 +2140,9 @@ fn the_friends_list_is_bounded() {
 
 proptest! {
     /// Whatever a guest brings, it walks in only as a friend the gate was told about, on the
-    /// pass's own device, in date, never kicked, with the setting on and a free seat. And a pass
-    /// never makes the door stricter: every other answer is the one the same guest gets with no
-    /// pass.
+    /// pass's own device, in date, never kicked, with the setting on and a free seat, and only
+    /// when no link lets it join anyway. Every other answer is the one the same guest gets with
+    /// no pass.
     #[test]
     fn only_a_listed_friend_walks_in_and_a_pass_never_changes_another_answer(
         setting in any::<bool>(),
@@ -2076,7 +2180,7 @@ proptest! {
             && !kicked
             && !(denied && late < DENY_COOLDOWN_MS)
             && now < p.expires_at_ms() + CLOCK_SKEW_MS;
-        if friend {
+        if friend && !matches!(without, Ok(Door::Join(_))) {
             let want = if seats >= MAX_MEMBERS { Err(Refusal::Full) } else { Ok(Door::Friend) };
             prop_assert_eq!(with, want);
         } else {
