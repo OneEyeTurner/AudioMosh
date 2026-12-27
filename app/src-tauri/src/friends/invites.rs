@@ -296,7 +296,15 @@ pub(super) async fn follow_invitable(
     let mut said = None;
     loop {
         let gate_now = gate.borrow_and_update().clone();
-        let linked = links.borrow_and_update().is_some();
+        let linked = {
+            let link = links.borrow_and_update();
+            if link.has_changed() {
+                // The old link's watch ends with it. The new link asks afresh.
+                seen = None;
+                pictures = Pictures::default();
+            }
+            link.is_some()
+        };
         let hosting = gate_now.hosting && room.is_host();
         if hosting && linked && seen.is_none() {
             seen = room.friends_seen();
@@ -326,9 +334,9 @@ pub(super) async fn follow_invitable(
                 if changed.is_err() {
                     return;
                 }
-                // The old link's watch ends with it. The new link asks afresh.
-                seen = None;
-                pictures = Pictures::default();
+                // Only a wake-up. The top of the loop reads the change, as it does when
+                // another arm wins the same poll.
+                links.mark_changed();
             }
             changed = friends.changed() => if changed.is_err() { return },
             () = news(&mut seen) => {}

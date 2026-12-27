@@ -6,8 +6,8 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::friends::invites::{
-    FriendInviteView, InvitableFriend, cards, follow_invitable, follow_invites, invitable,
-    send_invite,
+    FriendInviteView, InvitableFriend, InviteFriendsView, cards, follow_invitable, follow_invites,
+    invitable, send_invite,
 };
 use crate::friends::view::face_key;
 
@@ -288,4 +288,55 @@ async fn a_host_invites_a_listed_friend_who_has_the_app_open() {
         () = script => {}
     }
     lobby.close().await;
+}
+
+#[tokio::test]
+async fn a_host_lists_a_friend_who_comes_with_a_renewed_pass() {
+    let me = Me::new();
+    let _hold = me.rail.hold().await;
+    let room = Room::host(endpoint(&me.key).await, "ada".into())
+        .await
+        .unwrap();
+    me.sign_in().await;
+
+    let (tx, mut said) = mpsc::unbounded_channel::<Option<InviteFriendsView>>();
+    let follow = follow_invitable(&room, &me.rail, move |view| {
+        let _ = tx.send(view.clone());
+    });
+    let script = async {
+        assert!(next(&mut said).await.is_some(), "hosting with a link");
+        // Which of the changes the follow hears first is random, so go round many times.
+        for n in 0..40 {
+            let (discord, name) = (1_000 + n, format!("friend {n}"));
+            let key = SecretKey::generate();
+            let device = device_of(&key);
+            let link = FriendLink::new(pinned(), pass_for(discord, device), device).unwrap();
+            let mut book = FriendBook::default();
+            book.befriend(ADA);
+            link.set_book(book);
+            let lobby = Lobby::open(link, key, Relays::Disabled).await.unwrap();
+            me.told.hints.lock().unwrap().insert(device, lobby.hint());
+
+            // One reconcile renews the pass, which replaces the link, and reads a new list.
+            let old = *me.told.pass.lock().unwrap();
+            let renewed = loop {
+                let pass = pass_for(ADA, me.device());
+                if Some(pass) != old {
+                    break pass;
+                }
+            };
+            *me.told.pass.lock().unwrap() = Some(renewed);
+            me.befriend(&[(discord, &name, &[device])]).await;
+            until(&mut said, |v| {
+                v.as_ref()
+                    .is_some_and(|v| v.friends.iter().any(|f| f.face.name == name))
+            })
+            .await;
+            lobby.close().await;
+        }
+    };
+    tokio::select! {
+        () = follow => panic!("the follow runs while the room does"),
+        () = script => {}
+    }
 }
