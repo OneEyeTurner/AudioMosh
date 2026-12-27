@@ -95,7 +95,7 @@ npx wrangler login
 node scripts/keygen.ts --pipe | CLOUDFLARE_ACCOUNT_ID=c992d675ce2586f55498aabaa0c882a5 npx wrangler secret put PASS_SIGNING_KEY
 ```
 
-It needs Node 22.18 or newer, and the Worker has to exist. The secret takes effect at once, with no new deploy. Until then the service answers `500 misconfigured` to every request for a pass. Once the key is pinned in the app, take `--unkeyed` out of `api-deploy.yml`, so a deploy fails when the service is misconfigured.
+It needs Node 22.18 or newer, and the Worker has to exist. The secret takes effect at once, with no new deploy. Until then the service answers `500 misconfigured` to every request for a pass.
 
 **Show a wrong clock in the app.** A device whose clock is more than 5 minutes from the service's gets `400 stale_timestamp`, and no retry helps. The app must tell the user to set the clock, not that Discord failed.
 
@@ -111,4 +111,4 @@ To change the key, make a new pair and ship an app release that pins the new pub
 npm run probe
 ```
 
-It asks the deployed service three questions that need no Discord account, and fails unless each gets its documented answer: `GET /healthz`, a request for a pass signed by another key (`401 bad_signature`), and a well signed request with a junk token (`401 discord_refused_token`). The deploy workflow runs it with `--unkeyed`, which lets a service that has no signing key yet (`500 misconfigured`) pass with a warning. `npm run probe -- http://127.0.0.1:8787` asks a local `npm run dev`, which needs a test `PASS_SIGNING_KEY` in `.dev.vars` or the `--unkeyed` flag.
+It asks the deployed service three questions that need no Discord account, and fails unless each gets its documented answer: `GET /healthz`, a request for a pass signed by another key (`401 bad_signature`), and a well signed request with a junk token (`401 discord_refused_token`). The deploy workflow runs it after each deploy, so a service that lost its key or its configuration fails the deploy. `--unkeyed` lets a service that has no signing key yet (`500 misconfigured`) pass with a warning. `npm run probe -- http://127.0.0.1:8787` asks a local `npm run dev`, which needs a test `PASS_SIGNING_KEY` in `.dev.vars` or the `--unkeyed` flag.
