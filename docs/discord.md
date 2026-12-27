@@ -2,6 +2,7 @@
 
 With the setting "Show my room on my Discord profile" on, a member's Discord profile shows:
 
+- **Listening to AudioMosh**. The app sends Discord's activity type Listening, so the profile does not read "Playing AudioMosh".
 - **Moshing with friends**
 - Hosting or Listening, and Live or Queue, for example "Hosting · Live (3 of 16)"
 - the time since the member joined the room
@@ -17,7 +18,7 @@ Presence needs a Discord application. Its id, `1579251998383939636`, is `DISCORD
 The owner did this once, for the id above. The steps stay for a new application.
 
 1. Open the Discord Developer Portal at `https://discord.com/developers/applications` and sign in.
-2. Click **New Application**, name it `AudioMosh`, accept the terms and click **Create**. Discord shows this name in bold on profiles ("Playing AudioMosh").
+2. Click **New Application**, name it `AudioMosh`, accept the terms and click **Create**. Discord shows this name in bold on profiles ("Listening to AudioMosh").
 3. On **General Information**, optionally set the app icon to `docs/discord-logo.png` and add a short description.
 4. Copy the **Application ID**: a number of 17 to 20 digits. It is a public client id, not a secret. Do not copy the Public Key, and never use a Client Secret or Bot token.
 5. Open **Rich Presence**, then **Art Assets**. Click **Add Image(s)**, choose `docs/discord-logo.png` (1024 × 1024), and name the asset exactly `logo`. Save changes. A new asset can take a few minutes to show up on profiles.
@@ -36,7 +37,7 @@ Presence needs nothing else: no secret, no OAuth and no redirect URL. [Sign in w
 Do this on each OS with the Discord desktop app running and signed in. A second Discord account, or a friend, sees what others see. The web version of Discord has no local socket, so presence needs the desktop app.
 
 1. Open AudioMosh, then **Settings**, and under **Discord** turn on **Show my room on my Discord profile**.
-2. Host a room. Within a few seconds your profile shows "Moshing with friends", "Hosting · Live (1 of 16)", the logo and a timer counting up from 0:00.
+2. Host a room. Within a few seconds your profile shows "Listening to AudioMosh", "Moshing with friends", "Hosting · Live (1 of 16)", the logo and a timer counting up from 0:00.
 3. Have a friend join. Within about 15 s the count reads 2 of 16, and on the friend's profile (with the setting on) "Listening · Live (2 of 16)".
 4. Switch the room to Queue mode. Within about 15 s the state reads "Hosting · Queue".
 5. Ask the friend to check that your profile shows the **Get AudioMosh** button and that it opens the latest release.

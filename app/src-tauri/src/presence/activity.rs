@@ -13,6 +13,9 @@ use mosh_core::room::{Mode, RoomState};
 use mosh_core::wire::MAX_MEMBERS;
 use serde::Serialize;
 
+/// Discord's activity type Listening: the profile reads "Listening to AudioMosh". With no type
+/// Discord takes 0, Playing. `SET_ACTIVITY` also takes 3, Watching, and 5, Competing.
+const LISTENING: u8 = 2;
 pub const DETAILS: &str = "Moshing with friends";
 /// The name of the art asset in the Discord Developer Portal (`docs/discord.md`).
 pub const LOGO_ASSET: &str = "logo";
@@ -107,6 +110,8 @@ impl InRoom {
 /// party id, which is 32 hex digits of a random number.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Activity {
+    #[serde(rename = "type")]
+    kind: u8,
     details: &'static str,
     state: &'static str,
     timestamps: Timestamps,
@@ -181,6 +186,7 @@ pub fn activity(enabled: bool, ask: bool, room: Option<&InRoom>) -> Option<Activ
         url: BUTTON_URL,
     }]);
     Some(Activity {
+        kind: LISTENING,
         details: DETAILS,
         state: state_text(room.hosting, room.plays),
         timestamps: Timestamps {
@@ -286,6 +292,7 @@ mod tests {
         assert_eq!(
             v,
             serde_json::json!({
+                "type": 2,
                 "details": "Moshing with friends",
                 "state": "Hosting · Live",
                 "timestamps": { "start": JOINED },
@@ -408,6 +415,7 @@ mod tests {
                 party.as_str(),
             ];
             let keys = [
+                "type",
                 "details",
                 "state",
                 "timestamps",
@@ -457,7 +465,7 @@ mod tests {
         );
         // Every other field keeps its constant text.
         let plain = json(&activity(true, false, Some(&r)).unwrap());
-        for k in ["details", "state", "timestamps", "assets", "party"] {
+        for k in ["type", "details", "state", "timestamps", "assets", "party"] {
             assert_eq!(asks[k], plain[k], "{k}");
         }
         assert!(plain.get("secrets").is_none(), "the setting is off");
