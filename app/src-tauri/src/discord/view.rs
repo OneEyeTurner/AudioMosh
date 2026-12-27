@@ -42,6 +42,10 @@ pub fn notice(why: PassRefusal) -> &'static str {
         PassRefusal::Bug => {
             "AudioMosh's sign-in service refused the request. AudioMosh will try again."
         }
+        PassRefusal::Local => {
+            "AudioMosh could not prepare the request to its sign-in service on this computer. \
+             AudioMosh will try again."
+        }
     }
 }
 

@@ -22,6 +22,8 @@ pub enum PassRefusal {
     SignInAgain,
     /// The service refused the request itself, which is a fault in the app or the service.
     Bug,
+    /// Nothing was asked: this computer could not make the request.
+    Local,
 }
 
 /// The body of `POST /v1/pass`. `signature` is the device key's over

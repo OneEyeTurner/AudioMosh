@@ -1,5 +1,6 @@
 //! The account's state and everything that changes it.
 
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -590,13 +591,19 @@ impl DiscordStore {
     }
 
     async fn ask_pass(&self, token: &AccessToken, now_ms: u64) -> Result<Pass, PassRefusal> {
-        let client = self.client.as_ref().ok_or(PassRefusal::Bug)?;
-        let path = self.identity.clone().ok_or(PassRefusal::Bug)?;
+        let client = self.client.as_ref().ok_or(PassRefusal::Local)?;
+        let path = self.identity.clone().ok_or(PassRefusal::Local)?;
         let key = spawn_blocking(move || load_or_create_identity(&path))
             .await
-            .ok()
-            .and_then(Result::ok)
-            .ok_or(PassRefusal::Bug)?;
+            .map_err(|_| PassRefusal::Local)?
+            .map_err(|e| {
+                // The kind alone: the whole error names a path. A file that is no key holds no
+                // I/O error.
+                let io = e.downcast_ref::<std::io::Error>();
+                let kind = io.map_or(ErrorKind::InvalidData, std::io::Error::kind);
+                eprintln!("discord: no pass, the device key did not load ({kind:?})");
+                PassRefusal::Local
+            })?;
         client.request_pass(token, &key, now_ms).await
     }
 

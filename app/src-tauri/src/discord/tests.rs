@@ -728,3 +728,15 @@ async fn a_token_the_pass_service_will_not_take_is_renewed_once_in_an_hour() {
     store.upkeep(now + 5 * 60 * 1000).await;
     assert_eq!((asked(&stub, TOKEN), asked(&stub, PASS)), (2, 4));
 }
+
+#[tokio::test]
+async fn a_device_key_that_does_not_read_is_not_blamed_on_the_service() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    std::fs::write(folder.0.join("identity.key"), "short").unwrap();
+    let store = folder.store(&stub);
+    let account = sign_in(&store, &stub).await;
+    let local = Some(notice(PassRefusal::Local));
+    assert_eq!(signed_in(account), (Some(2), false, local));
+    assert_eq!(asked(&stub, PASS), 0);
+}
