@@ -1673,9 +1673,9 @@ impl Actor {
         let answer = if peer == self.host {
             Answer::Unknown
         } else {
-            match self.gate.enter(&invite, peer, &members, now) {
+            match self.gate.enter(&invite, peer, verified.as_ref(), &members, now) {
                 Err(r) => r.into(),
-                Ok(Door::Rejoin) => {
+                Ok(Door::Rejoin | Door::Friend) => {
                     self.add(peer, me(name), verified, addr, Line { conn, ctrl }, None)
                 }
                 Ok(Door::Join(id)) => self.add(
@@ -2144,7 +2144,7 @@ async fn hello(accepting: Accepting, ctx: &Ctx) -> Result<First> {
     let now = (ctx.clock)();
     match first {
         First::Hello(mut g) => {
-            let checked = ctx.door.borrow().check(&g.invite, &g.peer, now);
+            let checked = ctx.door.borrow().check(&g.invite, &g.peer, None, now);
             if let Err(refusal) = checked {
                 match refusal.reject() {
                     Some(reject) => refuse(&g.conn, &mut g.send, reject).await,
@@ -3571,11 +3571,14 @@ mod tests {
         actor.gate.vouch([peer]);
         let zero = InviteToken([0; 16]);
         let members = actor.member_keys();
-        assert_eq!(actor.gate.enter(&zero, peer, &members, 0), Ok(Door::Rejoin));
+        assert_eq!(
+            actor.gate.enter(&zero, peer, None, &members, 0),
+            Ok(Door::Rejoin)
+        );
         actor.handle(HostCmd::Kick(who), 0);
         assert!(!actor.state.members.contains_key(&who));
         let members = actor.member_keys();
-        assert!(actor.gate.enter(&zero, peer, &members, 0).is_err());
+        assert!(actor.gate.enter(&zero, peer, None, &members, 0).is_err());
     }
 
     /// The next host vouches for every key in `former`, so a host that locks a former host out

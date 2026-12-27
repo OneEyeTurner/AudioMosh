@@ -11,13 +11,15 @@
 //! forward.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::ids::PeerId;
+use crate::pass::{CLOCK_SKEW_MS, DiscordId, VerifiedPass};
 use crate::room::Reject;
-use crate::wire::valid_name;
+use crate::wire::{MAX_MEMBERS, valid_name};
 
 /// Invites that still admit new people, besides those that set `shared_knocks`. Making one more
 /// fails with [`InviteError::TooMany`].
@@ -46,6 +48,8 @@ pub const MAX_INVITE_USES: u16 = 16;
 pub const MAX_LABEL_CHARS: usize = 40;
 /// Devices remembered in each set (admitted, kicked, denied, known). The oldest goes first.
 pub const MAX_DEVICES: usize = 256;
+/// Friends the gate holds. Discord allows an account 1000, so the whole list fits.
+pub const MAX_FRIENDS: usize = 1024;
 
 /// A random 128-bit invite token. It is the secret in a ticket, so it never prints.
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -169,6 +173,11 @@ pub enum Door {
     Rejoin,
     /// Join now through this invite. Call [`Gate::joined`] once `room::join` succeeds.
     Join(InviteId),
+    /// A friend of the host with a checked pass: join now, through no invite, whatever token it
+    /// brings. It uses nothing and is not admitted, so it comes back the same way, through its
+    /// pass, and stops getting in once the host turns the setting off or the pass runs out.
+    /// Call [`Gate::joined`] with `None` once `room::join` succeeds.
+    Friend,
     /// Knock through this invite and wait for the host.
     Knock(InviteId),
 }
@@ -190,6 +199,10 @@ pub enum Refusal {
     NotAdmitted,
     #[error("that name is not allowed")]
     BadName,
+    /// Only a friend who would otherwise walk in is told. Anyone else learns nothing about who
+    /// is in the room before the host admits them.
+    #[error("the room is full")]
+    Full,
 }
 
 impl Refusal {
@@ -204,6 +217,7 @@ impl Refusal {
             Refusal::TooManyKnocks => Some(Reject::TooManyKnocks),
             Refusal::NotAdmitted => Some(Reject::NotAdmitted),
             Refusal::BadName => Some(Reject::BadName),
+            Refusal::Full => Some(Reject::RoomFull),
         }
     }
 
@@ -243,7 +257,29 @@ pub struct DoorList {
     /// Devices that may rejoin on their key, each until its invite expires, or for good.
     devices: Vec<(PeerId, Option<u64>)>,
     denied: Vec<(PeerId, u64)>,
+    friends: Friends,
     clock: u64,
+}
+
+/// The host's friends, when friends walk in. `None` while the setting is off or the host has not
+/// signed in: then a pass changes nothing at the door.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Friends(Option<Arc<[DiscordId]>>);
+
+impl Friends {
+    /// Whether `pass` is a friend's, for the device `peer`, in date at `now`. [`Pass::verify`]
+    /// already bound the pass to the connection's key and checked its dates. Both are checked
+    /// again here, because this is the one rule that lets a device in with no invite.
+    ///
+    /// [`Pass::verify`]: crate::pass::Pass::verify
+    fn holds(&self, pass: Option<&VerifiedPass>, peer: &PeerId, now: u64) -> bool {
+        let (Some(friends), Some(pass)) = (&self.0, pass) else {
+            return false;
+        };
+        pass.device() == *peer
+            && now < pass.expires_at_ms().saturating_add(CLOCK_SKEW_MS)
+            && friends.contains(&pass.discord())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -267,8 +303,15 @@ impl DoorList {
 
     /// `Err(Unknown)`: close the connection without a word. Another `Err`: send that refusal.
     /// `Ok`: hand the connection to the actor. Compares against every token in constant time,
-    /// with no early exit.
-    pub fn check(&self, token: &InviteToken, peer: &PeerId, now_ms: u64) -> Result<(), Refusal> {
+    /// with no early exit. A friend's pass goes to the actor whatever the token: the list does
+    /// not hold the kicks, so [`Gate::enter`] settles whether that friend walks in.
+    pub fn check(
+        &self,
+        token: &InviteToken,
+        peer: &PeerId,
+        pass: Option<&VerifiedPass>,
+        now_ms: u64,
+    ) -> Result<(), Refusal> {
         let now = now_ms.max(self.clock);
         let mut found = None;
         for e in &self.invites {
@@ -276,7 +319,7 @@ impl DoorList {
                 found = Some(e);
             }
         }
-        if self.may_rejoin(peer, now) {
+        if self.may_rejoin(peer, now) || self.friends.holds(pass, peer, now) {
             return Ok(());
         }
         let e = found.ok_or(Refusal::Unknown)?;
@@ -401,6 +444,7 @@ pub struct Gate {
     /// Devices the host admitted by hand, in this room or an earlier one. They skip the knock
     /// through a live invite. The host's app keeps them between rooms.
     known: Devices<()>,
+    friends: Friends,
     /// The highest `now_ms` seen.
     clock: u64,
     next_invite: u32,
@@ -539,11 +583,20 @@ impl Gate {
     /// 1. A member rejoins, and so does an admitted device the host vouched for, or whose
     ///    invite has not expired, been revoked or been pruned, whatever token it brings. A
     ///    used-up invite still counts, so the friend of a one-person link gets back in.
-    /// 2. The token must be known, and its invite live.
-    /// 3. A device denied in the last 10 minutes is turned away.
-    /// 4. A kicked device knocks, and so does a device the host does not know, through an
+    /// 2. A friend walks in: `pass` is in date and for this device, its Discord account is on
+    ///    the list of [`Gate::set_friends`], and the device was neither kicked nor denied in the
+    ///    last 10 minutes. It needs no invite and never knocks, whatever token it brings. If
+    ///    the room is full it is refused at once with [`Refusal::Full`].
+    /// 3. The token must be known, and its invite live.
+    /// 4. A device denied in the last 10 minutes is turned away.
+    /// 5. A kicked device knocks, and so does a device the host does not know, through an
     ///    invite with approval.
     ///
+    /// Rules 3 to 5 do not read `pass`: a kicked or denied friend, and everyone while friends
+    /// do not walk in, gets in exactly as a guest with no pass does.
+    ///
+    /// `pass` is the caller's checked pass for this connection, `None` for a guest who brought
+    /// none or whose pass failed [`Pass::verify`](crate::pass::Pass::verify).
     /// `members` are the room's members' keys; the caller never lets its own key this far.
     /// Changes nothing but the clock: a knock is added by [`Gate::knock`] and a use counted by
     /// [`Gate::joined`]. `token` is compared against every record in constant time, with no
@@ -552,6 +605,7 @@ impl Gate {
         &mut self,
         token: &InviteToken,
         peer: PeerId,
+        pass: Option<&VerifiedPass>,
         members: &[PeerId],
         now_ms: u64,
     ) -> Result<Door, Refusal> {
@@ -559,6 +613,16 @@ impl Gate {
         let found = self.find(token);
         if members.contains(&peer) || self.rejoins(&peer, now) {
             return Ok(Door::Rejoin);
+        }
+        if self.friends.holds(pass, &peer, now)
+            && !self.kicked.contains(&peer)
+            && !self.is_denied(&peer, now)
+        {
+            return if members.len() >= MAX_MEMBERS {
+                Err(Refusal::Full)
+            } else {
+                Ok(Door::Friend)
+            };
         }
         let r = &self.records[found.ok_or(Refusal::Unknown)?];
         if let Some(refusal) = Refusal::of(r.status(now)) {
@@ -756,6 +820,16 @@ impl Gate {
         }
     }
 
+    /// Sets who walks in: `Some` with the Discord accounts on the host's friends list while
+    /// "Friends can walk in" is on and the host has signed in, `None` otherwise. Keeps the first
+    /// [`MAX_FRIENDS`]. It changes nothing for anyone in the room: to remove a member, kick it.
+    pub fn set_friends(&mut self, friends: Option<Vec<DiscordId>>) {
+        self.friends = Friends(friends.map(|mut ids| {
+            ids.truncate(MAX_FRIENDS);
+            ids.into()
+        }));
+    }
+
     /// The known devices, oldest first, for the host's app to save.
     pub fn known(&self) -> Vec<PeerId> {
         self.known.peers().collect()
@@ -797,6 +871,7 @@ impl Gate {
                 .filter(|(_, until)| now < *until)
                 .copied()
                 .collect(),
+            friends: self.friends.clone(),
             clock: now,
         }
     }

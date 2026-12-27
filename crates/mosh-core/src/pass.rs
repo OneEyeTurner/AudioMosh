@@ -87,6 +87,11 @@ impl DiscordId {
     pub fn get(self) -> u64 {
         self.0
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(id: u64) -> Self {
+        Self(id)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -169,6 +174,18 @@ impl VerifiedPass {
     /// The pass stops counting [`CLOCK_SKEW_MS`] after this.
     pub fn expires_at_ms(&self) -> u64 {
         self.expires_at_ms
+    }
+}
+
+#[cfg(test)]
+impl VerifiedPass {
+    /// A pass as [`Pass::verify`] would return it, for the tests of the rules that read one.
+    pub(crate) fn for_test(discord: u64, device: PeerId, expires_at_ms: u64) -> Self {
+        Self {
+            discord: DiscordId(discord),
+            device,
+            expires_at_ms,
+        }
     }
 }
 
