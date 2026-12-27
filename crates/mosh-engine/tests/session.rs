@@ -1070,3 +1070,43 @@ async fn leaving_while_a_publish_waits_still_says_goodbye() {
         .expect("the host never heard a goodbye")
         .unwrap();
 }
+
+/// Diagnostic: how late a 20 ms wait wakes, by the call that waits.
+#[test]
+fn dbg_timers() {
+    fn run(name: &'static str, wait: fn(Duration)) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let end = Instant::now() + Duration::from_secs(90);
+            let (mut n, mut late, mut worst, mut sum) = (0u32, 0u32, Duration::ZERO, Duration::ZERO);
+            while Instant::now() < end {
+                let due = Instant::now() + Duration::from_millis(20);
+                while let Some(left) = due.checked_duration_since(Instant::now()) {
+                    wait(left);
+                }
+                let over = due.elapsed();
+                n += 1;
+                sum += over;
+                worst = worst.max(over);
+                if over > Duration::from_millis(40) {
+                    late += 1;
+                }
+            }
+            eprintln!("DBG play: frame timers {name}: {n} waits, {late} over 40 ms late, worst {worst:?}, mean {:?}", sum / n);
+        })
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let rx = std::sync::Mutex::new(rx);
+    static RX: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Receiver<()>>> = std::sync::OnceLock::new();
+    let _ = RX.set(rx);
+    let all = [
+        run("park_timeout", std::thread::park_timeout),
+        run("sleep", std::thread::sleep),
+        run("recv_timeout", |d| {
+            let _ = RX.get().unwrap().lock().unwrap().recv_timeout(d);
+        }),
+    ];
+    for t in all {
+        t.join().unwrap();
+    }
+    drop(tx);
+}
