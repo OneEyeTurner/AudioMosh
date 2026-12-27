@@ -1,12 +1,21 @@
 import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 
-import { type Deps, type Env, handle } from "../src/index.ts";
-import { PASS_LIFETIME_MS, REQUEST_WINDOW_MS, fromHex, requestMessage, toHex } from "../src/pass.ts";
+import worker, { type Deps, type Env, handle } from "../src/index.ts";
+import {
+  PASS_LEN,
+  PASS_LIFETIME_MS,
+  REQUEST_WINDOW_MS,
+  SMALL_ORDER_KEYS,
+  fromHex,
+  importSigningKey,
+  requestMessage,
+  toHex,
+} from "../src/pass.ts";
+import { APP_ID, ME, REDIRECTED_TOKEN } from "./discord.ts";
 import vectors from "./vectors/pass.json";
 
 const NOW = vectors.request.timestamp_ms;
-const APP_ID = "1579251998383939636";
 const TOKEN = "discord-access-token";
 const [VECTOR] = vectors.passes;
 
@@ -14,14 +23,6 @@ const ENV: Env = {
   DISCORD_APP_ID: APP_ID,
   PASS_KEY_ID: String(VECTOR!.key_id),
   PASS_SIGNING_KEY: vectors.service_key.seed,
-};
-
-/** What Discord answers for a token of this app with the `identify` scope. */
-const ME = {
-  application: { id: APP_ID, name: "AudioMosh" },
-  scopes: ["identify", "relationships.read"],
-  expires: "2027-01-03T00:00:00+00:00",
-  user: { id: VECTOR!.discord_id, username: "bix" },
 };
 
 const BODY = {
@@ -34,6 +35,7 @@ const BODY = {
 interface Call {
   url: string;
   authorization: string | null;
+  userAgent: string | null;
   redirect: string | undefined;
   hasTimeout: boolean;
 }
@@ -47,6 +49,7 @@ function discord(answer: () => Response | Promise<Response>) {
       calls.push({
         url: String(input),
         authorization: new Headers(init?.headers).get("authorization"),
+        userAgent: new Headers(init?.headers).get("user-agent"),
         redirect: init?.redirect,
         hasTimeout: init?.signal instanceof AbortSignal,
       });
@@ -80,10 +83,18 @@ describe("POST /v1/pass", () => {
       {
         url: "https://discord.com/api/v10/oauth2/@me",
         authorization: `Bearer ${TOKEN}`,
-        redirect: "error",
+        userAgent: "AudioMosh-PassService (https://audiomosh.party, 1)",
+        redirect: "manual",
         hasTimeout: true,
       },
     ]);
+  });
+
+  it("accepts the fields in any order and with white space between them", async () => {
+    const { deps } = answers(ME);
+    const { signature, timestamp_ms, device_key, token } = BODY;
+    const body = JSON.stringify({ signature, timestamp_ms, device_key, token }, null, "\t");
+    expect((await handle(post(`\r\n ${body}\n`), ENV, deps)).status).toBe(200);
   });
 
   it("accepts a timestamp at the edge of the window", async () => {
@@ -113,7 +124,12 @@ describe("POST /v1/pass", () => {
     ["an error from Discord", () => Response.json({ message: "oops" }, { status: 500 })],
     ["a rate limit from Discord", () => Response.json({ retry_after: 1 }, { status: 429 })],
     ["an answer that is not JSON", () => new Response("<html>", { status: 200 })],
+    ["a redirect from Discord", () => new Response(null, { status: 302, headers: { location: "https://x.invalid/" } })],
     ["an answer with no application", () => Response.json({ scopes: ["identify"], user: ME.user })],
+    ["an application id that is a number", () => Response.json({ ...ME, application: { id: Number(APP_ID) } })],
+    ["no scopes", () => Response.json({ application: ME.application, user: ME.user })],
+    ["scopes that are a boolean", () => Response.json({ ...ME, scopes: true })],
+    ["scopes that are a string", () => Response.json({ ...ME, scopes: "identify" })],
     ["a user id that is no snowflake", () => Response.json({ ...ME, user: { id: "-1" } })],
     ["a user id past u64", () => Response.json({ ...ME, user: { id: "18446744073709551616" } })],
     ["a user id that is a number", () => Response.json({ ...ME, user: { id: 80351110224678912 } })],
@@ -151,9 +167,36 @@ describe("POST /v1/pass", () => {
       expect(await refused(post({ ...BODY, device_key }))).toEqual([401, "bad_signature"]);
     });
 
-    it("the device key is arbitrary bytes", async () => {
-      const device_key = `02${"00".repeat(31)}`;
+    it("the device key is no point on the curve", async () => {
+      const device_key = "02".repeat(32);
       expect(await refused(post({ ...BODY, device_key }))).toEqual([401, "bad_signature"]);
+    });
+
+    // R the identity and S zero: the runtime takes this signature under the identity key for any
+    // message, and under the other keys of small order for some.
+    const IDENTITY_SIGNATURE = `01${"00".repeat(63)}`;
+
+    it("the device key is the identity point, whose signature anyone can write", async () => {
+      const device_key = `01${"00".repeat(31)}`;
+      const message = requestMessage(fromHex(device_key, 32)!, NOW);
+      const key = await crypto.subtle.importKey("raw", fromHex(device_key, 32)!, "Ed25519", false, ["verify"]);
+      expect(await crypto.subtle.verify("Ed25519", key, fromHex(IDENTITY_SIGNATURE, 64)!, message)).toBe(true);
+      expect(await refused(post({ ...BODY, device_key, signature: IDENTITY_SIGNATURE }))).toEqual([
+        401,
+        "bad_signature",
+      ]);
+    });
+
+    it.each([...SMALL_ORDER_KEYS])("the device key has small order: %s", async (device_key) => {
+      // Whatever signature the runtime would take: the key is refused before it is asked.
+      for (const signature of [IDENTITY_SIGNATURE, `${device_key}${"00".repeat(32)}`]) {
+        for (let ms = NOW; ms < NOW + 64; ms++) {
+          expect(await refused(post({ ...BODY, device_key, timestamp_ms: ms, signature }), ENV, ms)).toEqual([
+            401,
+            "bad_signature",
+          ]);
+        }
+      }
     });
 
     it("the timestamp is too old or too new, though signed", async () => {
@@ -182,6 +225,11 @@ describe("POST /v1/pass", () => {
       ["a fractional timestamp", { ...BODY, timestamp_ms: NOW + 0.5 }],
       ["a negative timestamp", { ...BODY, timestamp_ms: -1 }],
       ["a timestamp past 2^53", { ...BODY, timestamp_ms: 2 ** 60 }],
+      ["a timestamp with an exponent", JSON.stringify(BODY).replace(String(NOW), "1.8e12")],
+      ["a timestamp with a fraction of zero", JSON.stringify(BODY).replace(String(NOW), `${NOW}.0`)],
+      ["a field given twice", JSON.stringify(BODY).replace("{", `{"token":"another-token",`)],
+      ["a field given twice with one value", JSON.stringify(BODY).replace("{", `{"token":"${TOKEN}",`)],
+      ["a string with an escape", JSON.stringify(BODY).replace(TOKEN, TOKEN.replace("d", "\\u0064"))],
     ])("the body is %s", async (_name, body) => {
       expect(await refused(post(body))).toEqual([400, "bad_request"]);
     });
@@ -233,6 +281,45 @@ describe("POST /v1/pass", () => {
     const { deps } = answers({ ...ME, application: { id: "1111111111111111111" } });
     const text = await (await handle(post(BODY), ENV, deps)).text();
     expect(text).toBe('{"error":"wrong_application"}');
+  });
+});
+
+// No stand-in here: the Worker's own `fetch` entry, the runtime's `fetch` and clock, and Discord
+// only as the network workerd is given (test/discord.ts).
+describe("the entry point, with Discord on the network", () => {
+  const deviceKey = fromHex(vectors.device_key.public, 32)!;
+
+  async function ask(token: string) {
+    const timestamp_ms = Date.now();
+    const key = await importSigningKey(fromHex(vectors.device_key.seed, 32)!);
+    const signature = await crypto.subtle.sign("Ed25519", key, requestMessage(deviceKey, timestamp_ms));
+    const body = { ...BODY, token, timestamp_ms, signature: toHex(new Uint8Array(signature)) };
+    return { timestamp_ms, response: await worker.fetch(post(body), ENV) };
+  }
+
+  it("signs a pass that the pinned service key verifies", async () => {
+    const { timestamp_ms, response } = await ask(TOKEN);
+    expect(response.status).toBe(200);
+    const { pass, expires_at_ms } = (await response.json()) as { pass: string; expires_at_ms: number };
+    const bytes = fromHex(pass, PASS_LEN)!;
+    const view = new DataView(bytes.buffer);
+    expect(view.getUint32(18)).toBe(VECTOR!.key_id);
+    expect(view.getBigUint64(22)).toBe(BigInt(ME.user.id));
+    expect(toHex(bytes.subarray(30, 62))).toBe(vectors.device_key.public);
+    const issuedAtMs = Number(view.getBigUint64(62));
+    expect(issuedAtMs).toBeGreaterThanOrEqual(timestamp_ms);
+    expect(issuedAtMs).toBeLessThanOrEqual(Date.now());
+    expect(Number(view.getBigUint64(70))).toBe(issuedAtMs + PASS_LIFETIME_MS);
+    expect(expires_at_ms).toBe(issuedAtMs + PASS_LIFETIME_MS);
+    const service = await crypto.subtle.importKey("raw", fromHex(vectors.service_key.public, 32)!, "Ed25519", false, [
+      "verify",
+    ]);
+    expect(await crypto.subtle.verify("Ed25519", service, bytes.subarray(78), bytes.subarray(0, 78))).toBe(true);
+  });
+
+  it("does not follow a redirect from Discord, which would carry the token along", async () => {
+    const { response } = await ask(REDIRECTED_TOKEN);
+    expect(await refusal(response)).toEqual([502, "discord_unavailable"]);
   });
 });
 

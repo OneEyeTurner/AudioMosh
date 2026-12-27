@@ -34,6 +34,8 @@ export interface Deps {
 }
 
 const DISCORD_ME = "https://discord.com/api/v10/oauth2/@me";
+// Discord asks every client to name itself. This names the service and nobody who uses it.
+const USER_AGENT = "AudioMosh-PassService (https://audiomosh.party, 1)";
 const DISCORD_TIMEOUT_MS = 5000;
 const MAX_BODY_BYTES = 2048;
 const MAX_TOKEN_CHARS = 512;
@@ -133,7 +135,10 @@ interface PassRequest {
 
 const FIELDS = ["device_key", "signature", "timestamp_ms", "token"];
 
-/** Accepts exactly the four fields, each in its one encoding. */
+/**
+ * Accepts exactly the four fields, each once and in its one encoding. White space between them is
+ * free, and so is their order.
+ */
 function parseRequest(text: string): PassRequest | null {
   let body: unknown;
   try {
@@ -142,6 +147,9 @@ function parseRequest(text: string): PassRequest | null {
     return null;
   }
   if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
+  // Writing the parsed body again gives each key once, a number in plain digits and a string with
+  // no escape. No field holds white space, so a body that differs said one of them another way.
+  if (JSON.stringify(body) !== text.replace(/\s/g, "")) return null;
   if (Object.keys(body).sort().join() !== FIELDS.join()) return null;
   const { token, device_key, timestamp_ms, signature } = body as Record<string, unknown>;
   if (typeof token !== "string" || token.length > MAX_TOKEN_CHARS || !TOKEN.test(token)) return null;
@@ -159,9 +167,10 @@ async function discordUser(token: string, appId: string, deps: Deps): Promise<Re
   let me: unknown;
   try {
     response = await deps.fetch(DISCORD_ME, {
-      headers: { authorization: `Bearer ${token}` },
-      // A redirect would carry the token to wherever it points.
-      redirect: "error",
+      headers: { authorization: `Bearer ${token}`, "user-agent": USER_AGENT },
+      // A redirect would carry the token to wherever it points. "manual" hands the 3xx back, which
+      // is refused below like any answer but 200. "error" would need a compatibility flag.
+      redirect: "manual",
       signal: AbortSignal.timeout(DISCORD_TIMEOUT_MS),
     });
     if (response.status === 401) return fail("discord_refused_token");

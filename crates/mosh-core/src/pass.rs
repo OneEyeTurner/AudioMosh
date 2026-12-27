@@ -61,8 +61,15 @@ pub struct ServiceKey {
 }
 
 /// A Discord user id that the pass service vouched for. Only [`Pass::verify`] makes one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DiscordId(u64);
+
+/// Leaves out the id, which is not for logs, so whatever holds a `DiscordId` can derive `Debug`.
+impl std::fmt::Debug for DiscordId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DiscordId(..)")
+    }
+}
 
 impl DiscordId {
     pub fn get(self) -> u64 {
@@ -86,6 +93,8 @@ pub enum PassError {
     UnknownKey(KeyId),
     #[error("the pass's signature is wrong")]
     BadSignature,
+    #[error("the pass's device key is not a key anyone can hold")]
+    WeakDevice,
     #[error("the pass belongs to another device")]
     WrongDevice,
     #[error("the pass is not valid yet")]
@@ -185,21 +194,34 @@ impl Pass {
 
     /// Checks that one of `keys` signed this pass for `device`, and that it is in date at
     /// `now_ms`. `device` is the key the peer proved it holds, the connection's own.
+    ///
+    /// Every key in `keys` with the pass's key id is tried, so a list that names one id twice
+    /// gives the same answer in any order.
+    ///
+    /// A device key that is no curve point or has small order is refused: some signature
+    /// verifies under such a key for anyone, so it proves nobody holds it.
     pub fn verify(
         &self,
         keys: &[ServiceKey],
         device: &PeerId,
         now_ms: u64,
     ) -> Result<VerifiedPass, PassError> {
-        let key = keys
-            .iter()
-            .find(|key| key.id == self.key)
-            .ok_or(PassError::UnknownKey(self.key))?;
-        VerifyingKey::from_bytes(&key.public)
-            .and_then(|key| {
-                key.verify_strict(&self.signed(), &Signature::from_bytes(&self.signature))
-            })
-            .map_err(|_| PassError::BadSignature)?;
+        let mut pinned = keys.iter().filter(|key| key.id == self.key).peekable();
+        if pinned.peek().is_none() {
+            return Err(PassError::UnknownKey(self.key));
+        }
+        let signed = self.signed();
+        let signature = Signature::from_bytes(&self.signature);
+        let signed_by = |key: &ServiceKey| {
+            VerifyingKey::from_bytes(&key.public)
+                .is_ok_and(|key| key.verify_strict(&signed, &signature).is_ok())
+        };
+        if !pinned.any(signed_by) {
+            return Err(PassError::BadSignature);
+        }
+        if !VerifyingKey::from_bytes(&self.device.0).is_ok_and(|key| !key.is_weak()) {
+            return Err(PassError::WeakDevice);
+        }
         if self.device != *device {
             return Err(PassError::WrongDevice);
         }
@@ -244,7 +266,7 @@ fn array<const N: usize>(bytes: &[u8]) -> [u8; N] {
 
 #[cfg(test)]
 mod tests {
-    use ed25519_dalek::{Signer, SigningKey};
+    use ed25519_dalek::{Signer, SigningKey, Verifier};
     use serde::Deserialize;
 
     use super::*;
@@ -431,8 +453,134 @@ mod tests {
 
     #[test]
     fn debug_leaves_out_the_discord_id() {
-        let shown = format!("{:?}", fresh());
-        assert!(!shown.contains(&DISCORD.to_string()), "{shown}");
+        let verified = check(&sign(fresh(), &service()), NOW).unwrap();
+        for shown in [
+            format!("{:?}", fresh()),
+            format!("{verified:?}"),
+            format!("{:?}", verified.discord()),
+        ] {
+            assert!(!shown.contains(&DISCORD.to_string()), "{shown}");
+        }
+    }
+
+    /// Every encoding of a point of order 1, 2, 4 or 8: the eight canonical ones, then the six
+    /// that write the same points with a y of p or more, or with the sign bit on an x of zero.
+    /// `services/api/src/pass.ts` refuses the same list as `SMALL_ORDER_KEYS`.
+    const SMALL_ORDER: [&str; 14] = [
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000080",
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+        "0100000000000000000000000000000000000000000000000000000000000080",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    ];
+
+    /// The identity point as a key, and the signature that verifies under it for any message
+    /// where the check is not strict: R the identity, S zero.
+    const IDENTITY: [u8; 32] = {
+        let mut point = [0; 32];
+        point[0] = 1;
+        point
+    };
+    const IDENTITY_SIGNATURE: [u8; SIGNATURE_LEN] = {
+        let mut signature = [0; SIGNATURE_LEN];
+        signature[0] = 1;
+        signature
+    };
+
+    #[test]
+    fn refuses_a_device_key_nobody_holds() {
+        for hex in SMALL_ORDER {
+            let weak = PeerId(unhex(hex));
+            let pass = Pass {
+                device: weak,
+                ..fresh()
+            };
+            let pass = Pass::parse(&sign(pass, &service())).unwrap();
+            assert_eq!(
+                pass.verify(&pinned(), &weak, NOW),
+                Err(PassError::WeakDevice),
+                "{hex}"
+            );
+        }
+        // No curve point has this y.
+        let off_curve = PeerId([2; 32]);
+        assert!(VerifyingKey::from_bytes(&off_curve.0).is_err());
+        let pass = Pass {
+            device: off_curve,
+            ..fresh()
+        };
+        let pass = Pass::parse(&sign(pass, &service())).unwrap();
+        assert_eq!(
+            pass.verify(&pinned(), &off_curve, NOW),
+            Err(PassError::WeakDevice)
+        );
+    }
+
+    #[test]
+    fn refuses_a_pinned_key_of_small_order() {
+        let pass = Pass {
+            signature: IDENTITY_SIGNATURE,
+            ..fresh()
+        };
+        let weak = [ServiceKey {
+            id: KeyId(1),
+            public: IDENTITY,
+        }];
+        // The loose check takes this pass, which nobody signed.
+        assert!(
+            VerifyingKey::from_bytes(&IDENTITY)
+                .unwrap()
+                .verify(&pass.signed(), &Signature::from_bytes(&pass.signature))
+                .is_ok()
+        );
+        assert_eq!(
+            pass.verify(&weak, &device(), NOW),
+            Err(PassError::BadSignature)
+        );
+    }
+
+    /// The order of the base point, little-endian.
+    const L: [u8; 32] = [
+        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde,
+        0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10,
+    ];
+
+    #[test]
+    fn refuses_a_signature_whose_s_is_not_reduced() {
+        let mut bytes = sign(fresh(), &service());
+        let mut carry = 0;
+        for (s, l) in bytes[SIGNED_LEN + 32..].iter_mut().zip(L) {
+            let sum = u16::from(*s) + u16::from(l) + carry;
+            *s = sum as u8;
+            carry = sum >> 8;
+        }
+        assert_eq!(carry, 0);
+        assert_eq!(check(&bytes, NOW), Err(PassError::BadSignature));
+    }
+
+    #[test]
+    fn tries_every_pinned_key_with_the_id() {
+        let pass = Pass::parse(&sign(fresh(), &service())).unwrap();
+        let [right] = pinned();
+        let wrong = ServiceKey {
+            id: KeyId(1),
+            public: SigningKey::from_bytes(&[8; 32]).verifying_key().to_bytes(),
+        };
+        assert!(pass.verify(&[wrong, right], &device(), NOW).is_ok());
+        assert!(pass.verify(&[right, wrong], &device(), NOW).is_ok());
+        assert_eq!(
+            pass.verify(&[wrong, wrong], &device(), NOW),
+            Err(PassError::BadSignature)
+        );
     }
 
     #[derive(Deserialize)]

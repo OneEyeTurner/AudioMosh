@@ -51,12 +51,40 @@ export function requestMessage(deviceKey: Uint8Array, timestampMs: number): Uint
   return out;
 }
 
-/** Whether `signature` is the device's own over its request. A key that is no key is `false`. */
+/**
+ * Every encoding of a curve point of order 1, 2, 4 or 8. Some signature verifies under such a key
+ * for anyone, so a pass for one would bind an account to a key nobody has to hold.
+ * crates/mosh-core/src/pass.rs refuses the same keys in a pass.
+ */
+export const SMALL_ORDER_KEYS: ReadonlySet<string> = new Set([
+  // The eight points, each in its canonical encoding.
+  "0100000000000000000000000000000000000000000000000000000000000000",
+  "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+  "0000000000000000000000000000000000000000000000000000000000000000",
+  "0000000000000000000000000000000000000000000000000000000000000080",
+  "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+  "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+  "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+  "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+  // The same points written with the sign bit on an x of zero, or with a y of p or more.
+  "0100000000000000000000000000000000000000000000000000000000000080",
+  "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+  "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+  "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+  "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+  "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+]);
+
+/**
+ * Whether `signature` is the device's own over its request. A key that is no key, or one of
+ * `SMALL_ORDER_KEYS`, is `false`.
+ */
 export async function verifyRequest(
   deviceKey: Uint8Array,
   timestampMs: number,
   signature: Uint8Array,
 ): Promise<boolean> {
+  if (SMALL_ORDER_KEYS.has(toHex(deviceKey))) return false;
   try {
     const key = await crypto.subtle.importKey("raw", deviceKey, "Ed25519", false, ["verify"]);
     return await crypto.subtle.verify("Ed25519", key, signature, requestMessage(deviceKey, timestampMs));
