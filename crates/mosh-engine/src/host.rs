@@ -1853,7 +1853,7 @@ impl Actor {
         // It is back, so this host stops probing it. Were it kicked or to leave later, a lost
         // entry would let a device that is no longer a member claim the room.
         self.lost.retain(|g| g.peer != peer);
-        for k in self.gate.joined(peer, via) {
+        for k in self.gate.joined(peer, via, verified.as_ref()) {
             // The device's own knock through another invite, or a knock that this join left
             // with no use.
             let answer = if k.peer == peer {
@@ -2897,6 +2897,7 @@ mod tests {
     use super::*;
     use crate::{Relays, bind};
     use iroh::SecretKey;
+    use mosh_core::pass::{KeyId, PASS_LIFETIME_MS, Pass};
     use mosh_core::room::join;
     use mosh_core::wire::ALPN;
 
@@ -3538,6 +3539,53 @@ mod tests {
         actor.arrive(a);
         assert!(actor.waiting.is_empty(), "a knock with no handshake stayed");
         assert!(actor.gate.knocks().is_empty());
+    }
+
+    /// The host denied a friend on one computer, then invites them and admits their knock from
+    /// another. The pass from that knock clears the friend, on every computer of theirs.
+    #[tokio::test]
+    async fn admitting_an_invited_friends_knock_forgives_their_earlier_denial() {
+        let service = SecretKey::generate();
+        let keys = [ServiceKey {
+            id: KeyId(1),
+            public: *service.public().as_bytes(),
+        }];
+        let signed_in = |device: PeerId| {
+            let sign = |m: &[u8]| service.sign(m).to_bytes();
+            let pass = Pass::sign_with(KeyId(1), 42, device, 0, PASS_LIFETIME_MS, sign).unwrap();
+            pass.verify(&keys, &device, 0).unwrap()
+        };
+        let mut actor = actor().await;
+        let ask = InviteToken([2; 16]);
+        let policy = InvitePolicy {
+            approval: true,
+            ..InvitePolicy::OPEN
+        };
+        let id = actor.gate.create(ask, policy, None, 0).unwrap();
+        actor.gate.set_friends(Some(vec![42]));
+        let walks_in = |actor: &mut Actor, device: PeerId| {
+            let pass = signed_in(device);
+            let none = InviteToken([0; 16]);
+            actor.gate.enter(&none, device, Some(&pass), &[], 0)
+        };
+
+        let device = || PeerId(*SecretKey::generate().public().as_bytes());
+        let first = device();
+        assert_eq!(walks_in(&mut actor, first), Ok(Door::Friend));
+        let (denied, _) = actor.gate.knock(first, "bix".into(), id, 0).unwrap();
+        actor.gate.deny(denied, 0).unwrap();
+        assert_eq!(walks_in(&mut actor, first), Err(Refusal::Unknown));
+
+        let guest = bind(SecretKey::generate(), Relays::Disabled).await.unwrap();
+        let (mut a, _answer) = arrival(&actor, &guest, ask).await;
+        let pass = signed_in(a.peer);
+        a.verified = Some(pass);
+        actor.arrive(a);
+        let knock = actor.gate.knocks()[0].id;
+        actor.gate.invite_friend(pass.discord(), &[], 0);
+        actor.admit(knock, 0);
+        assert_eq!(actor.state.members.len(), 2);
+        assert_eq!(walks_in(&mut actor, device()), Ok(Door::Friend));
     }
 
     /// The handshake closes the host's own key at the door, and the actor refuses it too.

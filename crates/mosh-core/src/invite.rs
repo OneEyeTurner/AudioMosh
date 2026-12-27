@@ -952,22 +952,30 @@ impl Gate {
 
     /// Records that `peer` joined the room: `via` is the invite of a [`Door::Join`], `None` for
     /// a [`Door::Rejoin`]. The device is admitted from now on and loses any kicked mark. A use
-    /// of `via` is counted unless the device was already admitted through it. A friend invite of
-    /// an account the device proved is used up, so it lets no second device in, and the kicks and
-    /// denials of that account and this device from before the invite are forgiven for good.
+    /// of `via` is counted unless the device was already admitted through it.
+    ///
+    /// `pass` is the checked pass of the connection that took the seat: the one [`Gate::enter`]
+    /// read when it arrived, or when it knocked. If the host invited that pass's account, the
+    /// kicks and denials of that account and this device from before the invite are forgiven for
+    /// good. An account the device proved on another connection is forgiven nothing, because
+    /// someone else may sit there now. Its invite is used up all the same, so that no second
+    /// device gets in on it.
     ///
     /// Returns the knocks the caller must close: first the device's own, if it was knocking
     /// through another invite, then, when this took the invite's last use, its other knocks.
-    pub fn joined(&mut self, peer: PeerId, via: Option<InviteId>) -> Vec<Knock> {
+    pub fn joined(
+        &mut self,
+        peer: PeerId,
+        via: Option<InviteId>,
+        pass: Option<&VerifiedPass>,
+    ) -> Vec<Knock> {
         let mut gone = self.take_knocks(|k| k.peer == peer);
         self.kicked.remove(&peer);
         let accounts = self.accounts_of(&peer);
-        for friend in self.invited.pending(self.clock) {
-            if accounts.contains(&friend.get())
-                && let Some(since) = self.invited.since(friend, self.clock)
-            {
-                self.forgive(&peer, friend.get(), since);
-            }
+        if let Some(friend) = pass.map(VerifiedPass::discord)
+            && let Some(since) = self.invited.since(friend, self.clock)
+        {
+            self.forgive(&peer, friend.get(), since);
         }
         self.invited.retain(|f| !accounts.contains(&f.get()));
         let vouched = self.known.contains(&peer);
