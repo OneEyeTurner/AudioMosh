@@ -14,6 +14,8 @@
   // focus it leaves behind goes to what replaced it, unless the user has moved on.
   async function refocus(...ids: string[]) {
     await tick();
+    // Settings may have closed while the browser was open.
+    if (!root?.isConnected) return;
     const on = document.activeElement;
     if (on && on !== document.body && on !== root.closest("dialog") && !(on as HTMLButtonElement).disabled) return;
     for (const id of ids) {
