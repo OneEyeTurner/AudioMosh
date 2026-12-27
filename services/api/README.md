@@ -2,7 +2,7 @@
 
 One Cloudflare Worker with one job: it vouches that a Discord account holds an AudioMosh device key. `ARCHITECTURE.md` (Security, Passes) says why, and `crates/mosh-core/src/pass.rs` documents the bytes.
 
-`.github/workflows/api-deploy.yml` deploys it from `main` to `https://api.audiomosh.party`, once the owner has given the workflow its token ("Before the first deploy"). Until the signing key is set, the service answers `500 misconfigured` to every request for a pass. The app pins no key yet.
+`.github/workflows/api-deploy.yml` deploys it from `main` to `https://api.audiomosh.party`, once the owner has given the workflow its token ("Before the first deploy"). It has been live since 2026-12-27. The app pins its public key as key 1 (`pass::SERVICE_KEYS` in `crates/mosh-core/src/pass.rs`).
 
 The service stores nothing: it has no KV, D1, queue or log. It never logs a token, a pass or a Discord id.
 
@@ -73,7 +73,7 @@ Adding a package with npm 10.9 fails without the `legacy-peer-deps` line in `.np
 npm run keygen
 ```
 
-It prints the seed and the public key, and saves neither. The seed is the secret. The public key and its id go into the app's pinned list, which a later change adds. That is for a test key. Make the production key as "After the first deploy" says, so that nobody sees its seed.
+It prints the seed and the public key, and saves neither. The seed is the secret. The public key and its id go into the app's pinned list, `pass::SERVICE_KEYS`. That is for a test key. Make the production key as "After the first deploy" says, so that nobody sees its seed.
 
 Whoever holds the seed can forge a pass for any Discord id. Keep it out of the repository, chat and logs.
 
@@ -87,7 +87,7 @@ Each step is the owner's, in the Cloudflare, GitHub and Discord dashboards. The 
 
 ## After the first deploy
 
-**Make the production key so that nobody sees the seed.** This is the owner's. With `--pipe`, `keygen` writes the seed to standard output and the public key to standard error, and Wrangler reads a secret from a pipe. So the seed goes from one process to the other, and the terminal shows only the public key to pin:
+**Make the production key so that nobody sees the seed.** The owner did this on 2026-12-27, and key 1 in `pass::SERVICE_KEYS` is its public key. For a new key: With `--pipe`, `keygen` writes the seed to standard output and the public key to standard error, and Wrangler reads a secret from a pipe. So the seed goes from one process to the other, and the terminal shows only the public key to pin:
 
 ```bash
 npm ci
@@ -95,7 +95,7 @@ npx wrangler login
 node scripts/keygen.ts --pipe | CLOUDFLARE_ACCOUNT_ID=c992d675ce2586f55498aabaa0c882a5 npx wrangler secret put PASS_SIGNING_KEY
 ```
 
-It needs Node 22.18 or newer, and the Worker has to exist. The secret takes effect at once, with no new deploy. Until then the service answers `500 misconfigured` to every request for a pass.
+It needs Node 22.18 or newer, and the Worker has to exist. The secret takes effect at once, with no new deploy.
 
 **Show a wrong clock in the app.** A device whose clock is more than 5 minutes from the service's gets `400 stale_timestamp`, and no retry helps. The app must tell the user to set the clock, not that Discord failed.
 

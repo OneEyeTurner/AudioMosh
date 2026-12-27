@@ -60,9 +60,17 @@ pub struct ServiceKey {
     pub public: [u8; 32],
 }
 
-/// The service keys this build pins, the one list every host checks a pass against. Empty until
-/// the service is deployed: a build with no key believes no pass.
-pub const SERVICE_KEYS: &[ServiceKey] = &[];
+/// The service keys this build pins, the one list every host checks a pass against. Key 1 is the
+/// public half of the secret `PASS_SIGNING_KEY` of the service at `api.audiomosh.party`, made on
+/// 2026-12-27. A new key goes in beside the old one under the next id (`services/api/README.md`).
+pub const SERVICE_KEYS: &[ServiceKey] = &[ServiceKey {
+    id: KeyId(1),
+    public: [
+        0x94, 0xc1, 0x74, 0xff, 0x49, 0xb6, 0x22, 0xf3, 0x09, 0x77, 0xfd, 0xed, 0x40, 0xc3, 0x63,
+        0xec, 0xea, 0x8e, 0xef, 0x77, 0x86, 0xb3, 0x4a, 0x39, 0xac, 0xd4, 0xcc, 0xdc, 0x3b, 0x18,
+        0x49, 0xe0,
+    ],
+}];
 
 /// A Discord user id that the pass service vouched for. Only [`Pass::verify`] makes one.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -443,6 +451,15 @@ pub(crate) mod tests {
         let Carried(read) = postcard::from_bytes(&sent).unwrap();
         assert_eq!(read, Some(pass));
         assert_eq!(postcard::to_stdvec(&Carried(None)).unwrap(), [0]);
+    }
+
+    #[test]
+    fn every_key_this_build_pins_can_sign() {
+        assert!(!SERVICE_KEYS.is_empty());
+        for key in SERVICE_KEYS {
+            let point = VerifyingKey::from_bytes(&key.public).expect("a curve point");
+            assert!(!point.is_weak(), "key {} has small order", key.id.0);
+        }
     }
 
     #[test]
