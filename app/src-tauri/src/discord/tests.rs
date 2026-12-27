@@ -651,3 +651,29 @@ async fn a_sign_in_that_breaks_after_the_exchange_revokes_what_discord_gave() {
         assert_eq!(revoked, ["access-1", "refresh-1"], "cancel: {cancel}");
     }
 }
+
+#[tokio::test]
+async fn an_instance_beside_another_takes_its_tokens_and_stays_signed_in() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    sign_in(&folder.store(&stub), &stub).await;
+    let (first, second) = (folder.store(&stub), folder.store(&stub));
+    let later = unix_ms() + 7 * DAY_MS;
+
+    first.upkeep(later).await;
+    // The refresh token the second one holds is used up now.
+    second.upkeep(later).await;
+    assert_eq!(asked(&stub, TOKEN), 3);
+    assert_ne!(second.show(unix_ms()), DiscordAccount::SignedOut);
+    assert!(folder.has("friends.json"));
+    assert_eq!(
+        folder.account().unwrap().tokens.refresh.expose(),
+        "refresh-2"
+    );
+
+    second.upkeep(later + 7 * DAY_MS).await;
+    assert_eq!(
+        folder.account().unwrap().tokens.refresh.expose(),
+        "refresh-3"
+    );
+}

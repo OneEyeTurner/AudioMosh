@@ -539,7 +539,9 @@ impl DiscordStore {
                 }
             }
             Err(ApiError::InvalidGrant) => {
-                self.forget(Some(epoch));
+                if !self.adopt(epoch, &refresh) {
+                    self.forget(Some(epoch));
+                }
             }
             Err(_) => {
                 self.apply(epoch, |s, _| s.token.failed(now_ms));
@@ -560,6 +562,24 @@ impl DiscordStore {
         s.account.tokens = tokens.clone();
         s.token.worked(now_ms);
         self.files.save_account(&s.account);
+        true
+    }
+
+    /// Two instances of the app may share the files, and a refresh token works once. When the
+    /// other one used `spent` and saved what it got, this one takes that account for its own.
+    /// False when `discord.json` holds nothing newer than `spent`.
+    fn adopt(&self, epoch: u64, spent: &RefreshToken) -> bool {
+        let mut inner = self.lock();
+        if inner.epoch != epoch {
+            return false;
+        }
+        let saved = self.files.load();
+        let Some((account, friends)) = saved.filter(|(a, _)| a.tokens.refresh != *spent) else {
+            return false;
+        };
+        inner.state = State::SignedIn(SignedIn::loaded(account));
+        inner.friends = friends;
+        inner.epoch += 1;
         true
     }
 
