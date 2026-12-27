@@ -19,6 +19,7 @@ const COMMANDS: &[&str] = &[
     "forget_invite",
     "before_relaunch",
     "cancel_join",
+    "friends_view",
     "copy_invite",
     "copy_invite_again",
     "revoke_invite",

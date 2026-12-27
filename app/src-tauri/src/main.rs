@@ -8,6 +8,7 @@ mod discord;
 mod e2e;
 mod favorites;
 mod files;
+mod friends;
 mod handoff;
 mod invite_link;
 mod invites;
@@ -57,6 +58,7 @@ macro_rules! handler {
             invite_link::forget_invite,
             invite_link::before_relaunch,
             commands::cancel_join,
+            friends::friends_view,
             invites::copy_invite,
             invites::copy_invite_again,
             invites::revoke_invite,

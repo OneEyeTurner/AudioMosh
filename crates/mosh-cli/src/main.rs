@@ -4,6 +4,7 @@
 //! go to stderr, and never show the ticket.
 
 mod args;
+mod friends;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -72,6 +73,15 @@ fn report(e: &anyhow::Error) -> String {
 
 async fn cli() -> Result<()> {
     match Cli::parse_checked().cmd {
+        Cmd::Friends {
+            friends,
+            identity: path,
+            relays,
+            duration,
+        } => {
+            let secret = identity(path.as_ref(), "identity.key")?;
+            friends::lobby(&friends, secret, relays.into(), duration).await?;
+        }
         Cmd::Apps => {
             for a in capture::list_apps()? {
                 println!(
@@ -209,11 +219,21 @@ fn config_dir() -> Result<PathBuf> {
 /// `join` defaults to its own key file: iroh refuses to connect an endpoint to itself, so a host
 /// and a guest on one machine need distinct identities.
 async fn open_endpoint(c: &Common, default_key: &str) -> Result<mosh_engine::Endpoint> {
-    let path = match &c.identity {
+    let secret = identity(c.identity.as_ref(), default_key)?;
+    c.friends.answer_from_rooms(&secret)?;
+    let endpoint = bind(secret, c.relays.into()).await?;
+    if c.friends.pass_service.is_some() {
+        friends::announce_endpoint(&endpoint);
+    }
+    Ok(endpoint)
+}
+
+fn identity(path: Option<&PathBuf>, default_key: &str) -> Result<mosh_engine::SecretKey> {
+    let path = match path {
         Some(p) => p.clone(),
         None => config_dir()?.join("audiomosh").join(default_key),
     };
-    bind(load_or_create_identity(&path)?, c.relays.into()).await
+    load_or_create_identity(&path)
 }
 
 /// Downloads a link on this machine, then queues it like a file. Only the redacted link is shown.

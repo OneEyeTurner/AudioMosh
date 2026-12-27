@@ -127,6 +127,8 @@ const commands: Record<string, (args: Args) => unknown> = {
   host_room: opened,
   join_room: join,
   join_invite: join,
+  join_friend_room: join,
+  friends_view: () => world.friends,
   rejoin_room: join,
   cancel_join: () => {},
   recent_rooms: () => world.recent,

@@ -1971,13 +1971,19 @@ pub(crate) async fn answer_once(conn: Connection, mut send: SendStream, msg: Hos
 /// Only the first message and the door list run under the deadline and can be evicted. A probe
 /// gets this host's term and nothing else.
 async fn handshake(accepting: Accepting, ctx: Arc<Ctx>, evicted: oneshot::Receiver<()>) {
+    // A friend-link connection leaves here for its own answerer. Until its handshake says which
+    // it is, it is under this slot and this deadline like any other.
+    let first = async {
+        let accepting = crate::friend::sort(ctx.host, accepting).await?;
+        Some(hello(accepting, &ctx).await)
+    };
     let greeted = tokio::select! {
         _ = evicted => return,
-        hello = tokio::time::timeout(HELLO_DEADLINE, hello(accepting, &ctx)) => hello,
+        hello = tokio::time::timeout(HELLO_DEADLINE, first) => hello,
     };
     match greeted {
-        Ok(Ok(First::Hello(g))) => enter(*g, ctx).await,
-        Ok(Ok(First::Probe { conn, send })) => {
+        Ok(Some(Ok(First::Hello(g)))) => enter(*g, ctx).await,
+        Ok(Some(Ok(First::Probe { conn, send }))) => {
             let term = ctx.router.state.borrow().term;
             answer_once(conn, send, HostMsg::Claim { term }, 0).await;
         }

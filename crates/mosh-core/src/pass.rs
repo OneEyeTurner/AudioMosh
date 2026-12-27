@@ -195,6 +195,29 @@ impl Pass {
         Ok(pass)
     }
 
+    /// Builds a pass the way the service does, with `sign` making the Ed25519 signature over the
+    /// signed bytes. The service is the only signer of real passes: this is for tests and for
+    /// `mosh`, which sign with a key of their own and pin it.
+    pub fn sign_with(
+        key: KeyId,
+        discord: u64,
+        device: PeerId,
+        issued_at_ms: u64,
+        expires_at_ms: u64,
+        sign: impl FnOnce(&[u8]) -> [u8; SIGNATURE_LEN],
+    ) -> Result<Self, PassError> {
+        let mut pass = Self {
+            key,
+            discord,
+            device,
+            issued_at_ms,
+            expires_at_ms,
+            signature: [0; SIGNATURE_LEN],
+        };
+        pass.signature = sign(&pass.signed());
+        Self::parse(&pass.to_bytes())
+    }
+
     /// The bytes [`Pass::parse`] reads back.
     pub fn to_bytes(&self) -> [u8; PASS_LEN] {
         let mut out = [0; PASS_LEN];

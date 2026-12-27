@@ -21,6 +21,7 @@ import {
   typedWait, wordsOk, type Board, type ChatLine, type Limits, type ReactionName,
 } from "./bubbles";
 import type { RecentRoom } from "./recent";
+import type { FriendsView } from "./friends";
 import type { LibraryEntry } from "./library";
 import { favoriteIndex, librarySong, loveKey, lovedSong, matchingKeys, stageSong, type FavoriteView, type StageSong } from "./favorites";
 import { Cheers } from "./fans";
@@ -92,6 +93,9 @@ class RoomStore {
   inbox = $state<InboxView>(EMPTY_INBOX);
   /** Rooms this device can go back to on its key, the newest first. */
   recent = $state<RecentRoom[]>([]);
+  friends = $state.raw<FriendsView>({ kind: "off" });
+  /** Friends events since the page loaded, so a slower `friendsView` reply never overwrites one. */
+  #friendEvents = 0;
   #inboxAt = 0;
   #lapseTimer: ReturnType<typeof setTimeout> | undefined;
   /** The connection to the host dropped, and the room is being looked for. */
@@ -413,6 +417,11 @@ class RoomStore {
     // Like the songs, a room may send its board before the join returns. Leaving clears it.
     const offBusy = await api.onBusy((raw) => (this.busy = parseBusy(raw)));
     const offLatency = await api.onLatency((raw) => (this.latency = parseLatency(raw)));
+    const offFriends = await api.onFriends((view) => {
+      this.#friendEvents++;
+      this.friends = view;
+    });
+    void this.#loadFriends();
     // A link that launched the app arrived before this page listened.
     void this.#loadInbox();
     // A drag only counts in a room or the library, and only when it carries files: text dragged
@@ -459,6 +468,7 @@ class RoomStore {
       off();
       offBusy();
       offLatency();
+      offFriends();
       offDrop();
     };
   }
@@ -481,6 +491,16 @@ class RoomStore {
     // A name that could not be saved this time still fills the lobby.
     this.name = this.settings.name || patch?.name || "";
     this.settingsReady = true;
+  }
+
+  async #loadFriends() {
+    const seen = this.#friendEvents;
+    try {
+      const view = await api.friendsView();
+      if (this.#friendEvents === seen) this.friends = view;
+    } catch {
+      // The rail stays off, and the lobby works without it.
+    }
   }
 
   async #loadFavorites() {
@@ -759,6 +779,8 @@ class RoomStore {
     }
     await this.#loadInbox();
   }
+
+  joinFriend = (host: string) => this.#enter(() => api.joinFriendRoom(host), false);
 
   host = () => this.#enter((out) => api.hostRoom(this.name.trim(), out), true);
   /** Goes back to a recent room. One that cannot take this device back leaves the list. */

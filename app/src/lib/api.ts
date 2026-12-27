@@ -17,6 +17,7 @@ import type { Loved } from "./notice";
 import type { MediaKey, PressedEvent } from "./presses";
 import type { LibraryView } from "./library";
 import type { MenuName } from "./lasers";
+import type { FriendsView } from "./friends";
 
 export type SourceKind = "apps" | "system" | "device" | "file";
 export type ModeKind = "open" | "elected" | "roundRobin" | "queue" | "multi";
@@ -287,6 +288,11 @@ export const joinInvite = (id: number, name: string, output: string | null) =>
   callJoin("join_invite", { id, name, output });
 /** Stops the join that is connecting or knocking. */
 export const cancelJoin = () => call<void>("cancel_join");
+/** Which friends have AudioMosh open, and the rooms they are in. */
+export const friendsView = () => call<FriendsView>("friends_view");
+export const onFriends = (f: (view: FriendsView) => void) => listen<FriendsView>("friends", (e) => f(e.payload));
+/** Joins the room `host` hosts, from the friends rail. */
+export const joinFriendRoom = (host: string) => callJoin("join_friend_room", { host });
 /** Comes back to a recent room on this device's key. A room that cannot take it back leaves the
  * list. */
 export const rejoinRoom = (room: string, name: string, output: string | null) =>

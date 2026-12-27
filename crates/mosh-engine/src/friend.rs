@@ -1,0 +1,507 @@
+//! The friend link's I/O: answering a friend's ask from the lobby or from inside a room, and
+//! asking each friend's device while the lobby is open. The rules are `mosh_core::friend`.
+//!
+//! A [`FriendLink`] is this device's side of the link: its pass, the keys it pins and its friends.
+//! While one is alive, every endpoint of this device answers asks: a [`Lobby`]'s own endpoint, and
+//! a room's, whose accept paths hand friend-link connections to [`sort`]. A room says what it is
+//! through [`in_room`].
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail, ensure};
+use iroh::endpoint::{Accepting, Connection, RecvStream, SendStream};
+use iroh::{Endpoint, EndpointAddr, SecretKey};
+use mosh_core::friend::{
+    ALPN, AskLimiter, Heard, MAX_FRAME, Msg, Seen, hear_answer, hear_ask, room_now, settle,
+};
+use mosh_core::ids::{PeerAddr, PeerId};
+use mosh_core::pass::{DiscordId, Pass, PassError, ServiceKey};
+use mosh_core::room::RoomState;
+use tokio::sync::{Semaphore, broadcast, watch};
+use tokio::task::{JoinHandle, JoinSet};
+
+use crate::host::Slots;
+use crate::net::{self, Relays};
+use crate::room::Shared;
+
+/// How often the lobby asks each friend's device.
+pub const POLL_EVERY: Duration = Duration::from_secs(60);
+/// A friend who answered stays in the lobby this long, so one lost ask does not hide them.
+const KEEP_FOR: Duration = Duration::from_secs(150);
+/// One ask, from dial to answer.
+const ASK_DEADLINE: Duration = Duration::from_secs(6);
+/// One answer, from the QUIC handshake to the answer's last byte: the room's own deadline for
+/// a first message.
+const SERVE_DEADLINE: Duration = crate::host::HELLO_DEADLINE;
+/// How long the answerer waits for the asker to close after the answer is written.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
+/// Asks from devices in the book that this app answers at once. One more is dropped unanswered.
+const MAX_SERVING: usize = 32;
+/// The same for devices the book does not hold, which anyone can mint: a friend's new device
+/// among them, and every stranger.
+const MAX_SERVING_UNKNOWN: usize = 8;
+/// Asks the lobby has out at once.
+const MAX_ASKING: usize = 32;
+/// Devices the lobby asks in one round.
+pub const MAX_DEVICES: usize = 512;
+/// Device keys the link keeps for one friend, newest last.
+pub const MAX_DEVICES_PER_FRIEND: usize = 8;
+
+/// The friends this app knows and the devices seen for each. The app fills it from
+/// `friends.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FriendBook {
+    friends: HashMap<u64, Vec<(PeerId, PeerAddr)>>,
+}
+
+impl FriendBook {
+    /// Counts `discord` as a friend, with no device yet.
+    pub fn befriend(&mut self, discord: u64) {
+        self.friends.entry(discord).or_default();
+    }
+
+    /// Notes a device of a friend. `hint` says where to dial it: empty outside tests, where the
+    /// device key alone finds it. `false` when the book knew it already.
+    pub fn note_device(&mut self, discord: u64, device: PeerId, hint: PeerAddr) -> bool {
+        let devices = self.friends.entry(discord).or_default();
+        if devices.iter().any(|(known, _)| *known == device) {
+            return false;
+        }
+        if devices.len() >= MAX_DEVICES_PER_FRIEND {
+            devices.remove(0);
+        }
+        devices.push((device, hint));
+        true
+    }
+
+    fn knows(&self, discord: DiscordId) -> bool {
+        self.friends.contains_key(&discord.get())
+    }
+
+    fn holds(&self, device: PeerId) -> bool {
+        let mut all = self.friends.values().flatten();
+        all.any(|(known, _)| *known == device)
+    }
+
+    fn devices(&self) -> Vec<(PeerId, PeerAddr)> {
+        let all = self.friends.values().flatten().cloned();
+        all.take(MAX_DEVICES).collect()
+    }
+}
+
+struct Inner {
+    keys: Vec<ServiceKey>,
+    pass: Pass,
+    device: PeerId,
+    book: watch::Sender<FriendBook>,
+    /// Counts each [`FriendLink::set_book`], which starts a round of asks. A device learned from
+    /// an ask does not, so a friend cannot make this app ask faster.
+    book_set: watch::Sender<u64>,
+    /// Connections still owing their handshake or their ask, a guest's unsorted ones among them.
+    /// A new one evicts the oldest, so silent connections cannot keep a friend, who asks within
+    /// milliseconds, from being heard.
+    pending: Mutex<Slots>,
+    /// Devices in the book have a limiter and slots of their own, so keys minted to fill the
+    /// strangers' cannot lock a known friend out.
+    limiter: Mutex<AskLimiter>,
+    stranger_limiter: Mutex<AskLimiter>,
+    serving: Arc<Semaphore>,
+    serving_unknown: Arc<Semaphore>,
+    walk_in_open: AtomicBool,
+    learned: broadcast::Sender<(DiscordId, PeerId)>,
+}
+
+/// What this process knows about one device key of its own: the link that answers for it and the
+/// room it is in. Rooms and links are made apart, in either order, and meet here.
+#[derive(Default)]
+struct Local {
+    link: Weak<Inner>,
+    room: Option<(watch::Receiver<RoomState>, Arc<Shared>)>,
+}
+
+static LOCAL: LazyLock<Mutex<HashMap<PeerId, Local>>> = LazyLock::new(Mutex::default);
+
+fn local<T>(device: PeerId, f: impl FnOnce(&mut Local) -> T) -> T {
+    let mut all = LOCAL.lock().expect("no panic while held");
+    let out = f(all.entry(device).or_default());
+    all.retain(|_, l| l.link.strong_count() > 0 || l.room.is_some());
+    out
+}
+
+/// This device's side of the friend link. Cheap to clone. Dropping the last clone stops every
+/// endpoint of this device from answering.
+#[derive(Clone)]
+pub struct FriendLink(Arc<Inner>);
+
+impl FriendLink {
+    /// `pass` must be this device's own and in date, checked against `keys` as a friend's is.
+    pub fn new(keys: Vec<ServiceKey>, pass: Pass, device: PeerId) -> Result<Self, PassError> {
+        pass.verify(&keys, &device, unix_ms())?;
+        let inner = Arc::new(Inner {
+            keys,
+            pass,
+            device,
+            book: watch::Sender::new(FriendBook::default()),
+            book_set: watch::Sender::new(0),
+            pending: Mutex::default(),
+            limiter: Mutex::default(),
+            stranger_limiter: Mutex::default(),
+            serving: Arc::new(Semaphore::new(MAX_SERVING)),
+            serving_unknown: Arc::new(Semaphore::new(MAX_SERVING_UNKNOWN)),
+            walk_in_open: AtomicBool::new(false),
+            learned: broadcast::Sender::new(64),
+        });
+        local(device, |l| l.link = Arc::downgrade(&inner));
+        Ok(Self(inner))
+    }
+
+    /// Replaces the friends this link answers and asks.
+    pub fn set_book(&self, book: FriendBook) {
+        self.0.book.send_replace(book);
+        self.0.book_set.send_modify(|n| *n += 1);
+    }
+
+    /// The host's word that a friend who asks would pass its gate. Off until the app says so.
+    pub fn set_walk_in_open(&self, open: bool) {
+        self.0.walk_in_open.store(open, Relaxed);
+    }
+
+    /// Each device key a friend proved with a pass and the book did not hold, for the app to
+    /// keep. The link has added it to its own book already.
+    pub fn learned(&self) -> broadcast::Receiver<(DiscordId, PeerId)> {
+        self.0.learned.subscribe()
+    }
+
+    /// Answers one connection on the friend link, or says nothing at all.
+    async fn serve(&self, accepting: Accepting) {
+        // Until its ask has arrived a connection is only pending, and a newer one may evict it.
+        let Ok(evicted) = self.0.pending.lock().map(|mut p| p.take()) else {
+            return;
+        };
+        let asked = tokio::select! {
+            _ = evicted => return,
+            asked = tokio::time::timeout(SERVE_DEADLINE, self.receive(accepting)) => asked,
+        };
+        let Ok(Some((conn, send, frame))) = asked else {
+            return;
+        };
+        let answered = tokio::time::timeout(SERVE_DEADLINE, self.answer(&conn, send, &frame));
+        if !matches!(answered.await, Ok(Some(()))) {
+            // Every refusal looks the same from outside.
+            conn.close(0u32.into(), b"");
+        }
+    }
+
+    /// The handshake and the ask's bytes, from a device within its limit.
+    async fn receive(&self, accepting: Accepting) -> Option<(Connection, SendStream, Vec<u8>)> {
+        let conn = accepting.await.ok()?;
+        let peer = PeerId(*conn.remote_id().as_bytes());
+        let limiter = match self.0.book.borrow().holds(peer) {
+            true => &self.0.limiter,
+            false => &self.0.stranger_limiter,
+        };
+        let allowed = limiter.lock().ok()?.allow(peer, mono_ms());
+        let asked = match allowed {
+            true => read_ask(&conn).await,
+            false => None,
+        };
+        if asked.is_none() {
+            conn.close(0u32.into(), b"");
+        }
+        asked.map(|(send, frame)| (conn, send, frame))
+    }
+
+    async fn answer(&self, conn: &Connection, mut send: SendStream, frame: &[u8]) -> Option<()> {
+        let peer = PeerId(*conn.remote_id().as_bytes());
+        let slots = match self.0.book.borrow().holds(peer) {
+            true => &self.0.serving,
+            false => &self.0.serving_unknown,
+        };
+        let _slot = slots.clone().try_acquire_owned().ok()?;
+        let is_friend = |id| self.0.book.borrow().knows(id);
+        let asker = hear_ask(frame, &peer, &self.0.keys, is_friend, unix_ms()).ok()?;
+        self.learn(asker.discord(), peer);
+        let answer = Msg::Answer {
+            pass: self.0.pass,
+            room: self.room(peer),
+        };
+        write_frame(&mut send, &answer.to_bytes()).await?;
+        let _ = tokio::time::timeout(CLOSE_WAIT, conn.closed()).await;
+        Some(())
+    }
+
+    fn room(&self, asker: PeerId) -> Option<mosh_core::friend::RoomNow> {
+        let open = self.0.walk_in_open.load(Relaxed);
+        local(self.0.device, |l| {
+            let (state, shared) = l.room.as_ref()?;
+            room_now(&state.borrow(), shared.me(), asker, open)
+        })
+    }
+
+    fn learn(&self, discord: DiscordId, device: PeerId) {
+        let new = self
+            .0
+            .book
+            .send_if_modified(|b| b.note_device(discord.get(), device, PeerAddr::default()));
+        if new {
+            let _ = self.0.learned.send((discord, device));
+        }
+    }
+
+    /// Asks the device at `addr` and checks its answer. `None` for no answer, or one that does
+    /// not count.
+    async fn ask(&self, endpoint: &Endpoint, addr: EndpointAddr) -> Option<Heard> {
+        let asked = async {
+            let conn = endpoint.connect(addr, ALPN).await.ok()?;
+            let peer = PeerId(*conn.remote_id().as_bytes());
+            let (mut send, mut recv) = conn.open_bi().await.ok()?;
+            let ask = Msg::Ask { pass: self.0.pass };
+            write_frame(&mut send, &ask.to_bytes()).await?;
+            let frame = read_frame(&mut recv).await?;
+            conn.close(0u32.into(), b"");
+            let is_friend = |id| self.0.book.borrow().knows(id);
+            hear_answer(&frame, &peer, &self.0.keys, is_friend, unix_ms()).ok()
+        };
+        tokio::time::timeout(ASK_DEADLINE, asked).await.ok()?
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        local(self.device, |_| ());
+    }
+}
+
+/// Holds a room's place in what this device answers. Dropping it ends that.
+pub(crate) struct InRoom(PeerId, Arc<Shared>);
+
+/// Tells this device's friend link, now or once there is one, which room it is in.
+pub(crate) fn in_room(
+    device: PeerId,
+    state: watch::Receiver<RoomState>,
+    shared: Arc<Shared>,
+) -> InRoom {
+    local(device, |l| l.room = Some((state, shared.clone())));
+    InRoom(device, shared)
+}
+
+impl Drop for InRoom {
+    fn drop(&mut self) {
+        // A room this device entered since is another handle's to clear.
+        local(self.0, |l| {
+            if l.room
+                .as_ref()
+                .is_some_and(|(_, s)| Arc::ptr_eq(s, &self.1))
+            {
+                l.room = None;
+            }
+        });
+    }
+}
+
+/// Takes a friend-link connection off a room's accept path and has it answered. `Some` hands
+/// back a connection that is the room's own. The caller bounds the wait for the handshake, as it
+/// does for a room connection.
+pub(crate) async fn sort(me: PeerId, mut accepting: Accepting) -> Option<Accepting> {
+    match accepting.alpn().await {
+        Ok(alpn) if alpn == ALPN => {
+            let link = local(me, |l| l.link.upgrade()).map(FriendLink);
+            if let Some(link) = link {
+                tokio::spawn(async move { link.serve(accepting).await });
+            }
+            None
+        }
+        _ => Some(accepting),
+    }
+}
+
+/// A guest's whole accept path: an ask on the friend link is answered, and anything else is
+/// refused. Without a friend link nothing is accepted at all, as before there was one.
+pub(crate) fn answer_or_refuse(endpoint: &Endpoint, incoming: iroh::endpoint::Incoming) {
+    let me = PeerId(*endpoint.id().as_bytes());
+    let Some(link) = local(me, |l| l.link.upgrade()).map(FriendLink) else {
+        return incoming.refuse();
+    };
+    let Ok(evicted) = link.0.pending.lock().map(|mut p| p.take()) else {
+        return incoming.refuse();
+    };
+    if let Ok(accepting) = incoming.accept() {
+        tokio::spawn(async move {
+            // A connection that is not the friend link's is dropped, which closes it.
+            tokio::select! {
+                _ = evicted => {}
+                _ = tokio::time::timeout(SERVE_DEADLINE, sort(me, accepting)) => {}
+            }
+        });
+    }
+}
+
+/// The friend link while the lobby is open: an endpoint of its own that answers friends and asks
+/// each friend's device every [`POLL_EVERY`]. Close it before a room binds this device's key.
+pub struct Lobby {
+    endpoint: Endpoint,
+    seen: watch::Receiver<Vec<Seen>>,
+    tasks: [JoinHandle<()>; 2],
+}
+
+impl Lobby {
+    pub async fn open(link: FriendLink, secret: SecretKey, relays: Relays) -> Result<Lobby> {
+        ensure!(
+            *secret.public().as_bytes() == link.0.device.0,
+            "the pass belongs to another device"
+        );
+        let endpoint = net::bind_friend_link(secret, relays)
+            .await
+            .context("bind the friend link")?;
+        let (seen_tx, seen) = watch::channel(Vec::new());
+        let tasks = [
+            tokio::spawn(accept(endpoint.clone(), link.clone())),
+            tokio::spawn(poll(endpoint.clone(), link, seen_tx)),
+        ];
+        Ok(Lobby {
+            endpoint,
+            seen,
+            tasks,
+        })
+    }
+
+    /// The friends who answered in the last [`KEEP_FOR`], updated as each answer arrives.
+    pub fn seen(&self) -> watch::Receiver<Vec<Seen>> {
+        self.seen.clone()
+    }
+
+    /// Where a relay-less test dials this lobby.
+    pub fn hint(&self) -> PeerAddr {
+        crate::addr::own_hint(&self.endpoint)
+    }
+
+    /// Stops asking and answering, and frees this device's key for a room's endpoint.
+    pub async fn close(self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+        self.endpoint.close().await;
+    }
+}
+
+impl Drop for Lobby {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
+async fn accept(endpoint: Endpoint, link: FriendLink) {
+    while let Some(incoming) = endpoint.accept().await {
+        let Ok(accepting) = incoming.accept() else {
+            continue;
+        };
+        let link = link.clone();
+        tokio::spawn(async move { link.serve(accepting).await });
+    }
+}
+
+async fn poll(endpoint: Endpoint, link: FriendLink, seen: watch::Sender<Vec<Seen>>) {
+    let me = link.0.device;
+    let mut book_set = link.0.book_set.subscribe();
+    let mut last: HashMap<PeerId, (Heard, Instant)> = HashMap::new();
+    loop {
+        book_set.borrow_and_update();
+        let devices = link.0.book.borrow().devices();
+        last.retain(|device, _| devices.iter().any(|(known, _)| known == device));
+        let asking = Arc::new(Semaphore::new(MAX_ASKING));
+        let mut asks = JoinSet::new();
+        for (device, hint) in &devices {
+            let Some(addr) = crate::addr::dial_addr(&endpoint, *device, hint) else {
+                continue;
+            };
+            let (endpoint, link, asking) = (endpoint.clone(), link.clone(), asking.clone());
+            asks.spawn(async move {
+                let _slot = asking.acquire_owned().await.ok()?;
+                link.ask(&endpoint, addr).await
+            });
+        }
+        // Each answer shows at once, so a friend who is here never waits on one who is not.
+        let show = |last: &mut HashMap<PeerId, (Heard, Instant)>| {
+            last.retain(|_, (_, at)| at.elapsed() < KEEP_FOR);
+            let heard: Vec<Heard> = last.values().map(|(heard, _)| *heard).collect();
+            seen.send_replace(settle(&heard, me));
+        };
+        // Someone the new book dropped leaves at once.
+        show(&mut last);
+        let next_round = tokio::time::sleep(POLL_EVERY);
+        tokio::pin!(next_round);
+        loop {
+            tokio::select! {
+                Some(done) = asks.join_next() => {
+                    if let Ok(Some(heard)) = done {
+                        last.insert(heard.who.device(), (heard, Instant::now()));
+                    }
+                    show(&mut last);
+                }
+                // A new book starts a new round. Dropping `asks` ends the old one's.
+                changed = book_set.changed() => match changed {
+                    Ok(()) => break,
+                    Err(_) => return,
+                },
+                _ = &mut next_round, if asks.is_empty() => break,
+            }
+        }
+    }
+}
+
+async fn read_ask(conn: &Connection) -> Option<(SendStream, Vec<u8>)> {
+    let (send, mut recv) = conn.accept_bi().await.ok()?;
+    Some((send, read_frame(&mut recv).await?))
+}
+
+async fn read_frame(recv: &mut RecvStream) -> Option<Vec<u8>> {
+    let mut len = [0; 2];
+    recv.read_exact(&mut len).await.ok()?;
+    let len = usize::from(u16::from_be_bytes(len));
+    if len > MAX_FRAME {
+        return None;
+    }
+    let mut frame = vec![0; len];
+    recv.read_exact(&mut frame).await.ok()?;
+    Some(frame)
+}
+
+async fn write_frame(send: &mut SendStream, frame: &[u8]) -> Option<()> {
+    let len = u16::try_from(frame.len()).ok()?;
+    send.write_all(&len.to_be_bytes()).await.ok()?;
+    send.write_all(frame).await.ok()?;
+    send.finish().ok()
+}
+
+fn unix_ms() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |d| d.as_millis() as u64)
+}
+
+fn mono_ms() -> u64 {
+    crate::process_start().elapsed().as_millis() as u64
+}
+
+/// Signs a pass with `service`, as the pass service would. For `mosh` and tests, which pin that
+/// key themselves: no build pins a key this can sign for.
+pub fn test_pass(
+    service: &SecretKey,
+    key: mosh_core::pass::KeyId,
+    discord: u64,
+    device: PeerId,
+) -> Result<Pass> {
+    let now = unix_ms();
+    let expires = now + mosh_core::pass::PASS_LIFETIME_MS;
+    let pass = Pass::sign_with(key, discord, device, now, expires, |m| {
+        service.sign(m).to_bytes()
+    });
+    match pass {
+        Ok(pass) => Ok(pass),
+        Err(e) => bail!("the test pass does not parse: {e}"),
+    }
+}
