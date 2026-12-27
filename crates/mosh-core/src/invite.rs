@@ -161,7 +161,8 @@ pub struct Knock {
     pub invite: InviteId,
     pub since_ms: u64,
     pub deadline_ms: u64,
-    /// The host kicked this device earlier in the room.
+    /// The host kicked this device earlier in the room, or a device of a Discord account
+    /// this one had proved when it knocked.
     pub kicked_before: bool,
 }
 
@@ -464,13 +465,16 @@ pub struct Gate {
     friends: Friends,
     /// Every Discord account each device proved with a pass, oldest first, so a kick or a
     /// denial of the device also shuts those accounts out of the friend door. At most
-    /// [`MAX_DEVICES`] pairs; those of members and waiting guests are never forgotten.
+    /// [`MAX_DEVICES`] pairs; those of members and waiting guests are forgotten last.
     accounts: VecDeque<(PeerId, u64)>,
     /// Accounts with a kicked device, oldest first, at most [`MAX_DEVICES`]. Only
     /// [`Gate::admit`] takes one out.
     kicked_accounts: VecDeque<u64>,
     /// Accounts with a denied device, each with the time it may knock again.
     denied_accounts: VecDeque<(u64, u64)>,
+    /// The kicked accounts each waiting knock's device had proved when it knocked: what the
+    /// host's Admit of that knock forgives, and why its card says "was kicked".
+    forgivable: Vec<(KnockId, u64)>,
     /// The highest `now_ms` seen.
     clock: u64,
     next_invite: u32,
@@ -628,7 +632,7 @@ impl Gate {
     /// `pass` is the caller's checked pass for this connection, `None` for a guest who brought
     /// none or whose pass failed [`Pass::verify`](crate::pass::Pass::verify).
     /// `members` are the room's members' keys; the caller never lets its own key this far.
-    /// Changes nothing but the clock: a knock is added by [`Gate::knock`] and a use counted by
+    /// Changes nothing but the clock and the accounts the gate remembers: a knock is added by [`Gate::knock`] and a use counted by
     /// [`Gate::joined`]. `token` is compared against every record in constant time, with no
     /// early exit.
     pub fn enter(
@@ -643,7 +647,7 @@ impl Gate {
         let found = self.find(token);
         let account = account(pass, &peer, now);
         if let Some(id) = account {
-            self.note_account(peer, id, members);
+            self.note_account(peer, id, members, now);
         }
         if members.contains(&peer) || self.rejoins(&peer, now) {
             return Ok(Door::Rejoin);
@@ -689,10 +693,18 @@ impl Gate {
     /// Remembers that `peer` proved `account`. Nothing a device sends later takes it back: a
     /// member that comes back signed out, or as another account, is still kicked as this one.
     /// A full set forgets the oldest pair whose device is neither a member nor waiting, so
-    /// nobody can push out the account of a device the host is about to kick or deny.
-    fn note_account(&mut self, peer: PeerId, account: u64, members: &[PeerId]) {
+    /// no other device can push out the account of one the host is about to kick or deny. An
+    /// account first proved by a device that is kicked, or denied right now, is shut out with
+    /// it.
+    fn note_account(&mut self, peer: PeerId, account: u64, members: &[PeerId], now: u64) {
         if self.accounts.contains(&(peer, account)) {
             return;
+        }
+        if self.kicked.contains(&peer) {
+            self.kick_account(account);
+        }
+        if let Some(&until) = self.denied.get(&peer).filter(|until| now < **until) {
+            self.deny_account(account, until);
         }
         if self.accounts.len() >= MAX_DEVICES {
             let held = |p: &PeerId| members.contains(p) || self.knocks.iter().any(|k| k.peer == *p);
@@ -700,6 +712,24 @@ impl Gate {
             self.accounts.remove(i.unwrap_or(0));
         }
         self.accounts.push_back((peer, account));
+    }
+
+    fn kick_account(&mut self, account: u64) {
+        if self.kicked_accounts.contains(&account) {
+            return;
+        }
+        if self.kicked_accounts.len() >= MAX_DEVICES {
+            self.kicked_accounts.pop_front();
+        }
+        self.kicked_accounts.push_back(account);
+    }
+
+    fn deny_account(&mut self, account: u64, until: u64) {
+        self.denied_accounts.retain(|(id, _)| *id != account);
+        if self.denied_accounts.len() >= MAX_DEVICES {
+            self.denied_accounts.pop_front();
+        }
+        self.denied_accounts.push_back((account, until));
     }
 
     /// The accounts `peer` proved.
@@ -764,6 +794,16 @@ impl Gate {
             .map(|i| self.knocks.remove(i));
         let id = KnockId(self.next_knock);
         self.next_knock = self.next_knock.wrapping_add(1);
+        let kicked_accounts: Vec<u64> = self
+            .accounts_of(&peer)
+            .into_iter()
+            .filter(|account| self.kicked_accounts.contains(account))
+            .collect();
+        let kicked_before = self.kicked.contains(&peer) || !kicked_accounts.is_empty();
+        self.forgivable
+            .retain(|(k, _)| self.knocks.iter().any(|knock| knock.id == *k));
+        self.forgivable
+            .extend(kicked_accounts.into_iter().map(|account| (id, account)));
         self.knocks.push(Knock {
             id,
             peer,
@@ -771,21 +811,22 @@ impl Gate {
             invite,
             since_ms: now,
             deadline_ms: now.saturating_add(KNOCK_TIMEOUT_MS),
-            kicked_before: self.kicked.contains(&peer),
+            kicked_before,
         });
         Ok((id, replaced))
     }
 
     /// Takes a knock out so the caller can join it, and remembers its device as known. The
-    /// accounts its device proved may walk in as friends again. Call
+    /// kicked accounts its device had proved when it knocked, which made its card say "was
+    /// kicked", may walk in as friends again. Call
     /// [`Gate::joined`] once `room::join` succeeds. The device stays known even if `room::join`
     /// then fails, because the host vouched for it. A knock past its deadline that the next
     /// [`Gate::tick`] has not taken out yet can still be admitted: the host clicked in time.
     pub fn admit(&mut self, id: KnockId) -> Option<Knock> {
         let knock = self.take_knock(id)?;
         self.known.insert(knock.peer, ());
-        let forgiven = self.accounts_of(&knock.peer);
-        self.kicked_accounts.retain(|id| !forgiven.contains(id));
+        let forgiven = |account: &u64| self.forgivable.contains(&(id, *account));
+        self.kicked_accounts.retain(|account| !forgiven(account));
         Some(knock)
     }
 
@@ -797,11 +838,7 @@ impl Gate {
         let until = now.saturating_add(DENY_COOLDOWN_MS);
         self.denied.insert(knock.peer, until);
         for account in self.accounts_of(&knock.peer) {
-            self.denied_accounts.retain(|(id, _)| *id != account);
-            if self.denied_accounts.len() >= MAX_DEVICES {
-                self.denied_accounts.pop_front();
-            }
-            self.denied_accounts.push_back((account, until));
+            self.deny_account(account, until);
         }
         Some(knock)
     }
@@ -873,13 +910,7 @@ impl Gate {
         self.known.remove(&peer);
         self.kicked.insert(peer, ());
         for account in self.accounts_of(&peer) {
-            if self.kicked_accounts.contains(&account) {
-                continue;
-            }
-            if self.kicked_accounts.len() >= MAX_DEVICES {
-                self.kicked_accounts.pop_front();
-            }
-            self.kicked_accounts.push_back(account);
+            self.kick_account(account);
         }
     }
 

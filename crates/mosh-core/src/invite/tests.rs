@@ -1962,6 +1962,73 @@ fn only_the_hosts_admit_lets_a_kicked_account_walk_in_again() {
 }
 
 #[test]
+fn admitting_someone_elses_knock_does_not_forgive_a_kicked_account() {
+    let mut g = gate_with_friends(&[BIX]);
+    let ask = make(&mut g, 1, ASK);
+    assert_eq!(
+        g.enter(&tok(99), peer(7), Some(&pass(BIX, 7)), &[], T0),
+        Ok(Door::Friend)
+    );
+    g.joined(peer(7), None);
+    g.kicked(peer(7));
+    // Cy's device is waiting. Then the kicked friend signs in on it and dials once.
+    let (cy, _) = g.knock(peer(8), "cy".into(), ask, T0).unwrap();
+    assert!(!g.knocks()[0].kicked_before);
+    assert_eq!(
+        g.enter(&tok(99), peer(8), Some(&pass(BIX, 8)), &[], T0),
+        Err(Refusal::Unknown)
+    );
+    g.admit(cy).unwrap();
+    assert_eq!(
+        g.enter(&tok(99), peer(9), Some(&pass(BIX, 9)), &[], T0),
+        Err(Refusal::Unknown)
+    );
+    // A knock from a device that had proved the kicked account says so on its card, and
+    // admitting that one forgives the account.
+    let (bix, _) = g.knock(peer(8), "bix".into(), ask, T0).unwrap();
+    assert!(g.knocks()[0].kicked_before);
+    g.admit(bix).unwrap();
+    assert_eq!(
+        g.enter(&tok(99), peer(9), Some(&pass(BIX, 9)), &[], T0),
+        Ok(Door::Friend)
+    );
+}
+
+#[test]
+fn an_account_first_shown_after_the_kick_or_the_denial_is_bound_too() {
+    let mut g = gate_with_friends(&[BIX, BIX + 1]);
+    let open = make(&mut g, 1, InvitePolicy::OPEN);
+    let ask = make(&mut g, 2, ASK);
+    // Device 7 joined through a link, signed out, and was kicked. Then it shows its pass.
+    g.joined(peer(7), Some(open));
+    g.kicked(peer(7));
+    assert_eq!(
+        g.enter(&tok(99), peer(7), Some(&pass(BIX, 7)), &[], T0),
+        Err(Refusal::Unknown)
+    );
+    assert_eq!(
+        g.enter(&tok(99), peer(8), Some(&pass(BIX, 8)), &[], T0),
+        Err(Refusal::Unknown)
+    );
+    // Device 5 knocked signed out and was denied. Its account waits out the same cooldown.
+    let (k, _) = g.knock(peer(5), "cy".into(), ask, T0).unwrap();
+    g.deny(k, T0).unwrap();
+    let late = T0 + DENY_COOLDOWN_MS - 1;
+    assert_eq!(
+        g.enter(&tok(99), peer(5), Some(&pass(BIX + 1, 5)), &[], late),
+        Err(Refusal::Unknown)
+    );
+    assert_eq!(
+        g.enter(&tok(99), peer(6), Some(&pass(BIX + 1, 6)), &[], late),
+        Err(Refusal::Unknown)
+    );
+    assert_eq!(
+        g.enter(&tok(99), peer(6), Some(&pass(BIX + 1, 6)), &[], late + 1),
+        Ok(Door::Friend)
+    );
+}
+
+#[test]
 fn a_waiting_guest_cannot_take_back_its_account_before_the_host_denies_it() {
     let mut g = Gate::default();
     let ask = make(&mut g, 1, ASK);
