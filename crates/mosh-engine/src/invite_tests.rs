@@ -617,6 +617,32 @@ async fn a_friend_walks_in_with_no_link_and_nobody_else_does() {
     assert_eq!(host.state().borrow().members.len(), 2);
 }
 
+/// Rejoin on a recent room dials the host's key with no link. For a friend who walked in, the
+/// pass is what gets it back: the friend door admits no device.
+#[tokio::test]
+async fn a_friend_who_left_rejoins_a_recent_room_on_its_pass_alone() {
+    let (_clock, c) = TestClock::new();
+    let service = Service::new();
+    let host = friends_host(c, &service, Some(vec![BIX])).await;
+    let key = SecretKey::generate();
+    let bix = signed_in("bix", service.pass_for(BIX, peer(&key), WEEK));
+    let room = join_as(&key, &no_link(&host).await, bix.clone())
+        .await
+        .unwrap();
+    let state = room.state().borrow().clone();
+    let contacts = crate::Contact::of_room(&state);
+    room.leave().await;
+    wait_state(&host, |s| s.members.len() == 1).await;
+
+    let signed_out = Room::rejoin(endpoint(&key).await, state.id, &contacts, "bix".into()).await;
+    assert_eq!(signed_out.err(), Some(crate::RejoinError::NotAdmitted));
+    let back = Room::rejoin(endpoint(&key).await, state.id, &contacts, bix)
+        .await
+        .unwrap();
+    let seen = wait_state(&host, |s| s.members.len() == 2).await;
+    assert_eq!(seen.members[&back.me()].peer, peer(&key));
+}
+
 #[tokio::test]
 async fn with_friends_walk_in_off_a_friend_needs_a_link_and_knocks() {
     let (_clock, c) = TestClock::new();
