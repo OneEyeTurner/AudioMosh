@@ -27,8 +27,12 @@ const MAX_HOST_IPS: usize = 12;
 
 /// The invite page. Links put the ticket in the fragment, which browsers never send.
 pub const JOIN_PAGE: &str = "https://oneeyeturner.github.io/AudioMosh/join/";
-/// Any page on the site may carry a ticket in its fragment.
-const SITE: &str = "https://oneeyeturner.github.io/AudioMosh/";
+/// The sites whose pages may carry a ticket in the fragment, as an origin and the folder a page
+/// must be under. The second is where the invite page moves; links are not written for it yet.
+const SITES: [(&str, &str); 2] = [
+    ("https://oneeyeturner.github.io", "/AudioMosh/"),
+    ("https://audiomosh.party", "/join/"),
+];
 /// The deep links each app registers. AudioMosh Dev registers only the second.
 pub const SCHEME: &str = "audiomosh";
 pub const DEV_SCHEME: &str = "audiomosh-dev";
@@ -144,9 +148,9 @@ impl FromStr for RoomTicket {
 
 /// Reads what a friend pasted, or what a deep link or the page handed over: a bare ticket, a
 /// deep link (`audiomosh://join/<ticket>` or `audiomosh-dev://join/<ticket>`, with one optional
-/// trailing `/`), or a link to the site with the ticket as its fragment. Scheme and host
-/// compare in either case. Anything else, including another host, a port or credentials in the
-/// URL, and trailing bytes, is [`InviteParseError::Invalid`].
+/// trailing `/`), or a link to a page under one of [`SITES`] with the ticket as its fragment.
+/// Scheme and host compare in either case. Anything else, including another host, a port or
+/// credentials in the URL, and trailing bytes, is [`InviteParseError::Invalid`].
 pub fn parse_invite(input: &str) -> Result<RoomTicket, InviteParseError> {
     let s = input.trim();
     if s.len() > MAX_TICKET_CHARS + MAX_WRAPPER_CHARS {
@@ -159,14 +163,15 @@ pub fn parse_invite(input: &str) -> Result<RoomTicket, InviteParseError> {
             return ticket.strip_suffix('/').unwrap_or(ticket).parse();
         }
     }
-    if let Some(rest) = strip_prefix_ci(s, "https://oneeyeturner.github.io/") {
-        let (path, fragment) = rest.split_once('#').ok_or(InviteParseError::Invalid)?;
-        let on_site =
-            format!("/{path}").starts_with(&SITE["https://oneeyeturner.github.io".len()..]);
-        if !on_site || !path.chars().all(|c| c.is_ascii_graphic()) {
-            return Err(InviteParseError::Invalid);
+    for (origin, folder) in SITES {
+        if let Some(rest) = strip_prefix_ci(s, origin) {
+            let (path, fragment) = rest.split_once('#').ok_or(InviteParseError::Invalid)?;
+            // The folder's leading `/` ends the host: a longer host, a port or credentials fail.
+            if !path.starts_with(folder) || !path.chars().all(|c| c.is_ascii_graphic()) {
+                return Err(InviteParseError::Invalid);
+            }
+            return fragment.parse();
         }
-        return fragment.parse();
     }
     s.parse()
 }
@@ -308,12 +313,21 @@ mod tests {
             format!("https://oneeyeturner.github.io/AudioMosh/join/?dev#{t}"),
             format!("HTTPS://OneEyeTurner.GitHub.io/AudioMosh/join/index.html#{t}"),
             format!("https://oneeyeturner.github.io/AudioMosh/#{t}"),
+            format!("https://audiomosh.party/join/#{t}"),
+            format!("https://audiomosh.party/join/?dev#{t}"),
+            format!("HTTPS://AudioMosh.Party/join/index.html#{t}"),
+            format!("  https://audiomosh.party/join/#{t}\n"),
             ticket().page_link(false),
             ticket().page_link(true),
         ] {
             let parsed = parse_invite(&input).unwrap_or_else(|e| panic!("{e}: {input}"));
             assert_eq!(parsed.invite, InviteToken([9; 16]));
         }
+        // New links still point at the GitHub address.
+        assert_eq!(
+            ticket().page_link(false),
+            format!("https://oneeyeturner.github.io/AudioMosh/join/#{t}")
+        );
         assert_eq!(
             ticket().page_link(true),
             format!("https://oneeyeturner.github.io/AudioMosh/join/?dev#{t}")
@@ -348,6 +362,42 @@ mod tests {
             format!("https://oneeyeturner.github.io/AudioMosh/join /#{t}"),
             format!("http://oneeyeturner.github.io/AudioMosh/join/#{t}"),
             format!("https://oneeyeturner.github.io/AudioMosh/join/#{t}#"),
+            // On audiomosh.party only pages under /join/ carry invites.
+            format!("https://audiomosh.party/#{t}"),
+            format!("https://audiomosh.party#{t}"),
+            format!("https://audiomosh.party/join#{t}"),
+            format!("https://audiomosh.party/Join/#{t}"),
+            format!("https://audiomosh.party/AudioMosh/join/#{t}"),
+            format!("https://audiomosh.party/other/join/#{t}"),
+            format!("https://audiomosh.party//join/#{t}"),
+            format!("https://audiomosh.party/join /#{t}"),
+            "https://audiomosh.party/join/".to_string(),
+            format!("https://audiomosh.party/join/{t}"),
+            format!("https://audiomosh.party/join/?t={t}"),
+            format!("https://audiomosh.party/join/#{t}#"),
+            format!("https://audiomosh.party/join/#{t}x"),
+            format!("http://audiomosh.party/join/#{t}"),
+            format!("audiomosh.party/join/#{t}"),
+            format!("//audiomosh.party/join/#{t}"),
+            format!("https://www.audiomosh.party/join/#{t}"),
+            format!("https://storybook.audiomosh.party/join/#{t}"),
+            format!("https://audiomosh.party.evil.com/join/#{t}"),
+            format!("https://audiomosh.party.:443/join/#{t}"),
+            format!("https://audiomosh.party./join/#{t}"),
+            format!("https://audiomosh.party:443/join/#{t}"),
+            format!("https://audiomosh.party:8443/join/#{t}"),
+            format!("https://user@audiomosh.party/join/#{t}"),
+            format!("https://user:pw@audiomosh.party/join/#{t}"),
+            format!("https://audiomosh.party@evil.com/join/#{t}"),
+            format!("https://evil.com/https://audiomosh.party/join/#{t}"),
+            format!("https://evil.com/#https://audiomosh.party/join/#{t}"),
+            format!("https://audiomosh.party\\@evil.com/join/#{t}"),
+            format!("https://audiomosh.partyy/join/#{t}"),
+            format!("https://audiomosh-party/join/#{t}"),
+            format!("https://xaudiomosh.party/join/#{t}"),
+            // A Cyrillic "a" in the host.
+            format!("https://audiomosh.p\u{430}rty/join/#{t}"),
+            format!("https://oneeyeturner.github.io/join/#{t}"),
             "a".repeat(10_000),
             format!("mosh2{}", "a".repeat(MAX_TICKET_CHARS)),
         ];
@@ -366,6 +416,7 @@ mod tests {
             "MOSH1abcdef",
             "audiomosh://join/mosh1abcdef",
             "https://oneeyeturner.github.io/AudioMosh/join/#mosh1abcdef",
+            "https://audiomosh.party/join/#mosh1abcdef",
         ] {
             let e = parse_invite(input).err().unwrap();
             assert_eq!(e, InviteParseError::OldVersion);
