@@ -56,9 +56,13 @@ impl Discord {
     /// Signs the user in. `open_browser` shows them the address it is given, and is called a
     /// second time when Discord refuses the friends scope, to ask for the profile alone.
     /// Dropping the future gives up, and closes the listener.
+    ///
+    /// Tokens are left in `issued` as soon as Discord gives them, so a caller whose sign-in then
+    /// fails, or who drops this future, has them to revoke.
     pub async fn sign_in(
         &self,
         mut open_browser: impl FnMut(&str) -> Result<(), String>,
+        issued: &mut Option<Tokens>,
     ) -> Result<SignedIn, SignInError> {
         let deadline = Instant::now() + BROWSER_WAIT;
         let mut approved = self.ask(Scopes::ALL, &mut open_browser, deadline).await?;
@@ -75,6 +79,7 @@ impl Discord {
         let tokens = self
             .exchange(&code, &approved.redirect_uri, &approved.pkce, unix_ms())
             .await?;
+        *issued = Some(tokens.clone());
         let profile = self.profile(&tokens.access).await?;
         let relationships = self.friends_list(&tokens).await;
         Ok(SignedIn {

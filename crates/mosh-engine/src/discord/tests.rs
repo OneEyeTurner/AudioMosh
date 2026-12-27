@@ -22,7 +22,7 @@ fn client(stub: &Stub) -> Discord {
 
 /// Signs in with a browser that answers each opening with the next of `queries`.
 async fn sign_in(stub: &Stub, queries: &[&str]) -> Result<SignedIn, SignInError> {
-    client(stub).sign_in(stub.browser(queries)).await
+    client(stub).sign_in(stub.browser(queries), &mut None).await
 }
 
 fn device() -> (SecretKey, PeerId) {
@@ -161,7 +161,8 @@ async fn a_dropped_sign_in_stops_listening() {
     let discord = client(&stub);
     let mut browser = stub.browser(&[]);
     let mut port = None;
-    let waiting = discord.sign_in(|address| {
+    let mut issued = None;
+    let open = |address: &str| {
         let address = Url::parse(address).unwrap();
         let (_, back) = address
             .query_pairs()
@@ -169,7 +170,8 @@ async fn a_dropped_sign_in_stops_listening() {
             .unwrap();
         port = Url::parse(&back).unwrap().port();
         browser(address.as_str())
-    });
+    };
+    let waiting = discord.sign_in(open, &mut issued);
     let gave_up = tokio::time::timeout(Duration::from_millis(100), waiting).await;
     assert!(gave_up.is_err(), "it was waiting for the browser");
     let after = TcpStream::connect(("127.0.0.1", port.unwrap())).await;
@@ -193,7 +195,7 @@ async fn a_browser_that_never_comes_back_times_out_after_five_minutes() {
 async fn a_browser_that_does_not_open_says_so_without_the_address() {
     let stub = Stub::start().await;
     let failed = client(&stub)
-        .sign_in(|url| Err(format!("no handler for {url}")))
+        .sign_in(|url| Err(format!("no handler for {url}")), &mut None)
         .await
         .unwrap_err();
     assert_eq!(failed.to_string(), "AudioMosh could not open your browser.");
@@ -321,4 +323,18 @@ async fn an_answer_too_large_or_not_a_picture_is_refused() {
     );
     let got = discord.relationships(&signed.tokens.access).await;
     assert!(matches!(got, Err(ApiError::Unreadable)), "{got:?}");
+}
+
+#[tokio::test]
+async fn a_sign_in_that_fails_after_the_exchange_hands_back_the_tokens() {
+    let stub = Stub::start().await;
+    stub.record()
+        .instead
+        .insert("GET /api/users/@me".into(), denied(500, "no"));
+    let mut issued = None;
+    let failed = client(&stub)
+        .sign_in(stub.browser(&[APPROVE]), &mut issued)
+        .await;
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(issued.unwrap().access.expose(), "access-1");
 }

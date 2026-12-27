@@ -15,6 +15,7 @@ const DAY_MS: u64 = 24 * HOUR_MS;
 const TOKEN: &str = "POST /api/oauth2/token";
 const PASS: &str = "POST /v1/pass";
 const FRIENDS: &str = "GET /api/users/@me/relationships";
+const ME: &str = "GET /api/users/@me";
 
 type Heard = Arc<Mutex<Vec<DiscordAccount>>>;
 
@@ -499,7 +500,7 @@ async fn asking_again_as_another_account_revokes_the_one_before() {
     let store = folder.store(&stub);
     sign_in_without_friends(&store, &stub).await;
     stub.record().instead.insert(
-        "GET /api/users/@me".into(),
+        ME.into(),
         ok(serde_json::json!({ "id": "7", "username": "bix" })),
     );
 
@@ -540,6 +541,10 @@ async fn asking_again_and_not_signing_in_keeps_the_account() {
         .instead
         .insert(TOKEN.into(), down(500, "broken"));
     let approve = format!("code={CODE}");
+    assert!(store.sign_in(stub.browser(&[&approve])).await.is_err());
+    // The exchange worked and the profile call did not, so these may be the same user's tokens.
+    stub.record().instead.clear();
+    stub.record().instead.insert(ME.into(), down(500, "broken"));
     assert!(store.sign_in(stub.browser(&[&approve])).await.is_err());
 
     assert_eq!(store.show(unix_ms()), before);
@@ -613,4 +618,36 @@ async fn a_friends_list_that_cannot_be_read_keeps_the_cached_one() {
     assert_eq!(signed_in(account).0, Some(2));
     let kept = std::fs::read_to_string(folder.0.join("friends.json")).unwrap();
     assert_eq!(Friends::parse(&kept).unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_sign_in_that_breaks_after_the_exchange_revokes_what_discord_gave() {
+    // The profile call fails, or Cancel comes while it is on its way.
+    for cancel in [false, true] {
+        let stub = Stub::start().await;
+        if cancel {
+            stub.record().slow.insert(ME.into());
+        } else {
+            stub.record().instead.insert(ME.into(), down(500, "broken"));
+        }
+        let folder = Folder::new();
+        let store = folder.store(&stub);
+        let approve = format!("code={CODE}");
+        let waiting = store.sign_in(stub.browser(&[&approve]));
+        let meanwhile = async {
+            while asked(&stub, ME) == 0 {
+                tokio::time::sleep(SLOW / 30).await;
+            }
+            if cancel {
+                store.cancel_sign_in();
+            }
+        };
+        let (result, ()) = tokio::join!(waiting, meanwhile);
+        assert!(result.is_err());
+        assert_eq!(store.show(unix_ms()), DiscordAccount::SignedOut);
+        assert!(!folder.has("discord.json"));
+        let mut revoked = stub.record().revoked.clone();
+        revoked.sort();
+        assert_eq!(revoked, ["access-1", "refresh-1"], "cancel: {cancel}");
+    }
 }

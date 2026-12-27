@@ -339,8 +339,7 @@ impl DiscordStore {
         let mut user = None;
         let outcome = {
             let flow = async {
-                let granted = client.sign_in(open_browser).await?;
-                issued = Some(granted.tokens.clone());
+                let granted = client.sign_in(open_browser, &mut issued).await?;
                 user = Some(granted.profile.id);
                 let now_ms = unix_ms();
                 let (pass, picture) = tokio::join!(
