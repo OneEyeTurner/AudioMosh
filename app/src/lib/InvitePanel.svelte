@@ -4,6 +4,7 @@
   import { EXPIRY_OPTIONS, MAX_LABEL, linkLine, linkName, liveInvites } from "./invites";
   import { clock } from "./invite";
   import Icon from "./Icon.svelte";
+  import InviteFriends from "./InviteFriends.svelte";
   import MyMenuAlien from "./MyMenuAlien.svelte";
 
   let { onclose }: { onclose: () => void } = $props();
@@ -27,6 +28,8 @@
       <h2 id="invite-title">Invite links</h2>
       <button type="button" class="btn btn-icon" data-testid="invite-panel-close" aria-label="Close" onclick={() => dlg.close()}><Icon name="close" /></button>
     </header>
+
+    {#if store.inviteFriends}<InviteFriends view={store.inviteFriends} />{/if}
 
     <section aria-labelledby="new-title">
       <h3 id="new-title">New links</h3>

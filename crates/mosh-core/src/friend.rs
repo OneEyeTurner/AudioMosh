@@ -25,7 +25,16 @@
 //! 176        headcount, at least 1
 //! 177        capacity, at least the headcount
 //! 178        walk in: 0 no, 1 yes, 2 ask the host
+//!
+//! Invite, 145 bytes
+//!   0        3
+//!   1..143   the host's pass
+//! 143        headcount, at least 1
+//! 144        capacity, at least the headcount and at most the most a room takes
 //! ```
+//!
+//! A host sends an invite as the one frame of a connection and gets no frame back. The receiver
+//! dials the connection's device key, so the frame names no host.
 //!
 //! Both sides present a pass. Each checks the other's against the device key the connection
 //! proved ([`crate::pass::Pass::verify`]), and then looks the Discord id up in its own friends
@@ -61,9 +70,11 @@ pub const MAX_FRAME: usize = 256;
 
 const KIND_ASK: u8 = 1;
 const KIND_ANSWER: u8 = 2;
+const KIND_INVITE: u8 = 3;
 const ASK_LEN: usize = 1 + PASS_LEN;
 const ANSWER_IDLE_LEN: usize = 1 + PASS_LEN + 1;
 const ANSWER_ROOM_LEN: usize = ANSWER_IDLE_LEN + 32 + 3;
+const INVITE_LEN: usize = 1 + PASS_LEN + 2;
 
 /// May the asker enter the room without a link?
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,11 +149,21 @@ pub fn room_now(
     })
 }
 
+/// The room a host invites a friend into, as its invite tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Invite {
+    /// Members in the room, the host among them.
+    pub headcount: u8,
+    /// The most members the room takes.
+    pub capacity: u8,
+}
+
 /// One frame of the friend link, parsed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Msg {
     Ask { pass: Pass },
     Answer { pass: Pass, room: Option<RoomNow> },
+    Invite { pass: Pass, invite: Invite },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -165,7 +186,7 @@ pub enum FrameError {
 
 impl Msg {
     /// Reads one frame's bytes, without the length before them. Checks the layout only: who sent
-    /// it and whether its pass counts is for [`hear_ask`] and [`hear_answer`].
+    /// it and whether its pass counts is for [`hear_ask`], [`hear_answer`] and [`hear_invite`].
     pub fn parse(frame: &[u8]) -> Result<Self, FrameError> {
         let (&kind, rest) = frame.split_first().ok_or(FrameError::Empty)?;
         let wrong_len = FrameError::Length {
@@ -187,6 +208,11 @@ impl Msg {
                 Ok(Self::Answer { pass, room })
             }
             KIND_ANSWER => Err(wrong_len),
+            KIND_INVITE if frame.len() == INVITE_LEN => Ok(Self::Invite {
+                pass: pass(rest)?,
+                invite: parse_invite(&rest[PASS_LEN..])?,
+            }),
+            KIND_INVITE => Err(wrong_len),
             other => Err(FrameError::Kind(other)),
         }
     }
@@ -213,6 +239,12 @@ impl Msg {
                         WalkIn::AskHost => 2,
                     });
                 }
+            }
+            Self::Invite { pass, invite } => {
+                out.push(KIND_INVITE);
+                out.extend_from_slice(&pass.to_bytes());
+                out.push(invite.headcount);
+                out.push(invite.capacity);
             }
         }
         out
@@ -242,12 +274,26 @@ fn parse_room(bytes: &[u8]) -> Result<RoomNow, FrameError> {
     })
 }
 
+fn parse_invite(bytes: &[u8]) -> Result<Invite, FrameError> {
+    let (headcount, capacity) = (bytes[0], bytes[1]);
+    if headcount == 0 || headcount > capacity || usize::from(capacity) > MAX_MEMBERS {
+        return Err(FrameError::Headcount {
+            headcount,
+            capacity,
+        });
+    }
+    Ok(Invite {
+        headcount,
+        capacity,
+    })
+}
+
 /// Why a frame from a peer counts for nothing. The link never tells the peer which.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Refusal {
     #[error("{0}")]
     Frame(#[from] FrameError),
-    #[error("an answer where an ask belongs, or an ask where an answer belongs")]
+    #[error("a frame of another kind than the one expected here")]
     WrongKind,
     #[error("{0}")]
     Pass(#[from] PassError),
@@ -285,6 +331,22 @@ pub fn hear_answer(
     };
     let who = befriend(pass, from, keys, is_friend, now_ms)?;
     Ok(Heard { who, room })
+}
+
+/// The lobby's whole decision about one invite: `Ok` only when the frame is an invite, its pass
+/// verifies for `from`, the device key the connection proved, and `is_friend` knows its Discord
+/// id.
+pub fn hear_invite(
+    frame: &[u8],
+    from: &PeerId,
+    keys: &[ServiceKey],
+    is_friend: impl FnOnce(DiscordId) -> bool,
+    now_ms: u64,
+) -> Result<(VerifiedPass, Invite), Refusal> {
+    let Msg::Invite { pass, invite } = Msg::parse(frame)? else {
+        return Err(Refusal::WrongKind);
+    };
+    Ok((befriend(pass, from, keys, is_friend, now_ms)?, invite))
 }
 
 fn befriend(
@@ -471,6 +533,19 @@ mod tests {
         }
     }
 
+    const INVITE: Invite = Invite {
+        headcount: 2,
+        capacity: 8,
+    };
+
+    fn invite(discord: u64, device: PeerId) -> Vec<u8> {
+        Msg::Invite {
+            pass: pass(discord, device),
+            invite: INVITE,
+        }
+        .to_bytes()
+    }
+
     fn only(friend: u64) -> impl FnOnce(DiscordId) -> bool {
         move |id| id.get() == friend
     }
@@ -482,6 +557,13 @@ mod tests {
         for walk_in in [WalkIn::No, WalkIn::Yes, WalkIn::AskHost] {
             let room = Some(RoomNow { walk_in, ..room() });
             msgs.push(Msg::Answer { pass, room });
+        }
+        for (headcount, capacity) in [(1, 1), (2, 8), (16, 16)] {
+            let invite = Invite {
+                headcount,
+                capacity,
+            };
+            msgs.push(Msg::Invite { pass, invite });
         }
         for msg in msgs {
             let bytes = msg.to_bytes();
@@ -621,6 +703,90 @@ mod tests {
             })
         );
         assert_eq!(with(178, 3), Err(FrameError::WalkIn(3)));
+    }
+
+    #[test]
+    fn a_friends_invite_is_heard() {
+        let frame = invite(ADA, device(1));
+        assert_eq!((frame.len(), frame[0]), (145, 3));
+        let (who, told) = hear_invite(&frame, &device(1), &pinned(), only(ADA), NOW).unwrap();
+        assert_eq!((who.discord().get(), who.device()), (ADA, device(1)));
+        assert_eq!(told, INVITE);
+    }
+
+    #[test]
+    fn an_invite_counts_only_from_a_friend_with_a_good_pass() {
+        let hear = |frame: &[u8], from: PeerId| {
+            hear_invite(frame, &from, &pinned(), only(ADA), NOW).map(drop)
+        };
+        let signed = |key: &SigningKey, issued: u64| {
+            Msg::Invite {
+                pass: pass_signed_by(key, ADA, device(1), issued),
+                invite: INVITE,
+            }
+            .to_bytes()
+        };
+        assert_eq!(
+            hear(&invite(ADA, device(1)), device(2)),
+            Err(Refusal::Pass(PassError::WrongDevice))
+        );
+        assert_eq!(
+            hear(&signed(&service(), NOW - 2 * PASS_LIFETIME_MS), device(1)),
+            Err(Refusal::Pass(PassError::Expired))
+        );
+        let forger = SigningKey::from_bytes(&[8; 32]);
+        assert_eq!(
+            hear(&signed(&forger, NOW), device(1)),
+            Err(Refusal::Pass(PassError::BadSignature))
+        );
+        assert_eq!(
+            hear(&invite(BIX, device(2)), device(2)),
+            Err(Refusal::NotAFriend)
+        );
+    }
+
+    #[test]
+    fn an_invite_of_any_other_shape_is_refused() {
+        let good = invite(ADA, device(1));
+        let mut long = good.clone();
+        long.push(0);
+        for bytes in [&good[..1], &good[..ASK_LEN], &good[..INVITE_LEN - 1], &long] {
+            assert_eq!(
+                Msg::parse(bytes),
+                Err(FrameError::Length {
+                    kind: 3,
+                    len: bytes.len()
+                })
+            );
+        }
+        for (headcount, capacity) in [(0, 8), (9, 8), (0, 0), (1, 17), (17, 17)] {
+            let mut bytes = good.clone();
+            bytes[ASK_LEN..].copy_from_slice(&[headcount, capacity]);
+            assert_eq!(
+                Msg::parse(&bytes),
+                Err(FrameError::Headcount {
+                    headcount,
+                    capacity
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn an_invite_is_no_ask_or_answer_and_neither_is_an_invite() {
+        let frame = invite(ADA, device(1));
+        let heard = hear_ask(&frame, &device(1), &pinned(), only(ADA), NOW);
+        assert_eq!(heard, Err(Refusal::WrongKind));
+        let heard = hear_answer(&frame, &device(1), &pinned(), only(ADA), NOW);
+        assert_eq!(heard, Err(Refusal::WrongKind));
+        let answer = Msg::Answer {
+            pass: pass(ADA, device(1)),
+            room: Some(room()),
+        };
+        for frame in [ask(ADA, device(1)), answer.to_bytes()] {
+            let heard = hear_invite(&frame, &device(1), &pinned(), only(ADA), NOW);
+            assert_eq!(heard, Err(Refusal::WrongKind));
+        }
     }
 
     #[test]

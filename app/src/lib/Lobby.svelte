@@ -9,6 +9,7 @@
   import FavoritesButton from "./FavoritesButton.svelte";
   import FriendsRail from "./FriendsRail.svelte";
   import { clock } from "./invite";
+  import FriendInviteCard from "./FriendInviteCard.svelte";
   import { decode } from "./look";
   import { company } from "./recent";
   import { DEV_HELP, ago, devBuild } from "./update";
@@ -90,6 +91,10 @@
           {/if}
         </div>
       {/if}
+
+      {#each store.friendInvites as invite (invite.from.key)}
+        <FriendInviteCard {invite} {busy} />
+      {/each}
 
       <label class="field">
         <span>Ticket</span>

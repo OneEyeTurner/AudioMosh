@@ -18,6 +18,7 @@ import type { MediaKey, PressedEvent } from "./presses";
 import type { LibraryView } from "./library";
 import type { MenuName } from "./lasers";
 import type { FriendsView } from "./friends";
+import type { FriendInviteView, InviteFriendsView } from "./friendInvites";
 
 export type SourceKind = "apps" | "system" | "device" | "file";
 export type ModeKind = "open" | "elected" | "roundRobin" | "queue" | "multi";
@@ -317,6 +318,12 @@ export const pendingInvite = () => call<InboxView>("pending_invite");
 /** Keeps the invite `id` names when a second link asked which one to use. */
 export const chooseInvite = (id: number) => call<InboxView>("choose_invite", { id });
 export const forgetInvite = () => call<void>("forget_invite");
+/** Sends a friend an invite to the room I host. `id` is the friend's key from `inviteFriends`. */
+export const inviteFriend = (id: string) => call<void>("invite_friend", { id });
+/** Joins the room `id`, the friend who invited me, is hosting. */
+export const joinFriendInvite = (id: string, name: string, output: string | null) =>
+  callJoin("join_friend_invite", { id, name, output });
+export const dismissFriendInvite = (id: string) => call<void>("dismiss_friend_invite", { id });
 /** Leaves a marker so the relaunched app ignores the link in the arguments it repeats. */
 export const beforeRelaunch = (on: boolean) => call<void>("before_relaunch", { on });
 /** A host hands the room on unless `endForEveryone` is set. */
@@ -472,6 +479,10 @@ export interface RoomEvents {
   fetchProgress(p: FetchProgress): void;
   link(e: LinkEvent): void;
   gate(g: GateUi): void;
+  /** The friends I can invite, each time the list changes and as a room opens. Null signed out. */
+  inviteFriends(view: InviteFriendsView | null): void;
+  /** Every invite friends have sent this lobby, each time the list changes. */
+  friendInvites(invites: FriendInviteView[]): void;
   knocking(device: string): void;
   /** Another member favorited my song on stage. */
   loved(e: Loved): void;
@@ -499,6 +510,8 @@ export async function subscribe(h: RoomEvents): Promise<() => void> {
     listen<FetchProgress>("queue://fetch", (e) => h.fetchProgress(e.payload)),
     listen<LinkEvent>("invite://link", (e) => h.link(e.payload)),
     listen<GateUi>("invites://gate", (e) => h.gate(e.payload)),
+    listen<InviteFriendsView | null>("friends://invitable", (e) => h.inviteFriends(e.payload)),
+    listen<FriendInviteView[]>("friends://invites", (e) => h.friendInvites(e.payload)),
     listen<{ device: string }>("room://knocking", (e) => h.knocking(e.payload.device)),
     listen<Loved>("room://loved", (e) => h.loved(e.payload)),
     listen<{ name: string }>("room://friend-new-device", (e) => h.friendNewDevice(e.payload.name)),

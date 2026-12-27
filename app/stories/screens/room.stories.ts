@@ -1,5 +1,7 @@
 import type { Meta } from "@storybook/svelte-vite";
+import type { InviteFriendsView } from "../../src/lib/friendInvites";
 import { QUEUE_SOURCE } from "../../src/lib/util";
+import { echo, invitable, inviteView, miro, pax } from "../fixtures/friendInvites";
 import { members, queue, resumed, room, turns, type RoomSpec } from "../fixtures/room";
 import { defaultWorld, favorites, type World } from "../fixtures/world";
 import { emit } from "../tauri/backend";
@@ -115,3 +117,17 @@ export const CrewVerified = screen(
   inRoom({ members: members().map((m) => ({ ...m, verified: m.idx % 2 === 0, name: m.idx === 2 ? "Cleo of the Velvet Orbit Fan Club" : m.name })) }),
   inRoomClick("crew-button"),
 );
+
+/** The invite panel of a host who signed in with Discord. */
+function invitePanel(view: InviteFriendsView, ...then: string[]) {
+  return screen(inRoom({}, { events: { "friends://invitable": view } }), inRoomClick("invite-menu", "invite-panel-open", ...then));
+}
+
+export const InviteFriendsDefault = { ...invitePanel(inviteView()), name: "Invite friends: Default" };
+export const InviteFriendsOneInvited = { ...invitePanel(inviteView(), "invite-friend-btn-juno"), name: "Invite friends: One Invited" };
+export const InviteFriendsRoomFull = { ...invitePanel(inviteView({ full: true })), name: "Invite friends: Room Full" };
+export const InviteFriendsNoFriendsAvailable = { ...invitePanel(inviteView({ friends: [] })), name: "Invite friends: No Friends Available" };
+export const InviteFriendsInAnotherRoom = {
+  ...invitePanel(inviteView({ friends: [invitable(miro, { inRoom: "Miro" }), invitable(pax, { inRoom: "Kit", invited: true }), invitable({ ...echo, picture: null }, { inRoom: "Fern" })] })),
+  name: "Invite friends: In Another Room",
+};

@@ -27,6 +27,9 @@ use crate::host::Slots;
 use crate::net::{self, Relays};
 use crate::room::Shared;
 
+mod invite;
+pub(crate) use invite::Asking;
+
 /// How often the lobby asks each friend's device.
 pub const POLL_EVERY: Duration = Duration::from_secs(60);
 /// A friend who answered stays in the lobby this long, so one lost ask does not hide them.
@@ -112,6 +115,7 @@ struct Inner {
     serving_unknown: Arc<Semaphore>,
     walk_in_open: AtomicBool,
     learned: broadcast::Sender<(DiscordId, PeerId)>,
+    invites: invite::Invites,
 }
 
 /// What this process knows about one device key of its own: the link that answers for it and the
@@ -153,6 +157,7 @@ impl FriendLink {
             serving_unknown: Arc::new(Semaphore::new(MAX_SERVING_UNKNOWN)),
             walk_in_open: AtomicBool::new(false),
             learned: broadcast::Sender::new(64),
+            invites: Default::default(),
         });
         local(device, |l| l.link = Arc::downgrade(&inner));
         Ok(Self(inner))
@@ -161,6 +166,7 @@ impl FriendLink {
     /// Replaces the friends this link answers and asks.
     pub fn set_book(&self, book: FriendBook) {
         self.0.book.send_replace(book);
+        self.drop_unfriended();
         self.0.book_set.send_modify(|n| *n += 1);
     }
 
@@ -216,6 +222,10 @@ impl FriendLink {
 
     async fn answer(&self, conn: &Connection, mut send: SendStream, frame: &[u8]) -> Option<()> {
         let peer = PeerId(*conn.remote_id().as_bytes());
+        // An invite gets no frame back, so it takes no answer slot.
+        if let Ok(Msg::Invite { .. }) = Msg::parse(frame) {
+            return self.receive_invite(frame, peer);
+        }
         let slots = match self.0.book.borrow().holds(peer) {
             true => &self.0.serving,
             false => &self.0.serving_unknown,
@@ -252,18 +262,21 @@ impl FriendLink {
     }
 
     /// Asks the device at `addr` and checks its answer. `None` for no answer, or one that does
-    /// not count.
-    async fn ask(&self, endpoint: &Endpoint, addr: EndpointAddr) -> Option<Heard> {
+    /// not count. The link is held only to read it, never across a wait.
+    async fn ask(link: &Weak<Inner>, endpoint: &Endpoint, addr: EndpointAddr) -> Option<Heard> {
         let asked = async {
             let conn = endpoint.connect(addr, ALPN).await.ok()?;
             let peer = PeerId(*conn.remote_id().as_bytes());
             let (mut send, mut recv) = conn.open_bi().await.ok()?;
-            let ask = Msg::Ask { pass: self.0.pass };
+            let ask = Msg::Ask {
+                pass: link.upgrade()?.pass,
+            };
             write_frame(&mut send, &ask.to_bytes()).await?;
             let frame = read_frame(&mut recv).await?;
             conn.close(0u32.into(), b"");
-            let is_friend = |id| self.0.book.borrow().knows(id);
-            hear_answer(&frame, &peer, &self.0.keys, is_friend, unix_ms()).ok()
+            let link = link.upgrade()?;
+            let is_friend = |id| link.book.borrow().knows(id);
+            hear_answer(&frame, &peer, &link.keys, is_friend, unix_ms()).ok()
         };
         tokio::time::timeout(ASK_DEADLINE, asked).await.ok()?
     }
@@ -359,7 +372,7 @@ impl Lobby {
         let (seen_tx, seen) = watch::channel(Vec::new());
         let tasks = [
             tokio::spawn(accept(endpoint.clone(), link.clone())),
-            tokio::spawn(poll(endpoint.clone(), link, seen_tx)),
+            tokio::spawn(poll(endpoint.clone(), Arc::downgrade(&link.0), seen_tx)),
         ];
         Ok(Lobby {
             endpoint,
@@ -405,13 +418,17 @@ async fn accept(endpoint: Endpoint, link: FriendLink) {
     }
 }
 
-async fn poll(endpoint: Endpoint, link: FriendLink, seen: watch::Sender<Vec<Seen>>) {
-    let me = link.0.device;
-    let mut book_set = link.0.book_set.subscribe();
+async fn poll(endpoint: Endpoint, link: Weak<Inner>, seen: watch::Sender<Vec<Seen>>) {
+    let Some((me, mut book_set)) = link.upgrade().map(|l| (l.device, l.book_set.subscribe()))
+    else {
+        return;
+    };
     let mut last: HashMap<PeerId, (Heard, Instant)> = HashMap::new();
     loop {
         book_set.borrow_and_update();
-        let devices = link.0.book.borrow().devices();
+        let Some(devices) = link.upgrade().map(|l| l.book.borrow().devices()) else {
+            return;
+        };
         last.retain(|device, _| devices.iter().any(|(known, _)| known == device));
         let asking = Arc::new(Semaphore::new(MAX_ASKING));
         let mut asks = JoinSet::new();
@@ -422,7 +439,7 @@ async fn poll(endpoint: Endpoint, link: FriendLink, seen: watch::Sender<Vec<Seen
             let (endpoint, link, asking) = (endpoint.clone(), link.clone(), asking.clone());
             asks.spawn(async move {
                 let _slot = asking.acquire_owned().await.ok()?;
-                link.ask(&endpoint, addr).await
+                FriendLink::ask(&link, &endpoint, addr).await
             });
         }
         // Each answer shows at once, so a friend who is here never waits on one who is not.
@@ -439,6 +456,10 @@ async fn poll(endpoint: Endpoint, link: FriendLink, seen: watch::Sender<Vec<Seen
             tokio::select! {
                 Some(done) = asks.join_next() => {
                     if let Ok(Some(heard)) = done {
+                        let Some(link) = link.upgrade().map(FriendLink) else {
+                            return;
+                        };
+                        link.withdraw_closed(&heard);
                         last.insert(heard.who.device(), (heard, Instant::now()));
                     }
                     show(&mut last);
