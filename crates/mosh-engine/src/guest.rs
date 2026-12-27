@@ -214,6 +214,18 @@ impl HostClosed {
     }
 }
 
+/// Whether the host closed a join on this device's key without a word, as it closes one with no
+/// invite that it will not take. A friend's walk-in it turns away ends so.
+pub fn turned_away(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<HostClosed>()
+        .is_some_and(|c| c.code == CLOSE_UNKNOWN_INVITE)
+}
+
+/// Whether a join failed because the host runs another version of AudioMosh.
+pub fn runs_another_version(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<OtherVersion>().is_some()
+}
+
 /// The host speaks another ALPN, so another version of AudioMosh.
 #[derive(Debug, thiserror::Error)]
 #[error("the host runs another version of AudioMosh")]

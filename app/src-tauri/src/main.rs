@@ -51,6 +51,7 @@ macro_rules! handler {
             commands::join_room,
             commands::join_invite,
             commands::rejoin_room,
+            commands::join_friend_room,
             recent::recent_rooms,
             recent::take_resume,
             recent::prepare_restart,

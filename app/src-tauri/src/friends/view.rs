@@ -185,7 +185,6 @@ pub fn view(
 
 /// The host to dial for the room the rail shows as `key`, if the room is still there and its host
 /// still says this device may walk in. The page names a room and never a device.
-#[cfg_attr(not(test), expect(dead_code, reason = "the join command is next"))]
 pub fn door(seen: &[Seen], friends: &Friends, key: &str) -> Option<PeerId> {
     let (rooms, _) = place(seen, friends);
     let room = rooms.iter().find(|r| hex(&r.tag.0) == key)?;

@@ -226,7 +226,6 @@ impl Rail {
     }
 
     /// The host to dial for the room the rail shows as `key`. See [`view::door`].
-    #[cfg_attr(not(test), expect(dead_code, reason = "the join command is next"))]
     pub fn door(&self, key: &str) -> Option<PeerId> {
         view::door(&self.0.seen.borrow(), &self.0.friends.borrow(), key)
     }

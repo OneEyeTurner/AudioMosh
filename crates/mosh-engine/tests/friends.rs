@@ -278,6 +278,39 @@ async fn a_host_and_its_guest_answer_from_inside_the_room() {
     }
 }
 
+/// What the app does: the lobby closes, a room binds the same key, and the same link answers.
+#[tokio::test]
+async fn a_member_that_closed_its_lobby_to_join_answers_a_third_friend_from_the_room() {
+    let (ada, bix, cy) = (person(ADA), person(BIX), person(CY));
+    let host_ep = ada.endpoint().await;
+    let host = Room::host(host_ep, "ada".into()).await.unwrap();
+    let (_, ticket) = host.invite(InvitePolicy::OPEN, None).await.unwrap();
+    bix.knows(&[(&cy, PeerAddr::default())]);
+    let lobby = bix.lobby().await;
+    lobby.close().await;
+
+    let guest_ep = bix.endpoint().await;
+    let guest_at = hint(&guest_ep);
+    let _guest = Room::join(guest_ep, &ticket, "bix".into()).await.unwrap();
+    wait_state(&host, |s| s.members.len() == 2).await;
+
+    let ask = Msg::Ask { pass: cy.pass }.to_bytes();
+    let answer = raw_ask(&cy.endpoint().await, dial(bix.device, &guest_at), &ask).await;
+    let room = Some(RoomNow {
+        host: HostTag::of(ada.device, cy.device),
+        headcount: 2,
+        capacity: 16,
+        walk_in: WalkIn::AskHost,
+    });
+    assert_eq!(
+        Msg::parse(&answer.unwrap()),
+        Ok(Msg::Answer {
+            pass: bix.pass,
+            room
+        })
+    );
+}
+
 #[tokio::test]
 async fn a_room_without_a_friend_link_answers_nobody() {
     let ada = person(ADA);

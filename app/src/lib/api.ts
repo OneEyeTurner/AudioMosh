@@ -292,8 +292,9 @@ export const cancelJoin = () => call<void>("cancel_join");
 /** Which friends have AudioMosh open, and the rooms they are in. */
 export const friendsView = () => call<FriendsView>("friends_view");
 export const onFriends = (f: (view: FriendsView) => void) => listen<FriendsView>("friends", (e) => f(e.payload));
-/** Joins the room `host` hosts, from the friends rail. */
-export const joinFriendRoom = (host: string) => callJoin("join_friend_room", { host });
+/** Walks into the room the friends rail names `room`, with no invite link. */
+export const joinFriendRoom = (room: string, name: string, output: string | null) =>
+  callJoin("join_friend_room", { room, name, output });
 /** Comes back to a recent room on this device's key. A room that cannot take it back leaves the
  * list. */
 export const rejoinRoom = (room: string, name: string, output: string | null) =>
