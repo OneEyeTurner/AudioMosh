@@ -56,4 +56,6 @@ A screen reloads the frame when it follows another screen, because the app's sto
 
 `node app/stories/smoke.mjs` opens every story of a built Storybook in Chromium, fails on any error or missing handler, and saves a picture of each. It needs a Playwright installed on your machine; the app does not depend on one. CI builds Storybook and does not run this.
 
+The `chromatic` workflow publishes Storybook to Chromatic, where each story can be commented on and each changed story's picture is compared with the last accepted one. Pictures are metered by the month, so it runs only on a PR that changes `app/`, only once the PR is ready for review, and only for the stories the change reaches. It needs the `CHROMATIC_PROJECT_TOKEN` repository secret and does nothing without it. A changed picture never fails the check: accept or reject it on Chromatic.
+
 Status: early development. See `ARCHITECTURE.md` for the design and `docs/plan.md` for progress.
