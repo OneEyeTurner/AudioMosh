@@ -689,6 +689,28 @@ pub async fn join_friend_room(
     join(&app, &state, &joining, Door::Friend(&ticket), name, output).await
 }
 
+/// Joins the room of the friend who invited this member, on its host's key as
+/// [`join_friend_room`] does. `id` is the friend's key on the invite's card. Only a join that
+/// works uses the invite up, so a failed one leaves the card.
+#[tauri::command]
+pub async fn join_friend_invite(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    joining: State<'_, Joining>,
+    rail: State<'_, Rail>,
+    id: String,
+    name: String,
+    output: Option<String>,
+) -> Result<Joined, JoinFailed> {
+    let name = self::name(&name)?;
+    let gone = || String::from("That invite is no longer there.");
+    let invite = rail.invite(&id).ok_or_else(gone)?;
+    let ticket = mosh_engine::RoomTicket::on_key(invite.host).ok_or_else(gone)?;
+    let joined = join(&app, &state, &joining, Door::Friend(&ticket), name, output).await?;
+    rail.take_invite(invite.from);
+    Ok(joined)
+}
+
 /// Stops the join that is connecting or knocking. The host drops the knock at once.
 #[tauri::command]
 pub fn cancel_join(joining: State<'_, Joining>) {
@@ -1419,7 +1441,11 @@ fn forward(
     let gate = spawn(crate::invites::follow(app.clone(), session.clone()));
     let friends = spawn(crate::friends_door::follow(app.clone(), session.clone()));
     let levels = crate::levels::follow(app, session);
-    vec![state, events, stopped, gate, friends, levels]
+    let invitable = spawn(crate::friends::invites::follow_room(
+        app.clone(),
+        session.clone(),
+    ));
+    vec![state, events, stopped, gate, friends, levels, invitable]
 }
 
 #[derive(Deserialize)]

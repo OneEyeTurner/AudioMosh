@@ -13,6 +13,8 @@ use tokio::sync::Semaphore;
 use super::*;
 use crate::friends::view::FriendSeen;
 
+mod invites;
+
 const WAIT: Duration = Duration::from_secs(10);
 const ADA: u64 = 80_351_110_224_678_912;
 const BIX: u64 = 80_351_110_224_678_913;

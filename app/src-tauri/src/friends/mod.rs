@@ -5,6 +5,7 @@
 //! moves to what the inputs want: a link exactly while the pass checks out for this device, and
 //! the lobby open exactly while there is a link and no room.
 
+pub mod invites;
 mod view;
 
 #[cfg(test)]
@@ -222,10 +223,6 @@ impl Rail {
     }
 
     /// The link held now.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "invites over the friend link are a later change")
-    )]
     pub fn link(&self) -> Option<FriendLink> {
         self.now().link.borrow().clone()
     }

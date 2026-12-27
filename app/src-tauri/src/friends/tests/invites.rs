@@ -1,0 +1,291 @@
+//! What the invite panel lists, what the lobby's cards say, and both over real loopback links.
+
+use mosh_core::friend::{HostTag, Invite, SeenRoom};
+use mosh_core::friend_invite::{INVITE_TTL_MS, Pending};
+use tokio::sync::mpsc;
+
+use super::*;
+use crate::friends::invites::{
+    FriendInviteView, InvitableFriend, cards, follow_invitable, follow_invites, invitable,
+    send_invite,
+};
+use crate::friends::view::face_key;
+
+const EVE: u64 = 66;
+
+/// The account a checked pass names, which only a checked pass can.
+fn account(discord: u64) -> DiscordId {
+    let device = device_of(&SecretKey::generate());
+    let pass = pass_for(discord, device);
+    pass.verify(&pinned(), &device, unix_ms())
+        .unwrap()
+        .discord()
+}
+
+fn device(n: u8) -> PeerId {
+    device_of(&SecretKey::from_bytes(&[n; 32]))
+}
+
+/// What the follower says next.
+async fn next<T>(said: &mut mpsc::UnboundedReceiver<T>) -> T {
+    tokio::time::timeout(WAIT, said.recv())
+        .await
+        .expect("said in time")
+        .expect("the follower runs")
+}
+
+/// What the follower says once `pred` holds.
+async fn until<T>(said: &mut mpsc::UnboundedReceiver<T>, pred: impl Fn(&T) -> bool) -> T {
+    loop {
+        let one = next(said).await;
+        if pred(&one) {
+            return one;
+        }
+    }
+}
+
+#[test]
+fn a_card_names_its_sender_from_the_list_and_a_stranger_has_none() {
+    let friends = list(&[(BIX, "Bix", &[])]);
+    let invite = |from: u64| Pending {
+        from: account(from),
+        host: device(1),
+        invite: Invite {
+            headcount: 5,
+            capacity: 16,
+        },
+        expires_at_ms: 7,
+    };
+    let pending = [invite(EVE), invite(BIX)];
+    let pictures = HashMap::from([(account(BIX), "data:image/png;base64,AA==".to_owned())]);
+
+    let said = cards(&pending, &friends, &pictures, |_| Some(1_900));
+    let key = &said[0].from.key;
+    assert_eq!(
+        serde_json::to_value(&said).unwrap(),
+        serde_json::json!([{
+            "from": { "key": key, "name": "Bix", "handle": "",
+                "picture": "data:image/png;base64,AA==" },
+            "count": 5, "cap": 16, "expiresMs": 1_900,
+        }])
+    );
+    assert!(
+        !serde_json::to_string(&said)
+            .unwrap()
+            .contains(&BIX.to_string())
+    );
+}
+
+#[test]
+fn the_panel_lists_the_friends_outside_the_room_with_where_they_are_and_who_is_invited() {
+    let me = device(1);
+    let [amy, bix, cy, dee] = [11, 12, 13, 14];
+    let friends = list(&[
+        (amy, "amy", &[]),
+        (bix, "Bix", &[]),
+        (cy, "Cy", &[]),
+        (dee, "Dee", &[]),
+    ]);
+    let seen = |who: u64, from: PeerId, host: Option<PeerId>| Seen {
+        discord: account(who),
+        device: from,
+        room: host.map(|host| SeenRoom {
+            tag: HostTag::of(host, me),
+            host: (host == device(3)).then_some(host),
+            headcount: 2,
+            capacity: 16,
+            walk_in: false,
+        }),
+    };
+    let answered = [
+        // Bix hosts a room of its own.
+        seen(bix, device(3), Some(device(3))),
+        // Cy is in this room on one device, and in the lobby on another.
+        seen(cy, device(4), Some(me)),
+        seen(cy, device(5), None),
+        // Amy's answer is from before she left this room.
+        seen(amy, device(6), Some(me)),
+        // Dee is in a room whose host is no friend who answered.
+        seen(dee, device(7), Some(device(9))),
+        seen(EVE, device(8), None),
+    ];
+    let members = [me, device(4)];
+    let invited = [account(amy)];
+
+    let view = invitable(&members, &invited, &answered, &friends, &HashMap::new());
+    let rows: Vec<(&str, Option<&str>, bool)> = view
+        .friends
+        .iter()
+        .map(|f| (f.face.name.as_str(), f.in_room.as_deref(), f.invited))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("amy", None, true),
+            ("Bix", Some("Bix"), false),
+            ("Dee", None, false),
+        ]
+    );
+    assert!(!view.full);
+
+    let full: Vec<PeerId> = (0..16).map(|n| device(20 + n)).collect();
+    assert!(invitable(&full, &[], &[], &friends, &HashMap::new()).full);
+    assert!(!invitable(&full[1..], &[], &[], &friends, &HashMap::new()).full);
+}
+
+#[test]
+fn a_row_of_the_panel_is_one_flat_face() {
+    let row = InvitableFriend {
+        face: FriendSeen {
+            key: "f0".into(),
+            name: "Miro".into(),
+            handle: String::new(),
+            picture: None,
+        },
+        in_room: Some("Ada".into()),
+        invited: true,
+    };
+    assert_eq!(
+        serde_json::to_value(row).unwrap(),
+        serde_json::json!({ "key": "f0", "name": "Miro", "handle": "", "picture": null,
+            "inRoom": "Ada", "invited": true })
+    );
+}
+
+#[tokio::test]
+async fn a_key_names_a_friend_only_among_those_heard_from_and_still_listed() {
+    let me = Me::new();
+    me.sign_in().await;
+    me.befriend(&[(BIX, "Bix", &[])]).await;
+    let (bix, eve) = (account(BIX), account(EVE));
+    assert_eq!(me.rail.friend(&face_key(bix), [eve, bix]), Some(bix));
+    assert_eq!(me.rail.friend(&face_key(bix), [eve]), None);
+    assert_eq!(me.rail.friend(&face_key(eve), [eve, bix]), None);
+    assert_eq!(me.rail.friend(&BIX.to_string(), [bix]), None);
+}
+
+#[tokio::test]
+async fn an_invite_shows_as_one_card_until_it_is_dismissed_taken_or_the_link_goes() {
+    let me = Me::new();
+    let bix = SecretKey::generate();
+    me.befriend(&[(BIX, "Bix", &[])]).await;
+    let (tx, mut said) = mpsc::unbounded_channel::<Vec<FriendInviteView>>();
+    let follow = spawn(follow_invites(me.rail.clone(), move |cards| {
+        let _ = tx.send(cards.clone());
+    }));
+    assert_eq!(next(&mut said).await, []);
+    me.sign_in().await;
+
+    // Bix hosts a room and invites this app, which sits in the lobby.
+    let link = FriendLink::new(pinned(), pass_for(BIX, device_of(&bix)), device_of(&bix)).unwrap();
+    let mut book = FriendBook::default();
+    book.note_device(ADA, me.device(), me.opens().await);
+    link.set_book(book);
+    let room = Room::host(endpoint(&bix).await, "bix".into())
+        .await
+        .unwrap();
+    let sent_ms = unix_ms();
+    room.invite_friend(account(ADA)).await.unwrap();
+
+    let shown = next(&mut said).await;
+    let [card] = &shown[..] else {
+        panic!("one card: {shown:?}");
+    };
+    assert_eq!(
+        (card.from.name.as_str(), card.count, card.cap),
+        ("Bix", 1, 16)
+    );
+    let ends = sent_ms + INVITE_TTL_MS;
+    assert!((ends - 1_000..ends + WAIT.as_millis() as u64).contains(&card.expires_ms));
+    let key = card.from.key.clone();
+    // Read to join, it still stands.
+    let host = |rail: &Rail| rail.invite(&key).map(|p| p.host);
+    assert_eq!(host(&me.rail), Some(device_of(&bix)));
+    assert_eq!(host(&me.rail), Some(device_of(&bix)));
+
+    // A list that changes says nothing new about the card, even once the clock has moved.
+    me.told.later_ms.store(60_000, SeqCst);
+    me.befriend(&[(BIX, "Bix", &[]), (CY, "Cy", &[])]).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(said.try_recv().is_err());
+
+    me.rail.dismiss_invite(&key);
+    assert_eq!(next(&mut said).await, []);
+    assert_eq!(host(&me.rail), None);
+
+    room.invite_friend(account(ADA)).await.unwrap();
+    assert_eq!(next(&mut said).await.len(), 1);
+    me.rail.take_invite(me.rail.invite(&key).unwrap().from);
+    assert_eq!(next(&mut said).await, []);
+
+    room.invite_friend(account(ADA)).await.unwrap();
+    assert_eq!(next(&mut said).await.len(), 1);
+    *me.told.pass.lock().unwrap() = None;
+    me.rail.reconcile().await;
+    assert_eq!(next(&mut said).await, []);
+    follow.abort();
+}
+
+#[tokio::test]
+async fn a_host_invites_a_listed_friend_who_has_the_app_open() {
+    let me = Me::new();
+    let bix = SecretKey::generate();
+    let link = FriendLink::new(pinned(), pass_for(BIX, device_of(&bix)), device_of(&bix)).unwrap();
+    let mut book = FriendBook::default();
+    book.befriend(ADA);
+    link.set_book(book);
+    let lobby = Lobby::open(link.clone(), bix.clone(), Relays::Disabled)
+        .await
+        .unwrap();
+    me.told
+        .hints
+        .lock()
+        .unwrap()
+        .insert(device_of(&bix), lobby.hint());
+    me.befriend(&[(BIX, "Bix", &[device_of(&bix)])]).await;
+    // As the app hosts: the lobby shut, then a room on this device's key.
+    let _hold = me.rail.hold().await;
+    let room = Room::host(endpoint(&me.key).await, "ada".into())
+        .await
+        .unwrap();
+
+    let (tx, mut said) = mpsc::unbounded_channel();
+    let follow = follow_invitable(&room, &me.rail, move |view| {
+        let _ = tx.send(view.clone());
+    });
+    let script = async {
+        assert_eq!(next(&mut said).await, None, "signed out");
+        me.sign_in().await;
+        let view = until(&mut said, |v| {
+            v.as_ref().is_some_and(|v| !v.friends.is_empty())
+        })
+        .await
+        .unwrap();
+        let friend = &view.friends[0];
+        assert_eq!(
+            (friend.face.name.as_str(), &friend.in_room, friend.invited),
+            ("Bix", &None, false)
+        );
+
+        assert!(send_invite(&me.rail, &room, "00").await.is_err());
+        send_invite(&me.rail, &room, &friend.face.key)
+            .await
+            .unwrap();
+        until(&mut said, |v| {
+            v.as_ref().is_some_and(|v| v.friends[0].invited)
+        })
+        .await;
+        let mut pending = link.invites();
+        let arrived = pending.wait_for(|p| p.len() == 1);
+        tokio::time::timeout(WAIT, arrived).await.unwrap().unwrap();
+
+        *me.told.pass.lock().unwrap() = None;
+        me.rail.reconcile().await;
+        until(&mut said, Option::is_none).await;
+    };
+    tokio::select! {
+        () = follow => panic!("the follow runs while the room does"),
+        () = script => {}
+    }
+    lobby.close().await;
+}

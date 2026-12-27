@@ -52,6 +52,7 @@ macro_rules! handler {
             commands::join_invite,
             commands::rejoin_room,
             commands::join_friend_room,
+            commands::join_friend_invite,
             recent::recent_rooms,
             recent::take_resume,
             recent::prepare_restart,
@@ -61,6 +62,10 @@ macro_rules! handler {
             invite_link::before_relaunch,
             commands::cancel_join,
             friends::friends_view,
+            friends::invites::friend_invites,
+            friends::invites::invitable_friends,
+            friends::invites::invite_friend,
+            friends::invites::dismiss_friend_invite,
             invites::copy_invite,
             invites::copy_invite_again,
             invites::revoke_invite,
@@ -205,6 +210,7 @@ fn main() {
                 mosh_core::pass::SERVICE_KEYS.to_vec(),
                 mosh_engine::Relays::Default,
             ));
+            friends::invites::setup(app.handle());
             discord::commands::setup(app.handle());
             // A link that launched the app. An argument that is not valid Unicode is no link.
             let args: Vec<String> = std::env::args_os()
