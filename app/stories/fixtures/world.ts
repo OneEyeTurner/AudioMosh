@@ -3,6 +3,7 @@
 import type { DiscordAccount } from "../../src/lib/account";
 import type { AppEntry, AppInfo, Joined, Resumed } from "../../src/lib/api";
 import type { FavoriteView } from "../../src/lib/favorites";
+import type { FriendsView } from "../../src/lib/friends";
 import { EMPTY_INBOX, type InboxView } from "../../src/lib/invite";
 import { EMPTY_GATE, type GateUi } from "../../src/lib/invites";
 import { EMPTY_LIBRARY, type LibraryEntry, type LibraryView } from "../../src/lib/library";
@@ -26,6 +27,7 @@ export interface World {
   gate: GateUi;
   inbox: InboxView;
   recent: RecentRoom[];
+  friends: FriendsView;
   favorites: FavoriteView[];
   covers: Record<string, string>;
   library: LibraryView;
@@ -61,6 +63,7 @@ export function defaultWorld(): World {
     gate: EMPTY_GATE,
     inbox: EMPTY_INBOX,
     recent: [],
+    friends: { kind: "off" },
     favorites: [],
     covers: {},
     library: EMPTY_LIBRARY,

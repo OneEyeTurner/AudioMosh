@@ -89,6 +89,20 @@ pub enum Cmd {
         #[command(flatten)]
         common: Common,
     },
+    /// Sit in the lobby: answer friends over the friend link, ask each `--friend` once a minute
+    /// and print who answered. A test lever, with a pass this peer signs itself.
+    Friends {
+        #[command(flatten)]
+        friends: crate::friends::FriendArgs,
+        /// Secret key file, default <config dir>/audiomosh/identity.key.
+        #[arg(long)]
+        identity: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = RelayArg::Default)]
+        relays: RelayArg,
+        /// Seconds to stay, default until Ctrl-C.
+        #[arg(long, value_parser = parse_duration)]
+        duration: Option<Duration>,
+    },
     /// List apps that can be captured.
     Apps,
     /// List input and output devices.
@@ -159,6 +173,8 @@ pub struct Common {
     pub identity: Option<PathBuf>,
     #[arg(long, value_enum, default_value_t = RelayArg::Default)]
     pub relays: RelayArg,
+    #[command(flatten)]
+    pub friends: crate::friends::FriendArgs,
     /// How often this member's alien speaks on its own: off, rare or lively. Off by default, so
     /// a headless peer keeps quiet unless asked.
     #[arg(long, value_parser = parse_chatter, default_value = "off")]

@@ -564,6 +564,8 @@ pub struct Room {
     /// Firing or dropping this ends the room for this member: it hands off when it hosts.
     stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<()>,
+    /// What this device's friend link answers about this room, for as long as the handle lives.
+    _friends: crate::friend::InRoom,
 }
 
 impl Room {
@@ -745,6 +747,7 @@ impl Room {
         // The link is up before the handle is returned, so its first intent is not dropped.
         let first = driver.ready(first);
         Room {
+            _friends: crate::friend::in_room(peer, state_rx.clone(), shared.clone()),
             shared,
             peer,
             state: state_rx,

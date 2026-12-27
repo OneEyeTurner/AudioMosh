@@ -7,6 +7,7 @@
   import Avatar from "./Avatar.svelte";
   import LibraryButton from "./LibraryButton.svelte";
   import FavoritesButton from "./FavoritesButton.svelte";
+  import FriendsRail from "./FriendsRail.svelte";
   import { clock } from "./invite";
   import { decode } from "./look";
   import { company } from "./recent";
@@ -128,11 +129,12 @@
       {#if store.lobbyNotice}<p class="notice" role="status" data-testid="lobby-notice">{store.lobbyNotice}{#if store.lobbyDetail}: <bdi>{store.lobbyDetail}</bdi>{/if}</p>{/if}
     </form>
   </div>
+  <FriendsRail view={store.friends} onjoin={(host) => void store.joinFriend(host)} />
   {#if updater.version}<p class="version muted" data-testid="app-version">Version {updater.version}</p>{/if}
 </div>
 
 <style>
-  .lobby { height: 100%; display: flex; flex-direction: column; }
+  .lobby { position: relative; height: 100%; display: flex; flex-direction: column; }
   .top { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; }
   .top :global(.wordmark) { font-size: 18px; font-weight: 800; }
   /* The form sits in the middle of the page, with no card around it. Its margin centers it while

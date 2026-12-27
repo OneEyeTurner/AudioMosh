@@ -384,8 +384,9 @@ impl Task<'_> {
                         _ = &mut *stop => break None,
                     }
                 }
-                // Guests serve nothing, so a dial from another member is refused at once.
-                Some(incoming) = endpoint.accept() => incoming.refuse(),
+                // A guest serves nothing of the room, so a dial from another member is refused
+                // at once. With a friend link it answers friends, and nobody else.
+                Some(incoming) = endpoint.accept() => crate::friend::answer_or_refuse(endpoint, incoming),
                 msg = read_msg(&mut recv, &mut dec) => match msg {
                     Ok(Some(HostMsg::State(mut s))) => {
                         // A host that took the room back after a failed transfer sends a

@@ -28,6 +28,7 @@
     "allow-forget-invite",
     "allow-before-relaunch",
     "allow-cancel-join",
+    "allow-friends-view",
     "allow-copy-invite",
     "allow-copy-invite-again",
     "allow-revoke-invite",

@@ -138,6 +138,7 @@ impl Searcher<'_> {
                     let Some(incoming) = incoming else { return Found::Lost };
                     let Ok(accepting) = incoming.accept() else { continue };
                     tokio::spawn(greet(
+                        my_key,
                         accepting,
                         members.clone(),
                         hello_tx.clone(),
@@ -178,25 +179,31 @@ impl Drop for Dials {
 /// A probe hears `NotHosting`. A `Hello`, whatever token it brings, goes to the search, which
 /// hosts for it or answers `NotHosting`.
 async fn greet(
+    me: PeerId,
     accepting: Accepting,
     members: Arc<HashMap<PeerId, MemberIdx>>,
     hellos: mpsc::Sender<(MemberIdx, Box<Greeted>)>,
     evicted: oneshot::Receiver<()>,
 ) {
     let allowed = |peer| members.contains_key(&peer);
+    // As in the host's handshake: a friend-link connection leaves for its own answerer.
+    let sorted = async {
+        let accepting = crate::friend::sort(me, accepting).await?;
+        Some(first(accepting, allowed).await)
+    };
     let greeted = tokio::select! {
         _ = evicted => return,
-        first = tokio::time::timeout(HELLO_DEADLINE, first(accepting, allowed)) => first,
+        first = tokio::time::timeout(HELLO_DEADLINE, sorted) => first,
     };
     match greeted {
-        Ok(Ok(First::Hello(g))) => {
+        Ok(Some(Ok(First::Hello(g)))) => {
             let Some(&who) = members.get(&g.peer) else {
                 return;
             };
             // A search that ended drops the receiver, and with it the connection.
             let _ = hellos.send((who, g)).await;
         }
-        Ok(Ok(First::Probe { conn, send })) => {
+        Ok(Some(Ok(First::Probe { conn, send }))) => {
             let not_hosting = HostMsg::Rejected(Reject::NotHosting);
             answer_once(conn, send, not_hosting, CLOSE_PROTOCOL).await;
         }

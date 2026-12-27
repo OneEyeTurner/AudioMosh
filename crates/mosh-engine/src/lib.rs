@@ -9,6 +9,7 @@ pub mod discord_picture;
 #[cfg(test)]
 mod downgrade;
 pub mod fetch;
+mod friend;
 mod guest;
 pub mod handoff;
 mod host;
@@ -25,6 +26,7 @@ mod ticket;
 pub mod tools;
 mod wav;
 
+pub use friend::{FriendBook, FriendLink, Lobby, POLL_EVERY, test_pass};
 pub use host::{CLOSE_LEFT, CLOSE_MOVED, CLOSE_ROOM_ENDED, GateView};
 pub use iroh::{Endpoint, SecretKey};
 pub use looks::LooksTable;

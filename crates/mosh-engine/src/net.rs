@@ -75,17 +75,33 @@ pub enum Relays {
     Disabled,
 }
 
-pub async fn bind(secret: SecretKey, relays: Relays) -> Result<Endpoint> {
-    let builder = match relays {
+fn builder(relays: Relays) -> Result<iroh::endpoint::Builder> {
+    Ok(match relays {
         Relays::Default => Endpoint::builder(presets::N0).relay_mode(RelayMode::Default),
         Relays::Disabled => Endpoint::builder(presets::Minimal)
             .relay_mode(RelayMode::Disabled)
             .clear_ip_transports()
             .bind_addr((Ipv4Addr::LOCALHOST, 0))?,
-    };
+    })
+}
+
+pub async fn bind(secret: SecretKey, relays: Relays) -> Result<Endpoint> {
+    let builder = builder(relays)?;
+    // A room's endpoint takes the friend link too, so a member answers friends from inside it.
+    let alpns = ALPNS.iter().copied().chain([mosh_core::friend::ALPN]);
     Ok(builder
         .secret_key(secret)
-        .alpns(ALPNS.iter().map(|a| a.to_vec()).collect())
+        .alpns(alpns.map(<[u8]>::to_vec).collect())
+        .transport_config(transport())
+        .bind()
+        .await?)
+}
+
+/// The lobby's endpoint: it speaks the friend link and nothing of the room protocol.
+pub(crate) async fn bind_friend_link(secret: SecretKey, relays: Relays) -> Result<Endpoint> {
+    Ok(builder(relays)?
+        .secret_key(secret)
+        .alpns(vec![mosh_core::friend::ALPN.to_vec()])
         .transport_config(transport())
         .bind()
         .await?)
