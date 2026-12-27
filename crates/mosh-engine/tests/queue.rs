@@ -528,6 +528,50 @@ async fn a_looping_file_that_cannot_open_leaves_the_queue() {
     s.close().await;
 }
 
+/// A FIFO with no writer: an `open` for reading blocks on it, as on a dead network share.
+#[cfg(unix)]
+struct Fifo(PathBuf);
+
+#[cfg(unix)]
+impl Fifo {
+    fn new(path: PathBuf) -> Fifo {
+        let made = std::process::Command::new("mkfifo").arg(&path).status();
+        assert!(made.unwrap().success());
+        Fifo(path)
+    }
+
+    /// Lets every reader go: one that waits in `open`, and one that opens later. Each is fed
+    /// zeros until it gives the file up as no audio, and a later `open` finds no file. It does
+    /// not close the FIFO to send them EOF: macOS hands EOF to one waiting reader and clears it,
+    /// so of the measurer and the playback thread one would wait for good.
+    fn release(&self) {
+        // Opening for read and write never blocks, and with it open, opening to write does not.
+        let Ok(both) = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&self.0)
+        else {
+            return; // released already
+        };
+        let writer = std::fs::File::options().write(true).open(&self.0);
+        let _ = std::fs::remove_file(&self.0);
+        drop(both);
+        // The write fails once the last reader has closed.
+        if let Ok(mut writer) = writer {
+            while std::io::Write::write_all(&mut writer, &[0; 4096]).is_ok() {}
+        }
+    }
+}
+
+/// A test that fails leaves a playback thread in `open`, and the runtime waits for that thread
+/// when it shuts down. Without this the test would hang instead of failing.
+#[cfg(unix)]
+impl Drop for Fifo {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 /// A skip leaves the playback thread stuck in `open` on a FIFO with no writer, as a dead network
 /// share would. `close` must not return while that thread still holds the room.
 #[cfg(unix)]
@@ -535,9 +579,8 @@ async fn a_looping_file_that_cannot_open_leaves_the_queue() {
 async fn close_leaves_no_ghost_member_behind_a_stuck_track() {
     let dir = Dir::new("stuck");
     let wav = dir.tone("real.wav", 440.0, 1.0);
-    let fifo = dir.0.join("stuck.wav");
-    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
-    assert!(made.unwrap().success());
+    let stuck = std::sync::Arc::new(Fifo::new(dir.0.join("stuck.wav")));
+    let fifo = stuck.0.clone();
     // Serves the WAV to `enqueue`, then no writer is left, so the playback thread's open blocks.
     let served = std::thread::spawn({
         let (f, bytes) = (fifo.clone(), std::fs::read(&wav).unwrap());
@@ -563,11 +606,13 @@ async fn close_leaves_no_ghost_member_behind_a_stuck_track() {
     h.room().intent(Intent::Skip(head));
     wait_state(g.room(), |st| st.queue.is_empty()).await;
     let unstick = std::thread::spawn({
-        let f = fifo.clone();
+        // Weak, so a test that fails from here on still releases the FIFO as it unwinds.
+        let stuck = std::sync::Arc::downgrade(&stuck);
         move || {
             std::thread::sleep(Duration::from_secs(1));
-            // Opening for read and write never blocks. The stuck open returns, then reads EOF.
-            drop(std::fs::File::options().read(true).write(true).open(f));
+            if let Some(stuck) = stuck.upgrade() {
+                stuck.release();
+            }
         }
     });
     g.close().await;
@@ -576,7 +621,6 @@ async fn close_leaves_no_ghost_member_behind_a_stuck_track() {
         wait_state(h.room(), |st| st.members.len() == 1),
     )
     .await;
-    // Before the assert, so a failure does not leave the thread stuck for the runtime to wait on.
     unstick.join().unwrap();
     assert!(gone.is_ok(), "close returned while the guest stayed listed");
     h.close().await;

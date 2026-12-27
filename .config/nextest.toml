@@ -1,0 +1,5 @@
+# A test that hangs is stopped here, so the run fails with the test's name and its output instead
+# of running until the job's time limit. The slowest test that passes takes about 40 s on a CI
+# runner.
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 2 }
