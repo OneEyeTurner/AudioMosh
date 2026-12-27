@@ -1,5 +1,6 @@
 import type { Meta } from "@storybook/svelte-vite";
 import { updater } from "../../src/lib/updater.svelte";
+import { bix, friendInvite, miro } from "../fixtures/friendInvites";
 import { defaultWorld, favorites, library, recentRooms, type World } from "../fixtures/world";
 import Screen from "./Screen.svelte";
 import { click, drive, screen, screenMeta } from "./screen";
@@ -29,3 +30,5 @@ export const Settings = screen(world(), click("settings-button"));
 export const DiscordSettings = screen(world(), click("settings-button", "settings-tab-discord"));
 export const Library = screen(world({ library: library() }), click("library-button"));
 export const Favorites = screen(world({ favorites: favorites() }), click("favorites-button"));
+export const Invited = screen(world({ events: { "friends://invites": [friendInvite(bix, 5, 16)] } }));
+export const TwoInvites = screen(world({ events: { "friends://invites": [friendInvite(bix, 5, 16), friendInvite({ ...miro, picture: null }, 2, 8)] } }));

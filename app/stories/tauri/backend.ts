@@ -3,6 +3,7 @@
 // `unhandled`, which `smoke.mjs` reads.
 import { action } from "storybook/actions";
 import type { Intent } from "../../src/lib/api";
+import type { FriendInviteView, InviteFriendsView } from "../../src/lib/friendInvites";
 import { BARS } from "../../src/lib/levels";
 import { defaultWorld, type World } from "../fixtures/world";
 
@@ -81,6 +82,19 @@ function roomIntent(intent: Intent) {
 
 const opened = () => ({ room: world.joinRoom });
 
+/** Changes what a sticky event last said, and says it again. */
+function resend<T>(event: string, change: (last: T) => T) {
+  const next = change(world.events[event] as T);
+  world.events = { ...world.events, [event]: next };
+  emit(event, next);
+}
+
+function inviteFriend(id: string) {
+  resend<InviteFriendsView>("friends://invitable", (v) => ({ ...v, friends: v.friends.map((f) => (f.key === id ? { ...f, invited: true } : f)) }));
+}
+
+const dropFriendInvite = (id: string) => resend<FriendInviteView[]>("friends://invites", (all) => all.filter((i) => i.from.key !== id));
+
 function join() {
   if (world.join === "knock") {
     queueMicrotask(() => emit("room://knocking", { device: "K7Q2-9F4M" }));
@@ -130,6 +144,12 @@ const commands: Record<string, (args: Args) => unknown> = {
   join_friend_room: join,
   friends_view: () => world.friends,
   rejoin_room: join,
+  invite_friend: ({ id }) => inviteFriend(id),
+  join_friend_invite: ({ id }) => {
+    dropFriendInvite(id);
+    return opened();
+  },
+  dismiss_friend_invite: ({ id }) => dropFriendInvite(id),
   cancel_join: () => {},
   recent_rooms: () => world.recent,
   take_resume: () => null,

@@ -22,6 +22,7 @@ import {
 } from "./bubbles";
 import type { RecentRoom } from "./recent";
 import type { FriendsView } from "./friends";
+import type { FriendInviteView, InviteFriendsView } from "./friendInvites";
 import type { LibraryEntry } from "./library";
 import { favoriteIndex, librarySong, loveKey, lovedSong, matchingKeys, stageSong, type FavoriteView, type StageSong } from "./favorites";
 import { Cheers } from "./fans";
@@ -91,6 +92,12 @@ class RoomStore {
   #gateEvents = 0;
   /** Invite links the OS handed the app, without their tickets. */
   inbox = $state<InboxView>(EMPTY_INBOX);
+  /** The friends the invite panel can invite, or null when not signed in with Discord. */
+  inviteFriends = $state<InviteFriendsView | null>(null);
+  /** The invites friends sent this lobby. */
+  friendInvites = $state<FriendInviteView[]>([]);
+  /** When a card last came or went. */
+  #friendInvitesAt = 0;
   /** Rooms this device can go back to on its key, the newest first. */
   recent = $state<RecentRoom[]>([]);
   friends = $state.raw<FriendsView>({ kind: "off" });
@@ -347,6 +354,15 @@ class RoomStore {
       gate: (g) => {
         this.#gateEvents++;
         if (this.phase === "room") this.#setGate(g);
+      },
+      // Like the songs, a room may send its friends before the join returns. Leaving clears them.
+      inviteFriends: (view) => {
+        this.inviteFriends = view;
+      },
+      friendInvites: (invites) => {
+        const ids = (list: FriendInviteView[]) => JSON.stringify(list.map((i) => i.from.key));
+        if (ids(invites) !== ids(this.friendInvites)) this.#friendInvitesAt = Date.now();
+        this.friendInvites = invites;
       },
       knocking: (device) => {
         if (this.phase === "connecting") this.knocking = device;
@@ -784,6 +800,30 @@ class RoomStore {
   }
 
   joinFriend = (host: string) => this.#enter(() => api.joinFriendRoom(host), false);
+  /** Invites a friend to the room. False when the invite did not go. */
+  async inviteFriend(id: string): Promise<boolean> {
+    try {
+      await api.inviteFriend(id);
+      return true;
+    } catch (e) {
+      this.#fail(e);
+      return false;
+    }
+  }
+  /** Joins the room of the friend who invited me. Never called without a click. Like the link
+   * card, it ignores a click just after the cards moved. */
+  joinFriendInvite(id: string) {
+    if (tooSoon(this.#friendInvitesAt, Date.now())) return Promise.resolve();
+    return this.#enter((out) => api.joinFriendInvite(id, this.name.trim(), out), false);
+  }
+  async dismissFriendInvite(id: string) {
+    if (tooSoon(this.#friendInvitesAt, Date.now())) return;
+    try {
+      await api.dismissFriendInvite(id);
+    } catch (e) {
+      this.#fail(e);
+    }
+  }
 
   host = () => this.#enter((out) => api.hostRoom(this.name.trim(), out), true);
   /** Goes back to a recent room. One that cannot take this device back leaves the list. */
@@ -950,6 +990,7 @@ class RoomStore {
     this.#added.clear();
     this.gate = EMPTY_GATE;
     this.cards = [];
+    this.inviteFriends = null;
     clearTimeout(this.#cardTimer);
     this.invitePanel = false;
     this.reconnecting = false;
