@@ -269,7 +269,11 @@ mod tests {
     }
     fn legacy(s: &mut RoomState, who: u8) {
         let name = format!("m{who}");
-        join_as(s, peer(who), name.into(), PeerAddr::default(), true).unwrap();
+        let old = Checked {
+            legacy_queue: true,
+            ..Checked::default()
+        };
+        join_as(s, peer(who), name.into(), PeerAddr::default(), old).unwrap();
     }
     fn end_song(s: &mut RoomState) {
         let e = s
@@ -876,7 +880,7 @@ mod tests {
         move_host(&mut s, MemberIdx(1)).unwrap();
         let t = turns(&s);
         assert_eq!(t.now[0].member, None, "the old host left its blocks");
-        promote(&mut s, MemberIdx(1), 40_000, 70_000).unwrap();
+        promote(&mut s, MemberIdx(1), false, 40_000, 70_000).unwrap();
         let t = turns(&s);
         assert_eq!(t.round, kept.round);
         assert_eq!(t.seed, 3);
@@ -902,7 +906,7 @@ mod tests {
         };
         s.stage = vec![Seat::new(key(2, 0))];
         move_host(&mut s, MemberIdx(1)).unwrap();
-        promote(&mut s, MemberIdx(1), 1_000, 31_000).unwrap();
+        promote(&mut s, MemberIdx(1), false, 1_000, 31_000).unwrap();
         let t = turns(&s);
         let slot = Slot::Time {
             ms: 20_000,
@@ -1024,7 +1028,7 @@ mod tests {
         assert_eq!(kept.round, 1);
         assert_eq!(kept.now[1].marks, [Ended]);
         assert_eq!(state.turns, host.turns);
-        promote(&mut state, MemberIdx(1), 500, 5_500).unwrap();
+        promote(&mut state, MemberIdx(1), false, 500, 5_500).unwrap();
         let t = turns(&state);
         assert_eq!(t.rule.sequence.follows, Some(Preset::Snake));
         assert_eq!(t.rule.long_song_ms, 7 * 60_000);
@@ -1079,7 +1083,7 @@ mod tests {
             postcard::from_bytes(&postcard::to_stdvec(&host).unwrap()).unwrap();
         state.keep_turns_of(&host, 90);
         assert!(!state.members[&MemberIdx(1)].legacy_queue);
-        promote(&mut state, MemberIdx(2), 500, 5_500).unwrap();
+        promote(&mut state, MemberIdx(2), false, 500, 5_500).unwrap();
         assert!(
             state.members[&MemberIdx(1)].is_away(),
             "B is away until it reconnects"
@@ -1096,7 +1100,7 @@ mod tests {
             peer(1),
             "m1".into(),
             PeerAddr::default(),
-            false,
+            Checked::default(),
         )
         .unwrap();
         assert_eq!(
@@ -1123,7 +1127,7 @@ mod tests {
         let mut state: RoomState =
             postcard::from_bytes(&postcard::to_stdvec(&host).unwrap()).unwrap();
         state.keep_turns_of(&host, 90);
-        promote(&mut state, MemberIdx(2), 500, 5_500).unwrap();
+        promote(&mut state, MemberIdx(2), false, 500, 5_500).unwrap();
         assert!(state.members[&MemberIdx(1)].is_away());
         assert_ne!(
             state.first_seat(),
@@ -1144,7 +1148,7 @@ mod tests {
             next_at_ms: 777,
         };
         s.stage.clear();
-        promote(&mut s, MemberIdx(2), 1_000, 21_000).unwrap();
+        promote(&mut s, MemberIdx(2), false, 1_000, 21_000).unwrap();
         assert!(s.members[&MemberIdx(1)].is_away());
         assert_ne!(
             s.first_seat(),
@@ -1177,7 +1181,7 @@ mod tests {
             Some(MemberIdx(1)),
             "B has not reconnected to C"
         );
-        promote(&mut state, MemberIdx(2), 500, 5_500).unwrap();
+        promote(&mut state, MemberIdx(2), false, 500, 5_500).unwrap();
         assert_ne!(turns(&state).on_stage(), Some(MemberIdx(1)));
         assert_ne!(state.first_seat(), Some(queue_of(1)));
         assert_eq!(crate::wire::validate_state(&state), Ok(()));
@@ -1233,7 +1237,7 @@ mod tests {
         assert_eq!(open.turns, None);
         let mut me = guest.clone();
         move_host(&mut me, MemberIdx(1)).unwrap();
-        promote(&mut me, MemberIdx(1), 500, 5_500).unwrap();
+        promote(&mut me, MemberIdx(1), false, 500, 5_500).unwrap();
         assert_eq!(me.turns.as_ref().unwrap().since_ms(), Some(500));
     }
 

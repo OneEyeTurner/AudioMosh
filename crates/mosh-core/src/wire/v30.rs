@@ -92,6 +92,7 @@ impl Member30 {
             avatar: self.avatar,
             loves_current: self.loves_current,
             listen_only: false,
+            verified: false,
             loves_seat: None,
             legacy_queue: false,
         }
@@ -187,6 +188,7 @@ pub fn guest_body_of(msg: &GuestMsg) -> Vec<u8> {
             addr,
             avatar,
             listen_only: _,
+            pass: _,
         } => to_body(&GuestMsg30::Hello {
             invite: *invite,
             name: name.clone(),
@@ -212,6 +214,7 @@ pub fn read_guest(body: &[u8]) -> Result<GuestMsg, WireError> {
                 addr,
                 avatar,
                 listen_only: false,
+                pass: None,
             },
         ),
         _ => from_body(body),

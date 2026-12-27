@@ -68,7 +68,7 @@ fn a_picked_member_on_0_4_0_takes_the_room_and_lets_the_old_host_back_in() {
     let trusted = over_the_wire(&trusted);
 
     let mut hosted = trusted.clone();
-    promote(&mut hosted, BO, 0, GRACE).unwrap();
+    promote(&mut hosted, BO, false, 0, GRACE).unwrap();
     assert_eq!(
         (hosted.host, hosted.term),
         (BO, trusted.term),

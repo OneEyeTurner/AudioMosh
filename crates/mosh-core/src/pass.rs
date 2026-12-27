@@ -60,6 +60,10 @@ pub struct ServiceKey {
     pub public: [u8; 32],
 }
 
+/// The service keys this build pins, the one list every host checks a pass against. Empty until
+/// the service is deployed: a build with no key believes no pass.
+pub const SERVICE_KEYS: &[ServiceKey] = &[];
+
 /// A Discord user id that the pass service vouched for. Only [`Pass::verify`] makes one.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DiscordId(u64);
@@ -134,6 +138,18 @@ pub struct VerifiedPass {
 }
 
 impl VerifiedPass {
+    /// What a host believes of the pass a `Hello` brought. `device` is the key the connection
+    /// proved, never one the peer states. A pass that fails any check counts as none: its sender
+    /// is a guest who has not signed in, and is refused nothing for it.
+    pub fn of(
+        pass: Option<Pass>,
+        keys: &[ServiceKey],
+        device: &PeerId,
+        now_ms: u64,
+    ) -> Option<VerifiedPass> {
+        pass?.verify(keys, device, now_ms).ok()
+    }
+
     pub fn discord(&self) -> DiscordId {
         self.discord
     }
@@ -251,6 +267,57 @@ impl Pass {
     }
 }
 
+/// How `Hello` carries a pass: an optional byte string. Bytes that are no well-formed pass read
+/// as no pass, whatever their length, so a peer with a broken pass, or one in a layout a later
+/// build writes, still joins as a guest with none. The frame's own limit bounds the bytes.
+pub(crate) mod optional {
+    use serde::de::{Deserializer, Error, Visitor};
+    use serde::ser::{Serialize, Serializer};
+
+    use super::Pass;
+
+    struct Bytes<'a>(&'a [u8]);
+
+    impl Serialize for Bytes<'_> {
+        fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_bytes(self.0)
+        }
+    }
+
+    pub fn serialize<S: Serializer>(pass: &Option<Pass>, s: S) -> Result<S::Ok, S::Error> {
+        match pass {
+            Some(pass) => s.serialize_some(&Bytes(&pass.to_bytes())),
+            None => s.serialize_none(),
+        }
+    }
+
+    struct Read;
+
+    impl<'de> Visitor<'de> for Read {
+        type Value = Option<Pass>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an optional pass")
+        }
+
+        fn visit_none<E: Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            d.deserialize_bytes(Read)
+        }
+
+        fn visit_bytes<E: Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+            Ok(Pass::parse(bytes).ok())
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Pass>, D::Error> {
+        d.deserialize_option(Read)
+    }
+}
+
 /// The message a device signs with its own key to ask the service for a pass.
 pub fn request_message(device: &PeerId, timestamp_ms: u64) -> [u8; REQUEST_LEN] {
     let mut out = [0; REQUEST_LEN];
@@ -314,6 +381,76 @@ pub(crate) mod tests {
     pub(crate) fn verified_for(discord: u64) -> VerifiedPass {
         let pass = Pass { discord, ..fresh() };
         check(&sign(pass, &service()), NOW).unwrap()
+    }
+
+    /// A `Hello`'s pass field alone, as the wire carries it.
+    #[derive(serde::Serialize, Deserialize)]
+    struct Carried(#[serde(with = "optional")] Option<Pass>);
+
+    /// What a host believes of `bytes` sent as a `Hello`'s pass by a connection that proved
+    /// `from`.
+    fn believed(bytes: Option<&[u8]>, from: &PeerId, now_ms: u64) -> Option<VerifiedPass> {
+        let sent = postcard::to_stdvec(&bytes.map(<[u8]>::to_vec)).unwrap();
+        let Carried(pass) = postcard::from_bytes(&sent).unwrap();
+        VerifiedPass::of(pass, &pinned(), from, now_ms)
+    }
+
+    #[test]
+    fn a_host_believes_only_a_pass_in_date_from_a_pinned_key_for_the_connections_device() {
+        let good = sign(fresh(), &service());
+        let other = PeerId(SigningKey::from_bytes(&[10; 32]).verifying_key().to_bytes());
+        let stranger = SigningKey::from_bytes(&[8; 32]);
+
+        assert_eq!(believed(None, &device(), NOW), None);
+        let pass = believed(Some(&good), &device(), NOW).expect("a good pass");
+        assert_eq!(pass.discord().get(), DISCORD);
+        assert_eq!(believed(Some(&good), &other, NOW), None, "wrong device");
+        let late = NOW + PASS_LIFETIME_MS + CLOCK_SKEW_MS;
+        assert!(believed(Some(&good), &device(), late - 1).is_some());
+        assert_eq!(believed(Some(&good), &device(), late), None, "expired");
+        let unknown = sign(
+            Pass {
+                key: KeyId(2),
+                ..fresh()
+            },
+            &service(),
+        );
+        assert_eq!(
+            believed(Some(&unknown), &device(), NOW),
+            None,
+            "unknown key"
+        );
+        let forged = sign(fresh(), &stranger);
+        assert_eq!(believed(Some(&forged), &device(), NOW), None, "forged");
+
+        assert_eq!(believed(Some(&[0xa5; PASS_LEN]), &device(), NOW), None);
+        assert_eq!(believed(Some(&[]), &device(), NOW), None, "empty");
+        assert_eq!(believed(Some(&good[..PASS_LEN - 1]), &device(), NOW), None);
+        let mut long = good.to_vec();
+        long.push(0);
+        assert_eq!(believed(Some(&long), &device(), NOW), None, "one byte over");
+        long.resize(64 * 1024, 0);
+        assert_eq!(believed(Some(&long), &device(), NOW), None, "oversize");
+    }
+
+    #[test]
+    fn the_wire_carries_a_pass_as_its_bytes_and_none_as_one_zero() {
+        let good = sign(fresh(), &service());
+        let pass = Pass::parse(&good).unwrap();
+        let sent = postcard::to_stdvec(&Carried(Some(pass))).unwrap();
+        assert_eq!(sent, postcard::to_stdvec(&Some(good.to_vec())).unwrap());
+        assert_eq!(sent.len(), 1 + 2 + PASS_LEN);
+        let Carried(read) = postcard::from_bytes(&sent).unwrap();
+        assert_eq!(read, Some(pass));
+        assert_eq!(postcard::to_stdvec(&Carried(None)).unwrap(), [0]);
+    }
+
+    #[test]
+    fn this_build_pins_no_service_key_twice() {
+        let mut ids: Vec<u32> = SERVICE_KEYS.iter().map(|key| key.id.0).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), SERVICE_KEYS.len());
     }
 
     #[test]

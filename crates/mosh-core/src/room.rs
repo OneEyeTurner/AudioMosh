@@ -21,6 +21,7 @@ use thiserror::Error;
 
 use crate::avatar::Avatar;
 use crate::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
+use crate::pass::Pass;
 use crate::remote::Remote;
 use crate::turns::{Event, MAX_SEQUENCE_SLOTS, Over, Slot, Step, TurnRule, Turns, TurnsAt};
 mod round_robin;
@@ -74,6 +75,10 @@ pub struct Member {
     /// `Hello` says so, and a member before `audiomosh/31` neither says it nor reads it
     /// ([`crate::wire::v30`]).
     pub listen_only: bool,
+    /// The host checked a pass for this member's device key, so a Discord account holds it
+    /// ([`crate::pass`]). It is the host's word: the state never says which account, and a member
+    /// before `audiomosh/32` neither sends a pass nor reads the mark ([`crate::wire::v31`]).
+    pub verified: bool,
     /// The seat whose play `loves_current` is for, while it is on. [`crate::love::Fans`] sets it,
     /// so a member before `audiomosh/26`, shown one seat, sees only that seat's fans
     /// ([`crate::wire::v20`]). The state's bytes never carry it.
@@ -92,13 +97,27 @@ impl Member {
     }
 }
 
-/// What a member brings to the room about itself: the name it asks for, its alien, and whether it
-/// only listens.
+/// What a member brings to the room about itself: the name it asks for, its alien, whether it
+/// only listens, and its pass when it has signed in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
     pub name: String,
     pub avatar: Avatar,
     pub listen_only: bool,
+    /// Unchecked. A host believes only what [`Pass::verify`] gives, which reaches the room as
+    /// [`Checked::verified`].
+    pub pass: Option<Pass>,
+}
+
+/// What the host itself learned about a joining member from its connection, never the member's
+/// word. The state's bytes carry `verified` and never `legacy_queue`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Checked {
+    /// The member speaks a version before `audiomosh/27` ([`Member::legacy_queue`]).
+    pub legacy_queue: bool,
+    /// The member's pass passed [`Pass::verify`] for the connection's own key
+    /// ([`Member::verified`]).
+    pub verified: bool,
 }
 
 impl Profile {
@@ -107,6 +126,7 @@ impl Profile {
             name: name.into(),
             avatar,
             listen_only: false,
+            pass: None,
         }
     }
 
@@ -567,7 +587,7 @@ pub fn join(
     profile: Profile,
     addr: PeerAddr,
 ) -> Result<MemberIdx, Reject> {
-    join_as(state, peer, profile, addr, false)
+    join_as(state, peer, profile, addr, Checked::default())
 }
 
 /// [`join`] for a member that speaks a version before `audiomosh/27` when `legacy_queue` is set,
@@ -579,13 +599,18 @@ pub fn join_as(
     peer: PeerId,
     profile: Profile,
     addr: PeerAddr,
-    legacy_queue: bool,
+    checked: Checked,
 ) -> Result<MemberIdx, Reject> {
     let Profile {
         name,
         avatar,
         listen_only,
+        pass: _,
     } = profile;
+    let Checked {
+        legacy_queue,
+        verified,
+    } = checked;
     let name = name.trim();
     if !valid_name(name) {
         return Err(Reject::BadName);
@@ -605,6 +630,7 @@ pub fn join_as(
             m.away_until = None;
             m.avatar = avatar;
             m.listen_only = listen_only;
+            m.verified = verified;
             m.legacy_queue = legacy_queue;
             repair(s);
             return Ok(idx);
@@ -629,6 +655,7 @@ pub fn join_as(
                 avatar,
                 loves_current: false,
                 listen_only,
+                verified,
                 loves_seat: None,
                 legacy_queue,
             },
@@ -738,10 +765,14 @@ pub fn transfer(state: &mut RoomState, to: MemberIdx) -> Result<(), Reject> {
 /// restarts its clock, because its deadline was on the old host's clock, and keeps its turns. A
 /// state from a 0.4.0 host holds none: they start as In turn with time slots of its `turn_ms`.
 /// When the state still names another host (that host vanished instead of handing off), the old
-/// host is removed, its key kept in `former`, and `term` rises.
+/// host is removed, its key kept in `former`, and `term` rises. A verified mark is its host's
+/// word, and this host has checked nobody's pass yet, so every other member's mark drops until
+/// its next `Hello`, and `me` keeps a mark only when `verified`, which the host's engine reads
+/// off its own pass.
 pub fn promote(
     state: &mut RoomState,
     me: MemberIdx,
+    verified: bool,
     now_ms: u64,
     away_until: u64,
 ) -> Result<(), Reject> {
@@ -750,6 +781,9 @@ pub fn promote(
             return Err(Reject::NotInRoom);
         }
         s.clock = Clock(now_ms);
+        for (&i, m) in s.members.iter_mut() {
+            m.verified = i == me && verified;
+        }
         // Away first: no turn below may start on a member who has not reconnected, since this host
         // does not know yet whose queue its build can play.
         for (&i, m) in s.members.iter_mut() {
@@ -3575,7 +3609,7 @@ mod tests {
         move_host(&mut s, MemberIdx(1)).unwrap();
         let stage = s.first_seat();
         // The new host's clock started recently; the old host's was at 0 when it set the mode.
-        promote(&mut s, MemberIdx(1), 500, 30_500).unwrap();
+        promote(&mut s, MemberIdx(1), false, 500, 30_500).unwrap();
         assert_eq!(
             (s.host, s.term),
             (MemberIdx(1), 1),
@@ -3602,11 +3636,33 @@ mod tests {
     }
 
     #[test]
+    fn a_new_host_keeps_no_mark_it_did_not_check() {
+        let marked = || {
+            let mut s = room(3);
+            for m in s.members.values_mut() {
+                m.verified = true;
+            }
+            s
+        };
+        let marks = |s: &RoomState| s.members.values().filter(|m| m.verified).count();
+        let mut s = marked();
+        promote(&mut s, MemberIdx(1), false, 0, 1_000).unwrap();
+        assert_eq!(marks(&s), 0, "the old host's word is gone");
+        let mut s = marked();
+        promote(&mut s, MemberIdx(1), true, 0, 1_000).unwrap();
+        assert!(s.members[&MemberIdx(1)].verified, "its own pass held");
+        assert_eq!(marks(&s), 1);
+    }
+
+    #[test]
     fn promoting_from_a_state_that_names_another_host_takes_over() {
         let mut s = room(3);
         publish(&mut s, 0, 0);
-        assert_eq!(promote(&mut s, MemberIdx(7), 0, 1), Err(Reject::NotInRoom));
-        promote(&mut s, MemberIdx(1), 0, 1_000).unwrap();
+        assert_eq!(
+            promote(&mut s, MemberIdx(7), false, 0, 1),
+            Err(Reject::NotInRoom)
+        );
+        promote(&mut s, MemberIdx(1), false, 0, 1_000).unwrap();
         assert_eq!((s.host, s.term), (MemberIdx(1), 1));
         assert!(
             !s.members.contains_key(&MemberIdx(0)),
@@ -3623,12 +3679,12 @@ mod tests {
             publish(&mut s, 1, 1);
             mode(&mut s, k);
             let mut own = s.clone();
-            promote(&mut s, MemberIdx(2), 0, 1_000).unwrap();
+            promote(&mut s, MemberIdx(2), false, 0, 1_000).unwrap();
             assert_eq!(s.first_seat(), None, "{k:?}: m1 has not reconnected");
             join(&mut s, peer(1), "m1".into(), PeerAddr::default()).unwrap();
             assert_eq!(s.first_seat(), Some(key(1, 1)), "{k:?}: back, and on stage");
             publish(&mut own, 2, 1);
-            promote(&mut own, MemberIdx(2), 0, 1_000).unwrap();
+            promote(&mut own, MemberIdx(2), false, 0, 1_000).unwrap();
             assert_eq!(
                 own.first_seat(),
                 Some(key(2, 1)),
@@ -3646,7 +3702,7 @@ mod tests {
         go(&mut s, 0, Intent::Vote(Some(key(1, 0)))).unwrap();
         go(&mut s, 3, Intent::Vote(Some(queue_of(1)))).unwrap();
         assert_eq!(s.first_seat(), Some(key(1, 0)));
-        promote(&mut s, MemberIdx(2), 0, 1_000).unwrap();
+        promote(&mut s, MemberIdx(2), false, 0, 1_000).unwrap();
         assert_eq!(
             s.first_seat(),
             Some(key(1, 0)),
@@ -3658,7 +3714,7 @@ mod tests {
     fn a_host_change_remembers_the_old_host_until_it_joins_again() {
         let mut s = room(3);
         move_host(&mut s, MemberIdx(1)).unwrap();
-        promote(&mut s, MemberIdx(2), 0, 1_000).unwrap();
+        promote(&mut s, MemberIdx(2), false, 0, 1_000).unwrap();
         assert_eq!(s.former, vec![peer(0), peer(1)]);
         join(&mut s, peer(0), "m0".into(), PeerAddr::default()).unwrap();
         assert_eq!(
@@ -3669,7 +3725,7 @@ mod tests {
         let n = MAX_FORMER as u8;
         let mut s = room(n + 2);
         for to in 1..=n + 1 {
-            promote(&mut s, MemberIdx(to), 0, 1_000).unwrap();
+            promote(&mut s, MemberIdx(to), false, 0, 1_000).unwrap();
         }
         let kept: Vec<PeerId> = (1..=n).map(peer).collect();
         assert_eq!(s.former, kept, "the oldest goes first");
@@ -3703,7 +3759,7 @@ mod tests {
             let mut s = room(3);
             s.epoch = epoch;
             move_host(&mut s, MemberIdx(1)).unwrap();
-            promote(&mut s, MemberIdx(1), 0, 1_000).unwrap();
+            promote(&mut s, MemberIdx(1), false, 0, 1_000).unwrap();
             assert!(s.epoch >= epoch);
         }
     }
@@ -3739,7 +3795,7 @@ mod tests {
     fn away_members_drop_when_their_time_runs_out() {
         let mut s = room(3);
         enqueue(&mut s, 2, "t");
-        promote(&mut s, MemberIdx(1), 0, 1_000).unwrap();
+        promote(&mut s, MemberIdx(1), false, 0, 1_000).unwrap();
         join(&mut s, peer(2), "m2".into(), PeerAddr::default()).unwrap();
         // Member 2 came back; nothing expires at the deadline.
         let epoch = s.epoch;
@@ -4818,7 +4874,7 @@ mod tests {
             },
             Op::MoveHost(m) => move_host(s, MemberIdx(m)).is_ok(),
             Op::Transfer(m) => transfer(s, MemberIdx(m)).is_ok(),
-            Op::Promote(m) => promote(s, MemberIdx(m), now, now + 5_000).is_ok(),
+            Op::Promote(m) => promote(s, MemberIdx(m), false, now, now + 5_000).is_ok(),
             Op::Away(m) => {
                 away(s, MemberIdx(m), now + 5_000);
                 true

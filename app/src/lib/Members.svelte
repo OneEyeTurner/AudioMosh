@@ -101,7 +101,7 @@
         <div class="head">
           <TalkingAlien member={m} />
           <span class="who">
-            <span class="name trunc"><TagDot look={m.look} avatar={m.avatar} /><bdi>{m.name}</bdi>{#if m.lovesCurrent}<span class="sr-only">, loves the song on stage</span>{/if}{#if busy.has(m.idx)}{@const menu = busy.get(m.idx)!}<span class="sr-only">, {menu === "other" ? "in a menu" : `in ${MENU_LABEL[menu]}`}</span>{/if}</span>
+            <span class="name"><span class="trunc"><TagDot look={m.look} avatar={m.avatar} /><bdi>{m.name}</bdi>{#if m.lovesCurrent}<span class="sr-only">, loves the song on stage</span>{/if}{#if busy.has(m.idx)}{@const menu = busy.get(m.idx)!}<span class="sr-only">, {menu === "other" ? "in a menu" : `in ${MENU_LABEL[menu]}`}</span>{/if}</span>{#if m.verified}<span class="verified" role="img" aria-label="Signed in with Discord" title="Signed in with Discord" data-testid={`verified-${m.idx}`}><Icon name="check" size={9} /></span>{/if}</span>
             {#if latency.has(m.idx) && !m.away}<LatencyBars latency={latency.get(m.idx)!} you={m.idx === v.me} idx={m.idx} />{/if}
           </span>
           {#if m.idx === v.host}<span class="chip chip-host"><Icon name="crown" size={11} />Host</span>{/if}
@@ -165,7 +165,9 @@
   .members { display: flex; flex-direction: column; gap: 6px; }
   .member { padding: 8px; border-radius: var(--radius-sm); background: var(--row); }
   .head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .name { font-weight: 600; flex: 1; }
+  .name { font-weight: 600; flex: 1; display: flex; align-items: center; gap: 5px; min-width: 0; }
+  /* Beside the cut-off text, so a long name keeps its mark. */
+  .verified { flex: none; display: grid; place-items: center; width: 14px; height: 14px; border-radius: 50%; background: var(--accent-strong); color: #fff; }
   /* The name and its bars share what the chips leave, and the counter goes first when it is short. */
   .who { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; container: who / inline-size; }
   .what { padding-left: 40px; margin-top: 2px; font-size: 12px; color: var(--muted); }

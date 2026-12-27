@@ -13,6 +13,7 @@ use mosh_core::ids::{MemberIdx, PeerId, RoomId, SourceId};
 #[cfg(test)]
 use mosh_core::invite::InvitePolicy;
 use mosh_core::invite::fingerprint;
+use mosh_core::pass::Pass;
 use mosh_core::remote::Remote;
 use mosh_core::room::{
     Effects, Intent, Profile, Reject, Repeat, RoomState, SourceInfo, SourceKind, may_enqueue,
@@ -271,12 +272,22 @@ async fn keep_trying(
     }
 }
 
-/// The name the lobby gave, and the saved alien.
+/// The name the lobby gave, the saved alien, and the stored pass.
 fn me(app: &AppHandle, name: String) -> Profile {
-    Profile::new(
-        name,
-        app.state::<crate::settings::SettingsStore>().get().avatar,
-    )
+    Profile {
+        pass: stored_pass(app),
+        ..Profile::new(
+            name,
+            app.state::<crate::settings::SettingsStore>().get().avatar,
+        )
+    }
+}
+
+/// The pass this device holds while it is signed in with Discord, for every room it hosts or
+/// joins. A room that is open keeps the pass it started with: a pass renewed or dropped
+/// meanwhile reaches the next room.
+fn stored_pass(app: &AppHandle) -> Option<Pass> {
+    app.try_state::<crate::discord::DiscordStore>()?.pass()
 }
 
 /// Presses a media key on the share on stage. The answer comes as `room://pressed`.

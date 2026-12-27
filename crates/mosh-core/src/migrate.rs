@@ -376,9 +376,9 @@ mod tests {
         // one of them, lost it, and now reaches the other.
         let t = room(4);
         let mut low = t.clone();
-        promote(&mut low, MemberIdx(1), 0, 1).unwrap();
+        promote(&mut low, MemberIdx(1), false, 0, 1).unwrap();
         let mut high = t.clone();
-        promote(&mut high, MemberIdx(2), 0, 1).unwrap();
+        promote(&mut high, MemberIdx(2), false, 0, 1).unwrap();
         assert_eq!(low.term, high.term);
         assert!(accepts(&high, peer(11), peer(13), MemberIdx(3), &low));
         assert!(accepts(&low, peer(12), peer(13), MemberIdx(3), &high));

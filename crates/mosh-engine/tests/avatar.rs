@@ -166,6 +166,7 @@ async fn a_hello_with_a_malformed_avatar_never_gets_in() {
         addr: PeerAddr::default(),
         avatar,
         listen_only: false,
+        pass: None,
     };
     let ep = endpoint().await;
     let conn = ep.connect(ticket.addr.clone(), ALPN).await.unwrap();

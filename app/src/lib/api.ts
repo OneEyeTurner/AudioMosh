@@ -29,6 +29,8 @@ export interface KeyView { member: number; source: number }
 export interface MemberView { idx: number; name: string; peerShort: string; sources: SourceView[]; vote: KeyView | null; away: boolean; avatar: Avatar;
   /** The member's 19 look bytes (`look.ts`), from the room's looks table over `fromOld(avatar)`. */
   look: number[]; lovesCurrent: boolean;
+  /** The host checked that a Discord account holds this member's device. */
+  verified: boolean;
   /** How this member's alien behaves, from the room's looks table, or null from a member that shares none, such as a 0.4.0 peer. */
   temperament: Temperament | null;
   /** The tint around this member's bubbles: none, in your alien's color, for a member with none. */

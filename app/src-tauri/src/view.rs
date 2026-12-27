@@ -81,6 +81,9 @@ pub struct MemberView {
     pub look: Look,
     /// The song on stage is one of this member's favorites.
     pub loves_current: bool,
+    /// The host checked that a Discord account holds this member's device. The view never says
+    /// which account.
+    pub verified: bool,
     /// The member's five traits as it shares them, or `None` from a member that shares none (a
     /// peer on an older version, or one that has not said yet).
     pub temperament: Option<Temperament>,
@@ -467,6 +470,7 @@ pub fn room_view(
                 avatar: m.avatar,
                 look: mosh_core::looks::alien(looks.get(idx), m.avatar),
                 loves_current: m.loves_current,
+                verified: m.verified,
                 temperament: looks.get(idx).map(Looks::temperament),
                 tint: looks.get(idx).map(Looks::tint).unwrap_or_default(),
                 stage_mark: looks.get(idx).map(Looks::stage_mark).unwrap_or_default(),

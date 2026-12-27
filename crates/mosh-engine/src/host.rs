@@ -19,12 +19,14 @@ use mosh_core::latency;
 use mosh_core::looks::Looks;
 use mosh_core::love::{self, Fans, Loves, Play};
 use mosh_core::migrate::{accepts_claim, yields};
+use mosh_core::pass::{Pass, ServiceKey, VerifiedPass};
 use mosh_core::playing::{self, Board, Playing, Shown};
 use mosh_core::progress::{self, Progress};
 use mosh_core::remote::{Answered, Desk, Forward, MediaAction, MediaResult};
 use mosh_core::room::{
-    Intent, Profile, Reject, RoomState, Start, StartWait, apply, away, check_start, expired,
-    forget_former, join_as, leave, move_host, move_target, song_over, stalled, tick, transfer,
+    Checked, Intent, Profile, Reject, RoomState, Start, StartWait, apply, away, check_start,
+    expired, forget_former, join_as, leave, move_host, move_target, song_over, stalled, tick,
+    transfer,
 };
 use mosh_core::shot::{self, Feel, Shot, Target, Volley};
 use mosh_core::songwatch::{Seen, SongWatch, Verdict};
@@ -132,6 +134,8 @@ pub(crate) struct Arrival {
     name: String,
     avatar: Avatar,
     listen_only: bool,
+    /// What the pass in its `Hello` proved about `peer`: the gate's word on who this is.
+    verified: Option<VerifiedPass>,
     addr: PeerAddr,
     invite: InviteToken,
     conn: Connection,
@@ -158,11 +162,19 @@ impl From<Refusal> for Answer {
     }
 }
 
+/// A guest's connection and the queue its control writer reads.
+struct Line {
+    conn: Connection,
+    ctrl: mpsc::Sender<HostMsg>,
+}
+
 /// A knock's connection while the host decides.
 pub(crate) struct Waiting {
     /// The alien from the knock's `Hello`, for its join once admitted.
     avatar: Avatar,
     listen_only: bool,
+    /// What its pass proved when it knocked.
+    verified: Option<VerifiedPass>,
     addr: PeerAddr,
     conn: Connection,
     ctrl: mpsc::Sender<HostMsg>,
@@ -342,6 +354,7 @@ impl Slots {
 struct Ctx {
     door: watch::Receiver<DoorList>,
     clock: Clock,
+    keys: &'static [ServiceKey],
     host: PeerId,
     router: Arc<Router>,
     cmd: mpsc::Sender<HostCmd>,
@@ -375,6 +388,8 @@ pub(crate) struct Actor {
     pub floor: Floor,
     pub gate: Gate,
     pub clock: Clock,
+    /// The pass service's keys this host believes ([`mosh_core::pass::SERVICE_KEYS`]).
+    pub keys: &'static [ServiceKey],
     pub waiting: HashMap<KnockId, Waiting>,
     /// What the handshake checks before it hands a connection over.
     pub door: watch::Sender<DoorList>,
@@ -450,6 +465,7 @@ impl Actor {
         let ctx = Arc::new(Ctx {
             door: self.door.subscribe(),
             clock: self.clock.clone(),
+            keys: self.keys,
             host: self.host,
             router: self.router.clone(),
             cmd: self.cmd_tx.clone(),
@@ -885,6 +901,7 @@ impl Actor {
             name: self.name.clone(),
             avatar: self.shared.avatar(),
             listen_only: self.listen_only,
+            pass: self.shared.pass(),
         };
         let (endpoint, me) = (self.endpoint.clone(), self.host);
         let room = self.state.id;
@@ -1635,6 +1652,7 @@ impl Actor {
             name,
             avatar,
             listen_only,
+            verified,
             addr,
             invite,
             conn,
@@ -1645,6 +1663,7 @@ impl Actor {
             name,
             avatar,
             listen_only,
+            pass: None,
         };
         let now = (self.clock)();
         let members = self.member_keys();
@@ -1656,8 +1675,17 @@ impl Actor {
         } else {
             match self.gate.enter(&invite, peer, &members, now) {
                 Err(r) => r.into(),
-                Ok(Door::Rejoin) => self.add(peer, me(name), addr, conn, ctrl, None),
-                Ok(Door::Join(id)) => self.add(peer, me(name), addr, conn, ctrl, Some(id)),
+                Ok(Door::Rejoin) => {
+                    self.add(peer, me(name), verified, addr, Line { conn, ctrl }, None)
+                }
+                Ok(Door::Join(id)) => self.add(
+                    peer,
+                    me(name),
+                    verified,
+                    addr,
+                    Line { conn, ctrl },
+                    Some(id),
+                ),
                 Ok(Door::Knock(id)) => match self.gate.knock(peer, name, id, now) {
                     Err(r) => r.into(),
                     Ok((knock, replaced)) => {
@@ -1670,6 +1698,7 @@ impl Actor {
                             Waiting {
                                 avatar,
                                 listen_only,
+                                verified,
                                 addr,
                                 conn,
                                 ctrl,
@@ -1705,10 +1734,14 @@ impl Actor {
                 name: knock.name.clone(),
                 avatar: w.avatar,
                 listen_only: w.listen_only,
+                pass: None,
             },
+            w.verified,
             w.addr,
-            w.conn,
-            w.ctrl,
+            Line {
+                conn: w.conn,
+                ctrl: w.ctrl,
+            },
             Some(knock.invite),
         );
         match &answer {
@@ -1748,16 +1781,20 @@ impl Actor {
         &mut self,
         peer: PeerId,
         me: Profile,
+        verified: Option<VerifiedPass>,
         addr: PeerAddr,
-        conn: Connection,
-        ctrl: mpsc::Sender<HostMsg>,
+        line: Line,
         via: Option<InviteId>,
     ) -> Answer {
+        let Line { conn, ctrl } = line;
         // A member before `/27` runs a reducer whose round robin plays no queue, so its queue
         // task never publishes there and its queue is no turn.
         let version = crate::net::version(&conn);
-        let legacy_queue = version < Version::V27;
-        let idx = match join_as(&mut self.state, peer, me, addr, legacy_queue) {
+        let checked = Checked {
+            legacy_queue: version < Version::V27,
+            verified: verified.is_some(),
+        };
+        let idx = match join_as(&mut self.state, peer, me, addr, checked) {
             Ok(idx) => idx,
             Err(reject) => return Answer::Rejected(reject),
         };
@@ -1856,8 +1893,17 @@ pub(crate) struct Greeted {
     name: String,
     avatar: Avatar,
     listen_only: bool,
+    pass: Option<Pass>,
     addr: PeerAddr,
     invite: InviteToken,
+}
+
+impl Greeted {
+    /// What its pass proves at `now_ms`, against the key its connection proved. The door and the
+    /// gate ask this and never read the pass.
+    fn verified(&self, keys: &[ServiceKey], now_ms: u64) -> Option<VerifiedPass> {
+        VerifiedPass::of(self.pass, keys, &self.peer, now_ms)
+    }
 }
 
 /// The first message of a connection.
@@ -1888,6 +1934,7 @@ pub(crate) async fn first(
             addr,
             avatar,
             listen_only,
+            pass,
         }) => Ok(First::Hello(Box::new(Greeted {
             conn,
             send,
@@ -1898,6 +1945,7 @@ pub(crate) async fn first(
             name,
             avatar,
             listen_only,
+            pass,
             addr,
             invite,
         }))),
@@ -1940,6 +1988,7 @@ async fn handshake(accepting: Accepting, ctx: Arc<Ctx>, evicted: oneshot::Receiv
 /// Hands a greeted guest to the actor. Once the arrival is queued the task always waits for the
 /// answer, so the actor never adds a member that has no reader or writer.
 async fn enter(greeted: Greeted, ctx: Arc<Ctx>) {
+    let verified = greeted.verified(ctx.keys, (ctx.clock)());
     let Greeted {
         conn,
         mut send,
@@ -1950,6 +1999,7 @@ async fn enter(greeted: Greeted, ctx: Arc<Ctx>) {
         name,
         avatar,
         listen_only,
+        pass: _,
         addr,
         invite,
     } = greeted;
@@ -1960,6 +2010,7 @@ async fn enter(greeted: Greeted, ctx: Arc<Ctx>) {
         name,
         avatar,
         listen_only,
+        verified,
         addr,
         invite,
         conn: conn.clone(),
@@ -3072,6 +3123,7 @@ mod tests {
         let ctx = Arc::new(Ctx {
             door,
             clock: Arc::new(|| 0),
+            keys: &[],
             host: PeerId(*host_ep.id().as_bytes()),
             router: router(PeerId(*host_ep.id().as_bytes())),
             cmd,
@@ -3091,6 +3143,7 @@ mod tests {
             addr: PeerAddr::default(),
             avatar: Avatar::default(),
             listen_only: false,
+            pass: None,
         };
         write_msg(&mut send, &hello, Version::NEWEST).await.unwrap();
         let Some(HostCmd::Arrive(arrival)) = cmd_rx.recv().await else {
@@ -3130,6 +3183,7 @@ mod tests {
         let ctx = Arc::new(Ctx {
             door,
             clock: Arc::new(move || now),
+            keys: &[],
             host: PeerId(*host_ep.id().as_bytes()),
             router: router(PeerId(*host_ep.id().as_bytes())),
             cmd,
@@ -3149,6 +3203,7 @@ mod tests {
             addr: PeerAddr::default(),
             avatar: Avatar::default(),
             listen_only: false,
+            pass: None,
         };
         write_msg(&mut send, &hello, Version::NEWEST).await.unwrap();
         // An arrival that reaches the queue is dropped unanswered, which ends the handshake.
@@ -3195,6 +3250,7 @@ mod tests {
         let ctx = Arc::new(Ctx {
             door,
             clock: Arc::new(|| 0),
+            keys: &[],
             host: PeerId(*host_ep.id().as_bytes()),
             router: router(PeerId(*host_ep.id().as_bytes())),
             cmd,
@@ -3214,6 +3270,7 @@ mod tests {
             addr: PeerAddr::default(),
             avatar: Avatar::default(),
             listen_only: false,
+            pass: None,
         };
         write_msg(&mut send, &hello, Version::NEWEST).await.unwrap();
         let Some(HostCmd::Arrive(arrival)) = cmd_rx.recv().await else {
@@ -3319,7 +3376,7 @@ mod tests {
             events,
             presses: mpsc::channel(1).0,
             desk: Desk::default(),
-            shared: Arc::new(Shared::new(me, Avatar::default())),
+            shared: Arc::new(Shared::new(me, Avatar::default(), None)),
             next_session: 1,
             intent_buckets: Default::default(),
             avatar_paces: Default::default(),
@@ -3327,6 +3384,7 @@ mod tests {
             floor: Floor::new(),
             gate: Gate::default(),
             clock: Arc::new(|| 0),
+            keys: &[],
             waiting: Default::default(),
             door,
             gate_view,
@@ -3379,6 +3437,7 @@ mod tests {
             name: "ann".into(),
             avatar: Avatar::default(),
             listen_only: false,
+            verified: None,
             addr: PeerAddr::default(),
             invite,
             conn,

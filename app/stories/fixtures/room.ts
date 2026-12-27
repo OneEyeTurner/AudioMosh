@@ -27,6 +27,7 @@ export function member(idx: number, name: string, sources: SourceView[] = [], ov
     avatar: alien,
     look: look(idx + 1),
     lovesCurrent: false,
+    verified: false,
     temperament: DEFAULT_TEMPERAMENT,
     tint: DEFAULT_TINT,
     stageMark: "ring",
