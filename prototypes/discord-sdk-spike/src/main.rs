@@ -1,4 +1,4 @@
-//! Spike: can Rust on Linux load Discord's Social SDK, sign in, and read the friends list?
+//! Spike: can Rust load Discord's Social SDK, sign in, and read the friends list?
 //! Prints each step. Prints no token.
 #![allow(non_upper_case_globals, non_camel_case_types, non_snake_case, dead_code)]
 mod sdk {
@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 
 const APP_ID: u64 = 1579251998383939636;
 static DONE: AtomicBool = AtomicBool::new(false);
+static READY: AtomicBool = AtomicBool::new(false);
+/// Friends' status can arrive after the client is ready, so the report waits this long.
+const SETTLE: Duration = Duration::from_secs(5);
 
 /// A borrowed view of a Rust string, valid for the call it is passed to.
 fn s(v: &str) -> Discord_String {
@@ -52,21 +55,48 @@ unsafe extern "C" fn on_log(msg: Discord_String, sev: Discord_LoggingSeverity, _
     }
 }
 
-unsafe extern "C" fn on_status(st: Discord_Client_Status, err: Discord_Client_Error, detail: i32, ud: *mut c_void) {
+unsafe extern "C" fn on_status(st: Discord_Client_Status, err: Discord_Client_Error, detail: i32, _: *mut c_void) {
     let name = unsafe { take(|o| Discord_Client_StatusToString(st, o)) };
     println!("status: {name} (error {err}, detail {detail})");
     if st != Discord_Client_Status_Ready {
         return;
     }
-    let ctx = unsafe { &*(ud as *const Ctx) };
+    READY.store(true, Ordering::SeqCst);
+}
+
+fn flag(name: &str) -> bool {
+    std::env::args().any(|a| a == name)
+}
+
+/// Discord's `StatusType`, by its documented number, so a renamed constant cannot break the build.
+fn status_word(status: i64) -> &'static str {
+    match status {
+        0 => "online",
+        1 => "offline",
+        2 => "blocked",
+        3 => "idle",
+        4 => "dnd",
+        5 => "invisible",
+        6 => "streaming",
+        _ => "unknown",
+    }
+}
+
+/// Reads who signed in, the friends and their status. Reads only: it calls no SDK function that
+/// changes a friend, an invite or the user's own activity.
+unsafe fn report(client: *mut Discord_Client) {
     unsafe {
         let mut me = Discord_UserHandle { opaque: std::ptr::null_mut() };
-        if Discord_Client_GetCurrentUserV2(ctx.client, &mut me) {
-            println!("signed in as {}", take(|o| Discord_UserHandle_DisplayName(&mut me, o)));
+        if Discord_Client_GetCurrentUserV2(client, &mut me) {
+            if flag("--names") {
+                println!("signed in as {}", take(|o| Discord_UserHandle_DisplayName(&mut me, o)));
+            } else {
+                println!("signed in");
+            }
             Discord_UserHandle_Drop(&mut me);
         }
         let mut rel = Discord_RelationshipHandleSpan { ptr: std::ptr::null_mut(), size: 0 };
-        Discord_Client_GetRelationships(ctx.client, &mut rel);
+        Discord_Client_GetRelationships(client, &mut rel);
         let (mut friends, mut online, mut here) = (0, 0, 0);
         for i in 0..rel.size {
             let r = rel.ptr.add(i);
@@ -78,23 +108,25 @@ unsafe extern "C" fn on_status(st: Discord_Client_Status, err: Discord_Client_Er
             if !Discord_RelationshipHandle_User(r, &mut u) {
                 continue;
             }
-            let status = Discord_UserHandle_Status(&mut u);
-            if status != Discord_StatusType_Offline {
-                online += 1;
-            }
+            let status = Discord_UserHandle_Status(&mut u) as i64;
             let mut act: Discord_Activity = std::mem::zeroed();
             let in_app = Discord_UserHandle_GameActivity(&mut u, &mut act);
             if in_app {
                 here += 1;
                 Discord_Activity_Drop(&mut act);
             }
-            if std::env::args().any(|a| a == "--names") && friends <= 3 {
-                println!("  friend: {} status {status} in-AudioMosh {in_app}", take(|o| Discord_UserHandle_DisplayName(&mut u, o)));
+            // 1 is offline. An invisible friend reads as offline to everyone but themselves.
+            if status != 1 {
+                online += 1;
+                if flag("--status") {
+                    let who = if flag("--names") { take(|o| Discord_UserHandle_DisplayName(&mut u, o)) } else { format!("friend {online}") };
+                    println!("  {who}: {} ({status}), AudioMosh activity: {}", status_word(status), if in_app { "yes" } else { "no" });
+                }
             }
             Discord_UserHandle_Drop(&mut u);
         }
         println!("relationships {}: friends {friends}, not offline {online}, in AudioMosh {here}", rel.size);
-        Discord_Client_GetUserGuilds(ctx.client, Some(on_guilds), None, std::ptr::null_mut());
+        Discord_Client_GetUserGuilds(client, Some(on_guilds), None, std::ptr::null_mut());
     }
 }
 
@@ -140,7 +172,7 @@ fn main() {
         Discord_Client_AddLogCallback(client, Some(on_log), None, std::ptr::null_mut(), Discord_LoggingSeverity_Info);
         let scopes = take(|o| Discord_Client_GetDefaultPresenceScopes(o));
         println!("client made; presence scopes: {scopes}");
-        if std::env::args().any(|a| a == "--load-only") {
+        if flag("--load-only") {
             println!("LOAD OK");
             return;
         }
@@ -162,7 +194,7 @@ fn main() {
             let token = std::fs::read_to_string(path).expect("token file");
             println!("using a token from a file ({} chars)", token.trim().len());
             Discord_Client_UpdateToken(client, Discord_AuthorizationTokenType_Bearer, s(token.trim()), Some(on_updated), None, ctx as *mut c_void);
-        } else if std::env::args().any(|a| a == "--device") {
+        } else if flag("--device") {
             // Sign-in by code, for a machine with no browser: the SDK prints or shows a code to
             // approve at discord.com/activate from any other device.
             let mut dargs = Discord_DeviceAuthorizationArgs { opaque: std::ptr::null_mut() };
@@ -177,8 +209,17 @@ fn main() {
         }
 
         let start = Instant::now();
+        let mut ready_at = None;
+        let mut reported = false;
         while !DONE.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(600) {
             Discord_RunCallbacks();
+            if READY.load(Ordering::SeqCst) && !reported {
+                let at = *ready_at.get_or_insert_with(Instant::now);
+                if at.elapsed() >= SETTLE {
+                    reported = true;
+                    report(client);
+                }
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
         if !DONE.load(Ordering::SeqCst) {
