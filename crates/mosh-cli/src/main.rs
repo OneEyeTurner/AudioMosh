@@ -605,6 +605,9 @@ async fn run(room: Room, c: Common, says: Vec<Words>, hold: Duration) -> Result<
                         eprintln!("could not admit {}: {reason}", name.escape_debug());
                     }
                     Some(RoomEvent::Loved { name, title }) => eprintln!("{name:?} loved {title:?}"),
+                    Some(RoomEvent::FriendJoined { device, .. }) => {
+                        eprintln!("a friend walked in from device {}", mosh_core::invite::fingerprint(&device));
+                    }
                     Some(RoomEvent::Reconnecting) => eprintln!("Reconnecting…"),
                     Some(RoomEvent::Reconnected) => eprintln!("Reconnected."),
                     Some(RoomEvent::Kicked) => { outcome = Err(anyhow::anyhow!("kicked from the room")); break }

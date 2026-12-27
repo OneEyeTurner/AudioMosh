@@ -557,7 +557,6 @@ async fn a_host_that_took_over_lets_its_members_in_on_their_keys() {
     );
 }
 
-/// The address of a host, read from a link it makes, then turned off again.
 // Friends walk in (`docs/design/discord-friends.md`, Part 2).
 
 const BIX: u64 = 4_200;
@@ -687,6 +686,7 @@ async fn a_full_room_refuses_a_friend_at_once() {
     join_as(&key, &door, bix).await.unwrap();
 }
 
+/// The address of a host, read from a link it makes, then turned off again.
 async fn host_addr(host: &Room) -> iroh::EndpointAddr {
     let (id, ticket) = invite(host, InvitePolicy::OPEN).await;
     host.revoke_invite(id).unwrap();

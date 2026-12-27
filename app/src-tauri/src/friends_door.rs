@@ -35,6 +35,10 @@ impl FriendsDoor {
 
     /// The friends list changed, or the account signed in (`Some`, with the list's ids and its
     /// record of who walked in) or out (`None`).
+    #[expect(
+        dead_code,
+        reason = "called by the Discord sign-in storage, which lands with #282"
+    )]
     pub fn set_friends(&self, list: Option<(Vec<u64>, Note)>) {
         let (friends, note) = list.unzip();
         *self.note.lock().unwrap_or_else(|e| e.into_inner()) = note;
