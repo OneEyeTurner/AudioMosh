@@ -1412,6 +1412,16 @@ impl Room {
         Ok(shown.await?)
     }
 
+    /// Host only: who walks in. `Some` with the Discord ids of the host's friends while "Friends
+    /// can walk in" is on and the host has signed in: a guest whose checked pass names one of
+    /// them joins with no invite and no knock. `None` turns that off. Returns once the door
+    /// holds the list. A member that takes over the room starts with `None`.
+    pub async fn set_friends(&self, friends: Option<Vec<u64>>) -> Result<()> {
+        let (done, held) = oneshot::channel();
+        self.host_cmd(HostCmd::SetFriends { friends, done })?;
+        Ok(held.await?)
+    }
+
     /// Host only: the invites, the guests waiting and the known devices. `None` on a guest. A
     /// member that takes over the room starts with an empty view.
     pub fn gate(&self) -> Option<watch::Receiver<GateView>> {

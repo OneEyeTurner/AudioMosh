@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::ids::PeerId;
-use crate::pass::{CLOCK_SKEW_MS, DiscordId, VerifiedPass};
+use crate::pass::{CLOCK_SKEW_MS, VerifiedPass};
 use crate::room::Reject;
 use crate::wire::{MAX_MEMBERS, valid_name};
 
@@ -261,10 +261,21 @@ pub struct DoorList {
     clock: u64,
 }
 
-/// The host's friends, when friends walk in. `None` while the setting is off or the host has not
-/// signed in: then a pass changes nothing at the door.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Friends(Option<Arc<[DiscordId]>>);
+/// The Discord ids of the host's friends, when friends walk in. `None` while the setting is off
+/// or the host has not signed in: then a pass changes nothing at the door. The ids are the
+/// host's own list, so they prove nothing about a peer. Only a [`VerifiedPass`] does.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Friends(Option<Arc<[u64]>>);
+
+/// Leaves out the ids, which are not for logs.
+impl std::fmt::Debug for Friends {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            Some(ids) => write!(f, "Friends({} ids)", ids.len()),
+            None => f.write_str("Friends(off)"),
+        }
+    }
+}
 
 impl Friends {
     /// Whether `pass` is a friend's, for the device `peer`, in date at `now`. [`Pass::verify`]
@@ -278,7 +289,7 @@ impl Friends {
         };
         pass.device() == *peer
             && now < pass.expires_at_ms().saturating_add(CLOCK_SKEW_MS)
-            && friends.contains(&pass.discord())
+            && friends.contains(&pass.discord().get())
     }
 }
 
@@ -820,10 +831,10 @@ impl Gate {
         }
     }
 
-    /// Sets who walks in: `Some` with the Discord accounts on the host's friends list while
-    /// "Friends can walk in" is on and the host has signed in, `None` otherwise. Keeps the first
+    /// Sets who walks in: `Some` with the Discord ids on the host's friends list while "Friends
+    /// can walk in" is on and the host has signed in, `None` otherwise. Keeps the first
     /// [`MAX_FRIENDS`]. It changes nothing for anyone in the room: to remove a member, kick it.
-    pub fn set_friends(&mut self, friends: Option<Vec<DiscordId>>) {
+    pub fn set_friends(&mut self, friends: Option<Vec<u64>>) {
         self.friends = Friends(friends.map(|mut ids| {
             ids.truncate(MAX_FRIENDS);
             ids.into()

@@ -1740,9 +1740,7 @@ fn pass(discord: u64, n: u8) -> VerifiedPass {
 /// A gate whose host has "Friends can walk in" on, with these Discord friends.
 fn gate_with_friends(friends: &[u64]) -> Gate {
     let mut g = Gate::default();
-    g.set_friends(Some(
-        friends.iter().map(|&id| DiscordId::for_test(id)).collect(),
-    ));
+    g.set_friends(Some(friends.to_vec()));
     g
 }
 
@@ -1883,7 +1881,7 @@ fn a_denied_friend_is_turned_away_until_the_cooldown_ends() {
     // The host denied this device before its friends list arrived.
     let (k, _) = g.knock(peer(7), "bix".into(), ask, T0).unwrap();
     g.deny(k, T0).unwrap();
-    g.set_friends(Some(vec![DiscordId::for_test(BIX)]));
+    g.set_friends(Some(vec![BIX]));
     assert_eq!(
         g.enter(&tok(99), peer(7), Some(&p), &[], T0),
         Err(Refusal::Unknown)
@@ -2024,11 +2022,7 @@ fn the_door_list_passes_a_friend_to_the_actor_whatever_its_token() {
 #[test]
 fn the_friends_list_is_bounded() {
     let mut g = Gate::default();
-    g.set_friends(Some(
-        (0..MAX_FRIENDS as u64 + 1)
-            .map(DiscordId::for_test)
-            .collect(),
-    ));
+    g.set_friends(Some((0..MAX_FRIENDS as u64 + 1).collect()));
     let last = MAX_FRIENDS as u64;
     assert_eq!(
         g.enter(&tok(99), peer(7), Some(&pass(last - 1, 7)), &[], T0),
@@ -2067,7 +2061,7 @@ proptest! {
             if kicked {
                 g.kicked(peer(7));
             }
-            let ids = if listed { vec![DiscordId::for_test(BIX)] } else { vec![] };
+            let ids = if listed { vec![BIX] } else { vec![] };
             g.set_friends(setting.then_some(ids));
             g
         };

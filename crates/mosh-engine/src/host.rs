@@ -310,6 +310,11 @@ pub(crate) enum HostCmd {
         devices: Vec<PeerId>,
         done: oneshot::Sender<()>,
     },
+    /// `done` fires once the door list holds the friends.
+    SetFriends {
+        friends: Option<Vec<u64>>,
+        done: oneshot::Sender<()>,
+    },
 }
 
 /// A member whose grace ran out, kept for probing.
@@ -1233,6 +1238,12 @@ impl Actor {
             }
             HostCmd::SetKnown { devices, done } => {
                 self.gate.set_known(devices);
+                self.gate_dirty = true;
+                self.publish_gate();
+                let _ = done.send(());
+            }
+            HostCmd::SetFriends { friends, done } => {
+                self.gate.set_friends(friends);
                 self.gate_dirty = true;
                 self.publish_gate();
                 let _ = done.send(());

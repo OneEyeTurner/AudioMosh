@@ -87,11 +87,6 @@ impl DiscordId {
     pub fn get(self) -> u64 {
         self.0
     }
-
-    #[cfg(test)]
-    pub(crate) fn for_test(id: u64) -> Self {
-        Self(id)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
