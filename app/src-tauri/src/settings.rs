@@ -214,6 +214,9 @@ pub struct Settings {
     /// `discord_presence` is on: turning presence off turns this off too, so it needs its own
     /// opt-in again.
     pub discord_join: bool,
+    /// "Friends can walk in": a Discord friend of the host joins without a knock while the room has
+    /// space. On by default. Whether the host is signed in is not part of this setting.
+    pub friends_walk_in: bool,
     /// The alien the room shows beside your name. A first run draws one at random.
     pub avatar: Avatar,
     /// The alien's full look, 19 bytes. `avatar` holds the nearest old alien, for builds that
@@ -315,6 +318,7 @@ impl Default for Settings {
             stage_visual: StageVisual::default(),
             discord_presence: false,
             discord_join: false,
+            friends_walk_in: true,
             avatar: Avatar::default(),
             look: Look::from_old(Avatar::default()),
             saved_looks: [None, None, None],
@@ -665,6 +669,7 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         discord_presence,
         discord_join: discord_presence
             && field(&obj, "discordJoin", |_: &bool| true).unwrap_or(d.discord_join),
+        friends_walk_in: field(&obj, "friendsWalkIn", |_: &bool| true).unwrap_or(d.friends_walk_in),
         update_channel: field(&obj, "updateChannel", |_: &Channel| true)
             .unwrap_or(d.update_channel),
         keep_downloads: field(&obj, "keepDownloads", |_: &bool| true).unwrap_or(d.keep_downloads),
@@ -977,6 +982,7 @@ mod tests {
             stage_visual: StageVisual::Moons,
             discord_presence: true,
             discord_join: true,
+            friends_walk_in: false,
             avatar: Avatar::random([9, 9, 9, 9, 9, 9, 9, 9]),
             look: Look::strict(&[
                 13, 5, 11, 13, 13, 9, 7, 11, 8, 5, 4, 191, 0, 192, 199, 104, 57, 3, 200,
@@ -1960,6 +1966,7 @@ mod tests {
             "stageVisual": "confetti",
             "discordPresence": "on",
             "discordJoin": 1,
+            "friendsWalkIn": "no",
             "updateChannel": "nightly",
             "keepDownloads": null,
             "libraryCapGb": 4,
@@ -2004,6 +2011,14 @@ mod tests {
             (false, Accent::Rose, 50)
         );
         assert!(parse(r#"{"albumAccent":1}"#).unwrap().album_accent);
+    }
+
+    #[test]
+    fn friends_can_walk_in_unless_the_file_says_no() {
+        assert!(Settings::fresh(DRAWN).friends_walk_in);
+        // Every file an older build wrote lacks the field.
+        assert!(parse(r#"{"volume":50}"#).unwrap().friends_walk_in);
+        assert!(!parse(r#"{"friendsWalkIn":false}"#).unwrap().friends_walk_in);
     }
 
     #[test]

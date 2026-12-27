@@ -24,6 +24,7 @@
   "stageVisual": "moons",
   "discordPresence": true,
   "discordJoin": true,
+  "friendsWalkIn": false,
   "avatar": {
     "head": "bulb",
     "eyes": "two",

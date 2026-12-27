@@ -15,6 +15,7 @@
   import DiscordAccount from "./DiscordAccount.svelte";
   import DiscordReminderSetting from "./DiscordReminderSetting.svelte";
   import FavoritesSettings from "./FavoritesSettings.svelte";
+  import FriendsSetting from "./FriendsSetting.svelte";
   import HostSettings from "./HostSettings.svelte";
   import LaserSettings from "./LaserSettings.svelte";
   import LibrarySettings from "./LibrarySettings.svelte";
@@ -198,9 +199,16 @@
       <div class="panel" role="tabpanel" id="settings-panel-discord" aria-labelledby="settings-tab-discord" data-testid="settings-panel-discord" hidden={tab !== "discord"}>
         {#if store.settingsReady}
           <DiscordAccount />
+          <!-- Friends walk in only for a host who has signed in. -->
+          {#if store.discordAccount.kind === "signedIn"}<FriendsSetting />{/if}
           <!-- Presence is hidden while the app id is the placeholder, since it cannot run then. The
                reminder is macOS only. -->
-          {#if store.presenceAvailable}<PresenceSetting />{/if}
+          {#if store.presenceAvailable}
+            <div class="group" role="group" aria-labelledby="settings-group-discord-profile">
+              <h4 id="settings-group-discord-profile" class="card-title">Your Discord profile</h4>
+              <PresenceSetting />
+            </div>
+          {/if}
           {#if store.os === "macos"}<DiscordReminderSetting />{/if}
         {:else}{@render loading()}{/if}
       </div>

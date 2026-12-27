@@ -20,6 +20,4 @@
   .check { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; cursor: pointer; }
   .check input { accent-color: var(--accent-strong); width: 16px; height: 16px; margin: 2px 0 0; flex: none; }
   .check > span { display: flex; flex-direction: column; gap: 2px; }
-  /* Spaced as PresenceSetting spaces its own boxes, when it shows above. */
-  :global(.check) + .check { margin-top: 12px; }
 </style>

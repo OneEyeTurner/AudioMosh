@@ -26,5 +26,6 @@ export const UpdateReady = screen(world({ update: "1.1.0" }), async () => {
   await updater.check(true);
 });
 export const Settings = screen(world(), click("settings-button"));
+export const DiscordSettings = screen(world(), click("settings-button", "settings-tab-discord"));
 export const Library = screen(world({ library: library() }), click("library-button"));
 export const Favorites = screen(world({ favorites: favorites() }), click("favorites-button"));

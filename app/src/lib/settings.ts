@@ -73,9 +73,10 @@ export interface Settings {
   stageVisual: StageVisual;
   /** Show AudioMosh on my Discord profile. Off by default. */
   discordPresence: boolean;
-  /** Let Discord friends ask to join, through an invite that always asks the host first. Only
-   * while `discordPresence` is on. Off by default. */
+  /** Put a Join button on my profile. Only while `discordPresence` is on. Off by default. */
   discordJoin: boolean;
+  /** A Discord friend joins the room without a knock while it has space. On by default. */
+  friendsWalkIn: boolean;
   /** The alien the room shows beside your name. A first run draws one at random. */
   avatar: Avatar;
   /** The saucer your alien flies. Null flies the one drawn from your alien (`fromAlien`), the same on every screen. */
@@ -161,6 +162,7 @@ export const DEFAULT_SETTINGS: Settings = {
   stageVisual: "haloRibbons",
   discordPresence: false,
   discordJoin: false,
+  friendsWalkIn: true,
   // The Rust side always sends a saved avatar; this stands in only until settings load. It is
   // `DEFAULT_AVATAR`, which `settings.test.ts` checks.
   avatar: { head: "round", eyes: "two", look: "googly", mouth: "smile", top: "antennae", extra: "plain", skin: "lime", backdrop: "night" },
