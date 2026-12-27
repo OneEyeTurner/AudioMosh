@@ -127,7 +127,7 @@ This is for the application of "Once: create the Discord application" above.
 
 ### Check sign-in by hand
 
-The pass service must be deployed (`services/api/README.md`). Until then, expect the line that says AudioMosh cannot reach it.
+The pass service is live at `api.audiomosh.party` (`services/api/README.md`). If it is down, expect the line that says AudioMosh cannot reach it.
 
 1. **Sign in.** Click **Sign in with Discord** and approve in the browser. AudioMosh shows your picture, name, username and friends count. Restart AudioMosh. You are still signed in.
 2. **Sign out.** Click **Sign out**. The button comes back. Restart AudioMosh. You are still signed out.

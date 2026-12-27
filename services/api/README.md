@@ -87,7 +87,7 @@ Each step is the owner's, in the Cloudflare, GitHub and Discord dashboards. The 
 
 ## After the first deploy
 
-**Make the production key so that nobody sees the seed.** The owner did this on 2026-12-27, and key 1 in `pass::SERVICE_KEYS` is its public key. For a new key: With `--pipe`, `keygen` writes the seed to standard output and the public key to standard error, and Wrangler reads a secret from a pipe. So the seed goes from one process to the other, and the terminal shows only the public key to pin:
+**Make the production key so that nobody sees the seed.** The owner did this on 2026-12-27, and key 1 in `pass::SERVICE_KEYS` is its public key. Do not run the command below again on the live service before you read the key change paragraph under Deploy: it overwrites the only copy of the seed, and every pass signed after that fails against the key the app pins. With `--pipe`, `keygen` writes the seed to standard output and the public key to standard error, and Wrangler reads a secret from a pipe. So the seed goes from one process to the other, and the terminal shows only the public key to pin:
 
 ```bash
 npm ci
