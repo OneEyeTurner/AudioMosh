@@ -270,12 +270,13 @@ impl Friends {
         seen.truncate(MAX_FRIENDS);
         let list = seen
             .into_iter()
-            .map(|Seen { id, name, avatar }| Friend {
-                id,
-                name,
-                avatar,
+            .map(|seen| Friend {
+                id: seen.id,
+                // Anyone can build a `Seen`, so the name takes the rule here too.
+                name: name(&seen.name),
+                avatar: seen.avatar,
                 devices: self
-                    .by_id(id)
+                    .by_id(seen.id)
                     .map(|f| f.devices.clone())
                     .unwrap_or_default(),
             })
@@ -523,6 +524,16 @@ mod tests {
         assert_eq!(got, [(1, "Ada Static", 1), (3, "Cy", 0)]);
         assert!(next.get(discord(2)).is_none());
         assert_eq!(next.get(discord(3)).map(|f| f.name.as_str()), Some("Cy"));
+    }
+
+    #[test]
+    fn a_refresh_keeps_names_by_the_rule_of_the_file() {
+        let long = "n".repeat(MAX_NAME_CHARS + 1);
+        let given = vec![seen(1, "  Ada "), seen(2, "a\u{7}"), seen(3, &long)];
+        let friends = Friends::default().refreshed(given, 10);
+        let names: Vec<_> = friends.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["Ada", "", ""]);
+        assert_eq!(Friends::parse(&friends.to_json()), Some(friends));
     }
 
     #[test]

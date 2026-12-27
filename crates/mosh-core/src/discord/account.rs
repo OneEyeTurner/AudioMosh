@@ -41,6 +41,8 @@ impl Account {
     /// [`MAX_FILE_BYTES`], is not a JSON object, or lacks a token, an expiry, the `identify`
     /// scope, an id or a username. A pass that does not read is left out.
     pub fn parse(text: &str) -> Option<Self> {
+        // An editor may leave a BOM. `friends.json` is read without it too.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let obj = super::object(text.as_bytes(), MAX_FILE_BYTES)?;
         let text = |key: &str| obj.get(key).and_then(Value::as_str);
         let scopes = Scopes::parse(text("scopes")?);
@@ -119,6 +121,8 @@ mod tests {
     fn the_file_reads_back_as_the_account_that_wrote_it() {
         let account = fixture();
         assert_eq!(Account::parse(&account.to_json()), Some(account.clone()));
+        let marked = format!("\u{feff}{}", account.to_json());
+        assert_eq!(Account::parse(&marked), Some(account.clone()));
         let without = Account {
             pass: None,
             profile: Profile {
