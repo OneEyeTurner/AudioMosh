@@ -120,6 +120,13 @@ pub fn joined(app: &AppHandle, discord: DiscordId, device: PeerId) {
     }
 }
 
+/// A guest with a checked pass came in by a link or back into the room: keeps the device if its
+/// account is on the friends list, so the two can see each other from the lobby. The host hears
+/// nothing of it: the new-device notice is for [`joined`] alone.
+pub fn here(app: &AppHandle, discord: DiscordId, device: PeerId) {
+    app.state::<DiscordStore>().note_device(discord, device);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

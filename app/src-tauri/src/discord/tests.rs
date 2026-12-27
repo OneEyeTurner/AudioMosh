@@ -803,6 +803,30 @@ async fn a_friends_new_device_is_saved_and_named_once() {
     assert!(!folder.has("friends.json"));
 }
 
+#[tokio::test]
+async fn a_device_of_someone_who_is_no_friend_is_not_kept() {
+    // The stub's own list names two others, not the account it signs passes for.
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    sign_in(&store, &stub).await;
+    let key = load_or_create_identity(&folder.0.join("identity.key")).unwrap();
+    let keys = [ServiceKey {
+        id: KeyId(1),
+        public: service_public(),
+    }];
+    let me = PeerId(*key.public().as_bytes());
+    let pass = store.pass().unwrap();
+    let discord = pass.verify(&keys, &me, unix_ms()).unwrap().discord();
+    let before = std::fs::read(folder.0.join("friends.json")).unwrap();
+
+    assert_eq!(store.note_device(discord, PeerId([3; 32])), None);
+    assert_eq!(
+        std::fs::read(folder.0.join("friends.json")).unwrap(),
+        before
+    );
+}
+
 const AVATAR_LINE: &str = "GET /cdn/avatars/";
 
 fn avatars_asked(stub: &Stub) -> usize {

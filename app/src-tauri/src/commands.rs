@@ -1261,6 +1261,9 @@ fn forward(
                     Some(RoomEvent::FriendJoined { discord, device }) => {
                         crate::friends_door::joined(&app, discord, device);
                     }
+                    Some(RoomEvent::FriendHere { discord, device }) => {
+                        crate::friends_door::here(&app, discord, device);
+                    }
                     Some(RoomEvent::Reconnecting) => {
                         let _ = app.emit("room://reconnecting", true);
                     }

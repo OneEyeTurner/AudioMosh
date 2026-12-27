@@ -608,6 +608,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>, hold: Duration) -> Result<
                     Some(RoomEvent::FriendJoined { device, .. }) => {
                         eprintln!("a friend walked in from device {}", mosh_core::invite::fingerprint(&device));
                     }
+                    Some(RoomEvent::FriendHere { .. }) => {}
                     Some(RoomEvent::Reconnecting) => eprintln!("Reconnecting…"),
                     Some(RoomEvent::Reconnected) => eprintln!("Reconnected."),
                     Some(RoomEvent::Kicked) => { outcome = Err(anyhow::anyhow!("kicked from the room")); break }
