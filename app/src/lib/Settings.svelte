@@ -199,8 +199,8 @@
       <div class="panel" role="tabpanel" id="settings-panel-discord" aria-labelledby="settings-tab-discord" data-testid="settings-panel-discord" hidden={tab !== "discord"}>
         {#if store.settingsReady}
           <DiscordAccount />
-          <!-- Friends walk in only for a host who has signed in. -->
-          {#if store.discordAccount.kind === "signedIn"}<FriendsSetting />{/if}
+          <!-- Friends walk in only for a host who has signed in and whose friends list Discord gave. -->
+          {#if store.discordAccount.kind === "signedIn" && store.discordAccount.friends !== null}<FriendsSetting />{/if}
           <!-- Presence is hidden while the app id is the placeholder, since it cannot run then. The
                reminder is macOS only. -->
           {#if store.presenceAvailable}

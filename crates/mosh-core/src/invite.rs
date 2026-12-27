@@ -695,17 +695,18 @@ impl Gate {
     /// A full set forgets the oldest pair whose device is neither a member nor waiting, so
     /// no other device can push out the account of one the host is about to kick or deny. An
     /// account first proved by a device that is kicked, or denied right now, is shut out with
-    /// it.
+    /// it, unless that set is full: only the host's own kick or denial pushes an older one out.
     fn note_account(&mut self, peer: PeerId, account: u64, members: &[PeerId], now: u64) {
         if self.accounts.contains(&(peer, account)) {
             return;
         }
-        // Only the host's own kick may push an older one out of a full set: a kicked device
-        // that proves account after account must not flush the kick it is under.
         if self.kicked.contains(&peer) && self.kicked_accounts.len() < MAX_DEVICES {
             self.kick_account(account);
         }
-        if let Some(&until) = self.denied.get(&peer).filter(|until| now < **until) {
+        let denied_until = self.denied.get(&peer).filter(|until| now < **until);
+        if let Some(&until) = denied_until
+            && self.denied_accounts.len() < MAX_DEVICES
+        {
             self.deny_account(account, until);
         }
         if self.accounts.len() >= MAX_DEVICES {

@@ -2082,6 +2082,27 @@ fn a_kicked_device_cannot_flush_its_kick_by_proving_more_accounts() {
 }
 
 #[test]
+fn a_denied_device_cannot_flush_its_denial_by_proving_more_accounts() {
+    let mut g = Gate::default();
+    let ask = make(&mut g, 1, ASK);
+    assert_eq!(
+        g.enter(&tok(1), peer(7), Some(&pass(BIX, 7)), &[], T0),
+        Ok(Door::Knock(ask))
+    );
+    let (k, _) = g.knock(peer(7), "bix".into(), ask, T0).unwrap();
+    g.deny(k, T0).unwrap();
+    g.set_friends(Some(vec![BIX]));
+    for n in 0..2 * MAX_DEVICES as u64 {
+        let other = VerifiedPass::for_test(9_000 + n, peer(7), T0 + WEEK);
+        let _ = g.enter(&tok(99), peer(7), Some(&other), &[], T0);
+    }
+    assert_eq!(
+        g.enter(&tok(99), peer(8), Some(&pass(BIX, 8)), &[], T0),
+        Err(Refusal::Unknown)
+    );
+}
+
+#[test]
 fn a_waiting_guest_cannot_take_back_its_account_before_the_host_denies_it() {
     let mut g = Gate::default();
     let ask = make(&mut g, 1, ASK);

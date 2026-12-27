@@ -28,7 +28,7 @@
   />
   <span>
     <span class="setting-label">Put a Join button on my profile</span>
-    {#if store.discordAccount.kind === "signedIn"}
+    {#if store.discordAccount.kind === "signedIn" && store.discordAccount.friends !== null}
       <span class="help">A friend who presses Join walks in, unless you turn off Friends can walk in. Everyone else knocks, and you choose Admit or Deny.</span>
     {:else}
       <span class="help">Everyone who presses Join knocks, and you choose Admit or Deny.</span>
