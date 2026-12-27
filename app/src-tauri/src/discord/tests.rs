@@ -85,6 +85,22 @@ fn asked(stub: &Stub, line: &str) -> usize {
     stub.record().requests.iter().filter(|r| *r == line).count()
 }
 
+/// A `200` answer of the stub's.
+fn ok(body: serde_json::Value) -> (u16, String, Vec<u8>) {
+    (200, String::new(), body.to_string().into_bytes())
+}
+
+/// Signs in while Discord withholds the friends list, then lets the stub give it again.
+async fn sign_in_without_friends(store: &DiscordStore, stub: &Stub) -> DiscordAccount {
+    stub.record()
+        .instead
+        .insert(FRIENDS.into(), down(403, "no"));
+    let account = sign_in(store, stub).await;
+    assert_eq!(signed_in(account.clone()).0, None);
+    stub.record().instead.clear();
+    account
+}
+
 /// The fields of a signed-in account: friends, pass and notice.
 fn signed_in(account: DiscordAccount) -> (Option<usize>, bool, Option<&'static str>) {
     let DiscordAccount::SignedIn {
@@ -456,4 +472,102 @@ async fn a_change_the_page_does_not_have_is_told_once() {
     let changes = told(&heard);
     assert_eq!(changes.len(), 1);
     assert_ne!(changes[0], account);
+}
+
+#[tokio::test]
+async fn asking_discord_again_brings_the_friends_list() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    sign_in_without_friends(&store, &stub).await;
+
+    let account = sign_in(&store, &stub).await;
+    assert_eq!(signed_in(account).0, Some(2));
+    assert_eq!(stub.record().asked.len(), 2, "Discord's page opened again");
+    assert_eq!(
+        folder.account().unwrap().tokens.refresh.expose(),
+        "refresh-2"
+    );
+    // Revoking the tokens before would take the new ones with them: it is the same user.
+    assert!(stub.record().revoked.is_empty());
+}
+
+#[tokio::test]
+async fn asking_again_as_another_account_revokes_the_one_before() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    sign_in_without_friends(&store, &stub).await;
+    stub.record().instead.insert(
+        "GET /api/users/@me".into(),
+        ok(serde_json::json!({ "id": "7", "username": "bix" })),
+    );
+
+    let account = sign_in(&store, &stub).await;
+    let DiscordAccount::SignedIn { name, .. } = account else {
+        panic!("{account:?}");
+    };
+    assert_eq!(name, "bix");
+    let mut revoked = stub.record().revoked.clone();
+    revoked.sort();
+    assert_eq!(revoked, ["access-1", "refresh-1"]);
+}
+
+#[tokio::test]
+async fn asking_again_and_not_signing_in_keeps_the_account() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    let (store, heard) = folder.heard_store(&stub);
+    let before = sign_in_without_friends(&store, &stub).await;
+    let file = folder.account().unwrap();
+    told(&heard);
+
+    let waiting = store.sign_in(stub.browser(&[]));
+    let meanwhile = async {
+        tokio::task::yield_now().await;
+        assert_eq!(store.show(unix_ms()), DiscordAccount::SigningIn);
+        store.cancel_sign_in();
+        assert_eq!(store.show(unix_ms()), before);
+        assert_eq!(told(&heard), std::slice::from_ref(&before));
+    };
+    let (result, ()) = tokio::join!(waiting, meanwhile);
+    assert_eq!(result.unwrap_err(), "Sign-in was cancelled.");
+
+    // Said no on Discord's page, and then a fault of Discord's.
+    let refused = store.sign_in(stub.browser(&["error=access_denied"])).await;
+    assert!(refused.is_err());
+    stub.record()
+        .instead
+        .insert(TOKEN.into(), down(500, "broken"));
+    let approve = format!("code={CODE}");
+    assert!(store.sign_in(stub.browser(&[&approve])).await.is_err());
+
+    assert_eq!(store.show(unix_ms()), before);
+    assert_eq!(folder.account().unwrap(), file);
+    assert!(stub.record().revoked.is_empty());
+}
+
+#[tokio::test]
+async fn a_token_renewed_while_discord_is_asked_again_stays_with_the_account() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    sign_in_without_friends(&store, &stub).await;
+    stub.record().slow.insert(TOKEN.into());
+
+    let renewing = store.upkeep(unix_ms() + 7 * DAY_MS);
+    let asking = async {
+        tokio::time::sleep(SLOW / 3).await;
+        assert_eq!(asked(&stub, TOKEN), 2, "the refresh is on its way");
+        store.sign_in(stub.browser(&[])).await
+    };
+    let giving_up = async {
+        tokio::time::sleep(SLOW * 2).await;
+        store.cancel_sign_in();
+    };
+    let ((), result, ()) = tokio::join!(renewing, asking, giving_up);
+    assert!(result.is_err());
+    let kept = folder.account().unwrap();
+    assert_eq!(kept.tokens.refresh.expose(), "refresh-2");
+    assert!(stub.record().revoked.is_empty());
 }

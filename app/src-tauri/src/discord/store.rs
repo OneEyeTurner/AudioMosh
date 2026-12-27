@@ -7,10 +7,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mosh_core::discord::{
-    AccessToken, Account, PassRefusal, Profile, Tokens, friends_due, pass_due, pass_in_date,
-    retry_after_ms, token_due, wait_over,
+    AccessToken, Account, PassRefusal, Profile, RefreshToken, Tokens, friends_due, pass_due,
+    pass_in_date, retry_after_ms, token_due, wait_over,
 };
-use mosh_core::friends::Friends;
+use mosh_core::friends::{FriendId, Friends};
 use mosh_core::pass::Pass;
 use mosh_engine::discord::{ApiError, Config, Discord, SignInError, SignedIn as Granted};
 use mosh_engine::load_or_create_identity;
@@ -107,11 +107,49 @@ impl SignedIn {
 
 enum State {
     SignedOut,
-    /// Dropping the sender gives the sign-in up.
     SigningIn {
+        /// Dropping the sender gives the sign-in up.
         _cancel: oneshot::Sender<()>,
+        /// The account Discord is being asked about again, set aside until that sign-in ends.
+        /// It comes back unless the sign-in works.
+        before: Option<Box<SignedIn>>,
     },
     SignedIn(Box<SignedIn>),
+}
+
+impl State {
+    /// The account held, signed in or set aside.
+    fn held(&self) -> Option<&SignedIn> {
+        match self {
+            Self::SignedIn(signed_in) => Some(signed_in),
+            Self::SigningIn { before, .. } => before.as_deref(),
+            Self::SignedOut => None,
+        }
+    }
+
+    fn held_mut(&mut self) -> Option<&mut SignedIn> {
+        match self {
+            Self::SignedIn(signed_in) => Some(signed_in),
+            Self::SigningIn { before, .. } => before.as_deref_mut(),
+            Self::SignedOut => None,
+        }
+    }
+
+    /// Takes the account held and leaves signed out, which gives up a sign-in that waits.
+    fn take(&mut self) -> Option<Box<SignedIn>> {
+        match std::mem::replace(self, Self::SignedOut) {
+            Self::SignedIn(signed_in) => Some(signed_in),
+            Self::SigningIn { before, .. } => before,
+            Self::SignedOut => None,
+        }
+    }
+
+    /// Ends a sign-in that gave nothing: the account set aside comes back.
+    fn give_up(&mut self) {
+        if matches!(self, Self::SigningIn { .. }) {
+            *self = self.take().map_or(Self::SignedOut, Self::SignedIn);
+        }
+    }
 }
 
 struct Inner {
@@ -258,8 +296,10 @@ impl DiscordStore {
     }
 
     /// Opens Discord's page with `open_browser` and returns once the sign-in ends, with the
-    /// account settled and saved. It reads as signing in until then. Signed in already, it
-    /// returns the account and does nothing. An error is a sentence for the user.
+    /// account settled and saved. It reads as signing in until then. Signed in with a friends
+    /// list, it returns the account and does nothing. Signed in without one, it asks Discord
+    /// again, and the account stays as it is unless that works. An error is a sentence for the
+    /// user.
     pub async fn sign_in(
         &self,
         open_browser: impl FnMut(&str) -> Result<(), String>,
@@ -270,27 +310,33 @@ impl DiscordStore {
             .ok_or("AudioMosh could not set up a secure connection on this computer.")?;
         let (epoch, mut cancelled) = {
             let mut inner = self.lock();
-            match inner.state {
-                State::SignedOut => {}
+            match &inner.state {
                 State::SigningIn { .. } => {
                     return Err("A Discord sign-in is already waiting in your browser.".into());
                 }
-                State::SignedIn(_) => {
+                State::SignedIn(signed_in) if signed_in.friends_listed => {
                     drop(inner);
                     return Ok(self.show(unix_ms()));
                 }
+                State::SignedOut | State::SignedIn(_) => {}
             }
             let (cancel, cancelled) = oneshot::channel();
-            inner.state = State::SigningIn { _cancel: cancel };
+            let before = inner.state.take();
+            inner.state = State::SigningIn {
+                _cancel: cancel,
+                before,
+            };
             inner.epoch += 1;
             (inner.epoch, cancelled)
         };
         // Kept outside the flow, so that tokens of a sign-in given up half way are revoked.
         let mut issued = None;
+        let mut user = None;
         let outcome = {
             let flow = async {
                 let granted = client.sign_in(open_browser).await?;
                 issued = Some(granted.tokens.clone());
+                user = Some(granted.profile.id);
                 let now_ms = unix_ms();
                 let (pass, picture) = tokio::join!(
                     self.ask_pass(&granted.tokens.access, now_ms),
@@ -307,23 +353,48 @@ impl DiscordStore {
         let settled = self.settle(epoch, outcome);
         self.tell();
         match settled {
-            Ok(()) => Ok(self.show(unix_ms())),
+            Ok(replaced) => {
+                if let Some(before) = replaced {
+                    let user = before.account.profile.id;
+                    self.discard(&before.account.tokens, Some(user)).await;
+                }
+                Ok(self.show(unix_ms()))
+            }
             Err(why) => {
                 // The page gets a sentence. The cause, which holds no link or token, is logged.
                 if !matches!(why, SignInError::Cancelled) {
                     eprintln!("discord: sign-in failed: {why:?}");
                 }
                 if let Some(tokens) = issued {
-                    client.revoke(&tokens).await;
+                    self.discard(&tokens, user).await;
                 }
                 Err(why.to_string())
             }
         }
     }
 
-    /// Ends the sign-in of `epoch`: signed in and saved, or signed out. One given up meanwhile
+    /// Asks Discord to forget tokens that nothing here holds. Revoking one takes every token
+    /// Discord gave this app for its user, so those of the user held here, or of an unknown one
+    /// who may be that user, are left to run out.
+    async fn discard(&self, tokens: &Tokens, user: Option<FriendId>) {
+        let may_be_held = self
+            .lock()
+            .state
+            .held()
+            .is_some_and(|held| user.is_none_or(|user| user == held.account.profile.id));
+        if !may_be_held && let Some(client) = &self.client {
+            client.revoke(tokens).await;
+        }
+    }
+
+    /// Ends the sign-in of `epoch`. One that worked is signed in and saved, and gives back the
+    /// account it replaces. One that did not leaves things as they were. One given up meanwhile
     /// is settled already.
-    fn settle(&self, epoch: u64, outcome: Result<Outcome, SignInError>) -> Result<(), SignInError> {
+    fn settle(
+        &self,
+        epoch: u64,
+        outcome: Result<Outcome, SignInError>,
+    ) -> Result<Option<Box<SignedIn>>, SignInError> {
         let mut inner = self.lock();
         if inner.epoch != epoch {
             return Err(SignInError::Cancelled);
@@ -331,15 +402,21 @@ impl DiscordStore {
         let (granted, pass, picture, now_ms) = match outcome {
             Ok(outcome) => outcome,
             Err(why) => {
-                inner.state = State::SignedOut;
+                inner.state.give_up();
                 return Err(why);
             }
         };
+        let before = inner.state.take();
         let account = Account {
             tokens: granted.tokens,
             profile: granted.profile,
             pass: None,
         };
+        // What was cached for another account is not this one's.
+        let replaced = before.as_ref().map(|before| before.account.profile.id);
+        if replaced.is_some_and(|id| id != account.profile.id) {
+            inner.friends = Friends::default();
+        }
         let listed = granted.relationships.is_some();
         inner.friends = match granted.relationships {
             Some(list) => inner.friends.refreshed(list, now_ms),
@@ -357,17 +434,17 @@ impl DiscordStore {
             self.files.delete_friends();
         }
         inner.state = State::SignedIn(signed_in);
-        Ok(())
+        Ok(before)
     }
 
-    /// Gives up the sign-in that waits, if one does. The account reads as signed out at once.
+    /// Gives up the sign-in that waits, if one does. The account reads at once as it did before.
     pub fn cancel_sign_in(&self) {
         {
             let mut inner = self.lock();
             if !matches!(inner.state, State::SigningIn { .. }) {
                 return;
             }
-            inner.state = State::SignedOut;
+            inner.state.give_up();
             inner.epoch += 1;
         }
         self.tell();
@@ -397,10 +474,7 @@ impl DiscordStore {
         inner.friends = Friends::default();
         self.files.delete_account();
         self.files.delete_friends();
-        match std::mem::replace(&mut inner.state, State::SignedOut) {
-            State::SignedIn(signed_in) => Some(signed_in.account.tokens),
-            State::SigningIn { .. } | State::SignedOut => None,
-        }
+        inner.state.take().map(|signed_in| signed_in.account.tokens)
     }
 
     /// Does whatever is due at `now_ms`: a new token, a new pass, the picture.
@@ -443,20 +517,15 @@ impl DiscordStore {
     /// Only under [`Self::work`].
     async fn renew_token(&self, now_ms: u64) {
         let Some(client) = &self.client else { return };
-        let Some((epoch, refresh)) = self.read(|s| Some(s.account.tokens.refresh.clone())) else {
+        let spend = |s: &SignedIn| Some((s.account.tokens.refresh.clone(), s.account.profile.id));
+        let Some((epoch, (refresh, user))) = self.read(spend) else {
             return;
         };
         match client.refresh(&refresh, now_ms).await {
             Ok(tokens) => {
-                let kept = self.apply(epoch, |s, _| {
-                    s.friends_listed &= tokens.scopes.relationships;
-                    s.account.tokens = tokens.clone();
-                    s.token.worked(now_ms);
-                    self.files.save_account(&s.account);
-                });
-                // Signed out while Discord answered, so these are nobody's.
-                if !kept {
-                    client.revoke(&tokens).await;
+                // Signed out or in again while Discord answered, so these are nobody's.
+                if !self.keep_tokens(&refresh, &tokens, now_ms) {
+                    self.discard(&tokens, Some(user)).await;
                 }
             }
             Err(ApiError::InvalidGrant) => {
@@ -466,6 +535,22 @@ impl DiscordStore {
                 self.apply(epoch, |s, _| s.token.failed(now_ms));
             }
         }
+    }
+
+    /// Gives the account that holds `spent` the tokens bought with it, and saves them. A
+    /// refresh token works once, so this holds for an account set aside too. False when no
+    /// account here holds `spent` any more.
+    fn keep_tokens(&self, spent: &RefreshToken, tokens: &Tokens, now_ms: u64) -> bool {
+        let mut inner = self.lock();
+        let holder = inner.state.held_mut();
+        let Some(s) = holder.filter(|s| s.account.tokens.refresh == *spent) else {
+            return false;
+        };
+        s.friends_listed &= tokens.scopes.relationships;
+        s.account.tokens = tokens.clone();
+        s.token.worked(now_ms);
+        self.files.save_account(&s.account);
+        true
     }
 
     async fn ask_pass(&self, token: &AccessToken, now_ms: u64) -> Result<Pass, PassRefusal> {

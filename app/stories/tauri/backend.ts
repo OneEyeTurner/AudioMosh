@@ -90,8 +90,10 @@ function join() {
 }
 
 function signIn() {
-  if (cancelSignIn) return Promise.reject("A sign-in is already open in your browser.");
+  if (cancelSignIn) return Promise.reject("A Discord sign-in is already waiting in your browser.");
   const before = world.discord;
+  // As Rust does: signed in, Discord is asked again only while there is no friends list.
+  if (before.kind === "signedIn" && before.friends !== null) return before;
   world.discord = { kind: "signingIn" };
   return new Promise((_, reject) => {
     cancelSignIn = () => {
