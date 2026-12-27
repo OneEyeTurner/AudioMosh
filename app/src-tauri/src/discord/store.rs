@@ -568,10 +568,10 @@ impl DiscordStore {
         };
         match client.refresh(&refresh, now_ms).await {
             Ok(tokens) => {
-                // Signed out or in again while Discord answered, so these are nobody's.
                 if self.keep_tokens(&refresh, &tokens, now_ms) {
                     return true;
                 }
+                // Signed out or in again while Discord answered, so these are nobody's.
                 self.discard(&tokens, Some(user)).await;
             }
             Err(ApiError::InvalidGrant) => {
