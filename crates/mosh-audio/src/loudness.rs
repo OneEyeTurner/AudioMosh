@@ -175,7 +175,7 @@ fn lufs(mean_square: f64) -> f64 {
 
 fn mean(blocks: impl Iterator<Item = f64>) -> Option<f64> {
     let (sum, n) = blocks.fold((0.0, 0usize), |(s, n), e| (s + e, n + 1));
-    (n > 0).then(|| sum / n as f64)
+    (n > 0).then_some(sum / n as f64)
 }
 
 fn integrated(blocks: &[f64]) -> Option<f64> {
