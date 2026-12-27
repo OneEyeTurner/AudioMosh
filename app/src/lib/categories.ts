@@ -14,15 +14,10 @@ export const LABEL: Record<Category, string> = {
   about: "About",
 };
 
-/** The categories to list. Discord has nothing to show on some machines, and then it is not listed. */
-export function shown(discord: boolean): Category[] {
-  return CATEGORIES.filter((c) => discord || c !== "discord");
-}
-
 /** The category an arrow key or Home or End moves to from `at`, or null for any other key. */
-export function moveTo(list: readonly Category[], at: Category, key: string): Category | null {
-  if (list.length === 0) return null;
-  const i = Math.max(0, list.indexOf(at));
+export function moveTo(at: Category, key: string): Category | null {
+  const list = CATEGORIES;
+  const i = list.indexOf(at);
   switch (key) {
     case "ArrowDown":
     case "ArrowRight":
@@ -47,8 +42,7 @@ export const ENTRY = {
 } as const;
 export type Entry = keyof typeof ENTRY;
 
-/** The category Settings opens on: the entry's, else the one the user last had, else the first. */
-export function opening(entry: Entry | null, last: Category, list: readonly Category[]): Category {
-  if (entry) return ENTRY[entry].category;
-  return list.includes(last) ? last : list[0];
+/** The category Settings opens on: the entry's, else the one the user last had. */
+export function opening(entry: Entry | null, last: Category): Category {
+  return entry ? ENTRY[entry].category : last;
 }

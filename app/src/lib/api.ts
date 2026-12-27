@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { BrowserId, Settings } from "./settings";
+import type { DiscordAccount } from "./account";
 import type { Avatar } from "./avatar";
 import type { MarkId } from "./marks";
 import type { Saucer } from "./saucer.ts";
@@ -264,6 +265,14 @@ async function callJoin(cmd: string, args: Record<string, unknown>): Promise<Joi
 
 export const appInfo = () => call<AppInfo>("app_info");
 export const discordShare = () => call<boolean>("discord_share");
+export const discordAccount = () => call<DiscordAccount>("discord_account");
+/** Rust opens the browser, and this resolves once sign-in ends there. It rejects when sign-in is
+ * cancelled or fails, and while another sign-in runs. */
+export const discordSignIn = () => call<DiscordAccount>("discord_sign_in");
+export const discordCancelSignIn = () => call<void>("discord_cancel_sign_in");
+export const discordSignOut = () => call<DiscordAccount>("discord_sign_out");
+/** Asks Discord again about the signed-in account. Rust does so at most once in 5 minutes. */
+export const discordRefresh = () => call<DiscordAccount>("discord_refresh");
 export const listApps = () => call<AppEntry[]>("list_apps");
 export const listInputDevices = () => call<string[]>("list_input_devices");
 export const listOutputDevices = () => call<string[]>("list_output_devices");
@@ -462,6 +471,8 @@ export interface RoomEvents {
   pressed(e: PressedEvent): void;
   /** A bubble or a reaction the room showed, as this member's settings let it show. */
   bubble(v: BubbleView): void;
+  /** The Discord account changed in the background. */
+  discordAccount(a: DiscordAccount): void;
 }
 
 export async function subscribe(h: RoomEvents): Promise<() => void> {
@@ -482,6 +493,7 @@ export async function subscribe(h: RoomEvents): Promise<() => void> {
     listen<Loved>("room://loved", (e) => h.loved(e.payload)),
     listen<PressedEvent>("room://pressed", (e) => h.pressed(e.payload)),
     listen<BubbleView>("room://bubble", (e) => h.bubble(e.payload)),
+    listen<DiscordAccount>("discord-account", (e) => h.discordAccount(e.payload)),
   ]);
   return () => offs.forEach((off) => off());
 }

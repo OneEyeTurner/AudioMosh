@@ -8,6 +8,9 @@ import { defaultWorld, type World } from "../fixtures/world";
 
 export let world: World = defaultWorld();
 
+/** Ends the sign-in that waits for the browser, which no story has, so only Cancel ends it. */
+let cancelSignIn: (() => void) | null = null;
+
 type Listener = (event: { event: string; id: number; payload: unknown }) => void;
 const listeners = new Map<string, Set<Listener>>();
 export const unhandled: string[] = [];
@@ -19,6 +22,7 @@ let levels: ReturnType<typeof setInterval> | undefined;
 export function reset(next: World = defaultWorld()) {
   world = next;
   unhandled.length = 0;
+  cancelSignIn = null;
   listeners.clear();
   setLevels(false);
   started = performance.now();
@@ -85,11 +89,35 @@ function join() {
   return opened();
 }
 
+function signIn() {
+  if (cancelSignIn) return Promise.reject("A sign-in is already open in your browser.");
+  const before = world.discord;
+  world.discord = { kind: "signingIn" };
+  return new Promise((_, reject) => {
+    cancelSignIn = () => {
+      world.discord = before;
+      reject("Sign-in was cancelled.");
+    };
+  });
+}
+
+/** A story that opens mid sign-in has no waiting command, so the answer is the event. */
+function cancel() {
+  if (cancelSignIn) cancelSignIn();
+  else emit("discord-account", (world.discord = { kind: "signedOut" }));
+  cancelSignIn = null;
+}
+
 /** Every command `app/src` invokes. `smoke.mjs` fails when one is missing here. */
 type Args = Record<string, any>;
 const commands: Record<string, (args: Args) => unknown> = {
   app_info: () => world.info,
   discord_share: () => world.info.discordShare,
+  discord_account: () => world.discord,
+  discord_sign_in: signIn,
+  discord_cancel_sign_in: cancel,
+  discord_sign_out: () => (world.discord = { kind: "signedOut" }),
+  discord_refresh: () => world.discord,
   list_apps: () => world.apps,
   list_input_devices: () => world.inputs,
   list_output_devices: () => world.outputs,

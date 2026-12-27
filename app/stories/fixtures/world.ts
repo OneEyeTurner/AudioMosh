@@ -1,5 +1,6 @@
 // Everything the mock backend answers with. A story starts from `defaultWorld()` and changes what
 // it is about.
+import type { DiscordAccount } from "../../src/lib/account";
 import type { AppEntry, AppInfo, Joined, Resumed } from "../../src/lib/api";
 import type { FavoriteView } from "../../src/lib/favorites";
 import { EMPTY_INBOX, type InboxView } from "../../src/lib/invite";
@@ -33,6 +34,7 @@ export interface World {
   outputs: string[];
   tools: ToolsView;
   hits: SearchHit[];
+  discord: DiscordAccount;
   /** The version an update check finds, or null. */
   update: string | null;
   /** The last thing Rust said on an event, told to each new listener. */
@@ -71,6 +73,7 @@ export function defaultWorld(): World {
     outputs: ["Speakers", "Headphones"],
     tools: { ytdlp: true, system: false, supported: true, managed: { ytdlp: "2026.01.01", deno: "2.0.0" }, checkedAt: Date.now() - 2 * HOUR },
     hits: [],
+    discord: { kind: "signedOut" },
     update: null,
     events: {},
   };
