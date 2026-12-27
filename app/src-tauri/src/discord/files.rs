@@ -74,12 +74,14 @@ fn save(path: Option<&Path>, bytes: &[u8], what: &str) {
     }
 }
 
+/// A file that cannot be deleted is emptied, so the next start still reads as signed out.
 fn delete(path: Option<&Path>, what: &str) {
     if let Some(path) = path
         && let Err(e) = std::fs::remove_file(path)
         && e.kind() != ErrorKind::NotFound
     {
         eprintln!("discord: could not delete {what} ({:?})", e.kind());
+        save(Some(path), b"{}", what);
     }
 }
 
