@@ -126,7 +126,7 @@ pub struct Friends {
 
 /// A name as the list keeps it: trimmed, or empty when it is too long or holds a control
 /// character.
-fn name(text: &str) -> String {
+pub(crate) fn name(text: &str) -> String {
     let text = text.trim();
     let ok = text.chars().count() <= MAX_NAME_CHARS && !text.chars().any(char::is_control);
     if ok { text.to_owned() } else { String::new() }

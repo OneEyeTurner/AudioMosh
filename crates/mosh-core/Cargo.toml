@@ -13,8 +13,11 @@ thiserror.workspace = true
 unicode-segmentation = "1.13"
 # The pass signature. Already in the tree through iroh.
 ed25519-dalek = { version = "3", default-features = false }
-# Reads and writes `friends.json`. Already in the tree.
+# Reads and writes `friends.json` and `discord.json`, and Discord's answers. Already in the tree.
 serde_json = "1"
+# The PKCE challenge of Discord sign-in, and its base64url and hex. Both already in the tree.
+sha2 = { version = "0.11", default-features = false }
+data-encoding.workspace = true
 
 [dev-dependencies]
 proptest = "1.12.0"
