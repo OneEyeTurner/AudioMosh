@@ -36,9 +36,11 @@ const ENQUEUE_WAIT: Duration = Duration::from_secs(5);
 /// A track not followed by one of mine waits this long after its last frame, so listeners play
 /// out their buffers before the stage moves: their jitter target plus 50 ms.
 const TAIL: Duration = Duration::from_millis(TARGET_FRAMES as u64 * 1000 / SAMPLE_RATE as u64 + 50);
-/// Playback further behind its clock than this goes on from now. A burst of the missed frames
-/// would overrun the host's per-source rate limit and cut holes in the song.
-const MAX_LAG: Duration = Duration::from_millis(100);
+/// Playback further behind its clock than this goes on from now. Up to here it sends the frames
+/// it held back at once: a listener holds this much of a stream before it plays, their jitter
+/// target, so they hear no gap. Further behind, the listeners have run dry, and a longer burst
+/// would near the host's per-source rate limit and cut holes in the song.
+const MAX_LAG: Duration = Duration::from_millis(TARGET_FRAMES as u64 * 1000 / SAMPLE_RATE as u64);
 /// While my entry plays, the task checks it this often. A `TrackEnded` the host never
 /// applied goes out again, so a lost one stalls the queue for at most this long.
 const END_RETRY: Duration = Duration::from_secs(1);
