@@ -177,7 +177,8 @@ One parser in `mosh-engine` (`ticket::parse_invite`) handles every input. It tri
 
 - a bare ticket: `mosh2...`;
 - a deep link: `audiomosh://join/<ticket>` or `audiomosh-dev://join/<ticket>`, with one optional trailing `/`;
-- a page link: `https://oneeyeturner.github.io/AudioMosh/` followed by any path and query, and `#<ticket>` as the fragment.
+- a page link: `https://oneeyeturner.github.io/AudioMosh/` followed by any path and query, and `#<ticket>` as the fragment;
+- the same on the page's future address: `https://audiomosh.party/join/` followed by any path and query, and `#<ticket>` as the fragment. No subdomain counts, and no page outside `/join/`. The app accepts these links before any are made: it still writes the GitHub address into new links, and the page still lives there.
 
 Scheme and host compare case-insensitively. Anything else, including any other host, a `mosh1` ticket, a ticket with trailing bytes or an address over the bounds above, or a URL with credentials or a port, is refused with a fixed message that quotes no part of the input. The app's join box, the deep-link handler and `mosh join` all use it.
 
@@ -269,7 +270,7 @@ The page reads every token clicked while it is served, so whoever can change it 
 - The workflow pins every action by commit SHA and has only the permissions it needs: `contents: read`, `pages: write` and `id-token: write`.
 - `CODEOWNERS` names the owner for `site/` and all of `.github/`. Branch protection that requires the owner's review would make that binding; that is a repo setting for the owner.
 - The workflow deploys only from `main`, but a manual run uses the workflow file from the branch it runs on, so a pushed branch could drop that check. The `github-pages` environment's deployment branch rule, set to `main` only, is the binding control, and the owner must confirm it.
-- The origin `oneeyeturner.github.io` is shared with every other Pages site on the account. A browser's "always allow this site to open AudioMosh" covers them all. A root user site, served from a repository named `oneeyeturner.github.io`, could install a service worker for the whole origin and serve its own page at `/AudioMosh/join/`. Other project sites cannot, because a service worker controls only the path it is served from. The account has no root site today, and the owner must not create one. The account name must not change either: links already in Discord history would then point at whoever claims it. A custom domain would end all three, later.
+- The origin `oneeyeturner.github.io` is shared with every other Pages site on the account. A browser's "always allow this site to open AudioMosh" covers them all. A root user site, served from a repository named `oneeyeturner.github.io`, could install a service worker for the whole origin and serve its own page at `/AudioMosh/join/`. Other project sites cannot, because a service worker controls only the path it is served from. The account has no root site today, and the owner must not create one. The account name must not change either: links already in Discord history would then point at whoever claims it. A custom domain would end all three, later: the owner holds `audiomosh.party`, and the app already accepts links to `https://audiomosh.party/join/` (see "What the join box and the deep link accept"), so links can move there once every friend runs a release that does.
 
 ## Deep links on each OS
 
