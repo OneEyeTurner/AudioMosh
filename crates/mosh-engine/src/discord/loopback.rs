@@ -1,12 +1,12 @@
 //! The one request the browser brings back: a tiny HTTP server on 127.0.0.1 that lives for one
-//! sign-in. It answers with a fixed page that repeats nothing of the request.
+//! sign-in. It reads the request line and answers with a fixed page that repeats nothing of it.
 
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use mosh_core::discord::{
-    AuthCode, Callback, MAX_REQUEST_HEAD, Refusal, State, parse_callback, redirect_uri,
+    AuthCode, Callback, MAX_REQUEST_LINE, Refusal, State, parse_callback, redirect_uri,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -18,6 +18,8 @@ use tokio::time::timeout;
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 /// Connections served at once. More wait in the listener's queue.
 const MAX_CONNECTIONS: usize = 16;
+/// The most bytes taken and dropped of a request after its answer: far over any browser's cookies.
+const MAX_DRAIN: u64 = 1024 * 1024;
 
 /// What ends the wait.
 #[derive(Debug)]
@@ -70,18 +72,19 @@ impl Loopback {
     }
 }
 
-/// The request up to its blank line, or what arrived of one too large to take.
-async fn read_head(stream: &mut TcpStream) -> Option<Vec<u8>> {
-    let mut head = Vec::new();
+/// The request as far as the end of its first line, or what arrived of a line too long to take.
+async fn read_line(stream: &mut TcpStream) -> Option<Vec<u8>> {
+    let mut request = Vec::new();
     let mut chunk = [0; 1024];
-    while head.len() <= MAX_REQUEST_HEAD {
+    // One byte over the cap leaves room for the `\r`, so a line cut here is still refused.
+    while request.len() <= MAX_REQUEST_LINE + 1 {
         let n = stream.read(&mut chunk).await.ok().filter(|n| *n > 0)?;
-        head.extend_from_slice(&chunk[..n]);
-        if head.windows(4).any(|w| w == b"\r\n\r\n") {
+        request.extend_from_slice(&chunk[..n]);
+        if chunk[..n].contains(&b'\n') {
             break;
         }
     }
-    Some(head)
+    Some(request)
 }
 
 async fn respond(stream: &mut TcpStream, status: &str, text: &str) -> std::io::Result<()> {
@@ -105,25 +108,23 @@ const NOT_SIGNED_IN: &str =
 const NOT_FOUND: &str = "There is nothing here.";
 
 async fn serve(mut stream: TcpStream, state: Arc<State>) -> Option<Answer> {
-    let head = timeout(CONNECTION_TIMEOUT, read_head(&mut stream))
+    let request = timeout(CONNECTION_TIMEOUT, read_line(&mut stream))
         .await
         .ok()??;
-    let (status, text, answer) = match parse_callback(&head, &state) {
+    let (status, text, answer) = match parse_callback(&request, &state) {
         Callback::Code(code) => ("200 OK", SIGNED_IN, Some(Answer::Code(code))),
         Callback::Refused(why) => ("200 OK", NOT_SIGNED_IN, Some(Answer::Refused(why))),
         Callback::NotFound => ("404 Not Found", NOT_FOUND, None),
         Callback::WrongState | Callback::BadRequest => ("400 Bad Request", NOT_SIGNED_IN, None),
     };
     let _ = timeout(CONNECTION_TIMEOUT, respond(&mut stream, status, text)).await;
-    if answer.is_none() {
-        // Closing with bytes unread would reset the connection and lose the answer.
-        let mut rest = stream.take(64 * 1024);
-        let _ = timeout(
-            Duration::from_secs(1),
-            tokio::io::copy(&mut rest, &mut tokio::io::sink()),
-        )
-        .await;
-    }
+    // Closing with bytes unread would reset the connection and lose the answer.
+    let mut rest = stream.take(MAX_DRAIN);
+    let _ = timeout(
+        Duration::from_secs(1),
+        tokio::io::copy(&mut rest, &mut tokio::io::sink()),
+    )
+    .await;
     answer
 }
 
@@ -235,19 +236,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_oversize_request_is_refused_and_the_wait_goes_on() {
+    async fn a_request_line_over_the_cap_is_refused_and_the_wait_goes_on() {
         let w = waiting().await;
-        let head = format!(
-            "GET /callback?code=a&state={} HTTP/1.1\r\nX-Pad: {}\r\n\r\n",
+        let request = format!(
+            "GET /callback?code=a&state={}&pad={} HTTP/1.1\r\n\r\n",
             w.state.as_str(),
-            "x".repeat(MAX_REQUEST_HEAD)
+            "x".repeat(MAX_REQUEST_LINE)
         );
         assert_eq!(
-            status(&send(w.port, head.as_bytes()).await),
+            status(&send(w.port, request.as_bytes()).await),
             "HTTP/1.1 400 Bad Request"
         );
         assert!(!w.answer.is_finished());
         w.answer.abort();
+    }
+
+    #[tokio::test]
+    async fn a_browser_with_many_cookies_for_127_0_0_1_signs_in() {
+        let w = waiting().await;
+        let cookies = format!("Cookie: k={}\r\n", "c".repeat(4000)).repeat(17);
+        assert!(cookies.len() > 64 * 1024);
+        let line = format!(
+            "GET /callback?code=abc&state={} HTTP/1.1\r\n",
+            w.state.as_str()
+        );
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, w.port))
+            .await
+            .unwrap();
+        stream.write_all(line.as_bytes()).await.unwrap();
+        // The answer is ready while the browser is still sending, which must not reset it.
+        for part in [cookies.as_str(), "\r\n"] {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            stream.write_all(part.as_bytes()).await.unwrap();
+        }
+        let mut page = String::new();
+        stream.read_to_string(&mut page).await.unwrap();
+        drop(stream);
+        assert_eq!(status(&page), "HTTP/1.1 200 OK");
+        assert!(page.contains("You are signed in."), "{page}");
+        assert!(matches!(w.answer.await.unwrap(), Answer::Code(_)));
     }
 
     #[tokio::test]

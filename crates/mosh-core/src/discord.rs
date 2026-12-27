@@ -17,7 +17,7 @@ mod token;
 pub use account::fixture;
 pub use account::{Account, FILE, MAX_FILE_BYTES};
 pub use oauth::{
-    AUTHORIZE_URL, AuthCode, CALLBACK_PATH, Callback, MAX_CODE_CHARS, MAX_REQUEST_HEAD, Pkce,
+    AUTHORIZE_URL, AuthCode, CALLBACK_PATH, Callback, MAX_CODE_CHARS, MAX_REQUEST_LINE, Pkce,
     Refusal, State, authorize_url, parse_callback, redirect_uri,
 };
 pub use pass_service::{MAX_PASS_ANSWER_BYTES, PassRefusal, parse_pass_answer, pass_request_body};

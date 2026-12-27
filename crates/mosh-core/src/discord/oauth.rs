@@ -11,8 +11,9 @@ pub const AUTHORIZE_URL: &str = "https://discord.com/oauth2/authorize";
 /// The path of the redirect. The app registers `http://127.0.0.1/callback` with Discord, which
 /// takes any port for a loopback address.
 pub const CALLBACK_PATH: &str = "/callback";
-/// The most bytes read of the browser's request before its body.
-pub const MAX_REQUEST_HEAD: usize = 8 * 1024;
+/// The most bytes of the browser's request line, without its line ending. Nothing after the line
+/// is read: the headers hold every cookie the browser keeps for 127.0.0.1, which can be large.
+pub const MAX_REQUEST_LINE: usize = 8 * 1024;
 /// The most characters of an authorization code. Discord's are about 30.
 pub const MAX_CODE_CHARS: usize = 512;
 
@@ -120,7 +121,7 @@ pub enum Callback {
     WrongState,
     /// Any path but the callback, such as the browser's ask for an icon.
     NotFound,
-    /// Not a `GET`, too large, without a code, or not a request at all.
+    /// Not a `GET`, a line too long, without a code, or not a request at all.
     BadRequest,
 }
 
@@ -159,15 +160,16 @@ pub fn authorize_url(
     )
 }
 
-/// Reads the request line of a request to the loopback listener. `head` is everything up to the
-/// blank line. Nothing Discord's redirect carries is believed until the state is `expected`.
-/// Neither a state nor a code holds a character a URL escapes, so none is decoded.
-pub fn parse_callback(head: &[u8], expected: &State) -> Callback {
-    if head.len() > MAX_REQUEST_HEAD {
+/// Reads the request line of a request to the loopback listener. `request` starts with that line,
+/// and whatever follows its first `\n` is ignored. A line over [`MAX_REQUEST_LINE`] is refused.
+/// Nothing Discord's redirect carries is believed until the state is `expected`. Neither a state
+/// nor a code holds a character a URL escapes, so none is decoded.
+pub fn parse_callback(request: &[u8], expected: &State) -> Callback {
+    let line = request.split(|b| *b == b'\n').next().unwrap_or_default();
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    if line.len() > MAX_REQUEST_LINE {
         return Callback::BadRequest;
     }
-    let line = head.split(|b| *b == b'\n').next().unwrap_or_default();
-    let line = line.strip_suffix(b"\r").unwrap_or(line);
     let Ok(line) = std::str::from_utf8(line) else {
         return Callback::BadRequest;
     };
@@ -353,8 +355,8 @@ mod tests {
             format!("GET http://127.0.0.1/callback?code=a&{s} HTTP/1.1"),
             format!("GET /callback?code=a&{s} SPDY/3"),
             format!(
-                "GET /callback?code=a&{s} HTTP/1.1\r\nX: {}",
-                "x".repeat(MAX_REQUEST_HEAD)
+                "GET /callback?code=a&{s}&pad={} HTTP/1.1",
+                "x".repeat(MAX_REQUEST_LINE)
             ),
             String::new(),
             "\r\n".to_owned(),
@@ -369,5 +371,16 @@ mod tests {
             parse_callback(b"GET /\xff HTTP/1.1\r\n\r\n", &state()),
             Callback::BadRequest
         );
+    }
+
+    #[test]
+    fn only_the_request_line_counts() {
+        let cookies = format!(
+            "GET /callback?code=a&{} HTTP/1.1\r\nCookie: {}",
+            good_state(),
+            "x".repeat(4 * MAX_REQUEST_LINE)
+        );
+        let got = parse_callback(cookies.as_bytes(), &state());
+        assert!(matches!(got, Callback::Code(_)), "{got:?}");
     }
 }
