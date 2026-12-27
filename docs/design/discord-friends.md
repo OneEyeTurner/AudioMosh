@@ -180,12 +180,22 @@ Each step is one PR and is useful alone.
 
 Steps 3 and 4 need the verify skill's journeys and a second signed-in account to prove. Step 2 can be proven with tests and a staging Worker.
 
+## Decided by the owner (2026-12-27)
+
+- **Which friends list.** Discord's own, read over HTTP with the scopes `identify relationships.read`. No SDK for sign-in or the list.
+- **Live status is a separate opt-in.** A box in Settings, Discord asks for the SDK's larger bundle and adds friends' Discord status. The friends list works with or without it.
+- **Who is listed.** Only friends who have AudioMosh open or are in a room. Friends who are only on Discord are not shown.
+- **Friends can walk in** is on by default.
+- **Join replaces Ask to Join** on the Discord profile.
+- **Discord profile pictures** are shown. The app's CSP is `img-src 'self' data:`, so Rust fetches the picture from Discord's CDN and hands the app the bytes; the CSP stays as it is.
+- **The host can invite a friend** from the room's invite panel. The invite goes from one AudioMosh to the other over the same friend link as the lobby list, with no Discord permission. An invited friend does not knock.
+
+The mock of all of this is in Storybook under `Mocks/Discord` (PR #277).
+
 ## Decisions for the owner
 
 1. **A service of our own.** Accept that `api.audiomosh.party` ends "no central server", given that it stores nothing?
-2. **Discord's terms.** Accept the points under "What Discord's terms say", above all the no-compete line, the token line and that Discord can revoke access without notice? The Developer Terms of Service are still unread.
-3. **Which friends list.** Discord's own, through the SDK, if the Linux spike works; else AudioMosh's own, built from people you admit or add?
-4. **Friends can walk in: on or off by default** for a signed-in host? Recommended: on, since it is what friends asked for, with one clear line in the lobby the first time.
-5. **Who sees a member's Discord identity?** The host only, or the whole room (a verified mark and Discord avatar on each member)? Recommended: the whole room sees the mark; the Discord id itself stays with the host.
-6. **A friend on a new device:** walk in with a notice, or knock once? Recommended: walk in with a notice.
-7. **Presence with no server** means a friend shows as offline while their app is closed. Acceptable?
+2. **Discord's terms.** The no-SDK path drops the Social SDK Terms. The Developer Terms of Service and Developer Policy still apply and the first is unread. `relationships.read` is documented as needing Discord's approval and has been tested with the owner's account only: a friend should try a sign-in before this is built on.
+3. **Who sees a member's Discord identity?** The host only, or the whole room (a verified mark and Discord picture on each member)? Recommended: the whole room sees the mark; the Discord id itself stays with the host.
+4. **A friend on a new device:** walk in with a notice, or knock once? Recommended: walk in with a notice.
+5. **Presence with no server** means a friend shows only while their app is open. This now matches what the list shows by choice.
