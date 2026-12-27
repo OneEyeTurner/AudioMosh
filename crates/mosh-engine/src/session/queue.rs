@@ -1200,6 +1200,19 @@ mod tests {
         assert_eq!(end(&s, 5), (false, false), "my last track frees the stage");
     }
 
+    /// A listener holds 200 ms of a stream before it plays, so a frame that late still plays in
+    /// time when the frames held back with it follow at once. A macOS CI runner wakes a 20 ms
+    /// wait up to 160 ms late, again and again.
+    #[test]
+    fn a_wake_within_the_listeners_buffer_catches_up() {
+        let t = Instant::now();
+        let woke = t + FRAME + Duration::from_millis(160);
+        assert_eq!(next_due(t, woke), t + FRAME);
+        // The host forwards the frames held back only while they fit its burst.
+        let held_back = MAX_LAG.as_millis() / FRAME.as_millis() + 1;
+        assert!(held_back as f64 <= crate::router::BURST);
+    }
+
     #[test]
     fn a_stall_moves_the_clock_instead_of_bursting() {
         let t = Instant::now();
