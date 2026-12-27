@@ -90,6 +90,18 @@ impl RoomTicket {
         ticket
     }
 
+    /// What a friend with no link dials: the host's device key, no address and the token of
+    /// no invite. The friend's app finds the host by its id, as with a join code, and the
+    /// host's gate lets the friend in on its pass or closes without a word. `None` when `host`
+    /// is no public key.
+    pub fn on_key(host: mosh_core::ids::PeerId) -> Option<RoomTicket> {
+        let id = iroh::EndpointId::from_bytes(&host.0).ok()?;
+        Some(RoomTicket {
+            addr: EndpointAddr::from_parts(id, None),
+            invite: InviteToken([0; 16]),
+        })
+    }
+
     /// The join code a host hands Discord as its join secret: this ticket with no addresses, so
     /// no IP address or relay goes to Discord, and the friend's app finds the host by its id.
     pub fn join_code(&self) -> String {
@@ -233,6 +245,15 @@ mod tests {
         let id = SecretKey::from_bytes(&[3; 32]).public();
         EndpointAddr::from_parts(id, extra)
     }
+    #[test]
+    fn a_ticket_on_a_key_names_the_host_and_carries_no_address_and_no_invite() {
+        let host = addr([]).id;
+        let ticket = RoomTicket::on_key(mosh_core::ids::PeerId(*host.as_bytes())).unwrap();
+        assert_eq!(ticket.addr.id, host);
+        assert_eq!(ticket.addr.addrs.len(), 0);
+        assert_eq!(ticket.invite, InviteToken([0; 16]));
+    }
+
     fn ip(s: &str) -> TransportAddr {
         TransportAddr::Ip(s.parse().unwrap())
     }
