@@ -33,8 +33,8 @@ Non-goals: a public room directory, rooms in shared servers (later), accounts of
 ## Discord's limits
 
 - **Sign-in is easy.** Discord supports sign-in for desktop apps with no client secret (PKCE, public client, loopback redirect, documented 2026-12-22). The `identify` scope returns the user's id, username, display name and avatar. Pure Rust, no SDK.
-- **The Discord friends list needs Discord's Social SDK.** The only route is the `relationships.read` scope, which belongs to the SDK. The owner enabled the SDK for the AudioMosh application on 2026-12-27; access was immediate. The SDK is a closed binary with a C interface, and its Linux build is marked experimental.
-- **Friends' presence in our app also comes only from that SDK.**
+- **The Discord friends list reads over plain HTTP.** The scope `relationships.read` shows a two-line consent screen and returns each friend's id, name and picture. Tested on 2026-12-27 with the owner's account; Discord documents the scope as needing approval. It carries no online status.
+- **Friends' Discord status and activity come only from the Social SDK**, a closed binary whose consent screen asks for six permissions as one bundle. Discord rejects the presence and activity scopes outside it.
 - **The local Discord socket gives a user id with no sign-in, but any local program can fake it.** It is fine for display, never for letting someone in.
 
 ### What Discord's terms say
@@ -52,9 +52,7 @@ Read on 2026-12-27: the Social SDK Terms (effective 2025-03-17) and the Develope
 | Tokens | "Under no circumstances may you... request or attempt to obtain login credentials... passwords or account access or login tokens." A peer must never hand its Discord token to a host. Our own service receiving the token Discord issued to our own app is the usual pattern, but the owner should weigh this line. |
 | Other duties | Users must be 13 or older. Users need a way to report problems. Discord may review the integration and require changes. The owner indemnifies Discord and accepts arbitration. |
 
-The design below works without the SDK. With the SDK, Discord's own friends list and presence replace "Add friend" and Part 3. A Linux spike decides between them (see "Implementation plan").
-
-Without the SDK, "friends" is AudioMosh's own list, keyed by Discord id, and built from the people you actually mosh with.
+The design below uses no SDK, so the Social SDK Terms bind only the later live-status opt-in. The Developer Policy rows on friend data and tokens apply to it as it stands.
 
 ## The design in one picture
 
@@ -94,18 +92,15 @@ Properties:
 - **A pass lasts 7 days** and the app renews it quietly with Discord's refresh token.
 - **If the service is down**, people already holding a pass are unaffected for up to 7 days, and everything that works today still works.
 
-The Discord name and avatar never come from the peer. The host's app reads them from the pass, or shows the peer's chosen name beside a "verified" mark; see "Decisions".
+The Discord name and avatar never come from the peer. The host's app reads them from the pass, or shows the peer's chosen name beside a "verified" mark. The room sees the mark; the Discord id stays with the host.
 
 ## Part 2: friends
 
-Each app keeps `friends.json`, a new file, so `known.json` and older builds are untouched. An entry is a Discord id, the last name and avatar seen, and the device keys seen for that person.
+A friend is a Discord friend. At sign-in the app asks for the scopes `identify relationships.read` and reads the friends list from Discord's HTTP API (`GET /users/@me/relationships`, entries of type 1). It reads the list again when the lobby opens, at most once every few minutes. Discord friendship is mutual, so both sides agreed to it.
 
-How someone becomes a friend:
+Each app keeps `friends.json`, a new file, so `known.json` and older builds are untouched. An entry is a Discord id, the last name and picture seen, and the device keys seen for that person. It caches Discord's list, so the gate works while Discord is unreachable.
 
-- You click **Admit** on a signed-in person. The app remembers the person, not the device.
-- You click **Add friend** on a signed-in member of a room you are in.
-
-Friendship here is one-way trust: "this person may walk into rooms I host". It needs no approval from the other side, like the known-devices list today.
+If Discord gives no list (the user declined that permission, or Discord withdraws it), sign-in still works with `identify` alone. Friends are then the people you add yourself: **Admit** on a signed-in person, or **Add friend** on a signed-in member of a room you are in. That list is one-way trust, like the known-devices list today.
 
 What changes at the gate (`Gate::enter`), for a guest with a valid pass whose Discord id is on the host's list:
 
@@ -116,7 +111,7 @@ What changes at the gate (`Gate::enter`), for a guest with a valid pass whose Di
 | Discord Ask to Join always knocks | A friend skips the knock; anyone else still knocks |
 | Full room: learns it after Admit | Refused at once with "the room is full" |
 
-Kick still wins: a kicked friend knocks, as a kicked device does today. **Friends can walk in** is a host setting, on by default once the host has signed in (see "Decisions").
+Kick still wins: a kicked friend knocks, as a kicked device does today. **Friends can walk in** is a host setting, on by default once the host has signed in.
 
 A friend can dial a host with no link because the host's address is the host's device key, which the friend's app has kept since their last room together. That is how the Discord join secret already works: it carries the host's id and no addresses.
 
@@ -128,7 +123,9 @@ No server holds presence. While the lobby is open, the app asks each friend's de
 - The answer carries the room's host, the headcount and whether the asker may walk in. If the friend is a guest in someone else's room, the answer names that host, and the asker may join only if that host counts the asker as a friend.
 - An app that is closed does not answer. The friend then shows as offline.
 
-The lobby then lists friends: "Bix · hosting · 3 of 16 · **Join**", "Cleo · in Bix's room", "Dot · offline".
+The lobby lists only the friends who answered: those in a room, with Join when there is space, and those with AudioMosh open. A friend whose app is closed is not shown. The list is a slim rail at the window's edge (Storybook, `Mocks/Discord/Lobby friends`).
+
+The same link carries an invite. A host picks a friend who has AudioMosh open in the room's invite panel; the friend's lobby shows "Bix invited you to their room" with Join. An invited friend does not knock.
 
 Cost: one short hello per friend each minute or so while the lobby is open. For 20 friends that is small. It goes through the relays only for the hello, as every connection does.
 
@@ -139,11 +136,13 @@ Cost: one short hello per friend each minute or so while the lobby is open. For 
 - **A new trusted deploy path.** The Worker must be built and deployed from `main` by a pinned workflow, as the invite page is.
 - **Discord sign-in in the app**, which `docs/discord.md` rules out today ("no secret, no OAuth, no redirect URL"). It still needs no secret.
 
-Limiting the damage of a stolen service key: a host's app also remembers which device keys it has seen for each friend. A friend on a device the host has never seen still gets in, but the host sees "Bix joined from a new device". An owner who wants more can make a new device knock once (see "Decisions").
+Limiting the damage of a stolen service key: a host's app also remembers which device keys it has seen for each friend. A friend on a device the host has never seen still gets in, but the host sees "Bix joined from a new device".
 
 ## The Social SDK path
 
-Not rejected, but no longer the first choice. The spike (`prototypes/discord-sdk-spike/`) loads the SDK from Rust on Linux and reaches Discord's sign-in. Its consent screen asks every user to let AudioMosh "manage your Discord friends list and blocked users", among six permissions that come as one bundle. Plain sign-in asks only for profile information. The SDK also sends its own usage analytics to Discord. The spike also found a path with no SDK: the scopes `identify relationships.read` show a two-line consent screen and let the app read the friends list over Discord's HTTP API (ids, names, avatars; no online status). That is now the first choice for a Discord friends list, and the SDK is not needed for it. Who is in a room still comes from AudioMosh's own peer-to-peer probe, since the list carries no presence. Open risk: Discord documents `relationships.read` as needing approval, and it has been tested with the owner's account only. It gives the real Discord friends list and presence. It costs a closed binary that cannot live in the repo, so CI and releases fetch it from a private place, the feature sits behind a build switch that is off by default, and Linux support is experimental. Whether it can prove a joiner's Discord identity to a host, which would replace the pass service, is not known.
+Not used for sign-in or the friends list. The spike (`prototypes/discord-sdk-spike/`) loads the SDK from Rust on Linux and reaches Discord's sign-in. Its consent screen asks for six permissions as one bundle, among them "manage your Discord friends list and blocked users", and the SDK sends its own usage analytics to Discord. The scopes `identify relationships.read` show a two-line consent screen and read the same friends list with no SDK.
+
+What only the SDK gives is friends' Discord status and activity, and invites sent as Discord messages. That is a later, separate opt-in: a box in Settings, **Show friends' live status**, which asks for the larger bundle. It costs a closed binary that cannot live in the repo, so CI and releases would fetch it from a private place behind a build switch that is off by default, and Linux support is experimental. It has not been proven: nobody has approved the larger consent screen yet.
 
 ## Alternatives rejected
 
@@ -155,14 +154,15 @@ Not rejected, but no longer the first choice. The spike (`prototypes/discord-sdk
 
 ## The domain
 
-`audiomosh.party` is active on Cloudflare's free plan, with no Workers, Pages or tunnels yet (read 2026-12-27; its DNS records were not read).
+`audiomosh.party` is active on Cloudflare's free plan.
 
 | Address | Serves | When |
 |---|---|---|
 | `audiomosh.party` | Landing page, `/join/`, the web listener | After the app accepts invite links from it |
 | `api.audiomosh.party` | The pass service | With step 2 below. Attached as the Worker's custom domain, so the record exists only while the Worker does. |
 | `relay.audiomosh.party` | Reserved, not created | Only if we run a relay |
-| anything else | Nothing | Previews and Storybook stay off the domain |
+| `storybook.audiomosh.party` | The app's Storybook, behind Cloudflare Access sign-in | Live since 2026-12-27 |
+| anything else | Nothing | |
 
 Zone settings to change before anything is served: Always Use HTTPS on (off today), minimum TLS 1.2 (1.0 today), SSL mode Full (strict) (Full today), DNSSEC on (off today), and two records that say the domain sends no mail. HSTS waits until the site is live.
 
@@ -170,13 +170,14 @@ Zone settings to change before anything is served: Always Use HTTPS on (off toda
 
 Each step is one PR and is useful alone.
 
-0. **Spike the Social SDK on Linux**, outside the app: load it from Rust, sign in, read a friends list and presence. Needs the SDK download from the owner. Its result picks the source of the friends list for steps 5 and 6.
 1. **Accept `audiomosh.party` invite links** beside the GitHub address (`ticket.rs`). Must ship a release before any link uses the domain.
 2. **The pass service**: a Worker in `services/api/`, its tests, the pinned deploy workflow, `api.audiomosh.party`.
-3. **Sign in with Discord** in Settings: PKCE, loopback redirect, the pass stored beside `identity.key`. Shows your Discord name and avatar. No behavior change yet.
-4. **`audiomosh/32`**: the pass in `Hello`, checked in `mosh-core`. The host sees a verified mark on signed-in members. Admit remembers the person (`friends.json`).
-5. **Friends can walk in**: the gate change, the setting, Add friend, the full-room refusal, and friends skipping the knock on Ask to Join.
-6. **Friends in rooms**: the presence protocol and the lobby's list.
+3. **Sign in with Discord** in Settings: PKCE, loopback redirect, the pass stored beside `identity.key`, the friends list read into `friends.json`. Shows your Discord name and picture. No behavior change yet.
+4. **`audiomosh/32`**: the pass in `Hello`, checked in `mosh-core`. The room sees a verified mark on signed-in members.
+5. **Friends can walk in**: the gate change, the setting, the full-room refusal, the new-device notice, and Join in place of Ask to Join on the Discord profile.
+6. **Friends in rooms**: the presence protocol and the lobby's rail.
+7. **Invite a friend** from the room's invite panel, over the presence link.
+8. **Live status**, the SDK opt-in. Only after a proof that the SDK returns it.
 
 Steps 3 and 4 need the verify skill's journeys and a second signed-in account to prove. Step 2 can be proven with tests and a staging Worker.
 
@@ -191,11 +192,12 @@ Steps 3 and 4 need the verify skill's journeys and a second signed-in account to
 - **The host can invite a friend** from the room's invite panel. The invite goes from one AudioMosh to the other over the same friend link as the lobby list, with no Discord permission. An invited friend does not knock.
 
 The mock of all of this is in Storybook under `Mocks/Discord` (PR #277).
+- **A service of our own.** `api.audiomosh.party` is accepted. It stores nothing. `ARCHITECTURE.md` changes its "no central server" line in the PR that adds the service.
+- **Who sees a member's Discord identity.** The whole room sees a verified mark. The Discord id stays with the host.
+- **A friend on a new device** walks in, and the host sees a notice.
 
-## Decisions for the owner
+## Open risks
 
-1. **A service of our own.** Accept that `api.audiomosh.party` ends "no central server", given that it stores nothing?
-2. **Discord's terms.** The no-SDK path drops the Social SDK Terms. The Developer Terms of Service and Developer Policy still apply and the first is unread. `relationships.read` is documented as needing Discord's approval and has been tested with the owner's account only: a friend should try a sign-in before this is built on.
-3. **Who sees a member's Discord identity?** The host only, or the whole room (a verified mark and Discord picture on each member)? Recommended: the whole room sees the mark; the Discord id itself stays with the host.
-4. **A friend on a new device:** walk in with a notice, or knock once? Recommended: walk in with a notice.
-5. **Presence with no server** means a friend shows only while their app is open. This now matches what the list shows by choice.
+- `relationships.read` is documented as needing Discord's approval. It works for the AudioMosh application today and has been tested with the owner's account only. A second person should try a sign-in before step 3 merges. If Discord withdraws it, the app falls back to `identify` and its own list (Part 2).
+- Discord's Developer Terms of Service are unread. The Developer Policy was read on 2026-12-27.
+- The friend-to-friend link of Part 3 is not built or tested. Steps 6 and 7 rest on it.
