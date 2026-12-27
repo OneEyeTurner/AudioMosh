@@ -17,7 +17,7 @@ use mosh_core::invite::{
 };
 use mosh_core::pass::{KeyId, Pass, ServiceKey};
 use mosh_core::room::{Profile, Reject, RoomState, succession};
-use mosh_core::wire::{ALPN_31, FrameDecoder, GuestMsg, HostMsg, Version};
+use mosh_core::wire::{ALPN_31, FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, Version};
 use tokio::sync::oneshot;
 
 use crate::ctl::{read_msg, write_msg};
@@ -85,9 +85,14 @@ impl Service {
     /// A pass for `device`, signed at `T0` to last `lasts_ms`, in the layout of
     /// `mosh_core::pass`.
     fn pass(&self, device: PeerId, lasts_ms: u64) -> Pass {
+        self.pass_for(80_351_110_224_678_912, device, lasts_ms)
+    }
+
+    /// [`Service::pass`] for the Discord account `discord`.
+    fn pass_for(&self, discord: u64, device: PeerId, lasts_ms: u64) -> Pass {
         let mut bytes = b"audiomosh-pass-v1\x01".to_vec();
         bytes.extend(Service::KEY.0.to_be_bytes());
-        bytes.extend(80_351_110_224_678_912_u64.to_be_bytes());
+        bytes.extend(discord.to_be_bytes());
         bytes.extend(device.0);
         bytes.extend(T0.to_be_bytes());
         bytes.extend((T0 + lasts_ms).to_be_bytes());
@@ -553,6 +558,135 @@ async fn a_host_that_took_over_lets_its_members_in_on_their_keys() {
 }
 
 /// The address of a host, read from a link it makes, then turned off again.
+// Friends walk in (`docs/design/discord-friends.md`, Part 2).
+
+const BIX: u64 = 4_200;
+const WEEK: u64 = 7 * 24 * 60 * MINUTE;
+
+/// A room whose host believes `service` and lets these friends walk in.
+async fn friends_host(clock: Clock, service: &Service, friends: Option<Vec<u64>>) -> Room {
+    let host = host_pinning(clock, service, "host".into()).await;
+    host.set_friends(friends).await.unwrap();
+    host
+}
+
+/// What a friend with no link dials: the host's device key and no token of any invite.
+async fn no_link(host: &Room) -> RoomTicket {
+    RoomTicket {
+        addr: host_addr(host).await,
+        invite: InviteToken([0; 16]),
+    }
+}
+
+async fn join_as(key: &SecretKey, ticket: &RoomTicket, me: Profile) -> Result<Room> {
+    Room::join(endpoint(key).await, ticket, me).await
+}
+
+#[tokio::test]
+async fn a_friend_walks_in_with_no_link_and_nobody_else_does() {
+    let (_clock, c) = TestClock::new();
+    let service = Service::new();
+    let host = friends_host(c, &service, Some(vec![BIX])).await;
+    let door = no_link(&host).await;
+    let key = SecretKey::generate();
+    let bix = signed_in("bix", service.pass_for(BIX, peer(&key), WEEK));
+    let room = join_as(&key, &door, bix.clone()).await.unwrap();
+    let state = wait_state(&host, |s| s.members.len() == 2).await;
+    assert!(state.members[&room.me()].verified);
+    let event = tokio::time::timeout(WAIT, host.next_event()).await.unwrap();
+    assert!(
+        matches!(event, Some(RoomEvent::FriendJoined { discord, device })
+            if discord.get() == BIX && device == peer(&key)),
+        "{event:?}"
+    );
+    assert!(host.gate().unwrap().borrow().knocks.is_empty());
+
+    let refused = |why: String| assert!(why.contains("did not accept this invite"), "{why}");
+    // No pass.
+    refused(message(join(&SecretKey::generate(), &door, "eve").await));
+    // Signed in, and no friend of this host.
+    let eve = SecretKey::generate();
+    let pass = service.pass_for(BIX + 1, peer(&eve), WEEK);
+    refused(message(join_as(&eve, &door, signed_in("eve", pass)).await));
+    // The friend's pass, copied to another device.
+    refused(message(join_as(&SecretKey::generate(), &door, bix).await));
+    // A pass for the friend's account that the service never signed.
+    let forged = Service::new().pass_for(BIX, peer(&eve), WEEK);
+    refused(message(
+        join_as(&eve, &door, signed_in("eve", forged)).await,
+    ));
+    assert_eq!(host.state().borrow().members.len(), 2);
+}
+
+#[tokio::test]
+async fn with_friends_walk_in_off_a_friend_needs_a_link_and_knocks() {
+    let (_clock, c) = TestClock::new();
+    let service = Service::new();
+    let host = friends_host(c, &service, None).await;
+    let key = SecretKey::generate();
+    let bix = signed_in("bix", service.pass_for(BIX, peer(&key), WEEK));
+    let why = message(join_as(&key, &no_link(&host).await, bix.clone()).await);
+    assert!(why.contains("did not accept this invite"), "{why}");
+    let (_, ticket) = invite(&host, ASK).await;
+    let k = knock_as(&host, &key, &ticket, bix.clone()).await;
+    // Turning the setting on lets the friend in at the next try, and takes its knock away.
+    host.set_friends(Some(vec![BIX])).await.unwrap();
+    let room = join_as(&key, &no_link(&host).await, bix).await.unwrap();
+    assert!(finish(k).await.is_err());
+    wait_gate(&host, |g| g.knocks.is_empty()).await;
+    assert_eq!(
+        wait_state(&host, |s| s.members.len() == 2).await.members[&room.me()].name,
+        "bix"
+    );
+}
+
+#[tokio::test]
+async fn a_kicked_friend_does_not_walk_back_in() {
+    let (_clock, c) = TestClock::new();
+    let service = Service::new();
+    let host = friends_host(c, &service, Some(vec![BIX])).await;
+    let door = no_link(&host).await;
+    let key = SecretKey::generate();
+    let bix = signed_in("bix", service.pass_for(BIX, peer(&key), WEEK));
+    let room = join_as(&key, &door, bix.clone()).await.unwrap();
+    host.kick(room.me()).unwrap();
+    wait_state(&host, |s| s.members.len() == 1).await;
+    let why = message(join_as(&key, &door, bix.clone()).await);
+    assert!(why.contains("did not accept this invite"), "{why}");
+    // Through a link it knocks, as any kicked device does, even an open one.
+    let (_, ticket) = invite(&host, InvitePolicy::OPEN).await;
+    let k = knock_as(&host, &key, &ticket, bix).await;
+    assert!(host.gate().unwrap().borrow().knocks[0].kicked_before);
+    host.deny(k.knock).unwrap();
+    assert_eq!(refusal(finish(k).await), Reject::NotAdmitted);
+}
+
+#[tokio::test]
+async fn a_full_room_refuses_a_friend_at_once() {
+    let (_clock, c) = TestClock::new();
+    let service = Service::new();
+    let host = friends_host(c, &service, Some(vec![BIX])).await;
+    let (_, ticket) = invite(&host, InvitePolicy::OPEN).await;
+    let mut guests = Vec::new();
+    for i in 1..MAX_MEMBERS {
+        let name = format!("guest {i}");
+        guests.push(join(&SecretKey::generate(), &ticket, &name).await.unwrap());
+    }
+    let key = SecretKey::generate();
+    let bix = signed_in("bix", service.pass_for(BIX, peer(&key), WEEK));
+    let door = no_link(&host).await;
+    assert_eq!(
+        refusal(join_as(&key, &door, bix.clone()).await),
+        Reject::RoomFull
+    );
+    // A stranger still learns nothing.
+    let why = message(join(&SecretKey::generate(), &door, "eve").await);
+    assert!(why.contains("did not accept this invite"), "{why}");
+    guests.pop().unwrap().leave().await;
+    wait_state(&host, |s| s.members.len() == MAX_MEMBERS - 1).await;
+    join_as(&key, &door, bix).await.unwrap();
+}
+
 async fn host_addr(host: &Room) -> iroh::EndpointAddr {
     let (id, ticket) = invite(host, InvitePolicy::OPEN).await;
     host.revoke_invite(id).unwrap();

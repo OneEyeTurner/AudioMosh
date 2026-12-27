@@ -1684,10 +1684,24 @@ impl Actor {
         let answer = if peer == self.host {
             Answer::Unknown
         } else {
-            match self.gate.enter(&invite, peer, verified.as_ref(), &members, now) {
+            match self
+                .gate
+                .enter(&invite, peer, verified.as_ref(), &members, now)
+            {
                 Err(r) => r.into(),
-                Ok(Door::Rejoin | Door::Friend) => {
+                Ok(Door::Rejoin) => {
                     self.add(peer, me(name), verified, addr, Line { conn, ctrl }, None)
+                }
+                Ok(Door::Friend) => {
+                    let line = Line { conn, ctrl };
+                    let answer = self.add(peer, me(name), verified, addr, line, None);
+                    if let (Answer::Joined(..), Some(pass)) = (&answer, verified) {
+                        let _ = self.events.try_send(RoomEvent::FriendJoined {
+                            discord: pass.discord(),
+                            device: peer,
+                        });
+                    }
+                    answer
                 }
                 Ok(Door::Join(id)) => self.add(
                     peer,
@@ -2155,7 +2169,12 @@ async fn hello(accepting: Accepting, ctx: &Ctx) -> Result<First> {
     let now = (ctx.clock)();
     match first {
         First::Hello(mut g) => {
-            let checked = ctx.door.borrow().check(&g.invite, &g.peer, None, now);
+            // The actor checks the pass again when it asks the gate.
+            let verified = VerifiedPass::of(g.pass, ctx.keys, &g.peer, now);
+            let checked = ctx
+                .door
+                .borrow()
+                .check(&g.invite, &g.peer, verified.as_ref(), now);
             if let Err(refusal) = checked {
                 match refusal.reject() {
                     Some(reject) => refuse(&g.conn, &mut g.send, reject).await,

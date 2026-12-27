@@ -23,7 +23,7 @@ use mosh_core::invite::{Gate, InviteId, InvitePolicy, InviteToken, KnockId};
 use mosh_core::latency::{self, Delay};
 use mosh_core::looks::Looks;
 use mosh_core::love::{self, Loves, Play};
-use mosh_core::pass::{Pass, SERVICE_KEYS, ServiceKey, VerifiedPass};
+use mosh_core::pass::{DiscordId, Pass, SERVICE_KEYS, ServiceKey, VerifiedPass};
 use mosh_core::playing::{self, Playing, Shown};
 use mosh_core::progress::{self, Progress};
 use mosh_core::remote::{Desk, MediaAction, MediaResult, Remote};
@@ -280,6 +280,12 @@ pub enum RoomEvent {
     AdmitFailed {
         name: String,
         reason: Reject,
+    },
+    /// Host only: a friend walked in on their pass, with no invite and no knock, from `device`.
+    /// The app names the friend from its own list and says so when the device is new.
+    FriendJoined {
+        discord: DiscordId,
+        device: PeerId,
     },
     Kicked,
     /// The host ended the room for everyone, so there is no room to come back to.
