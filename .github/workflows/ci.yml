@@ -115,7 +115,7 @@ jobs:
       - name: Test
         run: |
           for i in 1 2 3 4 5 6; do
-            cargo nextest run -p mosh-engine --no-fail-fast || true
+            cargo nextest run -p mosh-engine --no-fail-fast --success-output final 2>&1 | grep -aE "DBG play: (frame|file)|FAIL|Summary|panicked|settles|share came" || true
           done
       # The debug build skips code under cfg(not(debug_assertions)), so check the release profile too.
       # It runs here rather than in build-app so the proof job does not wait for it.
