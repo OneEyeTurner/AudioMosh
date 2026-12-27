@@ -15,7 +15,7 @@ use mosh_core::ids::PeerId;
 use mosh_core::invite::{
     InviteId, InvitePolicy, InviteStatus, InviteToken, KNOCK_TIMEOUT_MS, KnockId,
 };
-use mosh_core::pass::{KeyId, Pass, ServiceKey};
+use mosh_core::pass::{DiscordId, KeyId, Pass, ServiceKey};
 use mosh_core::room::{Profile, Reject, RoomState, succession};
 use mosh_core::wire::{ALPN_31, FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, Version};
 use tokio::sync::oneshot;
@@ -769,6 +769,14 @@ async fn adas_room(service: &Service, ada: &Friend) -> (Room, iroh::EndpointAddr
     (room, at)
 }
 
+/// The friend's Discord id, as their checked pass names it.
+fn id(service: &Service, who: &Friend) -> DiscordId {
+    let checked = who
+        .pass
+        .verify(service.pinned(), &peer(&who.key), wall_clock()());
+    checked.unwrap().discord()
+}
+
 /// Ada invites Bix, whose lobby is open. He takes the card, his lobby closes and he joins.
 async fn invite_and_accept(
     service: &Service,
@@ -780,11 +788,7 @@ async fn invite_and_accept(
     let lobby = bix.lobby().await;
     ada.knows(&[(bix, lobby.hint())]);
     bix.knows(&[(ada, PeerAddr::default())]);
-    let bix_id = bix
-        .pass
-        .verify(service.pinned(), &peer(&bix.key), wall_clock()())
-        .unwrap()
-        .discord();
+    let bix_id = id(service, bix);
     room.invite_friend(bix_id).await.unwrap();
     assert_eq!(
         wait_gate(room, |g| !g.invited.is_empty()).await.invited,
@@ -838,6 +842,22 @@ async fn inviting_a_kicked_friend_lets_them_back_in() {
     let _bixs = invite_and_accept(&service, &room, &at, &ada, &bix).await;
     wait_state(&room, |s| s.members.len() == 2).await;
     wait_gate(&room, |g| g.invited.is_empty() && g.knocks.is_empty()).await;
+}
+
+#[tokio::test]
+async fn a_friend_in_the_room_cannot_be_invited() {
+    let service = Service::new();
+    let [ada, bix] = [1, 2].map(|n| Friend::new(&service, BIX + n));
+    let (room, at) = adas_room(&service, &ada).await;
+    let _bixs = invite_and_accept(&service, &room, &at, &ada, &bix).await;
+    wait_gate(&room, |g| g.invited.is_empty()).await;
+
+    let refused = room.invite_friend(id(&service, &bix)).await.err();
+    let why = refused.expect("the invite went out").to_string();
+    assert!(why.contains("already in the room"), "{why}");
+    let laptop = Friend::new(&service, bix.discord);
+    let why = message(laptop.dial(peer(&ada.key), &at, "bix 2").await);
+    assert!(why.contains("did not accept this invite"), "{why}");
 }
 
 /// The address of a host, read from a link it makes, then turned off again.

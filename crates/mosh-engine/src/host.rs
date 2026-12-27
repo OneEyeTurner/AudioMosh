@@ -12,8 +12,8 @@ use mosh_core::busy::{self, Menu};
 use mosh_core::chatter::{Feeling, Floor, Said, Say, feeling_of};
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
 use mosh_core::invite::{
-    Door, DoorList, Gate, InviteError, InviteId, InviteInfo, InvitePolicy, InviteToken, Knock,
-    KnockId, Refusal,
+    Door, DoorList, FriendInvite, Gate, InviteError, InviteId, InviteInfo, InvitePolicy,
+    InviteToken, Knock, KnockId, Refusal,
 };
 use mosh_core::latency;
 use mosh_core::looks::Looks;
@@ -196,7 +196,10 @@ pub(crate) enum Why {
 pub(crate) enum HostCmd {
     Arrive(Arrival),
     /// The host invited this friend from Discord.
-    InviteFriend(DiscordId),
+    InviteFriend {
+        friend: DiscordId,
+        reply: oneshot::Sender<FriendInvite>,
+    },
     /// That invite could not be sent.
     UninviteFriend(DiscordId),
     /// The handshake task of a knock gave up: its guest left or its connection closed.
@@ -1169,9 +1172,11 @@ impl Actor {
     fn handle(&mut self, cmd: HostCmd, now_ms: u64) {
         match cmd {
             HostCmd::Arrive(a) => self.arrive(a),
-            HostCmd::InviteFriend(friend) => {
-                self.gate.invite_friend(friend, (self.clock)());
+            HostCmd::InviteFriend { friend, reply } => {
+                let members = self.member_keys();
+                let noted = self.gate.invite_friend(friend, &members, (self.clock)());
                 self.gate_dirty = true;
+                let _ = reply.send(noted);
             }
             HostCmd::UninviteFriend(friend) => {
                 self.gate.uninvite_friend(friend);

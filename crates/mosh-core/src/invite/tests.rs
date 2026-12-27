@@ -2405,7 +2405,7 @@ fn an_invited_friend_walks_in_whatever_the_setting_and_the_list_say() {
         let mut g = Gate::default();
         let ask = make(&mut g, 1, ASK);
         g.set_friends(friends);
-        g.invite_friend(id(BIX), T0);
+        g.invite_friend(id(BIX), &[], T0);
         assert_eq!(g.invited(T0), [id(BIX)]);
         assert_eq!(bix_dials(&mut g, 7, T0), Ok(Door::Friend));
         // Through a link that asks first, too.
@@ -2431,7 +2431,7 @@ fn an_invite_needs_the_friends_own_pass_in_date() {
     let mut g = Gate::default();
     let p = VerifiedPass::for_test(BIX, peer(7), T0);
     let end = T0 + CLOCK_SKEW_MS;
-    g.invite_friend(id(BIX), T0 + 1);
+    g.invite_friend(id(BIX), &[], T0 + 1);
     // No pass, then the friend's own pass replayed from another device.
     for (n, p) in [(7, None), (8, Some(&p))] {
         assert_eq!(arrive(&mut g, 99, n, p, &[], T0 + 1), Err(Refusal::Unknown));
@@ -2451,7 +2451,7 @@ fn an_invite_needs_the_friends_own_pass_in_date() {
 #[test]
 fn an_invite_ends_at_its_expiry_even_between_the_door_and_the_gate() {
     let mut g = Gate::default();
-    g.invite_friend(id(BIX), T0);
+    g.invite_friend(id(BIX), &[], T0);
     let end = T0 + INVITE_TTL_MS;
     let p = pass(BIX, 7);
     let list = g.door_list(&[]);
@@ -2472,7 +2472,7 @@ fn an_invite_ends_at_its_expiry_even_between_the_door_and_the_gate() {
 #[test]
 fn a_full_room_refuses_an_invited_friend_and_keeps_the_invite() {
     let mut g = Gate::default();
-    g.invite_friend(id(BIX), T0);
+    g.invite_friend(id(BIX), &[], T0);
     let p = pass(BIX, 7);
     let full = room_of(MAX_MEMBERS);
     assert_eq!(
@@ -2487,7 +2487,7 @@ fn a_full_room_refuses_an_invited_friend_and_keeps_the_invite() {
 fn an_invited_friend_with_a_link_that_lets_it_join_uses_the_link_and_the_invite() {
     let mut g = Gate::default();
     let open = make(&mut g, 1, InvitePolicy::OPEN);
-    g.invite_friend(id(BIX), T0);
+    g.invite_friend(id(BIX), &[], T0);
     assert_eq!(
         arrive(&mut g, 1, 7, Some(&pass(BIX, 7)), &[], T0),
         Ok(Door::Join(open))
@@ -2501,8 +2501,8 @@ fn an_invited_friend_with_a_link_that_lets_it_join_uses_the_link_and_the_invite(
 #[test]
 fn the_invite_is_used_up_when_one_device_joins() {
     let mut g = Gate::default();
-    g.invite_friend(id(BIX), T0);
-    g.invite_friend(id(BIX + 1), T0);
+    g.invite_friend(id(BIX), &[], T0);
+    g.invite_friend(id(BIX + 1), &[], T0);
     // Until one is in, any device of the friend's may take it.
     assert_eq!(bix_dials(&mut g, 7, T0), Ok(Door::Friend));
     assert_eq!(bix_dials(&mut g, 8, T0), Ok(Door::Friend));
@@ -2534,7 +2534,7 @@ fn an_admitted_knock_uses_up_the_friends_invite() {
         Ok(Door::Knock(ask))
     );
     let (k, _) = g.knock(peer(7), "bix".into(), ask, T0).unwrap();
-    g.invite_friend(id(BIX), T0);
+    g.invite_friend(id(BIX), &[], T0);
     g.admit(k).unwrap();
     g.joined(peer(7), Some(ask));
     assert_eq!(g.invited(T0), []);
@@ -2575,7 +2575,7 @@ fn an_invite_forgives_an_earlier_kick_or_denial_for_good() {
             let mut g = before.clone();
             let invited = T0 + 1000;
             assert_eq!(bix_dials(&mut g, n, invited), Err(Refusal::Unknown));
-            g.invite_friend(id(BIX), invited);
+            g.invite_friend(id(BIX), &[], invited);
             assert_eq!(bix_dials(&mut g, n, invited), Ok(Door::Friend));
             g.joined(peer(n), None);
             // The invite is gone, the denial's 10 minutes are not over, and friends walk in.
@@ -2598,7 +2598,7 @@ fn an_invite_forgives_a_device_turned_away_before_it_showed_its_account() {
     let (k, _) = denied.knock(peer(7), "bix".into(), ask, T0).unwrap();
     denied.deny(k, T0).unwrap();
     for mut g in [kicked, denied] {
-        g.invite_friend(id(BIX), T0 + 1);
+        g.invite_friend(id(BIX), &[], T0 + 1);
         assert_eq!(bix_dials(&mut g, 7, T0 + 1), Ok(Door::Friend));
         g.joined(peer(7), None);
         let later = T0 + 1 + INVITE_TTL_MS;
@@ -2610,18 +2610,18 @@ fn an_invite_forgives_a_device_turned_away_before_it_showed_its_account() {
 #[test]
 fn a_kick_after_the_invite_shuts_the_door_again() {
     let mut g = gate_that_kicked_bix();
-    g.invite_friend(id(BIX), T0 + 1);
+    g.invite_friend(id(BIX), &[], T0 + 1);
     assert_eq!(bix_dials(&mut g, 7, T0 + 1), Ok(Door::Friend));
     g.joined(peer(7), None);
     // Invited once more for their laptop, then kicked.
-    g.invite_friend(id(BIX), T0 + 2);
+    g.invite_friend(id(BIX), &[], T0 + 2);
     g.kicked(peer(7));
     assert_eq!(g.invited(T0 + 2), []);
     for n in [7, 8] {
         assert_eq!(bix_dials(&mut g, n, T0 + 2), Err(Refusal::Unknown));
     }
     // The host may change its mind again.
-    g.invite_friend(id(BIX), T0 + 3);
+    g.invite_friend(id(BIX), &[], T0 + 3);
     assert_eq!(bix_dials(&mut g, 7, T0 + 3), Ok(Door::Friend));
 }
 
@@ -2635,7 +2635,7 @@ fn a_denial_after_the_invite_drops_it() {
         Ok(Door::Knock(ask))
     );
     let (k, _) = g.knock(peer(7), "bix".into(), ask, T0).unwrap();
-    g.invite_friend(id(BIX), T0);
+    g.invite_friend(id(BIX), &[], T0);
     g.deny(k, T0 + 1).unwrap();
     assert_eq!(g.invited(T0 + 1), []);
     for n in [7, 8] {
@@ -2648,7 +2648,7 @@ fn a_denial_after_the_invite_drops_it() {
 fn a_device_turned_away_since_the_invite_cannot_take_it_up() {
     let mut kicked = Gate::default();
     let open = make(&mut kicked, 1, InvitePolicy::OPEN);
-    kicked.invite_friend(id(BIX), T0);
+    kicked.invite_friend(id(BIX), &[], T0);
     assert_eq!(
         arrive(&mut kicked, 1, 7, None, &[], T0),
         Ok(Door::Join(open))
@@ -2657,7 +2657,7 @@ fn a_device_turned_away_since_the_invite_cannot_take_it_up() {
     kicked.kicked(peer(7));
     let mut denied = Gate::default();
     let ask = make(&mut denied, 1, ASK);
-    denied.invite_friend(id(BIX), T0);
+    denied.invite_friend(id(BIX), &[], T0);
     let (k, _) = denied.knock(peer(7), "x".into(), ask, T0).unwrap();
     denied.deny(k, T0).unwrap();
     for mut g in [kicked, denied] {
@@ -2680,7 +2680,7 @@ fn an_invite_forgives_no_one_else() {
     );
     g.joined(peer(5), None);
     g.kicked(peer(5));
-    g.invite_friend(id(BIX), T0 + 1);
+    g.invite_friend(id(BIX), &[], T0 + 1);
     assert_eq!(bix_dials(&mut g, 7, T0 + 1), Ok(Door::Friend));
     // On Cy's own device, on a new one, and signed in on the device BIX was let in on.
     for n in [5, 6, 7] {
@@ -2694,11 +2694,11 @@ fn an_invite_forgives_no_one_else() {
 #[test]
 fn an_invite_taken_back_or_never_used_forgives_nothing() {
     let mut g = gate_that_kicked_bix();
-    g.invite_friend(id(BIX), T0 + 1);
+    g.invite_friend(id(BIX), &[], T0 + 1);
     g.uninvite_friend(id(BIX));
     assert_eq!(g.invited(T0 + 1), []);
     assert_eq!(bix_dials(&mut g, 7, T0 + 1), Err(Refusal::Unknown));
-    g.invite_friend(id(BIX), T0 + 2);
+    g.invite_friend(id(BIX), &[], T0 + 2);
     assert_eq!(
         bix_dials(&mut g, 7, T0 + 2 + INVITE_TTL_MS),
         Err(Refusal::Unknown)
@@ -2706,9 +2706,155 @@ fn an_invite_taken_back_or_never_used_forgives_nothing() {
 }
 
 #[test]
+fn turning_off_every_link_ends_the_friend_invites() {
+    let mut g = Gate::default();
+    g.invite_friend(id(BIX), &[], T0);
+    assert_eq!(bix_dials(&mut g, 7, T0), Ok(Door::Friend));
+    g.revoke_all(&[]);
+    assert_eq!(g.invited(T0), []);
+    assert_eq!(bix_dials(&mut g, 7, T0), Err(Refusal::Unknown));
+}
+
+/// The invited friend is let through, or meets a full room, and never gets a seat.
+#[test]
+fn an_invited_friend_who_never_got_a_seat_is_forgiven_nothing() {
+    let mut unseen = gate_with_friends(&[BIX]);
+    let open = make(&mut unseen, 1, InvitePolicy::OPEN);
+    unseen.joined(peer(7), Some(open));
+    unseen.kicked(peer(7));
+    let turned_away = [gate_that_kicked_bix(), gate_that_denied_bix(), unseen];
+    for (before, seats) in turned_away.iter().flat_map(|g| [(g, 0), (g, MAX_MEMBERS)]) {
+        let mut g = before.clone();
+        g.invite_friend(id(BIX), &[], T0 + 1);
+        let want = if seats == 0 {
+            Ok(Door::Friend)
+        } else {
+            Err(Refusal::Full)
+        };
+        // The marks change nothing while the invite stands, however often the friend tries.
+        for _ in 0..2 {
+            let p = pass(BIX, 7);
+            let door = arrive(&mut g, 99, 7, Some(&p), &room_of(seats), T0 + 1);
+            assert_eq!(door, want);
+        }
+        let later = T0 + 1 + INVITE_TTL_MS;
+        for n in [7, 8] {
+            assert_eq!(bix_dials(&mut g, n, later), Err(Refusal::Unknown));
+        }
+    }
+}
+
+#[test]
+fn an_invited_friend_who_never_got_a_seat_lifts_no_one_elses_kick() {
+    let cy = pass(BIX + 1, 7);
+    let mut g = gate_with_friends(&[BIX + 1]);
+    let open = make(&mut g, 1, InvitePolicy::OPEN);
+    // Cy was kicked on the computer they share with BIX.
+    assert_eq!(arrive(&mut g, 99, 7, Some(&cy), &[], T0), Ok(Door::Friend));
+    g.joined(peer(7), None);
+    g.kicked(peer(7));
+    g.invite_friend(id(BIX), &[], T0 + 1);
+    assert_eq!(bix_dials(&mut g, 7, T0 + 1), Ok(Door::Friend));
+    assert_eq!(
+        arrive(&mut g, 1, 7, Some(&cy), &[], T0 + 1),
+        Ok(Door::Knock(open))
+    );
+}
+
+/// A gate that turned device 8 away at `T0` while it was signed out: by a kick, and by a denial.
+fn gates_that_turned_device_8_away() -> [Gate; 2] {
+    let mut kicked = gate_with_friends(&[BIX]);
+    let open = make(&mut kicked, 1, InvitePolicy::OPEN);
+    kicked.joined(peer(8), Some(open));
+    kicked.kicked(peer(8));
+    let mut denied = gate_with_friends(&[BIX]);
+    let ask = make(&mut denied, 1, ASK);
+    let (k, _) = denied.knock(peer(8), "x".into(), ask, T0).unwrap();
+    denied.deny(k, T0).unwrap();
+    [kicked, denied]
+}
+
+#[test]
+fn a_mark_from_before_the_invite_never_reaches_the_forgiven_account() {
+    for mut g in gates_that_turned_device_8_away() {
+        g.invite_friend(id(BIX), &[], T0 + 1);
+        assert_eq!(bix_dials(&mut g, 7, T0 + 1), Ok(Door::Friend));
+        g.joined(peer(7), None);
+        // BIX signs in on the device that was turned away. Its own mark holds.
+        assert_eq!(bix_dials(&mut g, 8, T0 + 2), Err(Refusal::Unknown));
+        assert_eq!(bix_dials(&mut g, 7, T0 + 2), Ok(Door::Friend));
+    }
+}
+
+#[test]
+fn a_mark_from_after_the_invite_still_reaches_the_forgiven_account() {
+    // The host invited BIX before it turned the signed-out device away. BIX was seated before
+    // that, or after.
+    for seated_first in [true, false] {
+        for kick in [true, false] {
+            let mut g = gate_with_friends(&[BIX]);
+            let ask = make(&mut g, 1, ASK);
+            g.invite_friend(id(BIX), &[], T0);
+            assert_eq!(bix_dials(&mut g, 7, T0), Ok(Door::Friend));
+            if seated_first {
+                g.joined(peer(7), None);
+            }
+            g.tick(T0 + 1);
+            let (k, _) = g.knock(peer(8), "x".into(), ask, T0 + 1).unwrap();
+            if kick {
+                g.admit(k).unwrap();
+                g.joined(peer(8), Some(ask));
+                g.kicked(peer(8));
+            } else {
+                g.deny(k, T0 + 1).unwrap();
+            }
+            g.tick(T0 + 2);
+            if !seated_first {
+                g.joined(peer(7), None);
+            }
+            assert_eq!(bix_dials(&mut g, 8, T0 + 3), Err(Refusal::Unknown));
+            assert_eq!(bix_dials(&mut g, 7, T0 + 3), Err(Refusal::Unknown));
+        }
+    }
+}
+
+#[test]
+fn a_friend_in_the_room_cannot_be_invited() {
+    let mut g = Gate::default();
+    g.invite_friend(id(BIX), &[], T0);
+    assert_eq!(bix_dials(&mut g, 7, T0), Ok(Door::Friend));
+    g.joined(peer(7), None);
+    let members = [peer(7)];
+    assert_eq!(g.invite_friend(id(BIX), &members, T0), FriendInvite::InRoom);
+    assert_eq!(g.invited(T0), []);
+    let second = pass(BIX, 8);
+    assert_eq!(
+        arrive(&mut g, 99, 8, Some(&second), &members, T0),
+        Err(Refusal::Unknown)
+    );
+    // Someone else can be, and so can BIX once they have left.
+    let cy = g.invite_friend(id(BIX + 1), &members, T0);
+    assert_eq!(cy, FriendInvite::New);
+    assert_eq!(g.invite_friend(id(BIX), &[], T0), FriendInvite::New);
+}
+
+#[test]
+fn inviting_again_says_the_invite_stood_and_restarts_its_time() {
+    let mut g = Gate::default();
+    let end = T0 + INVITE_TTL_MS;
+    assert_eq!(g.invite_friend(id(BIX), &[], T0), FriendInvite::New);
+    let again = g.invite_friend(id(BIX), &[], end - 1);
+    assert_eq!(again, FriendInvite::Renewed);
+    let renewed_end = end - 1 + INVITE_TTL_MS;
+    assert_eq!(bix_dials(&mut g, 7, renewed_end - 1), Ok(Door::Friend));
+    let anew = g.invite_friend(id(BIX), &[], renewed_end);
+    assert_eq!(anew, FriendInvite::New, "the old one had ended");
+}
+
+#[test]
 fn a_door_list_never_prints_an_invited_id() {
     let mut g = Gate::default();
-    g.invite_friend(id(BIX), T0);
+    g.invite_friend(id(BIX), &[], T0);
     let printed = format!("{:?} {g:?}", g.door_list(&[]));
     assert!(!printed.contains(&BIX.to_string()), "{printed}");
 }
@@ -2739,7 +2885,7 @@ proptest! {
             let ask = make(&mut g, 1, ASK);
             let open = make(&mut g, 2, InvitePolicy::OPEN);
             if invited == Some(T0) {
-                g.invite_friend(id(BIX), T0);
+                g.invite_friend(id(BIX), &[], T0);
             }
             if denied {
                 let (k, _) = g.knock(peer(7), "bix".into(), ask, T0).unwrap();
@@ -2763,7 +2909,7 @@ proptest! {
             let ids = if listed { vec![BIX] } else { vec![] };
             g.set_friends(setting.then_some(ids));
             if invited == Some(T0 + 1) {
-                g.invite_friend(id(BIX), T0 + 1);
+                g.invite_friend(id(BIX), &[], T0 + 1);
             }
             (g, open)
         };

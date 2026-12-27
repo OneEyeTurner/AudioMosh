@@ -638,6 +638,23 @@ async fn an_invite_that_could_not_be_sent_lists_nobody() {
 }
 
 #[tokio::test]
+async fn a_failed_second_invite_leaves_the_first_standing() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let (room, _) = hosted_by(&ada).await;
+    let bix_lobby = bix.lobby().await;
+    ada.knows(&[(&bix, bix_lobby.hint())]);
+    room.invite_friend(id(&bix)).await.unwrap();
+
+    bix_lobby.close().await;
+    ada.knows(&[(&bix, PeerAddr::default())]);
+    let failed = room.invite_friend(id(&bix)).await.unwrap_err();
+    assert!(failed.to_string().contains("could not reach"), "{failed}");
+    // Answered after every command before it, so the view is as new as the failure.
+    room.set_known(Vec::new()).await.unwrap();
+    assert_eq!(room.gate_watch().borrow().invited, [id(&bix)]);
+}
+
+#[tokio::test]
 async fn a_rooms_asking_does_not_keep_a_dropped_friend_link_answering() {
     let (ada, bix) = (person(ADA), person(BIX));
     let (room, room_at) = hosted_by(&ada).await;

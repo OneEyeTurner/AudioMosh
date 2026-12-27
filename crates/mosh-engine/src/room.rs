@@ -20,7 +20,7 @@ use mosh_core::busy::{self, Menu};
 use mosh_core::chatter::{Feeling, Floor, Said, Say};
 use mosh_core::friend::{Invite, Seen};
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
-use mosh_core::invite::{Gate, InviteId, InvitePolicy, InviteToken, KnockId};
+use mosh_core::invite::{FriendInvite, Gate, InviteId, InvitePolicy, InviteToken, KnockId};
 use mosh_core::latency::{self, Delay};
 use mosh_core::looks::Looks;
 use mosh_core::love::{self, Loves, Play};
@@ -1399,7 +1399,7 @@ impl Room {
         self.host_cmd(HostCmd::Retire(id))
     }
 
-    /// Host only: [`Room::revoke_invite`] for every invite.
+    /// Host only: [`Room::revoke_invite`] for every invite, and takes back the friend invites.
     pub fn revoke_all_invites(&self) -> Result<()> {
         self.host_cmd(HostCmd::RevokeAll)
     }
@@ -1420,8 +1420,9 @@ impl Room {
     }
 
     /// Host only: invites the Discord friend `friend` on every device this app knows of theirs,
-    /// and notes them in [`GateView::invited`]. `Ok` once one device took the frame; when none
-    /// did, the note is taken back.
+    /// and notes them in [`GateView::invited`]. `Ok` once one device took the frame. When none
+    /// did, a note this call made is taken back, and one that stood before it stays. Fails for a
+    /// friend who is in the room.
     pub async fn invite_friend(&self, friend: DiscordId) -> Result<()> {
         if !self.is_host() {
             bail!("only the host can do that");
@@ -1436,15 +1437,22 @@ impl Room {
             bail!("AudioMosh has not seen a device of this friend yet");
         }
         // Noted before it is sent, so the host knows the friend by the time they dial.
-        self.host_cmd(HostCmd::InviteFriend(friend))?;
+        let (reply, answer) = oneshot::channel();
+        self.host_cmd(HostCmd::InviteFriend { friend, reply })?;
+        let noted = answer.await?;
+        if noted == FriendInvite::InRoom {
+            bail!("this friend is already in the room");
+        }
         let invite = Invite {
             headcount: headcount as u8,
             capacity: MAX_MEMBERS as u8,
         };
         let sent = link.send_invite_to_friend(&self.endpoint, &devices, invite);
         if !sent.await {
-            // A room that closed or changed hands meanwhile has no note left to take back.
-            let _ = self.host_cmd(HostCmd::UninviteFriend(friend));
+            if noted == FriendInvite::New {
+                // A room that closed or changed hands meanwhile has no note left to take back.
+                let _ = self.host_cmd(HostCmd::UninviteFriend(friend));
+            }
             bail!("could not reach this friend");
         }
         Ok(())
