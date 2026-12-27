@@ -83,6 +83,10 @@ impl FriendLink {
         let sent = async {
             let conn = endpoint.connect(addr, ALPN).await.ok()?;
             let (mut send, _recv) = conn.open_bi().await.ok()?;
+            // Signed out while this dialed: the pass stays here.
+            if self.revoked() {
+                return None;
+            }
             write_frame(&mut send, &msg.to_bytes()).await?;
             Some(conn)
         };

@@ -807,3 +807,77 @@ async fn unfriending_takes_the_friends_invite_away() {
     assert!(invites.borrow().is_empty());
     assert_eq!(bix.link.take_invite(id(&ada)), None);
 }
+
+/// The next connection to `endpoint`, held before its handshake: the dialer waits in its connect
+/// until [`heard`] takes it.
+async fn dialed(endpoint: &Endpoint) -> iroh::endpoint::Incoming {
+    let incoming = tokio::time::timeout(WAIT, endpoint.accept()).await;
+    incoming
+        .expect("a dial in time")
+        .expect("the endpoint is up")
+}
+
+/// The frame the dialer writes on its first stream. `None` when it goes without writing one.
+async fn heard(incoming: iroh::endpoint::Incoming) -> Option<Vec<u8>> {
+    let read = async {
+        let conn = incoming.accept().ok()?.await.ok()?;
+        let (_send, mut recv) = conn.accept_bi().await.ok()?;
+        let bytes = recv.read_to_end(1024).await.ok()?;
+        conn.close(0u32.into(), b"");
+        // The frame, after its two bytes of length.
+        bytes.get(2..).map(<[u8]>::to_vec)
+    };
+    let read = tokio::time::timeout(WAIT, read).await;
+    read.expect("the dialer finishes in time")
+}
+
+#[tokio::test]
+async fn a_revoked_link_sends_no_invite_even_one_already_dialing() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let peer = bix.endpoint().await;
+    let to = dial(bix.device, &hint(&peer));
+    let from = ada.endpoint().await;
+    let invite = Invite {
+        headcount: 1,
+        capacity: MAX_MEMBERS as u8,
+    };
+    let send = || {
+        let (link, from, to) = (ada.link.clone(), from.clone(), to.clone());
+        tokio::spawn(async move { link.send_invite(&from, to, invite).await })
+    };
+
+    let sending = send();
+    let incoming = dialed(&peer).await;
+    ada.link.revoke();
+    assert_eq!(heard(incoming).await, None);
+    assert!(!sending.await.unwrap());
+
+    let sending = send();
+    assert_eq!(heard(dialed(&peer).await).await, None);
+    assert!(!sending.await.unwrap());
+}
+
+#[tokio::test]
+async fn a_rooms_asking_stops_once_its_link_is_revoked() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let (room, _) = hosted_by(&ada).await;
+    let peer = bix.endpoint().await;
+    let at = hint(&peer);
+    ada.knows(&[(&bix, at.clone())]);
+    let mut seen = room.friends_seen().expect("Ada is signed in");
+    let first = heard(dialed(&peer).await).await.expect("an ask");
+    assert_eq!(Msg::parse(&first), Ok(Msg::Ask { pass: ada.pass }));
+
+    // Each new book starts a round. Revoked while this one's ask dials, it says nothing.
+    ada.knows(&[(&bix, at.clone())]);
+    let incoming = dialed(&peer).await;
+    ada.link.revoke();
+    assert_eq!(heard(incoming).await, None);
+
+    // The next round does not dial, and the asking ends.
+    ada.knows(&[(&bix, at)]);
+    let ended = tokio::time::timeout(WAIT, seen.wait_for(|_| false)).await;
+    assert!(ended.expect("the asking ended").is_err());
+    let again = tokio::time::timeout(Duration::from_secs(1), peer.accept()).await;
+    assert!(again.is_err(), "a revoked link dialed");
+}

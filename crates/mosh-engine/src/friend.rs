@@ -169,9 +169,9 @@ impl FriendLink {
         Ok(Self(inner))
     }
 
-    /// Stops this link for good, at once: no endpoint of this device answers on it again, and an
-    /// answer not yet written is not sent. The app calls it when the account signs out or its
-    /// pass is replaced or runs out.
+    /// Stops this link for good, at once: no endpoint of this device answers on it again, and it
+    /// writes its pass nowhere again, in an answer, an ask or an invite. The app calls it when
+    /// the account signs out or its pass is replaced or runs out.
     pub fn revoke(&self) {
         self.0.revoked.store(true, Relaxed);
         local(self.0.device, |l| {
@@ -305,7 +305,7 @@ impl FriendLink {
             let peer = PeerId(*conn.remote_id().as_bytes());
             let (mut send, mut recv) = conn.open_bi().await.ok()?;
             let ask = Msg::Ask {
-                pass: link.upgrade()?.pass,
+                pass: unrevoked(link)?.0.pass,
             };
             write_frame(&mut send, &ask.to_bytes()).await?;
             let frame = read_frame(&mut recv).await?;
@@ -349,6 +349,11 @@ impl Drop for InRoom {
             }
         });
     }
+}
+
+/// `link` while it lives and is not revoked.
+fn unrevoked(link: &Weak<Inner>) -> Option<FriendLink> {
+    link.upgrade().map(FriendLink).filter(|l| !l.revoked())
 }
 
 /// The link that answers for this device, unless it was revoked.
@@ -472,7 +477,7 @@ async fn poll(endpoint: Endpoint, link: Weak<Inner>, seen: watch::Sender<Vec<See
     let mut last: HashMap<PeerId, (Heard, Instant)> = HashMap::new();
     loop {
         book_set.borrow_and_update();
-        let Some(devices) = link.upgrade().map(|l| l.book.borrow().devices()) else {
+        let Some(devices) = unrevoked(&link).map(|l| l.0.book.borrow().devices()) else {
             return;
         };
         last.retain(|device, _| devices.iter().any(|(known, _)| known == device));
