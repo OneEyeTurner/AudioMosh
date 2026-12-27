@@ -23,11 +23,13 @@ use mosh_core::invite::{Gate, InviteId, InvitePolicy, InviteToken, KnockId};
 use mosh_core::latency::{self, Delay};
 use mosh_core::looks::Looks;
 use mosh_core::love::{self, Loves, Play};
+use mosh_core::pass::{Pass, SERVICE_KEYS, ServiceKey, VerifiedPass};
 use mosh_core::playing::{self, Playing, Shown};
 use mosh_core::progress::{self, Progress};
 use mosh_core::remote::{Desk, MediaAction, MediaResult, Remote};
 use mosh_core::room::{
-    Intent, Profile, Reject, RoomState, SourceInfo, join, move_host, promote, succession,
+    Checked, Intent, Profile, Reject, RoomState, SourceInfo, join_as, move_host, promote,
+    succession,
 };
 use mosh_core::shot::{Shot, Volley};
 use mosh_core::turns::TurnRule;
@@ -481,6 +483,8 @@ impl Replay {
 /// What the handle and the driver share.
 pub(crate) struct Shared {
     me: AtomicU8,
+    /// This member's pass, which each `Hello` it sends carries.
+    pass: Mutex<Option<Pass>>,
     end_on_leave: AtomicBool,
     link: RwLock<Link>,
     /// Lock order: `replay`, then `link`. The handle records and sends under `replay`, and the
@@ -489,9 +493,10 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
-    pub(crate) fn new(me: MemberIdx, avatar: Avatar) -> Self {
+    pub(crate) fn new(me: MemberIdx, avatar: Avatar, pass: Option<Pass>) -> Self {
         Self {
             me: AtomicU8::new(me.0),
+            pass: Mutex::new(pass),
             end_on_leave: AtomicBool::new(false),
             link: RwLock::new(Link::Down),
             replay: Mutex::new(Replay {
@@ -499,6 +504,10 @@ impl Shared {
                 ..Replay::default()
             }),
         }
+    }
+
+    pub(crate) fn pass(&self) -> Option<Pass> {
+        *self.pass.lock().unwrap()
     }
 
     /// This member's alien as it last chose it.
@@ -561,16 +570,18 @@ impl Room {
     /// Opens a room on `endpoint`, with no invite. Make one with [`Room::invite`]. `me` is the
     /// host's name and alien; a bare name brings the default alien.
     pub async fn host(endpoint: Endpoint, me: Profile) -> Result<Room> {
-        Room::start_host(endpoint, me, [], wall_clock()).await
+        Room::start_host(endpoint, me, [], wall_clock(), SERVICE_KEYS).await
     }
 
     /// [`Room::host`] on the gate's `clock`, with the `vouched` devices let in on their keys
-    /// alone, as a host that took over a room lets in its members.
+    /// alone, as a host that took over a room lets in its members. It believes a pass that one
+    /// of `keys` signed, its own included.
     pub(crate) async fn start_host(
         endpoint: Endpoint,
         me_as: Profile,
         vouched: impl IntoIterator<Item = PeerId>,
         clock: Clock,
+        keys: &'static [ServiceKey],
     ) -> Result<Room> {
         let mut state = RoomState {
             id: RoomId(rand::random()),
@@ -582,14 +593,19 @@ impl Room {
         if !addr::relay_less(&endpoint) {
             let _ = tokio::time::timeout(HOME_RELAY_WAIT, endpoint.online()).await;
         }
-        let me = join(&mut state, host, me_as.clone(), addr::own_hint(&endpoint))?;
+        let checked = Checked {
+            legacy_queue: false,
+            verified: VerifiedPass::of(me_as.pass, keys, &host, clock()).is_some(),
+        };
+        let own = addr::own_hint(&endpoint);
+        let me = join_as(&mut state, host, me_as.clone(), own, checked)?;
         let first = Next::Host {
             state: state.clone(),
             vouched: vouched.into_iter().collect(),
             changed: None,
             first: Vec::new(),
         };
-        Ok(Room::start(endpoint, me_as, me, state, first, clock))
+        Ok(Room::start(endpoint, me_as, me, state, first, clock, keys))
     }
 
     pub async fn join(endpoint: Endpoint, ticket: &RoomTicket, me: Profile) -> Result<Room> {
@@ -610,7 +626,15 @@ impl Room {
         closer.0 = None;
         let (me, state) = (c.me, c.state.clone());
         let first = Next::Guest(c);
-        Ok(Room::start(endpoint, me_as, me, state, first, wall_clock()))
+        Ok(Room::start(
+            endpoint,
+            me_as,
+            me,
+            state,
+            first,
+            wall_clock(),
+            SERVICE_KEYS,
+        ))
     }
 
     /// Comes back to the room `id` on this device's key, with no invite: dials each contact in
@@ -666,6 +690,7 @@ impl Room {
                 state,
                 Next::Guest(c),
                 wall_clock(),
+                SERVICE_KEYS,
             ));
         }
         Err(heard.error())
@@ -678,6 +703,7 @@ impl Room {
         state: RoomState,
         first: Next,
         clock: Clock,
+        keys: &'static [ServiceKey],
     ) -> Room {
         let (state_tx, state_rx) = watch::channel(state);
         let (playing_tx, playing_rx) = watch::channel(Shown::new());
@@ -692,7 +718,7 @@ impl Room {
         let (events_tx, events) = mpsc::channel(EVENT_QUEUE);
         let (presses_tx, presses) = mpsc::channel(PRESS_QUEUE);
         let (stop, stop_rx) = oneshot::channel();
-        let shared = Arc::new(Shared::new(me, me_as.avatar));
+        let shared = Arc::new(Shared::new(me, me_as.avatar, me_as.pass));
         let peer = PeerId(*endpoint.id().as_bytes());
         let driver = Driver {
             endpoint: endpoint.clone(),
@@ -710,6 +736,7 @@ impl Room {
             delays_tx,
             gate_view,
             clock,
+            keys,
             audio_tx,
             events: events_tx,
             presses: presses_tx,
@@ -1150,6 +1177,13 @@ impl Room {
         self.intent(Intent::SetAvatar(avatar));
     }
 
+    /// Replaces the pass this member's next `Hello` carries: the one it sends when it joins the
+    /// room again or follows it to a new host. The app calls it when it signs in, renews its
+    /// pass or signs out. The mark the room already shows does not change until then.
+    pub fn set_pass(&self, pass: Option<Pass>) {
+        *self.shared.pass.lock().unwrap() = pass;
+    }
+
     /// This member's alien as it last chose it, which the room shows once the host applies it.
     pub fn avatar(&self) -> Avatar {
         self.shared.avatar()
@@ -1424,9 +1458,11 @@ impl Room {
     }
 }
 
-fn promote_host(state: &mut RoomState, me: MemberIdx) -> Result<(), Reject> {
+/// `me` takes over `state`. `verified` is what its own pass proves: the marks are now its word.
+fn promote_host(state: &mut RoomState, me: MemberIdx, verified: bool) -> Result<(), Reject> {
     let now_ms = crate::turns_clock_ms();
-    promote(state, me, now_ms, now_ms + AWAY_GRACE.as_millis() as u64)
+    let away_until = now_ms + AWAY_GRACE.as_millis() as u64;
+    promote(state, me, verified, now_ms, away_until)
 }
 
 /// What the driver runs next.
@@ -1474,6 +1510,7 @@ struct Driver {
     gate_view: watch::Sender<GateView>,
     /// The gate's clock, for every term this member hosts.
     clock: Clock,
+    keys: &'static [ServiceKey],
     audio_tx: mpsc::Sender<AudioIn>,
     events: mpsc::Sender<RoomEvent>,
     presses: mpsc::Sender<Press>,
@@ -1659,6 +1696,7 @@ impl Driver {
             floor: Floor::new(),
             gate,
             clock: self.clock.clone(),
+            keys: self.keys,
             waiting: Default::default(),
             door: watch::channel(Default::default()).0,
             gate_view: self.gate_view.clone(),
@@ -1750,7 +1788,7 @@ impl Driver {
         let me = self.shared.me();
         let how = handover(&trusted, to, old_host);
         if to == me {
-            if promote_host(&mut trusted, me).is_err() {
+            if promote_host(&mut trusted, me, self.verified()).is_err() {
                 return self.lost().await;
             }
             let vouched = comeback(&trusted).chain(old_host).collect();
@@ -1775,6 +1813,11 @@ impl Driver {
         }
     }
 
+    /// Whether this member's own pass holds now, for the mark it gives itself as a host.
+    fn verified(&self) -> bool {
+        VerifiedPass::of(self.shared.pass(), self.keys, &self.peer, (self.clock)()).is_some()
+    }
+
     /// Looks for the room, and joins or hosts it. See `search`.
     async fn search(
         &self,
@@ -1788,6 +1831,7 @@ impl Driver {
             name: self.name.clone(),
             avatar: self.shared.avatar(),
             listen_only: self.listen_only,
+            pass: self.shared.pass(),
         };
         let searcher = Searcher {
             endpoint: &self.endpoint,
@@ -1815,7 +1859,7 @@ impl Driver {
                 Next::Guest(*c)
             }
             Found::Host(greeted) => {
-                if promote_host(&mut trusted, me).is_err() {
+                if promote_host(&mut trusted, me, self.verified()).is_err() {
                     return self.lost().await;
                 }
                 let vouched = comeback(&trusted).collect();
@@ -2017,7 +2061,7 @@ mod tests {
         };
         let mut s = state_at(31_000);
         assert_eq!(s.turns.as_ref().unwrap().marked(), 1);
-        promote_host(&mut s, MemberIdx(1)).unwrap();
+        promote_host(&mut s, MemberIdx(1), false).unwrap();
         let t = s.turns.as_ref().unwrap();
         assert_eq!(t.marked(), 1);
         let left = t.deadline_ms().unwrap() - crate::turns_clock_ms();
@@ -2027,7 +2071,7 @@ mod tests {
             s.turns.as_ref().unwrap().phase,
             Phase::Finishing { .. }
         ));
-        promote_host(&mut s, MemberIdx(1)).unwrap();
+        promote_host(&mut s, MemberIdx(1), false).unwrap();
         let t = s.turns.as_ref().unwrap();
         assert!(matches!(t.phase, Phase::Finishing { .. }));
         let left = t.deadline_ms().unwrap() - crate::turns_clock_ms();

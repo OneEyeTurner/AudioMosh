@@ -110,3 +110,8 @@ export const InviteLinks = screen(
 );
 export const ModeMenu = screen(inRoom(), inRoomClick("room-mode"));
 export const Crew = screen(inRoom(), inRoomClick("crew-button"));
+/** Ada and Cleo signed in with Discord, and the host checked their passes. Bix and Dot did not. Cleo's name is cut short and keeps its mark. */
+export const CrewVerified = screen(
+  inRoom({ members: members().map((m) => ({ ...m, verified: m.idx % 2 === 0, name: m.idx === 2 ? "Cleo of the Velvet Orbit Fan Club" : m.name })) }),
+  inRoomClick("crew-button"),
+);

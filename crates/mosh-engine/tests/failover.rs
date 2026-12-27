@@ -247,6 +247,7 @@ async fn a_searcher_closes_a_stranger_before_its_hello() {
             addr: Default::default(),
             avatar: Default::default(),
             listen_only: false,
+            pass: None,
         },
         GuestMsg::Probe,
     ] {

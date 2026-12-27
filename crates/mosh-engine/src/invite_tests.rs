@@ -7,21 +7,31 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
+use iroh::endpoint::Connection;
 use iroh::{Endpoint, SecretKey};
 use mosh_core::avatar::Avatar;
+use mosh_core::ids::PeerAddr;
 use mosh_core::ids::PeerId;
 use mosh_core::invite::{
     InviteId, InvitePolicy, InviteStatus, InviteToken, KNOCK_TIMEOUT_MS, KnockId,
 };
+use mosh_core::pass::{KeyId, Pass, ServiceKey};
 use mosh_core::room::{Profile, Reject, RoomState, succession};
+use mosh_core::wire::{ALPN_31, FrameDecoder, GuestMsg, HostMsg, Version};
 use tokio::sync::oneshot;
 
+use crate::ctl::{read_msg, write_msg};
 use crate::host::{Clock, GateView};
 use crate::{Relays, Room, RoomEvent, RoomTicket, bind};
 
 const WAIT: Duration = Duration::from_secs(5);
 const T0: u64 = 1_800_000_000_000;
 const MINUTE: u64 = 60_000;
+
+const OPEN: InvitePolicy = InvitePolicy {
+    approval: false,
+    ..ASK
+};
 
 const ASK: InvitePolicy = InvitePolicy {
     ttl_ms: None,
@@ -50,9 +60,76 @@ async fn endpoint(key: &SecretKey) -> Endpoint {
 
 async fn host_at(clock: Clock, vouched: Vec<PeerId>) -> Room {
     let ep = endpoint(&SecretKey::generate()).await;
-    Room::start_host(ep, "host".into(), vouched, clock)
+    Room::start_host(ep, "host".into(), vouched, clock, &[])
         .await
         .unwrap()
+}
+
+/// A pass service whose key a test host pins.
+struct Service(SecretKey);
+
+impl Service {
+    const KEY: KeyId = KeyId(1);
+
+    fn new() -> Service {
+        Service(SecretKey::generate())
+    }
+
+    fn pinned(&self) -> &'static [ServiceKey] {
+        Box::leak(Box::new([ServiceKey {
+            id: Service::KEY,
+            public: *self.0.public().as_bytes(),
+        }]))
+    }
+
+    /// A pass for `device`, signed at `T0` to last `lasts_ms`, in the layout of
+    /// `mosh_core::pass`.
+    fn pass(&self, device: PeerId, lasts_ms: u64) -> Pass {
+        let mut bytes = b"audiomosh-pass-v1\x01".to_vec();
+        bytes.extend(Service::KEY.0.to_be_bytes());
+        bytes.extend(80_351_110_224_678_912_u64.to_be_bytes());
+        bytes.extend(device.0);
+        bytes.extend(T0.to_be_bytes());
+        bytes.extend((T0 + lasts_ms).to_be_bytes());
+        let signature = self.0.sign(&bytes);
+        bytes.extend(signature.to_bytes());
+        Pass::parse(&bytes).unwrap()
+    }
+}
+
+fn signed_in(name: &str, pass: Pass) -> Profile {
+    Profile {
+        pass: Some(pass),
+        ..Profile::new(name, Avatar::default())
+    }
+}
+
+async fn host_pinning(clock: Clock, service: &Service, me: Profile) -> Room {
+    let ep = endpoint(&SecretKey::generate()).await;
+    Room::start_host(ep, me, [], clock, service.pinned())
+        .await
+        .unwrap()
+}
+
+/// Joins as a build on `audiomosh/31` does, and gives back the room its `Welcome` shows.
+async fn join_on_31(key: &SecretKey, ticket: &RoomTicket, name: &str) -> (Connection, RoomState) {
+    let ep = endpoint(key).await;
+    let conn = ep.connect(ticket.addr.clone(), ALPN_31).await.unwrap();
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    let hello = GuestMsg::Hello {
+        invite: ticket.invite,
+        name: name.into(),
+        addr: PeerAddr::default(),
+        avatar: Avatar::default(),
+        listen_only: false,
+        pass: None,
+    };
+    write_msg(&mut send, &hello, Version::V31).await.unwrap();
+    let mut dec = FrameDecoder::<HostMsg>::speaking(Version::V31);
+    match tokio::time::timeout(WAIT, read_msg(&mut recv, &mut dec)).await {
+        Ok(Ok(Some(HostMsg::Welcome { state, .. }))) => (conn, state),
+        other => panic!("no Welcome on audiomosh/31: {other:?}"),
+    }
 }
 
 async fn invite(host: &Room, policy: InvitePolicy) -> (InviteId, RoomTicket) {
@@ -712,4 +789,99 @@ async fn the_view_left_when_hosting_ends_is_marked_as_no_host() {
     let view = gate.borrow().clone();
     assert!(!view.hosting, "the app must not save this view");
     assert!(view.known.is_empty());
+}
+
+fn verified(s: &RoomState) -> Vec<&str> {
+    let marked = s.members.values().filter(|m| m.verified);
+    marked.map(|m| m.name.as_str()).collect()
+}
+
+#[tokio::test]
+async fn the_room_marks_a_guest_whose_pass_checks_out_and_lets_every_other_guest_in_unmarked() {
+    let (_clock, c) = TestClock::new();
+    let service = Service::new();
+    let host = host_pinning(c, &service, "host".into()).await;
+    let (_, ticket) = invite(&host, OPEN).await;
+    let week = mosh_core::pass::PASS_LIFETIME_MS;
+
+    let [ann, bo, cy, di, old] = std::array::from_fn(|_| SecretKey::generate());
+    let good = signed_in("ann", service.pass(peer(&ann), week));
+    let ann_room = Room::join(endpoint(&ann).await, &ticket, good)
+        .await
+        .unwrap();
+    assert_eq!(ann_room.host_speaks(), Version::V32);
+    // A pass for another device, one from a service the host does not pin, and no pass.
+    let stolen = signed_in("bo", service.pass(peer(&ann), week));
+    let bo_room = Room::join(endpoint(&bo).await, &ticket, stolen)
+        .await
+        .unwrap();
+    let forged = signed_in("cy", Service::new().pass(peer(&cy), week));
+    let _cy_room = Room::join(endpoint(&cy).await, &ticket, forged)
+        .await
+        .unwrap();
+    let _di_room = join(&di, &ticket, "di").await.unwrap();
+    let (old_conn, _) = join_on_31(&old, &ticket, "old").await;
+    assert_eq!(old_conn.alpn(), ALPN_31);
+
+    let all = |s: &RoomState| s.members.len() == 6;
+    for room in [&host, &ann_room, &bo_room] {
+        let s = wait_state(room, all).await;
+        assert_eq!(verified(&s), ["ann"]);
+    }
+    // The member on `/31` is sent a room it can read, with no marks.
+    let (_again, seen) = join_on_31(&old, &ticket, "old").await;
+    assert_eq!(seen.members.len(), 6);
+    assert_eq!(verified(&seen), [""; 0]);
+}
+
+#[tokio::test]
+async fn an_expired_pass_joins_unmarked_and_a_fresh_one_marks_the_same_device() {
+    let (clock, c) = TestClock::new();
+    let service = Service::new();
+    let host = host_pinning(c, &service, "host".into()).await;
+    let (_, ticket) = invite(&host, OPEN).await;
+    let key = SecretKey::generate();
+    let hour = 60 * MINUTE;
+    let short = service.pass(peer(&key), hour);
+    clock.advance(hour + mosh_core::pass::CLOCK_SKEW_MS);
+
+    let ann = Room::join(endpoint(&key).await, &ticket, signed_in("ann", short))
+        .await
+        .unwrap();
+    let s = wait_state(&host, |s| s.members.contains_key(&ann.me())).await;
+    assert_eq!(verified(&s), [""; 0]);
+    ann.leave().await;
+    wait_state(&host, |s| s.members.len() == 1).await;
+
+    let long = service.pass(peer(&key), mosh_core::pass::PASS_LIFETIME_MS);
+    let ann = Room::join(endpoint(&key).await, &ticket, signed_in("ann", long))
+        .await
+        .unwrap();
+    let s = wait_state(&host, |s| s.members.contains_key(&ann.me())).await;
+    assert_eq!(verified(&s), ["ann"]);
+}
+
+#[tokio::test]
+async fn a_signed_in_host_is_marked_and_a_knock_keeps_its_mark_once_admitted() {
+    let (_clock, c) = TestClock::new();
+    let service = Service::new();
+    let host_key = SecretKey::generate();
+    let me = signed_in(
+        "host",
+        service.pass(peer(&host_key), mosh_core::pass::PASS_LIFETIME_MS),
+    );
+    let ep = endpoint(&host_key).await;
+    let host = Room::start_host(ep, me, [], c, service.pinned())
+        .await
+        .unwrap();
+    assert_eq!(verified(&host.state().borrow()), ["host"]);
+
+    let (_, ticket) = invite(&host, ASK).await;
+    let key = SecretKey::generate();
+    let pass = service.pass(peer(&key), mosh_core::pass::PASS_LIFETIME_MS);
+    let k = knock_as(&host, &key, &ticket, signed_in("ann", pass)).await;
+    host.admit(k.knock).unwrap();
+    let ann = finish(k).await.unwrap();
+    let s = wait_state(&host, |s| s.members.contains_key(&ann.me())).await;
+    assert_eq!(verified(&s), ["host", "ann"]);
 }

@@ -1028,6 +1028,7 @@ mod tests {
             avatar: Default::default(),
             loves_current: false,
             listen_only: false,
+            verified: false,
             loves_seat: None,
             legacy_queue: false,
         };
@@ -1145,6 +1146,7 @@ mod tests {
                     avatar: Default::default(),
                     loves_current: false,
                     listen_only: false,
+                    verified: false,
                     loves_seat: None,
                     legacy_queue: false,
                 },
@@ -1186,6 +1188,7 @@ mod tests {
                     avatar: Default::default(),
                     loves_current: false,
                     listen_only: false,
+                    verified: false,
                     loves_seat: None,
                     legacy_queue: false,
                 },

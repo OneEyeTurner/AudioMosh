@@ -275,13 +275,12 @@ impl DiscordStore {
         (self.emit)(&account);
     }
 
-    // Nothing on this branch calls the next three. #286 and #287 do.
-
     /// The pass held, in date or not. None when signed out or none was had.
-    #[allow(dead_code)]
     pub fn pass(&self) -> Option<Pass> {
         self.lock().state.held()?.account.pass
     }
+
+    // Nothing calls the next two yet. #286 does.
 
     /// The Discord friends. None when signed out or while Discord withholds the list.
     #[allow(dead_code)]

@@ -192,6 +192,7 @@ impl RawGuest {
             addr,
             avatar,
             listen_only: false,
+            pass: None,
         };
         let version = Version::from_alpn(alpn).expect("a version this build speaks");
         let frame = encode_frame_for(&hello, version).expect("every version knows Hello");
