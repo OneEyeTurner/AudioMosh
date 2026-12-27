@@ -15,19 +15,19 @@ On the AudioMosh application's OAuth2 page:
 
 This is the proof the design waits for: does the SDK return friends' status?
 
-Before you run it: Discord shows the larger consent screen. It lists six permissions as one bundle: access your profile information; manage your friends list and blocked users; access your friends list and their online status; update your activity status; send and receive game invites; update your profile with your application activity. The program only reads. It calls nothing that changes a friend, an invite or your activity. Afterwards you can remove the grant in Discord under User Settings, Authorized Apps, AudioMosh, Deauthorize.
+Before you run it: Discord shows the larger consent screen. It lists six permissions as one bundle: access your profile information; manage your friends list and blocked users; access your friends list and their online status; update your activity status; send and receive game invites; update your profile with your application activity. The program only reads. It calls nothing that changes a friend, an invite or your activity. It does open a live connection to Discord as you while it runs; whether that alone shows you as online to friends has not been checked, so it matters only if you are set to invisible. Afterwards you can remove the grant in Discord under User Settings, Authorized Apps, AudioMosh, Deauthorize.
 
 1. Install the tools once, if they are missing: `xcode-select --install` (bindgen needs its libclang) and Rust from <https://rustup.rs>.
-2. Download the SDK: <https://discord.com/developers/applications>, the AudioMosh application, Games, Social SDK, Downloads, the C++ archive. Unzip it outside the repo, for example to `~/Downloads/discord_social_sdk`. That folder holds `include/cdiscord.h` and `lib/release/libdiscord_partner_sdk.dylib`.
+2. Download the SDK: <https://discord.com/developers/applications>, the AudioMosh application, Games, Social SDK, Downloads, the C++ archive. Unzip it outside the repo, for example to `~/Downloads/discord_social_sdk`. By Discord's docs that folder holds `include/cdiscord.h` and `lib/release/libdiscord_partner_sdk.dylib`; if the build finds neither, it says where it looked.
 3. Open Discord and sign in, so the consent screen appears there.
-4. From this folder, run:
+4. In the repo, `cd prototypes/discord-sdk-spike`, then run:
 
 ```bash
 xattr -dr com.apple.quarantine ~/Downloads/discord_social_sdk
 DISCORD_SDK_DIR=~/Downloads/discord_social_sdk cargo run -- --status
 ```
 
-The first line lets macOS load a library that came from a browser. If macOS still says the library "cannot be opened because Apple could not verify it", open System Settings, Privacy & Security, choose Open Anyway, and run the second line again.
+The first line lets macOS load a library that came from a browser. If macOS still says the library "cannot be opened because Apple could not verify it", open System Settings, Privacy & Security, choose Open Anyway, and run the second line again. If the program stops at once with `Library not loaded`, run it with `DYLD_LIBRARY_PATH=~/Downloads/discord_social_sdk/lib/release` in front, and paste what `otool -L target/debug/discord-sdk-spike` prints.
 
 A good result ends with `SPIKE OK` and looks like this, with one line per friend who is not offline:
 
@@ -47,7 +47,9 @@ servers: 12
 SPIKE OK
 ```
 
-The proof is the `friend` lines: each carries a status other than offline, and they match what Discord's own friends list shows at that moment. `in AudioMosh 0` is expected until a friend runs a build that sets an activity. The output holds no token, no name and no id, so it is safe to paste. A line that starts with `FAIL`, a status line with a nonzero error, or `TIMEOUT` is a bad result; paste it as it is.
+The proof is the `friend` lines: each carries a status other than offline, and they match what Discord's own friends list shows at that moment. `in AudioMosh 0` is expected until a friend runs a build that sets an activity. More `status:` lines with error 0 before `Ready` are fine. A friend shown as `unknown (7)` is one whose status had not arrived.
+
+A good result holds no token, no name and no id, so it is safe to paste. A line that starts with `FAIL`, a status line with a nonzero error, or `TIMEOUT` is a bad result. After a status line with a nonzero error the program keeps waiting for up to ten minutes: press Ctrl-C. A `FAIL` line carries Discord's own error text, which nobody has seen yet, so read it over before you paste it.
 
 ## Options
 
