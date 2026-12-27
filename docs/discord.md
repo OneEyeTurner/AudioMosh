@@ -150,6 +150,18 @@ While you are signed in and your pass is in date, the lobby shows a slim rail of
 
 Names and pictures in the rail are the ones Discord gave for your friends list. A friend's app cannot change them.
 
+### What others can learn
+
+AudioMosh answers friends and gives everyone else the same silence. Someone who is not your friend, but already holds this computer's AudioMosh device key, for example from an old invite link or a room you shared, can still connect to it while your lobby is open or you are in a room. From that alone they can learn:
+
+- that AudioMosh is running
+- your IP addresses, as someone who dials a room's host can
+- whether your app holds a pass, from how a silent connection ends
+
+While your lobby is open, your app also publishes its home relay under that key, as a room does. Before friends in the lobby, an app that sat in the lobby could not be reached at all, so for the lobby all of this is new.
+
+While your lobby is open, your app also sends your pass, and so your Discord id, about once a minute to each device it has for a friend on your list, whether or not that device's owner lists you back.
+
 ### Check friends by hand
 
 Nobody has run this with two real accounts. The automated tests use test keys on one machine. It takes two people, A and B, each on the development build, both signed in, friends with each other on Discord.
