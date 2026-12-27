@@ -170,7 +170,7 @@ impl Discord {
 
     /// A profile picture of 64 pixels, as a PNG this app encoded and never the bytes Discord
     /// sent. Only a `200` that says `image/png`, of at most [`MAX_AVATAR_BYTES`], is read. Sends
-    /// no token. [`crate::discord_picture::picture`] keeps what this returns.
+    /// no token. [`crate::discord_picture::Cache`] keeps what this returns.
     pub async fn avatar(&self, id: FriendId, hash: &AvatarHash) -> Result<Vec<u8>, ApiError> {
         let response = self
             .http
