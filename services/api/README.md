@@ -2,7 +2,7 @@
 
 One Cloudflare Worker with one job: it vouches that a Discord account holds an AudioMosh device key. `ARCHITECTURE.md` (Security, Passes) says why, and `crates/mosh-core/src/pass.rs` documents the bytes.
 
-`.github/workflows/api-deploy.yml` deploys it from `main` to `https://api.audiomosh.party`, once the owner has done the steps under "Before the first deploy". Until the signing key is set, the service answers `500 misconfigured` to every request for a pass. The app pins no key yet.
+`.github/workflows/api-deploy.yml` deploys it from `main` to `https://api.audiomosh.party`, once the owner has given the workflow its token ("Before the first deploy"). Until the signing key is set, the service answers `500 misconfigured` to every request for a pass. The app pins no key yet.
 
 The service stores nothing: it has no KV, D1, queue or log. It never logs a token, a pass or a Discord id.
 
@@ -73,31 +73,37 @@ Adding a package with npm 10.9 fails without the `legacy-peer-deps` line in `.np
 npm run keygen
 ```
 
-It prints the seed and the public key, and saves neither. The seed is the secret. The public key and its id go into the app's pinned list, which a later change adds. That is for a test key. Make the production key as "Before the first deploy" says, so that nobody sees its seed.
+It prints the seed and the public key, and saves neither. The seed is the secret. The public key and its id go into the app's pinned list, which a later change adds. That is for a test key. Make the production key as "After the first deploy" says, so that nobody sees its seed.
 
 Whoever holds the seed can forge a pass for any Discord id. Keep it out of the repository, chat and logs.
 
 ## Before the first deploy
 
-Each step is the owner's, in the Cloudflare, GitHub and Discord dashboards.
+Each step is the owner's, in the Cloudflare, GitHub and Discord dashboards. The token comes last, because it is what lets the service go live.
 
 1. **Limit requests per IP.** The Worker has no storage, so it cannot count requests, and each request that passes the signature check costs one call to Discord from Cloudflare's addresses. In the `audiomosh.party` zone, add a rate limiting rule (Security, WAF, Rate limiting rules) that matches `http.host eq "api.audiomosh.party" and http.request.uri.path eq "/v1/pass"`, counts by IP, and blocks above a low rate such as 10 requests in 10 seconds. An app asks for a pass once in 7 days.
 2. **Keep the Discord application's redirect URIs to loopback only.** In the Discord developer portal (OAuth2, Redirects), list only `http://127.0.0.1` and `http://localhost` addresses. The service gives a pass to whoever brings a token of this application, so a redirect URI on a web site would let that site collect a token and take a pass for the account.
-3. **Give the deploy workflow its token.** In Cloudflare (My Profile, API Tokens, Create Custom Token), make a token with two permissions: Account, Workers Scripts, Edit, for the AudioMosh account only; and Zone, Workers Routes, Edit, for the zone `audiomosh.party` only. In the repository on GitHub (Settings, Environments), make the environment `cloudflare-api`, limit its deployment branches to `main`, and save the token as its secret `CLOUDFLARE_WORKERS_API_TOKEN`. Whoever holds this token can deploy a Worker that reads the signing key, which is why it is an environment secret that only a run on `main` can read, and why it is not the Pages token that `storybook-pages.yml` gives to every pull request.
-4. **Make the production key so that nobody sees the seed.** With `--pipe`, `keygen` writes the seed to standard output and the public key to standard error, and Wrangler reads a secret from a pipe. So the seed goes from one process to the other, and the terminal shows only the public key to pin:
+3. **Give the deploy workflow its token.** In Cloudflare (My Profile, API Tokens, Create Custom Token), make a token with two permissions: Account, Workers Scripts, Edit, for the AudioMosh account only; and Zone, Workers Routes, Edit, for the zone `audiomosh.party` only. In the repository on GitHub (Settings, Environments), make the environment `cloudflare-api`, limit its deployment branches to `main`, and only then save the token as its secret `CLOUDFLARE_WORKERS_API_TOKEN`. GitHub makes a missing environment by itself, with no branch rule, the first time the workflow runs, so the environment may be there already: set the rule before the secret. Adding the secret starts nothing, so then run the workflow by hand (Actions, api-deploy, Run workflow, on `main`). Whoever holds this token can deploy a Worker that reads the signing key, which is why it is an environment secret that only a run on `main` can read, and why it is not the Pages token that `storybook-pages.yml` gives to every pull request.
 
-   ```bash
-   npm ci
-   npx wrangler login
-   node scripts/keygen.ts --pipe | CLOUDFLARE_ACCOUNT_ID=c992d675ce2586f55498aabaa0c882a5 npx wrangler secret put PASS_SIGNING_KEY
-   ```
+## After the first deploy
 
-   Run it after the first deploy, so the Worker exists. It needs Node 22.18 or newer. The secret takes effect at once, with no new deploy.
-5. **Show a wrong clock in the app.** A device whose clock is more than 5 minutes from the service's gets `400 stale_timestamp`, and no retry helps. The app must tell the user to set the clock, not that Discord failed.
+**Make the production key so that nobody sees the seed.** This is the owner's. With `--pipe`, `keygen` writes the seed to standard output and the public key to standard error, and Wrangler reads a secret from a pipe. So the seed goes from one process to the other, and the terminal shows only the public key to pin:
+
+```bash
+npm ci
+npx wrangler login
+node scripts/keygen.ts --pipe | CLOUDFLARE_ACCOUNT_ID=c992d675ce2586f55498aabaa0c882a5 npx wrangler secret put PASS_SIGNING_KEY
+```
+
+It needs Node 22.18 or newer, and the Worker has to exist. The secret takes effect at once, with no new deploy. Until then the service answers `500 misconfigured` to every request for a pass. Once the key is pinned in the app, take `--unkeyed` out of `api-deploy.yml`, so a deploy fails when the service is misconfigured.
+
+**Show a wrong clock in the app.** A device whose clock is more than 5 minutes from the service's gets `400 stale_timestamp`, and no retry helps. The app must tell the user to set the clock, not that Discord failed.
 
 ## Deploy
 
-A push to `main` that changes `services/api/` runs `api-deploy.yml`: it tests the service, runs `npx wrangler deploy`, and probes the deployed service. The job does nothing while the `cloudflare-api` environment has no `CLOUDFLARE_WORKERS_API_TOKEN`. The `routes` line in `wrangler.jsonc` attaches `api.audiomosh.party` to the Worker as a custom domain, so the DNS record exists only while the Worker does. A deploy keeps the Worker's secrets. The workflow can also be run by hand from `main` (Actions, api-deploy, Run workflow), for example after the key is set.
+A push to `main` that changes `services/api/` runs `api-deploy.yml`: it tests the service in one job, and in a second job installs Wrangler without running any package's install script, runs `npx wrangler deploy`, and probes the deployed service. The job does nothing while the `cloudflare-api` environment has no `CLOUDFLARE_WORKERS_API_TOKEN`. The `routes` line in `wrangler.jsonc` attaches `api.audiomosh.party` to the Worker as a custom domain, so the DNS record exists only while the Worker does. A deploy keeps the Worker's secrets. The workflow can also be run by hand from `main` (Actions, api-deploy, Run workflow), for example after the key is set.
+
+To change the key, make a new pair and ship an app release that pins the new public key under a new id beside the old one. Passes signed by the old key keep working until they expire, for as long as the app still pins the old key. The switch itself has no safe procedure yet: `PASS_KEY_ID` changes with a push to `main` and the secret changes at once from the owner's machine, so between the two the service signs with one key under the other's id, and hosts refuse those passes for up to 7 days. Work that out before the first key change.
 
 ## Probe
 
@@ -105,6 +111,4 @@ A push to `main` that changes `services/api/` runs `api-deploy.yml`: it tests th
 npm run probe
 ```
 
-It asks the deployed service three questions that need no Discord account, and fails unless each gets its documented answer: `GET /healthz`, a request for a pass signed by another key (`401 bad_signature`), and a well signed request with a junk token (`401 discord_refused_token`). The deploy workflow runs it with `--unkeyed`, which lets a service that has no signing key yet (`500 misconfigured`) pass with a warning. `npm run probe -- http://127.0.0.1:8787` asks a local `npm run dev`.
-
-To change the key, make a new pair, ship an app release that pins the new public key under a new id beside the old one, then set the new secret and raise `PASS_KEY_ID` in one deploy. Passes signed by the old key keep working until they expire, for as long as the app still pins the old key.
+It asks the deployed service three questions that need no Discord account, and fails unless each gets its documented answer: `GET /healthz`, a request for a pass signed by another key (`401 bad_signature`), and a well signed request with a junk token (`401 discord_refused_token`). The deploy workflow runs it with `--unkeyed`, which lets a service that has no signing key yet (`500 misconfigured`) pass with a warning. `npm run probe -- http://127.0.0.1:8787` asks a local `npm run dev`, which needs a test `PASS_SIGNING_KEY` in `.dev.vars` or the `--unkeyed` flag.

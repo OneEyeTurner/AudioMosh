@@ -1,7 +1,7 @@
 # Deploys the pass service (services/api) to api.audiomosh.party. The Worker holds the key that
 # signs every pass, and a deploy can read that key, so this workflow and services/api are part of
-# the trusted base: actions are pinned by commit, and only the two steps that need the Cloudflare
-# token see it.
+# the trusted base: actions are pinned by commit, the tests run in a job of their own, and the job
+# that holds the Cloudflare token installs packages without running their scripts.
 name: api-deploy
 
 on:
@@ -17,8 +17,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  test:
+    name: api deploy tests
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: services/api
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: services/api/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
   deploy:
     name: api deploy
+    needs: test
     # Only main is reviewed. A dispatch from another branch does nothing, but a dispatch runs the
     # workflow file from its own branch, which could drop this line. The binding rule is the
     # cloudflare-api environment's deployment branch rule, which must allow main only: the token
@@ -51,15 +75,11 @@ jobs:
         if: steps.token.outputs.set == 'true'
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: services/api/package-lock.json
-      - name: Test what is about to be deployed
+      # No package's install script runs in the job that holds the token, and no test does.
+      - name: Install Wrangler from the lockfile
         if: steps.token.outputs.set == 'true'
-        run: |
-          npm ci
-          npm run typecheck
-          npm test
-      # Wrangler comes from the lockfile. A deploy keeps the Worker's secrets as they are.
+        run: npm ci --ignore-scripts
+      # A deploy keeps the Worker's secrets as they are.
       - name: Deploy
         if: steps.token.outputs.set == 'true'
         env:
@@ -68,7 +88,9 @@ jobs:
         run: npx wrangler deploy
       # The first deploy waits for the custom domain's DNS record and certificate. The probe then
       # asks for a pass with a wrong signature and with a junk token, and needs the documented
-      # refusals. A service with no signing key yet passes with a warning.
+      # refusals. A service that answers misconfigured passes with a warning until the production
+      # key is set; the change that pins the key drops --unkeyed. Nothing in an answer names the
+      # version, so just after a later deploy the probe may still reach the one before.
       - name: Check that the service answers
         if: steps.token.outputs.set == 'true'
         run: |

@@ -6,8 +6,9 @@
 //   POST /v1/pass, well signed, with a junk token  401 discord_refused_token
 //
 // The device key is made here and thrown away, and the token is the word "junk". With `--unkeyed`,
-// a service that has no signing key yet (500 misconfigured) passes with a warning: the first deploy
-// comes before the key.
+// a service that answers 500 misconfigured passes with a warning: the first deploy comes before the
+// key. When Discord itself fails, the service answers 502 discord_unavailable to the junk token,
+// which is a warning too, since the service did its part.
 import { generateKeyPairSync, sign } from "node:crypto";
 
 import { requestMessage, toHex } from "../src/pass.ts";
@@ -25,7 +26,7 @@ function device() {
 type Answer = { status: number; body: unknown };
 
 async function ask(path: string, init?: RequestInit): Promise<Answer> {
-  const response = await fetch(origin + path, { ...init, redirect: "manual", signal: AbortSignal.timeout(15_000) });
+  const response = await fetch(new URL(path, origin), { ...init, redirect: "manual", signal: AbortSignal.timeout(15_000) });
   const text = await response.text();
   try {
     return { status: response.status, body: JSON.parse(text) };
@@ -64,14 +65,17 @@ const checks: [string, Answer, Answer][] = [
   ],
 ];
 
-const noKey = JSON.stringify({ status: 500, body: { error: "misconfigured" } });
+const noConfig = JSON.stringify({ status: 500, body: { error: "misconfigured" } });
+const noDiscord = JSON.stringify({ status: 502, body: { error: "discord_unavailable" } });
 let failed = false;
 for (const [name, got, want] of checks) {
   const answer = JSON.stringify(got);
   if (answer === JSON.stringify(want)) {
     console.log(`ok       ${name}: ${answer}`);
-  } else if (unkeyed && answer === noKey) {
-    console.log(`::warning::${name}: the service has no PASS_SIGNING_KEY yet (${answer})`);
+  } else if (unkeyed && answer === noConfig) {
+    console.log(`::warning::${name}: no PASS_SIGNING_KEY yet, or it, PASS_KEY_ID or DISCORD_APP_ID is malformed (${answer})`);
+  } else if (want.status === 401 && name.startsWith("a junk token") && answer === noDiscord) {
+    console.log(`::warning::${name}: Discord did not answer the service (${answer})`);
   } else {
     console.log(`REFUSED  ${name}: got ${answer}, want ${JSON.stringify(want)}`);
     failed = true;
