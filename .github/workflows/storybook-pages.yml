@@ -1,0 +1,50 @@
+name: storybook-pages
+
+# Uploads the app's Storybook to Cloudflare Pages. main goes to storybook.audiomosh.party; a PR goes
+# to a preview address named after its branch. Cloudflare Access asks every visitor to sign in, on
+# both, so none of it is public. Runs only when app/ changes.
+on:
+  push:
+    branches: [main]
+    paths: ["app/**", ".github/workflows/storybook-pages.yml"]
+  pull_request:
+    paths: ["app/**", ".github/workflows/storybook-pages.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: storybook-pages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  upload:
+    name: storybook pages
+    # A PR from a fork gets no secrets.
+    if: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: c992d675ce2586f55498aabaa0c882a5
+      BRANCH: ${{ github.head_ref || github.ref_name }}
+    steps:
+      # Until the owner adds the token, the job passes without doing anything.
+      - name: Check for the token
+        id: token
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ]; then echo "set=true" >> "$GITHUB_OUTPUT"; else echo "No CLOUDFLARE_API_TOKEN secret: skipped."; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.token.outputs.set == 'true'
+        with:
+          persist-credentials: false
+      - name: Build the Storybook
+        if: steps.token.outputs.set == 'true'
+        working-directory: app
+        run: |
+          npm ci
+          npm run build-storybook
+      - name: Upload to Cloudflare Pages
+        if: steps.token.outputs.set == 'true'
+        working-directory: app
+        run: npx --yes wrangler@4.177.0 pages deploy storybook-static --project-name audiomosh-storybook --branch "$BRANCH" --commit-dirty=true

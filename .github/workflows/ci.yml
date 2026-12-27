@@ -96,7 +96,7 @@ jobs:
         if: runner.os == 'Windows'
         run: choco install cmake --installargs 'ADD_CMAKE_TO_PATH=System' -y --no-progress
       # Tests the frontend's pure logic and the invite page, then type-checks and builds the frontend, on
-      # every OS.
+      # every OS. Storybook builds too, so the stories cannot rot.
       - name: Build frontend
         working-directory: app
         run: |
@@ -104,6 +104,7 @@ jobs:
           npm test
           node --test ../site/test/join.test.cjs
           npm run build
+          npm run build-storybook
       # The show-and-tell and PR title checks, the proof branch's pruning and the inflight report. They run
       # on Linux runners only.
       - name: Test the proof, title and inflight scripts
