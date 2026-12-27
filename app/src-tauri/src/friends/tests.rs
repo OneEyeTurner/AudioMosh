@@ -239,7 +239,7 @@ async fn answered_with(me: &Me, friend: &SecretKey, discord: u64) -> Option<Pass
     let pass = pass_for(discord, device_of(friend));
     match ask(&from, dial(me.device(), &at), pass).await? {
         Msg::Answer { pass, .. } => Some(pass),
-        Msg::Ask { .. } => None,
+        _ => None,
     }
 }
 
