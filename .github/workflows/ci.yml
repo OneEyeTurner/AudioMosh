@@ -102,7 +102,7 @@ jobs:
         run: |
           npm ci
           npm test
-          node --test ../site/test/join.test.cjs
+          node --test ../site/test/join.test.cjs ../site/test/signin.test.cjs
           npm run build
           npm run build-storybook
       # The show-and-tell and PR title checks, the proof branch's pruning and the inflight report. They run

@@ -45,7 +45,7 @@ jobs:
       - name: Test the built page
         run: |
           site/stage.sh github "$RUNNER_TEMP/site" "$RUNNER_TEMP/listen"
-          LISTEN_DIR="$RUNNER_TEMP/site/join/listen" node --test site/test/join.test.cjs
+          LISTEN_DIR="$RUNNER_TEMP/site/join/listen" node --test site/test/join.test.cjs site/test/signin.test.cjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pages-listener
@@ -73,7 +73,7 @@ jobs:
           persist-credentials: false
       # The runner's own Node: every action here is pinned, and the test needs nothing newer.
       - name: Test the page
-        run: node --test site/test/join.test.cjs
+        run: node --test site/test/join.test.cjs site/test/signin.test.cjs
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: pages-listener
