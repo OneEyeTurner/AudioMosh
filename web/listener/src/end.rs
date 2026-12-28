@@ -4,11 +4,8 @@ use mosh_core::migrate::Answer;
 use mosh_core::room::{Reject, RoomState};
 use mosh_core::wire::{
     CLOSE_KICKED, CLOSE_MOVED, CLOSE_PROTOCOL, CLOSE_REPLACED, CLOSE_ROOM_ENDED,
-    CLOSE_UNKNOWN_INVITE,
+    CLOSE_UNKNOWN_INVITE, NO_ALPN,
 };
-
-/// TLS alert 120, `no_application_protocol`: the host speaks no version this page speaks.
-const NO_ALPN: u8 = 120;
 
 const CLOSED: &str = "The host closed the connection.";
 const REPLACED: &str = "Another join from this device took over.";

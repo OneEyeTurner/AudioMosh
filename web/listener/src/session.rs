@@ -640,7 +640,7 @@ mod tests {
     use super::*;
     use crate::ticket::RoomTicket;
     use mosh_core::room::join as add_member;
-    use mosh_core::wire::{ALPN_30, CLOSE_MOVED};
+    use mosh_core::wire::{ALPN_30, ALPN_31, CLOSE_MOVED, CLOSE_ROOM_ENDED};
     use std::cell::RefCell;
     use std::future::pending;
 
@@ -707,9 +707,25 @@ mod tests {
         let (send, mut recv) = conn.accept_bi().await.unwrap();
         let mut dec = FrameDecoder::<GuestMsg>::speaking(version);
         let mut buf = [0; 1024];
-        while dec.next_msg().unwrap().is_none() {
+        let msg = loop {
+            if let Some(msg) = dec.next_msg().unwrap() {
+                break msg;
+            }
             let n = recv.read(&mut buf).await.unwrap().unwrap();
             dec.push(&buf[..n]);
+        };
+        let GuestMsg::Hello {
+            listen_only, pass, ..
+        } = msg
+        else {
+            panic!("the page's first message is not a Hello");
+        };
+        // `audiomosh/30` carries neither field.
+        if version >= Version::V31 {
+            assert!(
+                listen_only && pass.is_none(),
+                "the page joins to listen, with no pass"
+            );
         }
         (conn, send, recv, version)
     }
@@ -746,6 +762,32 @@ mod tests {
             sentence.contains("newer version of AudioMosh"),
             "{sentence}"
         );
+    }
+
+    /// The release before `audiomosh/32` speaks `/31` alone, and lets the page in.
+    #[tokio::test]
+    async fn a_host_that_speaks_only_31_lets_the_page_in() {
+        let host = endpoint(&[ALPN_31]).await;
+        let heard = Heard::default();
+        let session = dialing(&heard).await;
+        let entering = async {
+            let welcomed = enter(session, local_addr(&host), ON_KEY, pending()).await;
+            welcomed.unwrap().run().await;
+        };
+        let hosting = async {
+            let (conn, mut send, _recv, version) = hello(&host).await;
+            assert_eq!(version, Version::V31);
+            let welcome = HostMsg::Welcome {
+                you: MemberIdx(1),
+                state: two(),
+            };
+            say(&mut send, &welcome, version).await;
+            n0_future::time::sleep(Duration::from_millis(300)).await;
+            conn.close(CLOSE_ROOM_ENDED.into(), b"ended");
+        };
+        within(async { tokio::join!(entering, hosting) }).await;
+        assert_eq!(names(&heard).first().map(String::as_str), Some("joined"));
+        assert_eq!(heard.0.borrow().last().unwrap()["reason"], "room-ended");
     }
 
     #[tokio::test]
