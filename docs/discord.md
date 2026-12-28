@@ -123,7 +123,7 @@ Click **Sign out** under **Account**. AudioMosh deletes `discord.json` and `frie
 This is for the application of "Once: create the Discord application" above.
 
 1. Open the application in the Developer Portal, then **OAuth2**.
-2. Under **Redirects**, add `http://127.0.0.1/callback` and save. Discord accepts any port on this address. List only loopback addresses and, for [the invite page](#sign-in-on-the-invite-page), exactly `https://audiomosh.party/join/discord/`, because the pass service gives a pass to whoever brings a token of this application. Add the page's address only once the token that publishes `audiomosh.party` is out of reach of pull request jobs.
+2. Under **Redirects**, add `http://127.0.0.1/callback` and save. Discord accepts any port on this address. List only loopback addresses and, for [the invite page](#sign-in-on-the-invite-page), exactly `https://audiomosh.party/join/discord/`, because the pass service gives a pass to whoever brings a token of this application. Add the page's address only once the owner has decided about the token that publishes `audiomosh.party` (below).
 3. Turn **Public Client** on and save.
 4. Do not create or copy a client secret. The app has none.
 
@@ -166,7 +166,7 @@ The browser keeps the pass, its expiry, the display name and the picture's id in
 
 ### Developer Portal step
 
-The owner adds one redirect, and only once the token that publishes `audiomosh.party` is out of reach of pull request jobs (`docs/design/discord-friends.md`, "What this costs"). Until then `LIVE` stays `false` and the page offers no sign-in.
+The owner adds one redirect, and only once the owner has decided about the token that publishes `audiomosh.party` (`docs/design/discord-friends.md`, "What this costs"). Until then `LIVE` stays `false` and the page offers no sign-in.
 
 1. Open the application in the Developer Portal, then **OAuth2**.
 2. Under **Redirects**, add exactly `https://audiomosh.party/join/discord/` and save.
