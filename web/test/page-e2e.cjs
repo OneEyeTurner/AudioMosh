@@ -5,6 +5,8 @@
 //   RELAY_BIN=<iroh-relay> RELAY_CONFIG=<relay.toml> [SHOTS=<folder for screenshots>] \
 //   node page-e2e.cjs [check ...]
 //
+// signin-e2e.cjs beside this one checks "Sign in with Discord".
+//
 // OLD_MOSH=<mosh from 48d86c1, before `audiomosh/31`, with the same patch> adds the checks against
 // an older app. KNOCK=1 adds the knock check: MOSH must then ask before it admits when KNOCK is set
 // in its environment, which takes one more patch of a scratch build. BROWSER=firefox runs in
@@ -131,7 +133,10 @@ function probe() {
   };
 }
 
-(async () => {
+// signin-e2e.cjs shares the helpers above.
+module.exports = { PORT, redact, sleep, say, running, until, start, mosh, serve, probe };
+
+if (require.main === module) (async () => {
   const server = await serve();
   const relay = start(RELAY_BIN, ['--config-path', RELAY_CONFIG], process.env);
   await until('the relay', () => fetch('http://127.0.0.1:3340/').then(() => true, () => false));
