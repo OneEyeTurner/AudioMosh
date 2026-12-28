@@ -76,21 +76,22 @@ export const SMALL_ORDER_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Whether `signature` is the device's own over its request. A key that is no key, or one of
+ * Whether `signature` is the device's own over `message`. A key that is no key, or one of
  * `SMALL_ORDER_KEYS`, is `false`.
  */
-export async function verifyRequest(
-  deviceKey: Uint8Array,
-  timestampMs: number,
-  signature: Uint8Array,
-): Promise<boolean> {
+export async function verifyDevice(deviceKey: Uint8Array, message: Uint8Array, signature: Uint8Array): Promise<boolean> {
   if (SMALL_ORDER_KEYS.has(toHex(deviceKey))) return false;
   try {
     const key = await crypto.subtle.importKey("raw", deviceKey, "Ed25519", false, ["verify"]);
-    return await crypto.subtle.verify("Ed25519", key, signature, requestMessage(deviceKey, timestampMs));
+    return await crypto.subtle.verify("Ed25519", key, signature, message);
   } catch {
     return false;
   }
+}
+
+/** `verifyDevice` over the request for a pass. */
+export function verifyRequest(deviceKey: Uint8Array, timestampMs: number, signature: Uint8Array): Promise<boolean> {
+  return verifyDevice(deviceKey, requestMessage(deviceKey, timestampMs), signature);
 }
 
 // PKCS #8 for an Ed25519 private key is this fixed header and then the 32-byte seed (RFC 8410).
