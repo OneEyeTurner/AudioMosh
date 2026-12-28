@@ -1,6 +1,6 @@
 # The friend directory
 
-Status: draft for review, 2026-12-28. Nothing is built. The owner approved the idea: a small directory on the pass service that maps a signed-in Discord account to its current device keys. This document says what it stores, who reads it and what it costs. "Decisions for the owner" lists what is still open. Facts about Cloudflare were read from its docs on 2026-12-28.
+Status: draft, 2026-12-28, revised after an adversarial review ("What the review changed"). Nothing is built. The owner approved the idea: a small directory on the pass service that maps a signed-in Discord account to its current device keys. This document says what it stores, who reads it and what it costs. "Decisions for the owner" lists what is still open. Facts about Cloudflare were read from its docs on 2026-12-28.
 
 ## The problem
 
@@ -53,7 +53,9 @@ One row per listed device. Nothing else.
 | `device` | 32 | A keyed hash of the device's public key. The primary key. |
 | `account` | 32 | A keyed hash of the Discord user id. Indexed. |
 | `sealed` | 60 | The device's public key, encrypted under a key made from the Discord user id. |
-| `expires_ms` | 8 | 7 days after the last check-in. |
+| `expires_ms` | 8 | The end of the UTC day 7 days after the last check-in, so 7 to 8 days. |
+
+A second table, `removed`, holds the `device` or `account` hash and the time of each removal for 10 minutes ("How a user removes themselves"). One more value is the check word below.
 
 No Discord id, name, picture, token, pass, friends list, room, address or IP is stored. The service keeps no edge between two accounts: it reads a caller's friends list from Discord, uses it for that one answer and drops it.
 
@@ -62,9 +64,10 @@ The three secrets are made from the pass signing seed, so no new secret is set b
 - `K = HMAC-SHA256(seed, "audiomosh-directory-v1")`.
 - `account = HMAC-SHA256(K, "account" ‖ id as 8 big-endian bytes)`.
 - `device = HMAC-SHA256(K, "device" ‖ the 32 key bytes)`.
-- `sealed` is AES-256-GCM with a random 12-byte nonce, the key `HMAC-SHA256(K, "seal" ‖ id)` and `account` as the associated data, so a row moved under another account does not open.
+- `sealed` is AES-256-GCM with a random 12-byte nonce and the key `HMAC-SHA256(K, "seal" ‖ id)`. The associated data is `account`, `device` and `expires_ms`, so a row copied under another account, another device hash or a later date does not open.
+- The check word is `HMAC-SHA256(K, "check")`, stored once.
 
-A key change of the pass service (`PASS_KEY_ID`) changes `K`. Every row then reads as absent until its device checks in again, and the old rows expire. That is the wanted result when a seed may have leaked.
+`K` follows the seed, not `PASS_KEY_ID`. When the object sees a check word that is not its stored one, the seed changed: it deletes every row before it does anything else, and stores the new word. So rows made under a seed that may have leaked do not stay, and a removal never misses a row because the hashes moved. Each device files itself again at its next check-in.
 
 ## Where
 
@@ -72,13 +75,13 @@ One SQLite-backed Durable Object, class `Directory`, name `v1`, bound as `DIRECT
 
 | Store | For | Against |
 |---|---|---|
-| **Durable Object (chosen)** | Declared in `wrangler.jsonc`, no hand step. One writer, so the cap of 8 devices and the rate limit are exact. One indexed query answers a whole friends list. Free plan: 5 million rows read and 100,000 written a day. | Cloudflare keeps 30 days of history for the object (see "For how long"). One object in one place: at most about 1,000 requests a second, far above a room of friends. |
+| **Durable Object (chosen)** | Declared in `wrangler.jsonc`, no hand step. One writer, so the cap of 4 devices and the rate limit are exact. One indexed query answers a whole friends list. Free plan: 5 million rows read and 100,000 written a day. A prototype ran the class, its migration, the index and an alarm under the service's own vitest setup, and `wrangler deploy --dry-run` took the config. | Cloudflare keeps 30 days of history for the object (see "For how long"). One object in one place: at most about 1,000 requests a second, far above a room of friends. |
 | KV | A deleted key is gone, with no history. Expiry is built in. | Free plan: 1,000 writes and 100,000 reads a day, one read per friend. One signed-in account with 1,000 friends could spend the day's reads in 100 check-ins. A list of devices is read, changed and written, and KV is eventually consistent, so two devices of one account can lose each other's entry. The namespace needs a hand step or a wider deploy token. |
 | D1 | SQL, one query per 100 friends. 7 days of history on the free plan. | 30 days of history on the paid plan, so no better than the object once the account upgrades. The database and its schema are a hand step, and the deploy token needs D1 permission. |
 
 ## For how long
 
-- A row lives 7 days after its device last checked in: the pass's lifetime. A check-in needs a live Discord token, as a pass does, so a row never outlives the account's last proof by more than 7 days.
+- A row lives until the end of the UTC day 7 days after its device last checked in: the pass's lifetime, rounded up to a day. A check-in needs a live Discord token, as a pass does, so a row never outlives the account's last proof by more than 8 days. The rounding is there so that the moment a row goes says only the day of the last check-in, and so that a second check-in on one day writes nothing.
 - Reads ignore a row past `expires_ms`. An alarm on the object deletes expired rows once a day, so correctness never waits for the sweep.
 - **Cloudflare's history.** A SQLite-backed Durable Object keeps a 30-day change log for point-in-time recovery, and since 2026-12-22 someone with Editor access to the Worker can export the object's database as of any moment in that window. So a deleted or expired row can be recovered for 30 more days by whoever controls the Cloudflare account. What they recover is the row above: two keyed hashes, a sealed key and a date. Without the signing seed it names nobody and dials nothing. The Settings copy must not say "deleted at once from everywhere".
 
@@ -90,11 +93,13 @@ One SQLite-backed Durable Object, class `Directory`, name `v1`, bound as `DIRECT
 { "token": "…", "device_key": "…", "timestamp_ms": 1800000000000, "signature": "…" }
 ```
 
-The signature is the device key's over `b"audiomosh-directory-v1"`, the 32 key bytes and the timestamp as a big-endian u64. The domain differs from the pass request's, so neither signature works as the other. The service runs the checks `POST /v1/pass` runs, in the same order: body, timestamp within 5 minutes, signature, no small-order key, then Discord's `GET /oauth2/@me` for the application and the `identify` scope.
+The signature is the device key's over `b"audiomosh-directory-v1"`, the 32 key bytes, the timestamp as a big-endian u64 and the SHA-256 of the token. The domain differs from the pass request's, so neither signature works as the other (a sketch refused both ways). The token's hash ties the request to one account, so a captured body replayed with another account's token is refused. The service runs the checks `POST /v1/pass` runs, in the same order: body, timestamp within 5 minutes, signature, no small-order key, then Discord's `GET /oauth2/@me` for the application and the `identify` scope.
 
 So only the holder of a valid Discord token of the AudioMosh application **and** of the device's secret key can file that key, and only under the token's own account. Nobody files a key for another account or for a device they do not hold. A second account that checks in with the same device key takes the row over, because `device` is the primary key: one device is listed under one account.
 
-An account keeps at most 8 devices, `friends::MAX_DEVICES`. A ninth pushes out the one that expires first.
+An account keeps at most 4 devices. A fifth pushes out the one that expires first. Four covers a person's real devices, and a low cap bounds what dead browser keys cost every friend's lobby ("The app's side").
+
+A check-in whose timestamp is not after a removal of the same device in the `removed` table is refused, so a check-in still in flight cannot undo a removal.
 
 Old builds are never listed. They call only `/v1/pass`, whose behavior does not change, so nobody is filed who was told "the service stores nothing".
 
@@ -107,50 +112,58 @@ The same call. A check-in files the caller's device and answers with the caller'
   "friends": [ { "id": "80351110224678912", "devices": ["<64 hex>", "<64 hex>"] } ] }
 ```
 
-1. The service reads the caller's friends from Discord with the caller's own token (`GET /users/@me/relationships`, entries of type 1, at most 1,000, the answer capped at 4 MiB as in the app).
-2. It hashes each friend's id, looks the hashes up in one query, opens the rows that are in date, and answers with those friends only.
+1. The service reads the caller's friends from Discord with the caller's own token (`GET /users/@me/relationships`, entries of type 1, at most 1,000 as `friends::MAX_FRIENDS`, the answer capped at 1 MiB). A list over the cap files the device and answers no friends.
+2. It hashes each friend's id and looks the hashes up in one query, with the hashes as one JSON parameter read through `json_each`, because a statement takes at most 100 parameters (measured: the 101st fails).
+3. It opens the rows that are in date, at most 128 of them, those that expire latest first, and answers with those friends only.
 
 Rules this gives:
 
 - **No lookup by id.** The request names no account. The only ids the service looks up are the ones Discord says are the caller's friends. Guessing an id is not possible, because there is nowhere to put the guess.
 - **Mutual.** Discord friendship is mutual, so an account is readable only by accounts it accepted as a friend on Discord.
-- **Reading is listing.** There is no read-only call. Whoever learns friends' keys has filed their own, so nobody lurks.
-- **Keys only.** The answer carries no expiry, no last-seen time and no order that tells one: devices are sorted by their bytes. A caller cannot tell a friend who checked in a minute ago from one who did 6 days ago.
+- **One call.** There is no read-only call, so a normal client that reads is listed. This is no guarantee: a modified client can check in with a throwaway key and remove it a moment later. Minted keys make any stronger rule empty.
+- **Keys only.** The answer carries no expiry and no last-seen time, and devices are sorted by their bytes. A friend who polls still learns the day of a device's first check-in, when its key appears, and the day of its last, when the key goes 7 to 8 days later. Expiry is rounded to a day so that they learn no more than the day.
 - A token without `relationships.read` files the device and gets an empty list.
 
 What a reader learns that it could not before: which of its Discord friends signed in to AudioMosh in the last 7 days, with their device keys, whether or not their app is open. The lobby still shows only friends who answer the friend link, but a modified client sees the list.
 
 ## How a user removes themselves
 
-`POST /v1/directory/remove` with `{ "device_key", "timestamp_ms", "signature" }`, signed over `b"audiomosh-directory-remove-v1"`, the key and the timestamp. It deletes the row whose `device` hash matches. It needs no token and makes no call to Discord, so it works after the token is revoked and while Discord is down. Only the holder of the device's secret key can remove its row. It answers the same whether a row existed.
+`POST /v1/directory/remove` has two forms.
 
-- **Sign out** in the app or on the page calls it first, then deletes the local files and revokes at Discord, as today.
-- **The switch** "Let Discord friends find this device" in Settings, turned off, calls it and stops checking in.
-- **Expiry does the rest.** A device that is lost, a browser whose storage was cleared, an app that could not reach the service at sign-out: each row goes within 7 days of its last check-in.
-- Removing covers this device only. Another device of the same account keeps its row until it signs out or expires, as it keeps its pass.
+- **This device.** `{ "device_key", "timestamp_ms", "signature" }`, signed over `b"audiomosh-directory-remove-v1"`, the key and the timestamp. It deletes the row whose `device` hash matches. It needs no token and makes no call to Discord, so it works after the token is revoked and while Discord is down. Only the holder of the device's secret key can remove its row. It answers the same whether a row existed.
+- **The whole account.** The same body with `"token"`, signed with the token's hash as a check-in is. After `GET /oauth2/@me` it deletes every row of the account. This is the only way to remove a key that someone with a copied token filed.
+
+Both write the removal to the `removed` table for 10 minutes, twice the 5-minute window of a signed request. A check-in for that device, or for that account, signed at or before the removal is refused. So a removal wins over a check-in that was already waiting on Discord, and over a replay of an older one.
+
+- **Sign out** in the app or on the page removes the whole account first, then deletes the local files and revokes at Discord, as today. Discord's revoke already ends the account's sign-ins on its other devices, so removing their rows matches it. If the service or Discord cannot be reached, the app removes this device alone, and expiry covers the rest.
+- **The switch** "List this device for Discord friends" in Settings, turned off, removes this device and stops checking in. The app waits for a check-in in flight before it sends the removal.
+- **Expiry does the rest.** A device that is lost, a browser whose storage was cleared, an app that could not reach the service at sign-out: each row goes within 8 days of its last check-in.
+- **What removal does not do.** It takes the key out of the directory. A friend who already holds the key, from an earlier answer or a shared room, keeps it, and their lobby still asks this device, which still answers a friend. The switch stops new friends from finding the device. It does not hide it from friends who met it. The copy says so.
 
 ## Rate limits
 
 | Limit | Where | Value |
 |---|---|---|
 | Per IP | The zone's WAF rule, widened from `/v1/pass` to every path under `/v1/` | 10 requests in 10 s, then blocked 10 s (today's rule) |
-| Per account, check-ins | The object, in memory, after `/oauth2/@me` and before the friends list is read | 4, then one every 30 s. At most 4,096 accounts remembered, oldest dropped. |
+| Per account, check-ins | The object, in memory, after `/oauth2/@me` and before the friends list is read | 4, then one every 5 minutes, the app's own clock. At most 4,096 accounts remembered, oldest dropped. A restart of the object forgets it, which gives 4 more (measured). |
 | Per device, removals | The object, in memory | 4, then one every 30 s |
-| Per call | The Worker | One body of 2,048 bytes, two calls to Discord with 5 s each, 1,000 friends, 8 devices a friend |
+| Per call | The Worker | One body of 2,048 bytes, two calls to Discord with 5 s each, a friends list of 1 MiB and 1,000 friends, 128 devices answered |
 
 A refused check-in is `429 slow_down` and costs one call to Discord, as a refused pass does. The app checks in when the lobby opens, at most once in 5 minutes, with the friends list it already reads on that clock.
 
-Free-plan ceilings, with the limits above: one account can cause at most 2,880 check-ins a day, each one row written and a few rows read, against 100,000 writes and 5 million reads. The Worker's own 100,000 requests a day is the first ceiling a flood from many addresses reaches, and it would stop passes too. That risk exists today.
+Free-plan ceilings, with the limits above. A lookup reads 2 rows per friend asked about, listed or not (measured: 2,000 for 1,000 friends, 2,099 with 50 listed). One account can cause at most 292 check-ins a day (4, and 288 at one every 5 minutes), so at most 0.6 million rows read of the day's 5 million. A check-in writes 2 rows the first time on a UTC day and none after that, and up to 4 for a new key at the cap, so an account that mints a key for every check-in writes about 1,200 rows of the day's 100,000. The first draft's limit of one every 30 s let one account pass 5 million reads. That is why the refill is 5 minutes. The Worker's own 100,000 requests a day is the first ceiling a flood from many addresses reaches, and it would stop passes too. That risk exists today.
 
 ## The app's side
 
 - **When.** While signed in with a pass in date and the switch on: at sign-in, and when the lobby opens, at most once in 5 minutes. A failed check-in keeps what the app has and tries again on the same clock. `429` and `5xx` wait at least 5 minutes.
-- **Where the keys go.** `friends.json` gains a third list per friend, `listed`, beside `devices` and `heard`: at most 8 keys, replaced whole by each answer, emptied for a friend the answer leaves out. No key is in two lists. An older build ignores the field and drops it when it saves, which costs only the next check-in. This adds a field and changes none.
-- **The book.** The link's book takes each friend's vouched devices, then `listed`, then `heard`, up to 8. Listed keys come before heard ones because the service saw them within 7 days and a heard key can be old.
+- **Where the keys go.** `friends.json` gains a third list per friend, `listed`, beside `devices` and `heard`: at most 4 keys, replaced whole by each answer, emptied for a friend the answer leaves out. No key is in two lists: a key in `devices` or `heard` is left out of `listed`. A build without the field ignores it and drops it when it saves, which costs only the next check-in. This adds a field and changes none. The last stable release, v0.4.0, has no `friends.json` at all, so the downgrade check has nothing to load here yet.
+- **The book.** A friend keeps 8 devices in the link's book: vouched first, then listed, then heard. Listed keys rank above heard ones because the service saw them within 8 days and a heard key can be old. The book drops its oldest entry (`note_device` evicts index 0), so `book_of` must insert in the reverse order: heard, then listed, then vouched. Inserted the other way, a probe kept 0 of 8 vouched keys.
+- **The round.** The lobby asks at most 512 devices a round, and today `FriendBook::devices()` takes the first 512 of a hash map, so with more keys than that it cuts whole friends at random (a probe asked 64 of 1,000 friends). Each dead key also holds one of 32 ask slots for 6 s: with 8 dead keys for each of 64 friends a round took 96 s, and a live friend showed after 12 to 84 s. So the app PR ranks the round: every friend's best key before any friend's second, vouched before listed before heard, and a key that answered in the last round first. The directory's cap of 4 and its latest-first cut keep the dead keys few. A test with 64 friends of 4 dead keys each must show a live friend inside one 60 s round.
+- **A listed key that asks is kept.** Today `learn` fires only for a key the book lacks, so a listed key that proves itself by asking would be forgotten when the directory next leaves it out. The app PR saves it as heard, and takes it out of `listed`.
 - **First contact.** Bix checks in and gets Ada's key. Bix's lobby asks Ada's device. Ada's link checks Bix's pass against the connection's key and Ada's own friends list, answers, and saves Bix's key as heard (`FriendLink::learned`). Ada needs no check-in of her own for Bix to see her room, only a listed device.
 - **The new-device notice keeps its meaning.** A listed key vouches for nothing, exactly as a heard key. Only a room this app hosted moves a key into `devices` (`note_device`). So the first walk-in from a listed device still raises "joined from a new device", which stays the tripwire against a forged or stolen pass.
 - **The directory admits nobody.** `Gate::enter`, the door list and `VerifiedPass::of` do not read `listed`. A host lets a friend walk in on a valid pass for the connection's own key and an id on its own friends list, as today. A wrong key from the directory gets a wrong device dialed, and that device cannot answer as the friend without the friend's pass for its own key.
-- **Limiter class.** A listed key is in the book, so its ask is counted with the friends' limiter and slots, not the strangers'. That closes today's gap where minted keys can keep a friend's new device unanswered.
+- **Limiter class.** A key is counted with the friends' limiter only once the answerer's own book holds it. A friend's brand-new key, a browser's above all, is in the answerer's book only after the answerer's next check-in. Until then it shares the strangers' limiter and slots, as any new device does today: under a flood of 1,040 minted keys a first-contact ask went unanswered. The directory does not close that gap. It narrows it to the time until the answerer's lobby next opens.
 - Nothing logs a token, a pass, a Discord id or a key. The webview gets no key, as today.
 
 ## The web page
@@ -163,7 +176,7 @@ A later PR, after the web sign-in session's work lands. The plan it must fit:
 
 A browser that lost its key checks in again with the new one. The friend's app answers the ask on first contact, so the page sees rooms at once. The host sees "joined from a new device" each time the key is new. For a web-only friend that is often. The notice is still true, and a later change can word it for a listen-only page.
 
-A page files a new row per key, and its old rows expire in 7 days. An account's 8 slots hold the newest, so a desktop app's row returns with its next check-in if browser keys push it out.
+A page files a new row per key, and its old rows expire in 7 to 8 days. An account's 4 slots hold the newest, so a desktop app's row returns with its next check-in if browser keys push it out. The page removes its row when the friend signs out or leaves, so that a closed tab's key does not cost every friend's lobby a 6 s ask each round for a week.
 
 ## Threat model
 
@@ -171,13 +184,15 @@ A page files a new row per key, and its old rows expire in 7 days. An account's 
 |---|---|---|
 | A stranger with no token | Nothing. Every route needs a device signature, and a check-in needs a token of our application. | |
 | A signed-in stranger (no friend of yours) | Nothing about you. Their friends list does not hold you, and the request cannot name you. | |
-| A Discord friend you would not give your IP to | Your device keys for 7 days after each check-in. With one, they can dial your friend link while your lobby is open or you are in a room: your app answers them, as it answers any friend, and iroh shows a connected peer your addresses. | Before, only a friend from a shared room held your key. Now any Discord friend who signs in does. The switch in Settings, and unfriending on Discord. A relay-only lobby endpoint would hide the addresses and is not built. |
-| A friend you removed on Discord | The keys they read before. A device key is permanent. | Nothing new: the same holds for a room you shared. Per-room keys are listed under Later. |
-| Someone with your Discord token for AudioMosh (a copied `discord.json`) | They file their own key under your account and read your friends' keys. Your friends' lobbies then ask their device. | They can already take a pass for their key from `/v1/pass` and walk in as you. Hosts see the new-device notice. Sign out, or remove AudioMosh under Authorized Apps. |
+| A Discord friend you would not give your IP to | Your device keys for 7 to 8 days after each check-in. With one, they can dial your friend link while your lobby is open or you are in a room: your app answers them, as it answers any friend, and iroh shows a connected peer your addresses. | Before, only a friend from a shared room held your key. Now any Discord friend who signs in does. The switch in Settings, and unfriending on Discord. A relay-only lobby endpoint would hide the addresses and is not built. |
+| A friend you removed on Discord | The keys they read before. A device key is permanent. | Nothing new: the same holds for a room you shared. Keys that change per room would end it. `docs/discord.md` (What the join code gives away) leaves them for later. |
+| Someone with your Discord token for AudioMosh (a copied `discord.json`) | They file their own key under your account and read your friends' keys. Your friends' lobbies then ask their device. | They can already take a pass for their key from `/v1/pass` and walk in as you. Hosts see the new-device notice. Sign out: it removes every row of the account, theirs included, before it revokes the token. Removing AudioMosh under Authorized Apps alone leaves their rows until they expire. |
 | A read of the store alone (an export, a Cloudflare insider, a legal demand to Cloudflare) | The number of rows, which rows share an account hash, and expiry dates. | Hashes and sealed keys need the seed. |
-| A write to the store alone | They can delete rows or copy them. A copied row does not open under another account. | The seal. Deleting only hides friends for a while. |
-| The store and the signing seed | For any Discord id they try: whether it was listed in the last 37 days and its device keys. | Nothing. With the seed they can forge any pass, which is worse. |
+| A write to the store alone | They can delete rows. A row copied under another account, another device hash or a later date does not open. | The seal's associated data. Deleting only hides friends for a while. |
+| The store and the signing seed | For any Discord id they try: whether it was listed in the last 38 days and its device keys. | Nothing. With the seed they can forge any pass, which is worse. |
 | A malicious deploy of the Worker | Tokens and friends lists in flight, as today, and the rows above. It can answer with keys of its choice. | The deploy path of `services/api/README.md`. A false key gets the asker's pass sent to a wrong device, which then knows the asker's Discord id and address. It admits nobody anywhere. |
+| A friend who polls | The day a device of yours first checked in and the day it last did. | Expiry rounded to a day. |
+| A modified client | It reads friends' keys and removes its own row at once. | Nothing. Its friends accepted it on Discord, and it could keep the keys anyway. |
 | A flood | Spent Discord calls and Worker requests. | The limits above. |
 
 **What Discord's policy asks.** The Developer Policy says not to use friend data "to profile Discord users... or their relationships". The service keeps no relationship: it stores rows a user filed about themselves, and reads a friends list only to answer its owner. Data about friends who never used AudioMosh passes through memory for one request and is not stored. The token already goes to this service for a pass. The owner should still weigh this, as `discord-friends.md` says.
@@ -187,18 +202,19 @@ A page files a new row per key, and its old rows expire in 7 days. An account's 
 "AudioMosh has no server that stores anything" stops being true. Every place that says so changes in the PR that turns the check-in on:
 
 - `README.md`, line 3: "No bot and no server" becomes "No bot, and no server carries your audio". Add one sentence: signing in with Discord files your device's key with AudioMosh's sign-in service for up to 7 days so friends can find you.
-- `services/api/README.md`: "The service stores nothing: it has no KV, D1, queue or log" becomes what is stored, where and for how long, with the routes and the 30-day history.
+- `services/api/README.md`: "The service stores nothing: it has no KV, D1, queue or log" becomes what is stored, where and for how long, with the routes and the 30-day history. "The Worker has no storage, so it cannot count requests" (Before the first deploy) changes with the WAF rule.
+- `services/api/src/index.ts`, lines 1 and 7: "one stateless endpoint" and "It stores nothing and logs nothing".
 - `ARCHITECTURE.md`: the opening ("The one service is the pass service"), Passes ("It has no storage … so it knows no users"), The friend link ("That would take a directory … none is built") and Persisted files (`listed`).
 - `docs/discord.md`: "The service stores nothing", "no server holds one" under Who shows, and "Two friends who never shared a room do not see each other yet". Add the hand check below.
-- `docs/design/discord-friends.md`: "The service stores nothing" and the rejected "server that holds friends, presence and room addresses" get a pointer here. That alternative stays rejected: this is keys only.
+- `docs/design/discord-friends.md`: "The service stores nothing", "The service is small and stores nothing" and the rejected "server that holds friends, presence and room addresses" get a pointer here. That alternative stays rejected: this is keys only.
 - `docs/design/invites.md`, goal 4: "No central server of our own".
 
 Settings, **Discord**, **Account**, signed in:
 
-> **Let Discord friends find this device** (switch, on)
-> While this is on, AudioMosh keeps this device's AudioMosh key with its sign-in service, filed under a scrambled form of your Discord account, for up to 7 days at a time. Your Discord friends who use AudioMosh can get it, so their app can find yours. Nothing else is kept: no name, no friends list, no rooms. Turn this off or sign out to remove it. Backups at our host can hold the scrambled entry for 30 more days.
+> **List this device for Discord friends** (switch, on)
+> While this is on, AudioMosh keeps this device's AudioMosh key with its sign-in service, filed under a scrambled form of your Discord account, for about a week at a time. Your Discord friends who use AudioMosh can get it, so their app can find yours. Nothing else is kept: no name, no friends list, no rooms. Turn this off or sign out to remove it. Friends whose app already met this device can still find it. Backups at our host can hold the scrambled entry for 30 more days.
 
-Signed out, under what signing in shares, one more line: "AudioMosh's sign-in service keeps this device's key for up to 7 days so your friends can find you. You can turn that off."
+Signed out, under what signing in shares, one more line: "AudioMosh's sign-in service keeps this device's key for about a week so your friends can find you. You can turn that off."
 
 ## Alternatives rejected
 
@@ -208,7 +224,8 @@ Signed out, under what signing in shares, one more line: "AudioMosh's sign-in se
 | Let a caller ask for ids it names | A guess oracle: anyone signed in could test whether an id uses AudioMosh. |
 | Store plain Discord ids or plain device keys | A read of the store would list who uses AudioMosh and hand out dialable keys. |
 | List at every `POST /v1/pass` | Old builds would be filed without the new copy, and a user could not have a pass without a row. |
-| A read-only lookup beside the check-in | Lets a client collect friends' keys while showing none. |
+| A read-only lookup beside the check-in | One more route for the same proof. It would not stop a lurker either way ("Who may read"). |
+| A cap of 8 devices an account, as `friends::MAX_DEVICES` | Dead browser keys would fill it, and each costs every friend's lobby a 6 s ask a round. |
 | A separate secret for the hashes | One more hand step and one more way to be misconfigured, for no gain: whoever reads the seed forges passes anyway. |
 | Presence on the service (who has a room open) | It would store who is online. The friend link already answers that between two apps. |
 
@@ -217,9 +234,9 @@ Signed out, under what signing in shares, one more line: "AudioMosh's sign-in se
 Each step is one PR.
 
 1. **This design.** Docs only.
-2. **The Worker.** The `Directory` object and its migration in `wrangler.jsonc`, `POST /v1/directory`, `POST /v1/directory/remove`, tests under workerd with Discord as a stand-in, the probe's new questions, `services/api/README.md`. The CPU time of a check-in with 1,000 friends is measured here first (Open risks). Rebased on the web sign-in session's CORS change, whichever lands first.
-3. **`mosh-core`.** `listed` in `friends.json` with its fixture, the request message and the answer's parser with their limits, the book's order.
-4. **The app.** The check-in on the friends-list clock, the remove at sign-out, the switch and its copy, and the README, `ARCHITECTURE.md` and `docs/discord.md` changes above.
+2. **The Worker.** The `Directory` object and its migration in `wrangler.jsonc`, `POST /v1/directory`, `POST /v1/directory/remove`, tests under workerd with Discord as a stand-in, the probe's new questions, `services/api/README.md`. The CPU time of a check-in is measured again here, on the real code, before the route ships (Open risks). Rebased on the web sign-in session's CORS change, whichever lands first.
+3. **`mosh-core`.** `listed` in `friends.json` with its fixture, the request message and the answer's parser with their limits.
+4. **The app.** The check-in on the friends-list clock, the remove at sign-out, the book's order and the ranked round with their tests, the switch and its copy, and the README, `ARCHITECTURE.md` and `docs/discord.md` changes above.
 5. **The web page's friends list.** Later, with the web session.
 
 By hand, for the coordinator before step 2 deploys: change the WAF rate limiting rule `8d384db226d4436594588940f257bef2` to match `starts_with(http.request.uri.path, "/v1/")` on `api.audiomosh.party`.
@@ -231,20 +248,47 @@ Nobody can run this with test accounts. It takes two people, A and B, friends on
 1. Both sign in. Settings shows the switch on, with its text.
 2. Both sit in the lobby. Within two minutes each rail shows the other with **Has AudioMosh open**. Before the directory this never happened without a shared room.
 3. A hosts a room. B's rail shows **A's room** with **Join**. B presses it and is in, with no link and no knock. A sees that B joined from a new device.
-4. B leaves and turns the switch off. A restarts AudioMosh with a fresh `friends.json` (sign out and in). B no longer shows in A's rail.
-5. B turns it on again. Within 5 minutes B shows again.
-6. B signs out. After A's next sign-in, B does not show.
-7. With a third person C who is no friend of A on Discord: C never shows for A, and A never for C.
+4. B leaves and turns the switch off. A still sees B, because A's app already met B's device. That is expected.
+5. A third friend C, who has never shared a room with B, signs in now with a fresh config folder. C does not see B. B turns the switch on. Within 5 minutes of C's next lobby open, C sees B.
+6. B signs out. C signs out and in again with a fresh config folder. C does not see B.
+7. With a person D who is no friend of A on Discord: D never shows for A, and A never for D.
 
 ## Decisions for the owner
 
 1. **On by default.** Recommended: the switch is on for every sign-in, old and new. Signing in is already the act of wanting friends to find you, and only testers have signed in so far. The other choice is off until the user turns it on, which keeps the first-contact problem for everyone who does not find the switch.
 2. **Any Discord friend can get your device key** while you are listed, and with it your address while your app is open. Recommended: accept, say it in the copy, and build the relay-only lobby endpoint later.
-3. **30 days of recoverable history** at Cloudflare for a scrambled row. Recommended: accept and say it. KV would avoid it and costs the limits in "Where".
+3. **The switch does not hide a device from friends who already met it.** Recommended: accept and say it in the copy. Hiding from them is a different feature: the friend link would have to stop answering.
+4. **30 days of recoverable history** at Cloudflare for a scrambled row. Recommended: accept and say it. KV would avoid it and costs the limits in "Where".
 
 ## Open risks
 
-- **CPU on the free plan.** A Worker request gets 10 ms of CPU there. A check-in parses up to 4 MiB of friends list and makes up to 1,000 HMACs. Step 2 measures it under workerd with 1,000 friends before the route ships. If it does not fit, the choices are a streaming parser, a lower friends cap, or the paid plan at 5 dollars a month.
+- **CPU on the free plan.** A Worker request gets 10 ms of CPU there. A prototype measured workerd's process CPU on this machine, averaged over 300 requests, for a check-in with 1,000 friends in a 0.52 MiB list: 5.5 ms with none listed, 5.8 ms with 50 devices answered, 7.7 ms with 250, 15 ms with 1,000 and 34 ms with 8,000. A 3.9 MiB list with 50 answered took 12 ms. So the caps are 1 MiB and 128 devices answered, which lands near 7 ms here. This is a local stand-in for Cloudflare's CPU, and it leaves out TLS, `/oauth2/@me`, the call to the object and a cold start. Step 2 measures the real route. If it does not fit, the choices are lower caps or the paid plan at 5 dollars a month.
 - **Discord's limits.** Each check-in is two calls to Discord from Cloudflare's addresses, where today's pass is one call in 7 days. The rate of `GET /users/@me/relationships` per token is not documented. The 5-minute clock and the per-account limit keep one user slow. A shared-address ban by Discord would stop passes too.
 - `relationships.read` still needs Discord's approval on paper (`discord-friends.md`, Open risks). Without it the directory answers nobody.
 - Nobody has run two real accounts through it. The hand check above is the proof.
+
+## What the review changed
+
+Four independent reviewers attacked the first draft on 2026-12-28, each with runs: a sketch of the routes in Node, tests against the real engine, and a prototype of the object under workerd. What they proved, and what this draft does about it:
+
+| Finding | Change |
+|---|---|
+| A check-in waiting on Discord wrote its row after a removal had succeeded. | The `removed` table: removal wins for 10 minutes. |
+| A user could not remove keys that a token thief filed, and 8 minted keys evicted the real device. | Account-wide removal, called at sign-out before the revoke. |
+| After a seed change, removal missed old rows, which the old seed still opened. | The check word: a new seed wipes the table. `K` follows the seed, not `PASS_KEY_ID`. |
+| A store writer could copy a row inside one account under a new hash and a far date. | `device` and `expires_ms` join the seal's associated data. |
+| A captured check-in replayed with another token moved the device to that account. | The signature covers the token's hash. |
+| "Nobody lurks" was false: check in with a throwaway key, read, remove. | The claim is gone. |
+| "A caller cannot tell when a friend checked in" was false: the row's disappearance told the minute. | Expiry rounded to a UTC day, and the claim says what is still learned. |
+| The switch did not hide a device from a friend who held its key (real `FriendLink`), so hand check step 4 failed. | The switch is named for what it does, the copy says so, and the hand check uses a third friend. |
+| A friend's new key still starts in the strangers' limiter. | The claim that the directory closes that gap is gone. |
+| The lobby's round cut whole friends at random past 512 keys and slowed under dead keys. The book's insertion order dropped vouched keys. | The cap of 4, the latest-first cut, the ranked round and the stated insertion order, each with a test in the app PR. |
+| A listed key that asked was never saved. | It is saved as heard. |
+| A statement takes 100 parameters. | One JSON parameter. |
+| A lookup reads 2 rows a friend, so one account could pass the day's reads at one check-in every 30 s. | One every 5 minutes. |
+| 10 ms of CPU is missed at 1,000 listed friends or a 4 MiB list. | Caps of 1 MiB and 128 devices answered. |
+| Three "stores nothing" lines, a dangling reference, 2,884 not 2,880, two `MAX_FRIENDS`. | Fixed above. |
+
+What held: neither a pass request's signature nor a removal's works as a check-in. First contact by an ask works today (`a_friend_who_asks_first`). `mosh-core` checks for `wasm32-unknown-unknown`. The object, its migration, its index and an alarm run under the service's vitest setup.
+
+Not run by anyone: real Discord, a deployed Worker, the deploy token's permissions for a Durable Object, and CORS.
