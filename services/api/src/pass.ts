@@ -38,8 +38,13 @@ export function fromHex(text: string, length: number): Uint8Array | null {
   return out;
 }
 
+// A table, because a check-in writes 1,000 hashes in hex and a callback a byte costs real CPU.
+const HEX_OF_BYTE = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, "0"));
+
 export function toHex(bytes: Uint8Array): string {
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  let text = "";
+  for (let i = 0; i < bytes.length; i++) text += HEX_OF_BYTE[bytes[i]!];
+  return text;
 }
 
 /** The message a device signs to ask for a pass. */

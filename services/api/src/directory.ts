@@ -164,7 +164,6 @@ const hmac = async (key: CryptoKey, ...parts: Uint8Array[]) =>
 /** Everything the directory derives from the pass signing seed. */
 export async function directoryKeys(seed: Uint8Array) {
   const k = await hmacKey(await hmac(await hmacKey(seed), encoder.encode("audiomosh-directory-v1")));
-  const account = encoder.encode("account");
   const device = encoder.encode("device");
   const seal = encoder.encode("seal");
   const aesKey = async (id: bigint, usage: "encrypt" | "decrypt") =>
@@ -172,7 +171,13 @@ export async function directoryKeys(seed: Uint8Array) {
   return {
     /** Changes with the seed, which is how the object learns that its rows are another seed's. */
     check: toHex(await hmac(k, encoder.encode("check"))),
-    account: (id: bigint) => hmac(k, account, u64(id)),
+    // One buffer, not `concat`: a check-in makes this hash once for each of 1,000 friends.
+    async account(id: bigint): Promise<Uint8Array> {
+      const message = new Uint8Array(15);
+      message.set(encoder.encode("account"));
+      new DataView(message.buffer).setBigUint64(7, id);
+      return new Uint8Array(await crypto.subtle.sign("HMAC", k, message));
+    },
     device: (deviceKey: Uint8Array) => hmac(k, device, deviceKey),
     /** The device key under a key made from the account's id: the nonce and then the ciphertext. */
     async seal(id: bigint, row: Omit<Row, "sealed">, deviceKey: Uint8Array): Promise<Uint8Array> {

@@ -350,8 +350,10 @@ describe("POST /v1/directory", () => {
       const whole = encoder.encode(list + " ".repeat(size - list.length));
       return () =>
         new Response(
-          new ReadableStream<Uint8Array>({
-            start(controller) {
+          new ReadableStream({
+            // A byte stream, as `fetch` gives.
+            type: "bytes",
+            start(controller: ReadableByteStreamController) {
               for (let at = 0; at < whole.length; at += 65536) controller.enqueue(whole.slice(at, at + 65536));
               controller.close();
             },

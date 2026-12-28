@@ -154,42 +154,52 @@ function readConfig(env: Env): Config | null {
   return { appId: env.DISCORD_APP_ID, keyId, seed };
 }
 
-/** Reads a stream, and stops reading once it passes `limit` bytes, which gives null. */
-async function readCapped(stream: ReadableStream<Uint8Array>, limit: number): Promise<Uint8Array | null> {
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    length += value.length;
-    if (length > limit) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(length);
-  let at = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, at);
-    at += chunk.length;
-  }
-  return bytes;
-}
-
-const utf8 = (bytes: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-
 /** Reads the body, and stops reading once it passes `limit` bytes. */
 async function readBody(request: Request, limit: number): Promise<Result<string>> {
   if (Number(request.headers.get("content-length") ?? 0) > limit) return fail("body_too_large");
   if (!request.body) return fail("bad_request");
-  const body = await readCapped(request.body, limit);
-  if (!body) return fail("body_too_large");
+  const reader = request.body.getReader();
+  const body = new Uint8Array(limit);
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (length + value.length > limit) {
+      await reader.cancel();
+      return fail("body_too_large");
+    }
+    body.set(value, length);
+    length += value.length;
+  }
   try {
-    return ok(utf8(body));
+    return ok(new TextDecoder("utf-8", { fatal: true }).decode(body.subarray(0, length)));
   } catch {
     return fail("bad_request");
+  }
+}
+
+const PIECE_BYTES = 64 * 1024;
+
+/**
+ * Reads a response's text, and stops reading once it passes `limit` bytes, which gives null. It
+ * reads in large pieces: taking a long list in the stream's own small ones costs far more CPU.
+ */
+async function readCapped(stream: ReadableStream<Uint8Array>, limit: number): Promise<string | null> {
+  const reader = stream.getReader({ mode: "byob" });
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let text = "";
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.readAtLeast(PIECE_BYTES, new Uint8Array(PIECE_BYTES));
+    if (value) {
+      length += value.byteLength;
+      if (length > limit) {
+        await reader.cancel();
+        return null;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    if (done) return text + decoder.decode();
   }
 }
 
@@ -241,9 +251,9 @@ async function discordFriends(token: string, deps: Deps): Promise<Result<bigint[
     if (response.status === 401) return fail("discord_refused_token");
     if (response.status === 403) return ok([]);
     if (response.status !== 200 || !response.body) return fail("discord_unavailable");
-    const body = await readCapped(response.body, MAX_RELATIONSHIPS_BYTES);
-    if (!body) return ok([]);
-    const friends = friendIds(utf8(body));
+    const list = await readCapped(response.body, MAX_RELATIONSHIPS_BYTES);
+    if (list === null) return ok([]);
+    const friends = friendIds(list);
     return friends ? ok(friends) : fail("discord_unavailable");
   } catch {
     return fail("discord_unavailable");
@@ -325,8 +335,8 @@ async function checkIn(request: Request, env: Env, deps: Deps): Promise<Response
     : ok<bigint[]>([]);
   if (!friends.ok) return refuse(friends.error);
 
-  const ids = new Map<string, bigint>();
-  for (const id of friends.value) ids.set(toHex(await keys.account(id)), id);
+  const hashed = await Promise.all(friends.value.map(async (id) => [toHex(await keys.account(id)), id] as const));
+  const ids = new Map(hashed);
   const row = { account, device: await keys.device(asked.deviceKey), expiresMs: expiresAt(now) };
   const rows: Row[] | null = await directory.checkIn({
     ...row,
