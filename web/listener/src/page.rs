@@ -42,15 +42,17 @@ impl Listener {
     }
 
     /// Joins the room in `ticket` as `name`, only listening. `key` is the 32-byte identity, or
-    /// empty for a new one. The ticket's relay must be one of `relays`, else it fails before any
-    /// connection. Resolves once the host welcomed it; `on_event` gets `knocking` before that if
-    /// the host must admit it. Resolving `cancel` before then leaves. A failure reaches `on_event`
-    /// as `ended` before the promise rejects.
+    /// empty for a new one. `pass` is the 142-byte Discord pass for that key, or empty for none;
+    /// bytes that are no pass are sent as none. The ticket's relay must be one of `relays`, else
+    /// it fails before any connection. Resolves once the host welcomed it; `on_event` gets
+    /// `knocking` before that if the host must admit it. Resolving `cancel` before then leaves. A
+    /// failure reaches `on_event` as `ended` before the promise rejects.
     #[allow(clippy::too_many_arguments)]
     pub async fn join(
         ticket: String,
         name: String,
         key: Vec<u8>,
+        pass: Vec<u8>,
         relays: Vec<String>,
         on_event: Function,
         on_audio: Function,
@@ -61,7 +63,7 @@ impl Listener {
         let cancel = async {
             let _ = JsFuture::from(cancel).await;
         };
-        let welcomed = session::join(&ticket, name, &key, &relays, page, cancel)
+        let welcomed = session::join(&ticket, name, &key, &pass, &relays, page, cancel)
             .await
             .map_err(|reason| JsError::new(reason.name()))?;
         let listener = Listener {

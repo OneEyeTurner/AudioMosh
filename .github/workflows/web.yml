@@ -56,7 +56,7 @@ jobs:
           web/build.sh "$RUNNER_TEMP/listen"
           site/stage.sh github "$RUNNER_TEMP/site" "$RUNNER_TEMP/listen"
       - name: Test the built page
-        run: LISTEN_DIR="$RUNNER_TEMP/site/join/listen" node --test site/test/join.test.cjs
+        run: LISTEN_DIR="$RUNNER_TEMP/site/join/listen" node --test site/test/join.test.cjs site/test/signin.test.cjs
       # The invite page as trial.sh serves it, for a trial on a machine without the wasm tools.
       - if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

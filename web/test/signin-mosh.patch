@@ -1,0 +1,91 @@
+diff --git a/crates/mosh-cli/src/friends.rs b/crates/mosh-cli/src/friends.rs
+index e11663a..5273bc4 100644
+--- a/crates/mosh-cli/src/friends.rs
++++ b/crates/mosh-cli/src/friends.rs
+@@ -109,6 +109,14 @@ impl FriendArgs {
+ static IN_ROOMS: std::sync::OnceLock<FriendLink> = std::sync::OnceLock::new();
+ 
+ impl FriendArgs {
++    /// Test builds only (web/test): who walks into a room this peer hosts, as the app's "Friends
++    /// can walk in" sets it.
++    pub fn walk_ins(&self) -> Option<Vec<u64>> {
++        self.pass_service
++            .as_ref()
++            .map(|_| self.friend.iter().map(|f| f.discord).collect())
++    }
++
+     pub fn answer_from_rooms(&self, secret: &SecretKey) -> Result<()> {
+         if let Some(link) = self.link(secret)? {
+             IN_ROOMS.get_or_init(|| link);
+diff --git a/crates/mosh-cli/src/main.rs b/crates/mosh-cli/src/main.rs
+index 0618e1d..6a743e2 100644
+--- a/crates/mosh-cli/src/main.rs
++++ b/crates/mosh-cli/src/main.rs
+@@ -111,6 +111,9 @@ async fn cli() -> Result<()> {
+             args::parse_feel(common.feel.as_deref())?;
+             let endpoint = open_endpoint(&common, "identity.key").await?;
+             let room = Room::host(endpoint, me(&common)).await?;
++            if let Some(friends) = common.friends.walk_ins() {
++                room.set_friends(Some(friends)).await?;
++            }
+             let policy = InvitePolicy {
+                 ttl_ms: invite_expires.map(|m| m * 60_000),
+                 max_uses: invite_uses,
+@@ -280,8 +283,14 @@ fn describe(s: &RoomState) -> String {
+         seats.join(",")
+     };
+     let host = host_name(s);
++    let verified: Vec<&str> = s
++        .members
++        .values()
++        .filter(|m| m.verified)
++        .map(|m| m.name.as_str())
++        .collect();
+     format!(
+-        "host {host:?}, members {members:?}, mode {:?}, stage {stage}",
++        "host {host:?}, members {members:?}, mode {:?}, stage {stage}, verified {verified:?}",
+         s.mode
+     )
+ }
+diff --git a/crates/mosh-core/src/pass.rs b/crates/mosh-core/src/pass.rs
+index df65ee1..94f0620 100644
+--- a/crates/mosh-core/src/pass.rs
++++ b/crates/mosh-core/src/pass.rs
+@@ -65,10 +65,11 @@ pub struct ServiceKey {
+ /// 2026-12-27. A new key goes in beside the old one under the next id (`services/api/README.md`).
+ pub const SERVICE_KEYS: &[ServiceKey] = &[ServiceKey {
+     id: KeyId(1),
++    // Test builds only (web/test): the test key of services/api/test/vectors/pass.json.
+     public: [
+-        0x94, 0xc1, 0x74, 0xff, 0x49, 0xb6, 0x22, 0xf3, 0x09, 0x77, 0xfd, 0xed, 0x40, 0xc3, 0x63,
+-        0xec, 0xea, 0x8e, 0xef, 0x77, 0x86, 0xb3, 0x4a, 0x39, 0xac, 0xd4, 0xcc, 0xdc, 0x3b, 0x18,
+-        0x49, 0xe0,
++        0xd0, 0x4a, 0xb2, 0x32, 0x74, 0x2b, 0xb4, 0xab, 0x3a, 0x13, 0x68, 0xbd, 0x46, 0x15, 0xe4,
++        0xe6, 0xd0, 0x22, 0x4a, 0xb7, 0x1a, 0x01, 0x6b, 0xaf, 0x85, 0x20, 0xa3, 0x32, 0xc9, 0x77,
++        0x87, 0x37,
+     ],
+ }];
+ 
+diff --git a/crates/mosh-engine/src/net.rs b/crates/mosh-engine/src/net.rs
+index 19cf618..6d65bba 100644
+--- a/crates/mosh-engine/src/net.rs
++++ b/crates/mosh-engine/src/net.rs
+@@ -77,6 +77,18 @@ pub enum Relays {
+ 
+ fn builder(relays: Relays) -> Result<iroh::endpoint::Builder> {
+     Ok(match relays {
++        // Test builds only (web/test): MOSH_SPIKE_RELAY makes that relay this endpoint's only one,
++        // and MOSH_SPIKE_RELAY_CA is a DER file of the CA that signed its certificate.
++        Relays::Default if std::env::var_os("MOSH_SPIKE_RELAY").is_some() => {
++            let url: iroh::RelayUrl = std::env::var("MOSH_SPIKE_RELAY")?.parse()?;
++            let mut b = Endpoint::builder(presets::Minimal)
++                .relay_mode(RelayMode::Custom(iroh::RelayMap::from(url)));
++            if let Some(ca) = std::env::var_os("MOSH_SPIKE_RELAY_CA") {
++                let der = rustls::pki_types::CertificateDer::from(fs::read(ca)?);
++                b = b.ca_tls_config(iroh::tls::CaTlsConfig::custom_roots([der]));
++            }
++            b
++        }
+         Relays::Default => Endpoint::builder(presets::N0).relay_mode(RelayMode::Default),
+         Relays::Disabled => Endpoint::builder(presets::Minimal)
+             .relay_mode(RelayMode::Disabled)

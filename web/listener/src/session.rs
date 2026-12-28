@@ -15,6 +15,7 @@ use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, StreamKey};
 use mosh_core::invite::{InviteToken, KNOCK_TIMEOUT_MS};
 use mosh_core::latency;
 use mosh_core::migrate::{Answer, DIAL_MS, Search, accepts};
+use mosh_core::pass::Pass;
 use mosh_core::room::{Profile, Reject, RoomState, move_host};
 use mosh_core::wire::{
     ALPN, ALPNS, CLOSE_LEFT, CLOSE_PROTOCOL, CLOSE_UNKNOWN_INVITE, FrameDecoder, GuestMsg, HostMsg,
@@ -107,7 +108,16 @@ pub(crate) struct Welcomed<P> {
     link: Link,
 }
 
-/// Joins the room in `invite` as `name`, with the identity `key`, or a new one when it is empty.
+/// What the page says about itself in every `Hello`: it only listens, and it shows its pass when
+/// it has one. Bytes that are no pass count as none, and the host alone judges a pass that is one.
+fn page_profile(name: String, pass: &[u8]) -> Profile {
+    let mut me = Profile::listener(name, Avatar::default());
+    me.pass = Pass::parse(pass).ok();
+    me
+}
+
+/// Joins the room in `invite` as `name`, with the identity `key`, or a new one when it is empty,
+/// and with the pass `pass`, or none when it is empty.
 /// Nothing connects unless the ticket's relay is one of `relays`. `cancel` leaves the join, also
 /// while the host has not answered a knock. Every failure reaches the page as `ended` before it
 /// is returned.
@@ -115,6 +125,7 @@ pub(crate) async fn join<P: Page>(
     invite: &str,
     name: String,
     key: &[u8],
+    pass: &[u8],
     relays: &[String],
     page: P,
     cancel: impl Future<Output = ()>,
@@ -155,7 +166,7 @@ pub(crate) async fn join<P: Page>(
     };
     let session = Session {
         endpoint,
-        me_as: Profile::listener(name, Avatar::default()),
+        me_as: page_profile(name, pass),
         relays,
         page,
         control: Arc::new(Control::new()),
@@ -525,7 +536,7 @@ async fn dial(
             addr: hint,
             avatar: me_as.avatar,
             listen_only: me_as.listen_only,
-            pass: None,
+            pass: me_as.pass,
         };
         write(&mut send, &hello, version).await?;
         Ok::<_, ()>((send, recv))
@@ -639,6 +650,7 @@ fn transport() -> QuicTransportConfig {
 mod tests {
     use super::*;
     use crate::ticket::RoomTicket;
+    use mosh_core::pass::KeyId;
     use mosh_core::room::join as add_member;
     use mosh_core::wire::{ALPN_30, ALPN_31, CLOSE_MOVED, CLOSE_ROOM_ENDED};
     use std::cell::RefCell;
@@ -658,8 +670,15 @@ mod tests {
     /// The join fails on the first poll, so it needs no runtime, no relay and no network.
     fn refused_at_once(invite: &str, relays: &[String]) -> (Reason, Vec<serde_json::Value>) {
         let heard = Heard::default();
-        let joined =
-            n0_future::future::block_on(join(invite, "web".into(), &[], relays, &heard, pending()));
+        let joined = n0_future::future::block_on(join(
+            invite,
+            "web".into(),
+            &[],
+            &[],
+            relays,
+            &heard,
+            pending(),
+        ));
         let Err(reason) = joined else {
             panic!("joined");
         };
@@ -702,21 +721,10 @@ mod tests {
 
     /// Takes one join on `host` and reads its `Hello`.
     async fn hello(host: &Endpoint) -> (Connection, SendStream, RecvStream, Version) {
-        let conn = host.accept().await.unwrap().await.unwrap();
-        let version = Version::from_alpn(conn.alpn()).unwrap();
-        let (send, mut recv) = conn.accept_bi().await.unwrap();
-        let mut dec = FrameDecoder::<GuestMsg>::speaking(version);
-        let mut buf = [0; 1024];
-        let msg = loop {
-            if let Some(msg) = dec.next_msg().unwrap() {
-                break msg;
-            }
-            let n = recv.read(&mut buf).await.unwrap().unwrap();
-            dec.push(&buf[..n]);
-        };
+        let (conn, send, recv, version, said) = hello_message(host).await;
         let GuestMsg::Hello {
             listen_only, pass, ..
-        } = msg
+        } = said
         else {
             panic!("the page's first message is not a Hello");
         };
@@ -728,6 +736,71 @@ mod tests {
             );
         }
         (conn, send, recv, version)
+    }
+
+    async fn hello_message(
+        host: &Endpoint,
+    ) -> (Connection, SendStream, RecvStream, Version, GuestMsg) {
+        let conn = host.accept().await.unwrap().await.unwrap();
+        let version = Version::from_alpn(conn.alpn()).unwrap();
+        let (send, mut recv) = conn.accept_bi().await.unwrap();
+        let mut dec = FrameDecoder::<GuestMsg>::speaking(version);
+        let mut buf = [0; 1024];
+        let said = loop {
+            if let Some(msg) = dec.next_msg().unwrap() {
+                break msg;
+            }
+            let n = recv.read(&mut buf).await.unwrap().unwrap();
+            dec.push(&buf[..n]);
+        };
+        (conn, send, recv, version, said)
+    }
+
+    /// The pass in the `Hello` of a page that was handed `pass`.
+    async fn pass_in_hello(pass: &[u8]) -> Option<Pass> {
+        let host = endpoint(&[ALPN]).await;
+        let heard = Heard::default();
+        let mut session = dialing(&heard).await;
+        session.me_as = page_profile("web".into(), pass);
+        let entering = enter(session, local_addr(&host), ON_KEY, pending());
+        let hosting = async {
+            let (conn, mut send, _recv, version, said) = hello_message(&host).await;
+            let rejected = HostMsg::Rejected(Reject::NotHosting);
+            say(&mut send, &rejected, version).await;
+            conn.closed().await;
+            said
+        };
+        let (_, said) = within(async { tokio::join!(entering, hosting) }).await;
+        let GuestMsg::Hello {
+            pass, listen_only, ..
+        } = said
+        else {
+            panic!("not a Hello");
+        };
+        assert!(
+            listen_only,
+            "a pass does not make the page more than a listener"
+        );
+        pass
+    }
+
+    #[tokio::test]
+    async fn the_pages_pass_reaches_the_host_in_its_hello() {
+        let device = PeerId([7; 32]);
+        let pass = Pass::sign_with(KeyId(1), 42, device, 1_000, 2_000, |_| [9; 64]).unwrap();
+        assert_eq!(pass_in_hello(&pass.to_bytes()).await, Some(pass));
+    }
+
+    #[tokio::test]
+    async fn bytes_that_are_no_pass_arrive_as_none() {
+        let pass = Pass::sign_with(KeyId(1), 42, PeerId([7; 32]), 1_000, 2_000, |_| [9; 64])
+            .unwrap()
+            .to_bytes();
+        let mut wrong_domain = pass;
+        wrong_domain[0] ^= 1;
+        for junk in [&[][..], b"junk", &pass[..141], &wrong_domain] {
+            assert_eq!(pass_in_hello(junk).await, None, "{} bytes", junk.len());
+        }
     }
 
     async fn say(send: &mut SendStream, msg: &HostMsg, version: Version) {

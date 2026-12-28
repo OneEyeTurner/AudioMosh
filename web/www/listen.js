@@ -1,4 +1,3 @@
-const IDENTITY = 'audiomosh.web.identity';
 const NAME = 'audiomosh.web.name';
 const OPUS = { codec: 'opus', sampleRate: 48000, numberOfChannels: 2 };
 const FRAME_US = 20000;
@@ -41,34 +40,8 @@ const say = (text) => {
   $('status').textContent = text;
 };
 
-// A browser may refuse storage, and then localStorage throws.
-const store = {
-  get(key) {
-    try {
-      return localStorage.getItem(key);
-    } catch {
-      return null;
-    }
-  },
-  set(key, value) {
-    try {
-      localStorage.setItem(key, value);
-    } catch {}
-  },
-};
-
-let pageKey = null;
-
-function identity() {
-  let hex = store.get(IDENTITY) ?? pageKey;
-  if (!/^[0-9a-f]{64}$/.test(hex ?? '')) {
-    const bytes = crypto.getRandomValues(new Uint8Array(32));
-    hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-    store.set(IDENTITY, hex);
-  }
-  pageKey = hex;
-  return Uint8Array.from(hex.match(/../g), (h) => parseInt(h, 16));
-}
+// signin.js, which the invite page loads first, keeps the page's key and its Discord pass.
+const { store, identity, passBytes } = window.moshPage;
 
 function relays(defaults) {
   const local = LOCAL.includes(location.hostname) && new URLSearchParams(location.search).get('relay');
@@ -108,6 +81,7 @@ export class Visit {
         ticket,
         name,
         identity(),
+        passBytes(),
         relays(Listener.default_relays()),
         (event) => this.event(event),
         (key, seq, payload) => this.audio(key, seq, payload),
@@ -189,14 +163,16 @@ export class Visit {
     }
   }
 
-  room({ host, members, stage }) {
+  room({ host, me, members, stage }) {
     this.post({ type: 'stage', seats: stage.map(({ key, level }) => ({ key, level })) });
     this.stage = new Set(stage.map((seat) => seat.key));
     for (const key of this.decoders.keys()) if (!this.stage.has(key)) this.closeDecoder(key);
     say('You are in the room.');
     const hosting = members.find((m) => m.idx === host)?.name ?? '';
     const playing = [...new Set(stage.map((seat) => seat.name))];
-    $('host').textContent = `${hosting} is hosting.`;
+    // The host's word that it checked the page's pass.
+    const verified = members.find((m) => m.idx === me)?.verified;
+    $('host').textContent = `${hosting} is hosting.${verified ? ' Signed in with Discord.' : ''}`;
     $('stage').textContent = playing.length ? `On stage: ${playing.join(', ')}.` : 'Nobody is on stage.';
     $('room').hidden = false;
   }

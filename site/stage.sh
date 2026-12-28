@@ -15,8 +15,9 @@ if [ -n "$listener" ]; then
 fi
 # A file already there would be published with the page.
 if [ -e "$out" ]; then echo "stage.sh: $out exists" >&2; exit 2; fi
-mkdir -p "$out/join"
-cp "$here"/join/{index.html,join.js,join.css,icon.png} "$out/join/"
+mkdir -p "$out/join/discord"
+cp "$here"/join/{index.html,join.js,join.css,signin.js,icon.png} "$out/join/"
+cp "$here"/join/discord/{index.html,callback.js} "$out/join/discord/"
 if [ -n "$listener" ]; then
   mkdir "$out/join/listen"
   for f in "${LISTENER[@]}"; do cp "$listener/$f" "$out/join/listen/"; done
