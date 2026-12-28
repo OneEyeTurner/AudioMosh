@@ -9,6 +9,8 @@ on:
       - "web/**"
       - "crates/mosh-core/**"
       - "crates/mosh-engine/src/ticket.rs"
+      - "crates/mosh-engine/src/net.rs"
+      - "prototypes/web-listener/harness/**"
       - "site/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -18,6 +20,8 @@ on:
       - "web/**"
       - "crates/mosh-core/**"
       - "crates/mosh-engine/src/ticket.rs"
+      - "crates/mosh-engine/src/net.rs"
+      - "prototypes/web-listener/harness/**"
       - "site/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -34,6 +38,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The browser trial (prototypes/web-listener/README.md) builds mosh with this patch.
+      - name: Check the trial's relay patch
+        run: git apply --check prototypes/web-listener/harness/mosh-spike-relay.patch
       - name: Check each crate
         run: |
           for crate in web/player web/listener; do
