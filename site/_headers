@@ -1,9 +1,15 @@
 # Cloudflare Pages sends these on audiomosh.party. GitHub Pages cannot send headers, so the page
 # keeps its meta tags too. The last line under /* drops the header Pages adds by default. Never add Service-Worker-Allowed: it would let a script reach /join/.
 /*
-  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self' https://use1-1.relay.n0.iroh.link wss://use1-1.relay.n0.iroh.link https://usw1-1.relay.n0.iroh.link wss://usw1-1.relay.n0.iroh.link https://euc1-1.relay.n0.iroh.link wss://euc1-1.relay.n0.iroh.link https://aps1-1.relay.n0.iroh.link wss://aps1-1.relay.n0.iroh.link; form-action 'none'; base-uri 'none'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' https://cdn.discordapp.com; connect-src 'self' https://use1-1.relay.n0.iroh.link wss://use1-1.relay.n0.iroh.link https://usw1-1.relay.n0.iroh.link wss://usw1-1.relay.n0.iroh.link https://euc1-1.relay.n0.iroh.link wss://euc1-1.relay.n0.iroh.link https://aps1-1.relay.n0.iroh.link wss://aps1-1.relay.n0.iroh.link https://discord.com https://api.audiomosh.party; form-action 'none'; base-uri 'none'; frame-ancestors 'none'
   X-Frame-Options: DENY
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
   X-Robots-Tag: noindex
   ! Access-Control-Allow-Origin
+
+# Discord's redirect lands on the callback page, which keeps the narrow policy. Cloudflare joins a
+# header two rules set, so this one drops the policy above before it sets its own.
+/join/discord/*
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'

@@ -4,8 +4,9 @@
   <meta charset="utf-8">
   <!-- The page loads only its own files, and nothing on it can post a form or move its base. It
        connects only to n0's public relays, for "Listen in the browser", which the listener dials
-       without the trailing dot of n0's URLs. 'wasm-unsafe-eval' lets its WebAssembly compile. -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self' https://use1-1.relay.n0.iroh.link wss://use1-1.relay.n0.iroh.link https://usw1-1.relay.n0.iroh.link wss://usw1-1.relay.n0.iroh.link https://euc1-1.relay.n0.iroh.link wss://euc1-1.relay.n0.iroh.link https://aps1-1.relay.n0.iroh.link wss://aps1-1.relay.n0.iroh.link; form-action 'none'; base-uri 'none'">
+       without the trailing dot of n0's URLs. 'wasm-unsafe-eval' lets its WebAssembly compile.
+       "Sign in with Discord" adds Discord, the pass service and Discord's profile pictures. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' https://cdn.discordapp.com; connect-src 'self' https://use1-1.relay.n0.iroh.link wss://use1-1.relay.n0.iroh.link https://usw1-1.relay.n0.iroh.link wss://usw1-1.relay.n0.iroh.link https://euc1-1.relay.n0.iroh.link wss://euc1-1.relay.n0.iroh.link https://aps1-1.relay.n0.iroh.link wss://aps1-1.relay.n0.iroh.link https://discord.com https://api.audiomosh.party; form-action 'none'; base-uri 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -16,6 +17,7 @@
   <link rel="icon" href="icon.png">
   <link rel="stylesheet" href="join.css">
   <script src="join.js" defer></script>
+  <script src="signin.js" defer></script>
 </head>
 <body>
   <main class="card">
@@ -26,6 +28,20 @@
       <a id="open" class="btn" href="#">Open AudioMosh</a>
       <p class="muted">Needs AudioMosh 0.3 or newer. It opens with the room filled in, and joins when you press Join.</p>
       <button id="listen" class="btn quiet" type="button">Listen in the browser</button>
+      <div id="discord" hidden>
+        <div id="discord-out">
+          <button id="discord-in" class="btn quiet small" type="button">Sign in with Discord</button>
+          <p class="muted">Sign in to walk into your Discord friends' rooms without waiting to be let in. AudioMosh sees your Discord name and picture, nothing else.</p>
+        </div>
+        <p id="discord-wait" class="muted" hidden><span id="discord-wait-text" role="status"></span> <button id="discord-cancel" class="plain" type="button">Cancel</button></p>
+        <p id="discord-user" hidden>
+          <img id="discord-avatar" alt="" width="24" height="24" referrerpolicy="no-referrer" hidden>
+          <span>Signed in as <b id="discord-name"></b></span>
+          <button id="discord-renew" class="plain" type="button" hidden>Sign in again</button>
+          <button id="discord-signout" class="plain" type="button">Sign out</button>
+        </p>
+        <p id="discord-failure" class="muted" role="status" hidden></p>
+      </div>
     </section>
 
     <section id="player" aria-label="Listen in the browser" hidden>

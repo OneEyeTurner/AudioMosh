@@ -26,7 +26,7 @@ p { line-height: 1.5; }
 button.btn { width: 100%; border: 0; font-family: inherit; cursor: pointer; }
 button.btn:disabled { opacity: 0.45; cursor: default; }
 .btn.quiet { background: transparent; color: var(--text); border: 1px solid var(--border); }
-.btn:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.btn:focus-visible, .plain:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 ul { margin: 0; padding-left: 20px; line-height: 1.8; }
 a { color: var(--accent-text); }
 .mine { font-weight: 600; }
@@ -45,4 +45,10 @@ code { font-size: 13px; }
 .volume input { flex: 1; accent-color: var(--accent); }
 .meter { height: 8px; margin: 12px 0; border-radius: 4px; background: var(--border); overflow: hidden; }
 #level { width: 0; height: 100%; background: var(--accent); transition: width 0.2s linear; }
+.btn.small { margin-top: 8px; padding: 8px 12px; font-size: 14px; }
+.plain { padding: 0; border: 0; background: none; color: var(--accent-text); font: inherit; text-decoration: underline; cursor: pointer; }
+#discord-user { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; }
+#discord-user span { overflow-wrap: anywhere; min-width: 0; }
+#discord-user .plain:last-child { margin-left: auto; }
+#discord-avatar { border-radius: 50%; }
 [hidden] { display: none !important; }

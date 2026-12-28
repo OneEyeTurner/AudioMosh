@@ -18,10 +18,12 @@ const origin = new URL(base).origin;
 const prefix = new URL(base + "/").pathname;
 const JOIN = path.join(__dirname, "..", "join");
 const LISTEN = process.env.LISTEN_DIR;
-// The header repeats the page's own policy, which lets the listener reach n0's relays.
-const META = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(fs.readFileSync(path.join(JOIN, "index.html"), "utf8"))[1];
+// Cloudflare sends each page's own policy as a header too, with no framing. The callback page under
+// discord/ has its own, narrower one.
+const policy = (file) =>
+  /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(fs.readFileSync(path.join(JOIN, file), "utf8"))[1] +
+  "; frame-ancestors 'none'";
 const HEADERS = {
-  "content-security-policy": META + "; frame-ancestors 'none'",
   "x-frame-options": "DENY",
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
@@ -40,6 +42,8 @@ async function serves(p, file, type, dir = JOIN) {
   assert.equal(r.headers.get("set-cookie"), null, `${p}: sets a cookie`);
   if (github) return;
   assert.equal(r.headers.get("access-control-allow-origin"), null, `${p}: Access-Control-Allow-Origin`);
+  const csp = policy(file.startsWith("discord/") ? "discord/index.html" : "index.html");
+  assert.equal(r.headers.get("content-security-policy"), csp, `${p}: content-security-policy`);
   for (const [k, v] of Object.entries(HEADERS)) assert.equal(r.headers.get(k), v, `${p}: ${k}`);
   assert.equal(r.headers.get("x-robots-tag"), "noindex", `${p}: x-robots-tag`);
 }
@@ -68,16 +72,23 @@ async function main() {
   await serves("/join/?dev", "index.html", /^text\/html/);
   await serves("/join/join.js", "join.js", /javascript/);
   await serves("/join/join.css", "join.css", /^text\/css/);
+  await serves("/join/signin.js", "signin.js", /javascript/);
   await serves("/join/icon.png", "icon.png", /^image\/png/);
   if (LISTEN) {
     for (const file of fs.readdirSync(LISTEN)) {
       await serves(`/join/listen/${file}`, file, file.endsWith(".wasm") ? /^application\/wasm/ : /javascript/, LISTEN);
     }
   }
+  await serves("/join/discord/", "discord/index.html", /^text\/html/);
+  // Discord's redirect carries the code and the state.
+  await serves("/join/discord/?code=x&state=y", "discord/index.html", /^text\/html/);
+  await serves("/join/discord/callback.js", "discord/callback.js", /javascript/);
   const out = {};
   // The app accepts these spellings of a link, so each must land on the page.
   out["/join/index.html"] = await reaches("/join/index.html", "join/");
   out["/join/index.html?dev"] = await reaches("/join/index.html?dev", "join/?dev");
+  out["/join/discord"] = await reaches("/join/discord", "join/discord/");
+  out["/join/discord/index.html"] = await reaches("/join/discord/index.html", "join/discord/");
   if (!github) out["/"] = await reaches("/", "join/");
   // Nothing but the page's files and the listener: no test, no tool, no script a service worker could be.
   for (const p of ["/sw.js", "/join/sw.js", "/service-worker.js", "/_headers", "/_redirects", "/stage.sh", "/test/join.test.cjs", "/test/served.cjs", "/deploy/package.json", "/join/join.test.cjs"]) {

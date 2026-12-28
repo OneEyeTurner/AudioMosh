@@ -85,17 +85,17 @@ test("the page loads only its own files and links only to the releases", () => {
   const relays = RELAY_HOSTS.flatMap((h) => [`https://${h}`, `wss://${h}`]);
   assert.equal(
     cspOf(html),
-    "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; " +
-      `connect-src 'self' ${relays.join(" ")}; form-action 'none'; base-uri 'none'`,
+    "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' https://cdn.discordapp.com; " +
+      `connect-src 'self' ${relays.join(" ")} https://discord.com https://api.audiomosh.party; form-action 'none'; base-uri 'none'`,
   );
   assert.match(html, /<meta name="referrer" content="no-referrer">/);
   assert.match(html, /<meta name="robots" content="noindex">/);
-  assert.doesNotMatch(html, /<script(?![^>]*\bsrc="join\.js")/, "every script is join.js");
+  assert.doesNotMatch(html, /<script(?![^>]*\bsrc="(?:join|signin)\.js")/, "every script is join.js or signin.js");
   assert.doesNotMatch(html, /\son[a-z]+=/i, "no inline handlers");
   assert.doesNotMatch(html, /<(form|iframe|object|embed|base)\b/i);
   const refs = [...html.matchAll(/\s(?:src|href)="([^"]*)"/g)].map((m) => m[1]);
   for (const r of refs) {
-    const ok = ["join.js", "join.css", "icon.png", "#", "#get"].includes(r) || r === "https://github.com/OneEyeTurner/AudioMosh/releases/latest";
+    const ok = ["join.js", "signin.js", "join.css", "icon.png", "#", "#get"].includes(r) || r === "https://github.com/OneEyeTurner/AudioMosh/releases/latest";
     assert.ok(ok, r);
   }
 });
@@ -125,18 +125,30 @@ test("the headers Cloudflare sends repeat the page's policy and forbid framing",
   assert.ok(sent.includes("Content-Security-Policy: " + meta + "; frame-ancestors 'none'"));
   assert.ok(sent.includes("X-Content-Type-Options: nosniff"));
   assert.ok(sent.includes("Referrer-Policy: no-referrer"));
+  // Cloudflare joins a header two rules set, so the callback page's rule drops the wide policy first.
+  const callback = fs.readFileSync(path.join(ROOT, "site/join/discord/index.html"), "utf8");
+  const narrow = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(callback)[1];
+  const rule = headers.split(/\n(?=\/)/).find((r) => r.startsWith("/join/discord/*"));
+  assert.deepEqual(rule.trim().split("\n").map((l) => l.trim()), [
+    "/join/discord/*",
+    "! Content-Security-Policy",
+    "Content-Security-Policy: " + narrow + "; frame-ancestors 'none'",
+  ]);
   // This header alone would let a script outside /join/ control the invite page.
   assert.doesNotMatch(headers.replace(/^#.*$/gm, ""), /service-worker-allowed/i);
 });
 
 // The publishing workflows run on Linux, and stage.sh is theirs.
-test("only the page's four files are staged, on either host", { skip: process.platform === "win32" }, () => {
+test("only the page's seven files are staged, on either host", { skip: process.platform === "win32" }, () => {
   const { execFileSync } = require("node:child_process");
   const os = require("node:os");
   const list = (dir, at = "") =>
     fs.readdirSync(path.join(dir, at), { withFileTypes: true }).flatMap((e) =>
       e.isDirectory() ? list(dir, at + e.name + "/") : [at + e.name]).sort();
-  const page = ["join/icon.png", "join/index.html", "join/join.css", "join/join.js"];
+  const page = [
+    "join/discord/callback.js", "join/discord/index.html",
+    "join/icon.png", "join/index.html", "join/join.css", "join/join.js", "join/signin.js",
+  ];
   for (const [host, extra] of [["github", []], ["cloudflare", ["_headers", "_redirects"]]]) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mosh-site-"));
     const out = path.join(tmp, "out");
@@ -188,11 +200,12 @@ test("the listener is loaded by the press alone, from the folder the workflow st
   }
 });
 
-test("the listener logs nothing, and keeps only the name and the key", () => {
+test("the listener logs nothing, and keeps only the name", () => {
   const js = read("web/www/listen.js");
   assert.doesNotMatch(js, /console\.|sessionStorage|indexedDB|cookie|innerHTML|sendBeacon|XMLHttpRequest|WebSocket/);
   const stored = [...js.matchAll(/store\.set\((\w+)/g)].map((m) => m[1]);
-  assert.deepEqual(stored.sort(), ["IDENTITY", "NAME"]);
+  // signin.js makes and keeps the key (signin.test.cjs).
+  assert.deepEqual(stored, ["NAME"]);
 });
 
 // A release raises the workspace version, and the page's `--locked` build then refuses its lockfiles.

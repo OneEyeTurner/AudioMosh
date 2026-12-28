@@ -213,7 +213,7 @@ function probe() {
       const { default: init, Listener } = await import('/join/listen/mosh_listener.js');
       await init();
       let room;
-      const second = await Listener.join(ticket, 'second', new Uint8Array(0), [relay], (e) => { room ??= e.type === 'room' ? e : undefined; }, () => {}, new Promise(() => {}));
+      const second = await Listener.join(ticket, 'second', new Uint8Array(0), new Uint8Array(0), [relay], (e) => { room ??= e.type === 'room' ? e : undefined; }, () => {}, new Promise(() => {}));
       second.leave();
       return room.members.map(({ name, listenOnly }) => ({ name, listenOnly }));
     }, [h.ticket, RELAY]);
