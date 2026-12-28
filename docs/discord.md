@@ -142,7 +142,7 @@ The pass service is live at `api.audiomosh.party` (`services/api/README.md`). If
 
 A friend who only uses the invite page can sign in with Discord there. From then on the page shows its pass when it joins, so a host who is their Discord friend, with **Friends can walk in** on, lets them in with no knock. The room shows them the verified mark. The host's app needs no change. `docs/design/discord-friends.md`, "Sign in on the invite page", has the design.
 
-The button shows only at `https://audiomosh.party`. The app still writes invite links to the `github.io` address, where it never shows. Until the app writes the new address, the friend changes `oneeyeturner.github.io/AudioMosh/join/` to `audiomosh.party/join/` in the link and keeps everything from `#` on.
+The button shows only at `https://audiomosh.party`. The app still writes invite links to the `github.io` address, where it never shows. So the page at the old address shows a line instead: **To sign in with Discord, open this invite at audiomosh.party.** Its link carries the same invite to the new address, in the part after `#`, which no server sees.
 
 Nobody has signed in a real Discord account on the page. The automated tests stand in for Discord and run the pass service's own code with a test key.
 

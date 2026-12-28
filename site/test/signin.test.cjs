@@ -51,8 +51,6 @@ test("the authorize address carries the state and the challenge, and no secret",
     ["code_challenge", "c".repeat(43)],
     ["code_challenge_method", "S256"],
   ]);
-  const renew = new URL(signin.authorizeUrl("https://audiomosh.party/join/discord/", STATE, "c", true));
-  assert.equal(renew.searchParams.get("prompt"), "none");
 });
 
 test("the state and the verifier are 32 random bytes in base64url, and the challenge is S256", async () => {
@@ -440,7 +438,7 @@ test("with less than a day left, the row offers to sign in again, and keeps the 
   assert.equal(world.shows(), "discord-user");
   assert.equal(world.$("discord-renew").hidden, false);
   const query = await world.press("discord-renew");
-  assert.equal(query.get("prompt"), "none");
+  assert.equal(query.get("prompt"), null);
   assert.equal(world.moshPage.passBytes().length, 142);
   world.say({ state: query.get("state"), error: "access_denied" });
   assert.equal(world.shows(), "discord-user");

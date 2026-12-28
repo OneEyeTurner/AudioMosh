@@ -4,6 +4,8 @@
 // MAX_TICKET_CHARS in crates/mosh-engine/src/ticket.rs: "mosh2" and at most 1019 base32 letters,
 // in either case. ASCII only: lowercasing first would turn the Kelvin sign into a k.
 var TICKET = /^[Mm][Oo][Ss][Hh]2[A-Za-z2-7]{60,1019}$/;
+var OLD_ORIGIN = "https://oneeyeturner.github.io";
+var PAGE = "https://audiomosh.party/join/";
 var RELEASES = "https://github.com/OneEyeTurner/AudioMosh/releases/latest";
 var DEV_RELEASES = "https://github.com/OneEyeTurner/AudioMosh/releases/tag/dev";
 
@@ -68,6 +70,12 @@ function main() {
         document.getElementById("status").textContent = "The listener could not load. Open the invite link again.";
       });
   });
+  // Sign-in works only at audiomosh.party, so the old address offers the same invite there. The
+  // ticket stays in the fragment, which no server sees.
+  if (location.origin === OLD_ORIGIN) {
+    document.getElementById("moved").href = PAGE + (dev ? "?dev" : "") + "#" + ticket;
+    document.getElementById("moved-row").hidden = false;
+  }
   document.getElementById("none").hidden = true;
   document.getElementById("invite").hidden = false;
   document.getElementById("get").textContent = "No AudioMosh yet?";

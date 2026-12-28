@@ -72,8 +72,7 @@
     return origin + "/join/discord/";
   }
 
-  /** `renew` skips Discord's consent screen for an account that already agreed. */
-  function authorizeUrl(redirect, state, challenge, renew) {
+  function authorizeUrl(redirect, state, challenge) {
     var query = new URLSearchParams({
       response_type: "code",
       client_id: CLIENT_ID,
@@ -83,7 +82,6 @@
       code_challenge: challenge,
       code_challenge_method: "S256",
     });
-    if (renew) query.set("prompt", "none");
     return AUTHORIZE_URL + "?" + query;
   }
 
@@ -349,7 +347,7 @@
       return signedIn ? Object.assign({ kind: "signed-in" }, signedIn) : { kind: "signed-out" };
     }
 
-    function signIn(renew) {
+    function signIn() {
       // Opened now, inside the press, or the browser blocks it. Its opener is cut before it
       // leaves this origin, so Discord's page gets no handle on this one. The browser then lets
       // this page neither see the window close nor close it, so Cancel only forgets the attempt.
@@ -359,7 +357,7 @@
       var waiting = { kind: "waiting", state: secret(), verifier: secret() };
       show(waiting);
       challengeOf(waiting.verifier).then(function (challenge) {
-        if (state === waiting) popup.location.replace(authorizeUrl(redirect, waiting.state, challenge, renew));
+        if (state === waiting) popup.location.replace(authorizeUrl(redirect, waiting.state, challenge));
       });
     }
 
@@ -390,8 +388,8 @@
     window.addEventListener("storage", function () {
       if (state.kind === "signed-in" || state.kind === "signed-out") show(resting(), failure);
     });
-    $("discord-in").addEventListener("click", function () { signIn(false); });
-    $("discord-renew").addEventListener("click", function () { signIn(true); });
+    $("discord-in").addEventListener("click", signIn);
+    $("discord-renew").addEventListener("click", signIn);
     $("discord-cancel").addEventListener("click", function () { show(resting()); });
     $("discord-signout").addEventListener("click", function () {
       store.remove(SIGN_IN);
