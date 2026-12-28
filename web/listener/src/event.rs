@@ -52,6 +52,7 @@ fn room(s: &RoomState, me: MemberIdx) -> Value {
                 "avatar": m.avatar,
                 "listenOnly": m.listen_only,
                 "away": m.is_away(),
+                "verified": m.verified,
             })
         })
         .collect();
@@ -91,6 +92,7 @@ mod tests {
         let ann = join(&mut s, PeerId([1; 32]), "ann".into(), PeerAddr::default()).unwrap();
         let page = Profile::listener("web", Avatar::default());
         let me = join(&mut s, PeerId([2; 32]), page, PeerAddr::default()).unwrap();
+        s.members.get_mut(&me).unwrap().verified = true;
         s.stage = vec![Seat::new(StreamKey {
             member: ann,
             source: SourceId(3),
@@ -108,8 +110,8 @@ mod tests {
                 "me": 1,
                 "term": 4,
                 "members": [
-                    { "idx": 0, "name": "ann", "avatar": avatar, "listenOnly": false, "away": false },
-                    { "idx": 1, "name": "web", "avatar": avatar, "listenOnly": true, "away": false },
+                    { "idx": 0, "name": "ann", "avatar": avatar, "listenOnly": false, "away": false, "verified": false },
+                    { "idx": 1, "name": "web", "avatar": avatar, "listenOnly": true, "away": false, "verified": true },
                 ],
                 "stage": [{ "key": 3, "level": 100, "member": 0, "name": "ann" }],
             })
