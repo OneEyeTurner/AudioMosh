@@ -89,7 +89,9 @@ jobs:
       # A new custom domain waits for its DNS record and certificate. The probe then asks for a
       # pass with a wrong signature and with a junk token, and needs the documented refusals, so a
       # service that lost its key or its configuration fails the deploy. Nothing in an answer names
-      # the version, so just after a deploy the probe may still reach the one before.
+      # the version, so just after a deploy the probe may still reach the one before. The preflight
+      # check tells the two apart, so the probe is tried again. Each try sends 4 requests to
+      # /v1/pass, and the zone's rule blocks above 10 in 10 s, so the tries are 15 s apart.
       - name: Check that the service answers
         if: steps.token.outputs.set == 'true'
         run: |
@@ -97,4 +99,8 @@ jobs:
             if curl --silent --fail --max-time 10 --output /dev/null https://api.audiomosh.party/healthz; then break; fi
             sleep 10
           done
-          npm run --silent probe
+          for attempt in $(seq 1 6); do
+            if npm run --silent probe; then exit 0; fi
+            sleep 15
+          done
+          exit 1

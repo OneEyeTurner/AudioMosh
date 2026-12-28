@@ -15,6 +15,7 @@ import {
 import { APP_ID, ME, REDIRECTED_TOKEN } from "./discord.ts";
 import vectors from "./vectors/pass.json";
 
+const PAGE = "https://audiomosh.party";
 const NOW = vectors.request.timestamp_ms;
 const TOKEN = "discord-access-token";
 const [VECTOR] = vectors.passes;
@@ -284,6 +285,110 @@ describe("POST /v1/pass", () => {
   });
 });
 
+function preflight(origin: string | null, method = "POST") {
+  const headers = new Headers({ "access-control-request-method": method });
+  if (origin !== null) headers.set("origin", origin);
+  return new Request("https://api.audiomosh.party/v1/pass", { method: "OPTIONS", headers });
+}
+
+const postFrom = (origin: string, body: unknown = BODY) => post(body, { "content-type": "application/json", origin });
+
+const corsHeaders = (response: Response) =>
+  Object.fromEntries([...response.headers].filter(([name]) => name.startsWith("access-control-")));
+
+const PREFLIGHT_ALLOWS = {
+  "access-control-allow-origin": PAGE,
+  "access-control-allow-methods": "POST",
+  "access-control-allow-headers": "content-type",
+  "access-control-max-age": "86400",
+};
+
+describe("a browser on /v1/pass", () => {
+  it("lets the invite page's preflight through, with no body and no signing key", async () => {
+    for (const env of [ENV, { ...ENV, PASS_SIGNING_KEY: "" }]) {
+      const { calls, deps } = answers(ME);
+      const response = await handle(preflight(PAGE), env, deps);
+      expect(response.status).toBe(204);
+      expect(await response.text()).toBe("");
+      expect(corsHeaders(response)).toEqual(PREFLIGHT_ALLOWS);
+      expect(response.headers.get("vary")).toBe("Origin");
+      expect(calls).toEqual([]);
+    }
+  });
+
+  it.each([
+    ["no origin", null, "POST"],
+    ["another site", "https://example.com", "POST"],
+    ["the origin `null`", "null", "POST"],
+    ["a longer host", "https://audiomosh.party.evil.example", "POST"],
+    ["plain http", "http://audiomosh.party", "POST"],
+    ["another letter case", "https://AUDIOMOSH.party", "POST"],
+    ["a trailing slash", `${PAGE}/`, "POST"],
+    ["the invite page asking for PUT", PAGE, "PUT"],
+  ])("refuses a preflight from %s", async (_name, origin, method) => {
+    const { deps } = answers(ME);
+    const response = await handle(preflight(origin, method), ENV, deps);
+    expect(corsHeaders(response)).toEqual({});
+    expect(response.headers.get("allow")).toBe("POST");
+    expect(response.headers.get("vary")).toBe("Origin");
+    expect(await refusal(response)).toEqual([405, "method_not_allowed"]);
+  });
+
+  it("gives the invite page the same pass, and lets it read the answer", async () => {
+    const { deps } = answers(ME);
+    const response = await handle(postFrom(PAGE), ENV, deps);
+    expect(response.status).toBe(200);
+    expect(corsHeaders(response)).toEqual({ "access-control-allow-origin": PAGE });
+    expect(response.headers.get("vary")).toBe("Origin");
+    expect(await response.json()).toEqual({ pass: VECTOR!.bytes, expires_at_ms: NOW + PASS_LIFETIME_MS });
+  });
+
+  it.each([
+    ["bad_request", 400, "{", ENV, ME, 200],
+    ["bad_signature", 401, { ...BODY, timestamp_ms: NOW + 1 }, ENV, ME, 200],
+    ["discord_refused_token", 401, BODY, ENV, { message: "401: Unauthorized" }, 401],
+    ["misconfigured", 500, BODY, { ...ENV, PASS_SIGNING_KEY: "" }, ME, 200],
+  ])("lets the invite page read a %s refusal", async (error, status, body, env, discordBody, discordStatus) => {
+    const { deps } = answers(discordBody, discordStatus);
+    const response = await handle(postFrom(PAGE, body), env, deps);
+    expect(corsHeaders(response)).toEqual({ "access-control-allow-origin": PAGE });
+    expect(response.headers.get("vary")).toBe("Origin");
+    expect(await refusal(response)).toEqual([status, error]);
+  });
+
+  it.each(["https://example.com", "null", `${PAGE}.evil.example`, ""])(
+    "turns away a request from the origin %j before reading it or asking Discord",
+    async (origin) => {
+      const { calls, deps } = answers(ME);
+      const request = postFrom(origin);
+      const response = await handle(request, ENV, deps);
+      expect(corsHeaders(response)).toEqual({});
+      expect(response.headers.get("vary")).toBe("Origin");
+      expect(await refusal(response)).toEqual([403, "origin_not_allowed"]);
+      expect(request.bodyUsed).toBe(false);
+      expect(calls).toEqual([]);
+    },
+  );
+
+  it("gets no CORS header without an origin, as the app asks", async () => {
+    const { deps } = answers(ME);
+    const response = await handle(post(BODY), ENV, deps);
+    expect(response.status).toBe(200);
+    expect(corsHeaders(response)).toEqual({});
+    expect(response.headers.get("vary")).toBe("Origin");
+  });
+
+  it("gets no CORS header outside /v1/pass", async () => {
+    const { deps } = answers(ME);
+    for (const path of ["/healthz", "/"]) {
+      const request = new Request(`https://api.audiomosh.party${path}`, { headers: { origin: PAGE } });
+      const response = await handle(request, ENV, deps);
+      expect(corsHeaders(response)).toEqual({});
+      expect(response.headers.get("vary")).toBeNull();
+    }
+  });
+});
+
 // No stand-in here: the Worker's own `fetch` entry, the runtime's `fetch` and clock, and Discord
 // only as the network workerd is given (test/discord.ts).
 describe("the entry point, with Discord on the network", () => {
@@ -315,6 +420,12 @@ describe("the entry point, with Discord on the network", () => {
       "verify",
     ]);
     expect(await crypto.subtle.verify("Ed25519", service, bytes.subarray(78), bytes.subarray(0, 78))).toBe(true);
+  });
+
+  it("answers the invite page's preflight", async () => {
+    const response = await worker.fetch(preflight(PAGE), ENV);
+    expect(response.status).toBe(204);
+    expect(corsHeaders(response)).toEqual(PREFLIGHT_ALLOWS);
   });
 
   it("does not follow a redirect from Discord, which would carry the token along", async () => {

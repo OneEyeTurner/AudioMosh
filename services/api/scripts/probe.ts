@@ -1,7 +1,9 @@
-// Asks a deployed pass service the three questions that need no Discord account, and fails unless
+// Asks a deployed pass service the five questions that need no Discord account, and fails unless
 // each gets its documented answer. Run with `npm run probe`, or `npm run probe -- <origin>`.
 //
 //   GET  /healthz                                  200 {"ok":true}
+//   OPTIONS /v1/pass from https://audiomosh.party  204, which allows that origin
+//   OPTIONS /v1/pass from https://example.com      405, which allows no origin
 //   POST /v1/pass, signed by another key           401 bad_signature
 //   POST /v1/pass, well signed, with a junk token  401 discord_refused_token
 //
@@ -35,6 +37,18 @@ async function ask(path: string, init?: RequestInit): Promise<Answer> {
   }
 }
 
+/** A browser's preflight: the status, and the origin the answer allows. */
+async function preflight(from: string): Promise<Answer> {
+  const response = await fetch(new URL("/v1/pass", origin), {
+    method: "OPTIONS",
+    headers: { origin: from, "access-control-request-method": "POST", "access-control-request-headers": "content-type" },
+    redirect: "manual",
+    signal: AbortSignal.timeout(15_000),
+  });
+  await response.body?.cancel();
+  return { status: response.status, body: { allows: response.headers.get("access-control-allow-origin") } };
+}
+
 function askForPass(signer: ReturnType<typeof device>, named: Uint8Array): Promise<Answer> {
   const timestampMs = Date.now();
   const signature = sign(null, requestMessage(named, timestampMs), signer.privateKey);
@@ -53,6 +67,12 @@ function askForPass(signer: ReturnType<typeof device>, named: Uint8Array): Promi
 const mine = device();
 const checks: [string, Answer, Answer][] = [
   ["GET /healthz", await ask("/healthz"), { status: 200, body: { ok: true } }],
+  [
+    "a preflight from the invite page",
+    await preflight("https://audiomosh.party"),
+    { status: 204, body: { allows: "https://audiomosh.party" } },
+  ],
+  ["a preflight from another site", await preflight("https://example.com"), { status: 405, body: { allows: null } }],
   [
     "a request signed by another key",
     await askForPass(device(), mine.raw),
