@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # trial.sh <out dir> <seconds> <relay url>
 #
-# Needs, in the caller's environment: the private PipeWire of pw-up.sh; the page served at $PAGE;
+# Needs, in the caller's environment: the private PipeWire of pw-up.sh; the invite page, built by
+# web/build.sh, served at $PAGE, on localhost so that it may name the relay;
 # $TONE, a WAV from make-tone.py longer than the trial; $MOSH, a `mosh` built with
 # mosh-spike-relay.patch; $CA, the DER of the CA that signed the relay's certificate, left unset for
 # a relay with a public certificate such as n0's.
 set -uo pipefail
 OUT=$1 SECONDS_=$2 RELAY=$3
 HERE=$(cd "$(dirname "$0")" && pwd)
-PAGE=${PAGE:-http://localhost:8080/}
+PAGE=${PAGE:-http://localhost:8080/join/}
 mkdir -p "$OUT"
 now() { local t=$EPOCHREALTIME; echo "${t/[^0-9]/.}"; }
 local_env=(NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 "MOSH_SPIKE_RELAY=$RELAY")

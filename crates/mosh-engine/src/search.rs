@@ -12,16 +12,13 @@ use iroh::endpoint::Accepting;
 use mosh_core::ids::{MemberIdx, PeerId};
 use mosh_core::migrate::{Answer, DIAL_MS, Search, accepts};
 use mosh_core::room::{Profile, Reject, RoomState};
-use mosh_core::wire::HostMsg;
+use mosh_core::wire::{CLOSE_LEFT, CLOSE_PROTOCOL, HostMsg, ON_KEY};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::guest::{self, Connected};
-use crate::host::{
-    CLOSE_LEFT, CLOSE_PROTOCOL, First, Greeted, HELLO_DEADLINE, Slots, answer_once, first,
-};
-use crate::room::ON_KEY;
+use crate::host::{First, Greeted, HELLO_DEADLINE, Slots, answer_once, first};
 use crate::{RoomEvent, addr};
 
 /// How soon a member that did not answer, or answered `NotHosting`, is dialed again within its

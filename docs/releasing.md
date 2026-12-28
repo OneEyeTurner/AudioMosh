@@ -25,7 +25,7 @@ The workflows refuse to build while the secret is missing or the public key is s
 
 ## Each release
 
-1. Set the new version in `[workspace.package]` of the root `Cargo.toml`, and in `app/package.json` to match. The app reports the Cargo version. Merge to `main`.
+1. Set the new version in `[workspace.package]` of the root `Cargo.toml`, and in `app/package.json` to match. The app reports the Cargo version. Run `cargo update -p mosh-core` in `web/listener` and in `web/player`, whose lockfiles name the version; the invite page's test fails until you do. Merge to `main`.
 2. Optional dry run: run the release workflow on `main` with `os=all` (`gh workflow run release.yml --ref main -f os=all`). The run's `AudioMosh-prod` artifact holds what a tag would attach, `latest.json` included.
 3. Tag `main` and push the tag: `git tag vX.Y.Z` then `git push origin vX.Y.Z`. The tag must match the Cargo version.
 4. Wait for the workflow. It fails if any updater file is unsigned, signed by another key, or signed for another version.

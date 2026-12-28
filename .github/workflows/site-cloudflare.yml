@@ -10,9 +10,9 @@ name: site-cloudflare
 on:
   push:
     branches: [main]
-    paths: ["site/**", ".github/workflows/site-cloudflare.yml"]
+    paths: ["site/**", "web/**", "crates/mosh-core/**", "crates/mosh-engine/src/ticket.rs", ".github/workflows/site-cloudflare.yml"]
   pull_request:
-    paths: ["site/**", ".github/workflows/site-cloudflare.yml"]
+    paths: ["site/**", "web/**", "crates/mosh-core/**", "crates/mosh-engine/src/ticket.rs", ".github/workflows/site-cloudflare.yml"]
   workflow_dispatch:
 
 permissions:
@@ -26,7 +26,7 @@ jobs:
   site:
     name: site on cloudflare
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,6 +36,14 @@ jobs:
       # Only the page's own files and the two files Cloudflare reads, never the tests or the tools.
       - name: Stage the page
         run: site/stage.sh cloudflare "$RUNNER_TEMP/site"
+      - name: Build the listener
+        run: |
+          rustup target add wasm32-unknown-unknown
+          version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p}' web/listener/Cargo.lock)
+          cargo install wasm-bindgen-cli --locked --version "$version"
+          web/build.sh "$RUNNER_TEMP/site/join/listen"
+      - name: Test the built page
+        run: LISTEN_DIR="$RUNNER_TEMP/site/join/listen" node --test site/test/join.test.cjs
       - name: Install the pinned wrangler
         working-directory: site/deploy
         run: npm ci --ignore-scripts
@@ -47,7 +55,7 @@ jobs:
           "$GITHUB_WORKSPACE/site/deploy/node_modules/.bin/wrangler" pages dev site --ip 127.0.0.1 --port 8788 > wrangler.log 2>&1 &
           server=$!
           for _ in $(seq 30); do curl -fs -o /dev/null http://127.0.0.1:8788/join/ && break; sleep 1; done
-          node "$GITHUB_WORKSPACE/site/test/served.cjs" http://127.0.0.1:8788 || { cat wrangler.log; exit 1; }
+          LISTEN_DIR=site/join/listen node "$GITHUB_WORKSPACE/site/test/served.cjs" http://127.0.0.1:8788 || { cat wrangler.log; exit 1; }
           kill "$server"
       # Only main is reviewed. A run from another branch uploads nothing here, but a pushed branch
       # could drop this line, and the token is a repository secret (see the design's residual risk).
@@ -75,7 +83,7 @@ jobs:
         if: steps.token.outputs.set == 'true'
         run: |
           for _ in $(seq 12); do
-            node site/test/served.cjs https://audiomosh.party && exit 0
+            LISTEN_DIR="$RUNNER_TEMP/site/join/listen" node site/test/served.cjs https://audiomosh.party && exit 0
             sleep 10
           done
           exit 1

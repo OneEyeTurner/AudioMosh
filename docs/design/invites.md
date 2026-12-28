@@ -273,9 +273,9 @@ The app has one pending join at a time, connecting or knocking. While it is pend
 
 ## The page
 
-`site/join/index.html` with `site/join/join.js` and one stylesheet, deployed by a Pages workflow from `site/`. Nothing else in the repo is served.
+`site/join/index.html` with `site/join/join.js` and one stylesheet, deployed by a Pages workflow from `site/`, which also builds the listener from `web/` into `listen/` (see `web-listener.md`). Nothing else in the repo is served.
 
-- A Content Security Policy in a meta tag: `default-src 'none'`, scripts, styles and images from `'self'` only, no form actions, `base-uri 'none'`. No external requests of any kind.
+- A Content Security Policy in a meta tag: `default-src 'none'`, scripts, styles and images from `'self'` only, no form actions, `base-uri 'none'`. Since the listener, also `'wasm-unsafe-eval'`, and connections to `'self'` and n0's public relays. No other external request.
 - A meta CSP cannot forbid framing, so the script does nothing when `window.top !== window.self`.
 - `<meta name="referrer" content="no-referrer">` and `<meta name="robots" content="noindex">`. Its Open Graph title is "Join an AudioMosh room", so Discord's embed says what the link is and shows nothing else. The embed's title links to the URL Discord's crawler fetched, which never has the fragment, so clicking the card opens the page with no invite. No tag can fix that: the page cannot know the fragment when the crawler fetches it. **Copy for Discord** (`invites::link_text`) posts `[Join my AudioMosh room](<link>)`, and the angle brackets stop Discord from showing a card, so the card appears only when a host pastes a plain link, which every copy button except **Copy for Discord** gives.
 - The script checks the fragment against `mosh2` and 60 to 1019 base32 letters (the ticket limit), in either case and ASCII only, then lowercases it, and does nothing else with it. Lowercasing first would turn the Kelvin sign into a `k`. It never decodes it, never stores it and never sends it anywhere.
@@ -312,7 +312,7 @@ We serve from Cloudflare Pages and leave GitHub Pages alone, for the third row. 
 
 ### What is served
 
-`.github/workflows/site-cloudflare.yml` runs when `site/` changes on `main`. It runs the page's tests, stages the four files with `site/_headers` and `site/_redirects`, serves them locally with wrangler and checks them, uploads them to the project's production branch, then runs the same check against `https://audiomosh.party`. A PR that changes `site/` runs everything up to the upload. The check is `site/test/served.cjs`: each file is the repository's file byte for byte, the headers are the ones above, `/join/index.html` and `/join/index.html?dev` reach the page on the same origin with no fragment in the redirect, and no test, tool or other script is served.
+`.github/workflows/site-cloudflare.yml` runs when `site/`, `web/`, `crates/mosh-core/` or `ticket.rs` changes on `main`. It runs the page's tests, stages the four files with `site/_headers` and `site/_redirects`, builds the listener into `join/listen/` with `web/build.sh` (`docs/design/web-listener.md`), serves them locally with wrangler and checks them, uploads them to the project's production branch, then runs the same check against `https://audiomosh.party`. A PR that changes those runs everything up to the upload. The check is `site/test/served.cjs`: each file is the repository's file or the built listener's byte for byte, the headers are the ones above, `/join/index.html` and `/join/index.html?dev` reach the page on the same origin with no fragment in the redirect, and no test, tool or other script is served.
 
 - `https://audiomosh.party/join/` is the page. `/join/index.html` and `/join` redirect to it (Cloudflare Pages does that itself). The redirect has no fragment of its own, so the browser keeps the ticket. `/` redirects to `/join/` until there is a landing page.
 - The page is public. It must never sit behind Cloudflare Access: a friend with a link has no account to sign in with. The check fails on any answer but the page.

@@ -1,6 +1,7 @@
 // Checks a served copy of the site against the files in site/, as a browser would see it.
 //   node site/test/served.cjs https://audiomosh.party            the Cloudflare copy, with headers
 //   node site/test/served.cjs https://oneeyeturner.github.io/AudioMosh --github
+// With LISTEN_DIR=<the folder web/build.sh wrote>, it also checks that join/listen/ serves it.
 // It sends no ticket: a fragment never leaves the browser, so there is none to send.
 "use strict";
 const assert = require("node:assert/strict");
@@ -16,9 +17,11 @@ if (!/^https?:\/\//.test(base)) {
 const origin = new URL(base).origin;
 const prefix = new URL(base + "/").pathname;
 const JOIN = path.join(__dirname, "..", "join");
+const LISTEN = process.env.LISTEN_DIR;
+// The header repeats the page's own policy, which lets the listener reach n0's relays.
+const META = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(fs.readFileSync(path.join(JOIN, "index.html"), "utf8"))[1];
 const HEADERS = {
-  "content-security-policy":
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+  "content-security-policy": META + "; frame-ancestors 'none'",
   "x-frame-options": "DENY",
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
@@ -26,13 +29,13 @@ const HEADERS = {
 
 const get = (p) => fetch(base + p, { redirect: "manual" });
 
-/** A 200 whose body is the repo's file, byte for byte. */
-async function serves(p, file, type) {
+/** A 200 whose body is the repo's file, or the built listener's, byte for byte. */
+async function serves(p, file, type, dir = JOIN) {
   const r = await get(p);
   assert.equal(r.status, 200, `${p}: status`);
   assert.match(r.headers.get("content-type") || "", type, `${p}: type`);
   const body = Buffer.from(await r.arrayBuffer());
-  assert.ok(body.equals(fs.readFileSync(path.join(JOIN, file))), `${p}: is not site/join/${file}`);
+  assert.ok(body.equals(fs.readFileSync(path.join(dir, file))), `${p}: is not ${path.join(dir, file)}`);
   assert.equal(r.headers.get("service-worker-allowed"), null, `${p}: Service-Worker-Allowed`);
   assert.equal(r.headers.get("set-cookie"), null, `${p}: sets a cookie`);
   if (github) return;
@@ -66,12 +69,17 @@ async function main() {
   await serves("/join/join.js", "join.js", /javascript/);
   await serves("/join/join.css", "join.css", /^text\/css/);
   await serves("/join/icon.png", "icon.png", /^image\/png/);
+  if (LISTEN) {
+    for (const file of fs.readdirSync(LISTEN)) {
+      await serves(`/join/listen/${file}`, file, file.endsWith(".wasm") ? /^application\/wasm/ : /javascript/, LISTEN);
+    }
+  }
   const out = {};
   // The app accepts these spellings of a link, so each must land on the page.
   out["/join/index.html"] = await reaches("/join/index.html", "join/");
   out["/join/index.html?dev"] = await reaches("/join/index.html?dev", "join/?dev");
   if (!github) out["/"] = await reaches("/", "join/");
-  // Nothing but the page's four files: no test, no tool, no script a service worker could be.
+  // Nothing but the page's files and the listener: no test, no tool, no script a service worker could be.
   for (const p of ["/sw.js", "/join/sw.js", "/service-worker.js", "/_headers", "/_redirects", "/stage.sh", "/test/join.test.cjs", "/test/served.cjs", "/deploy/package.json", "/join/join.test.cjs"]) {
     await absent(p);
   }
