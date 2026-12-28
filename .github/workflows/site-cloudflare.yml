@@ -3,7 +3,8 @@
 # page reads every invite clicked while it is served, so this workflow, site/ and the Cloudflare
 # token are part of the trusted base: the action is pinned by commit, wrangler and everything it
 # installs are pinned by hash in site/deploy/package-lock.json, and in this workflow only the
-# upload step sees the token (storybook-pages.yml holds the same token more loosely). docs/design/invites.md, "The page on audiomosh.party", has the rules.
+# upload step sees the token (storybook-pages.yml uses the same token and the same wrangler, in a job that
+# runs none of the app's packages). docs/design/invites.md, "The page on audiomosh.party", has the rules.
 name: site-cloudflare
 
 on:

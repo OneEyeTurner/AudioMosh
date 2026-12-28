@@ -3,6 +3,12 @@ name: storybook-pages
 # Uploads the app's Storybook to Cloudflare Pages. main goes to storybook.audiomosh.party; a PR goes
 # to a preview address named after its branch. Cloudflare Access asks every visitor to sign in, on
 # both, so none of it is public. Runs only when app/ changes.
+#
+# The Cloudflare token can also publish the invite page on audiomosh.party, so no step that runs
+# the app's npm packages may see it. Three jobs keep them apart: `token` only asks whether the
+# secret exists, `build` installs the packages and builds with no secret at all, and `upload`
+# takes the built files and runs only the wrangler pinned by hash in site/deploy, with the token
+# on the upload step alone. docs/design/invites.md, "Residual risks the domain adds", has the rest.
 on:
   push:
     branches: [main]
@@ -18,33 +24,78 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  upload:
-    name: storybook pages
+  # Until the owner adds the token, the other jobs are skipped. Nothing is checked out here.
+  token:
+    name: storybook pages token
     # A PR from a fork gets no secrets.
     if: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: c992d675ce2586f55498aabaa0c882a5
-      BRANCH: ${{ github.head_ref || github.ref_name }}
+    timeout-minutes: 5
+    outputs:
+      set: ${{ steps.token.outputs.set }}
     steps:
-      # Until the owner adds the token, the job passes without doing anything.
       - name: Check for the token
         id: token
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           if [ -n "$CLOUDFLARE_API_TOKEN" ]; then echo "set=true" >> "$GITHUB_OUTPUT"; else echo "No CLOUDFLARE_API_TOKEN secret: skipped."; fi
+
+  # Runs the app's whole npm tree, install scripts included. Never give this job a secret.
+  build:
+    name: storybook build
+    needs: token
+    if: needs.token.outputs.set == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.token.outputs.set == 'true'
         with:
           persist-credentials: false
       - name: Build the Storybook
-        if: steps.token.outputs.set == 'true'
         working-directory: app
         run: |
           npm ci
           npm run build-storybook
+      # The log shows that no Cloudflare or Chromatic name reached this job.
+      - name: Show that the job holds no token
+        run: |
+          if env | cut -d= -f1 | grep -iE 'cloudflare|chromatic'; then echo "A deploy secret is in the build job."; exit 1; fi
+          echo "No CLOUDFLARE or CHROMATIC variable in this job."
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: storybook-static
+          path: app/storybook-static
+          if-no-files-found: error
+          retention-days: 1
+
+  upload:
+    name: storybook pages
+    needs: [token, build]
+    if: needs.token.outputs.set == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Only the pinned wrangler's two files. Nothing from app/ is in this job but the built pages.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: /site/deploy/
+          sparse-checkout-cone-mode: false
+      - name: Install the pinned wrangler
+        working-directory: site/deploy
+        run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: storybook-static
+          path: ${{ runner.temp }}/storybook/storybook-static
+      # Runs in a directory that holds only the built pages, so wrangler finds no functions/ or
+      # wrangler.toml beside them. The built pages are data here: nothing in them is run.
       - name: Upload to Cloudflare Pages
-        if: steps.token.outputs.set == 'true'
-        working-directory: app
-        run: npx --yes wrangler@4.177.0 pages deploy storybook-static --project-name audiomosh-storybook --branch "$BRANCH" --commit-dirty=true
+        working-directory: ${{ runner.temp }}/storybook
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: c992d675ce2586f55498aabaa0c882a5
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          "$GITHUB_WORKSPACE/site/deploy/node_modules/.bin/wrangler" pages deploy storybook-static --project-name audiomosh-storybook --branch "$BRANCH" --commit-dirty=true
