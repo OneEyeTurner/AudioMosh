@@ -5,6 +5,7 @@ pub mod avatar;
 pub mod busy;
 pub mod chatter;
 pub mod controls;
+pub mod directory;
 pub mod discord;
 pub mod friend;
 pub mod friend_invite;
