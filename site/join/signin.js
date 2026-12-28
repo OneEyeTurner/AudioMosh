@@ -8,6 +8,11 @@
   "use strict";
 
   var ORIGIN = "https://audiomosh.party";
+  var OLD_ORIGIN = "https://oneeyeturner.github.io";
+  // Off until Discord lists the redirect address and the pass service answers this page
+  // (docs/discord.md, Developer Portal step). Until then Discord would refuse every sign-in, so
+  // the page offers none. A page on this machine, as the tests serve it, always offers it.
+  var LIVE = false;
   var LOCAL = ["localhost", "127.0.0.1"];
   var CLIENT_ID = "1579251998383939636";
   var AUTHORIZE_URL = "https://discord.com/oauth2/authorize";
@@ -67,9 +72,9 @@
   }
 
   /** Where Discord sends its answer, or null where the page offers no sign-in. */
-  function redirectFor(origin, hostname) {
-    if (origin !== ORIGIN && LOCAL.indexOf(hostname) < 0) return null;
-    return origin + "/join/discord/";
+  function redirectFor(origin, hostname, live) {
+    var offered = LOCAL.indexOf(hostname) >= 0 || (live && origin === ORIGIN);
+    return offered ? origin + "/join/discord/" : null;
   }
 
   function authorizeUrl(redirect, state, challenge) {
@@ -381,13 +386,16 @@
       if (state.kind !== "waiting") return;
       var answer = answerFrom(event.data, state.state);
       if (!answer) return;
-      if (answer.error) return show(resting(), CANCELLED);
+      if (answer.error) return show(resting(), answer.error === "access_denied" ? CANCELLED : FAILED);
       finish(answer.code, state.verifier);
     };
-    // Another tab signed in or out.
-    window.addEventListener("storage", function () {
+    function rest() {
       if (state.kind === "signed-in" || state.kind === "signed-out") show(resting(), failure);
-    });
+    }
+    // Another tab signed in or out.
+    window.addEventListener("storage", rest);
+    // The pass may have run out, or come into its last day, while the tab sat open.
+    window.addEventListener("focus", rest);
     $("discord-in").addEventListener("click", signIn);
     $("discord-renew").addEventListener("click", signIn);
     $("discord-cancel").addEventListener("click", function () { show(resting()); });
@@ -403,7 +411,9 @@
     window.moshPage = { store: store, identity: identity, passBytes: passBytes };
     // As join.js: a framed copy does nothing, and without an invite there is nothing to join.
     if (window.top !== window.self || document.getElementById("invite").hidden) return;
-    var redirect = redirectFor(location.origin, location.hostname);
+    // join.js put the same invite at audiomosh.party into this link.
+    if (LIVE && location.origin === OLD_ORIGIN) document.getElementById("moved-row").hidden = false;
+    var redirect = redirectFor(location.origin, location.hostname, LIVE);
     if (!redirect || typeof BroadcastChannel !== "function") return;
     signsWithEd25519().then(function (works) {
       if (works) run(redirect);

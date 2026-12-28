@@ -21,11 +21,12 @@ const DEVICE = vectors.device_key.public;
 const PASS = vectors.passes[0].bytes;
 const RECORD = { v: 1, pass: PASS, expires_at_ms: NOW + DAY, name: "bix", avatar_id: "42", avatar_hash: AVATAR };
 
-test("sign-in is offered at audiomosh.party and on this machine, and the redirect is that origin's", () => {
+test("sign-in is offered at audiomosh.party once it is live and on this machine, and the redirect is that origin's", () => {
   const party = "https://audiomosh.party/join/discord/";
-  assert.equal(signin.redirectFor("https://audiomosh.party", "audiomosh.party"), party);
-  assert.equal(signin.redirectFor("http://localhost:8765", "localhost"), "http://localhost:8765/join/discord/");
-  assert.equal(signin.redirectFor("http://127.0.0.1:8080", "127.0.0.1"), "http://127.0.0.1:8080/join/discord/");
+  assert.equal(signin.redirectFor("https://audiomosh.party", "audiomosh.party", true), party);
+  assert.equal(signin.redirectFor("https://audiomosh.party", "audiomosh.party", false), null);
+  assert.equal(signin.redirectFor("http://localhost:8765", "localhost", false), "http://localhost:8765/join/discord/");
+  assert.equal(signin.redirectFor("http://127.0.0.1:8080", "127.0.0.1", false), "http://127.0.0.1:8080/join/discord/");
   for (const [origin, host] of [
     ["https://oneeyeturner.github.io", "oneeyeturner.github.io"],
     ["http://audiomosh.party", "audiomosh.party"],
@@ -35,7 +36,7 @@ test("sign-in is offered at audiomosh.party and on this machine, and the redirec
     ["http://127.0.0.2:8765", "127.0.0.2"],
     ["null", ""],
   ]) {
-    assert.equal(signin.redirectFor(origin, host), null, origin);
+    assert.equal(signin.redirectFor(origin, host, true), null, origin);
   }
 });
 
@@ -239,7 +240,9 @@ async function until(test) {
 }
 
 /** An invite page at `origin`. `answers` stands in for the network, by URL. */
-function page({ origin = "https://audiomosh.party", kept = {}, answers = {}, popups = true, framed = false, keeps = true } = {}) {
+// The page as it will run once sign-in is live, unless `live` is false: the file ships with it off.
+const LIVE_OFF = "  var LIVE = false;\n";
+function page({ origin = "https://audiomosh.party", kept = {}, answers = {}, popups = true, framed = false, keeps = true, live = true } = {}) {
   const elements = new Map();
   const element = () => {
     const listeners = {};
@@ -306,7 +309,9 @@ function page({ origin = "https://audiomosh.party", kept = {}, answers = {}, pop
   // Values made inside the page's realm, as a browser hands a page its JSON and messages.
   world.parse = vm.runInContext("JSON.parse", context);
   world.say = (data) => world.channel.onmessage({ data: world.parse(JSON.stringify(data)) });
-  vm.runInContext(read("site/join/signin.js"), context);
+  const source = read("site/join/signin.js");
+  assert.ok(source.includes(LIVE_OFF));
+  vm.runInContext(live ? source.replace(LIVE_OFF, "  var LIVE = true;\n") : source, context);
   world.moshPage = window.moshPage;
   world.shows = () => ["discord-out", "discord-wait", "discord-user"].filter((id) => !$(id).hidden).join();
   world.failure = () => ($("discord-failure").hidden ? "" : $("discord-failure").textContent);
@@ -476,4 +481,29 @@ test("the button does not show on the old address or in a frame, and the listene
     assert.equal(world.moshPage.identity().length, 32);
     assert.match(world.kept["audiomosh.web.identity"], /^[0-9a-f]{64}$/);
   }
+});
+
+test("as shipped, audiomosh.party and the old address offer no sign-in yet", async () => {
+  for (const origin of ["https://audiomosh.party", "https://oneeyeturner.github.io"]) {
+    const world = page({ origin, live: false });
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(world.$("discord").hidden, true, origin);
+    assert.equal(world.$("moved-row").hidden, true, origin);
+  }
+  const old = page({ origin: "https://oneeyeturner.github.io" });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(old.$("discord").hidden, true);
+  assert.equal(old.$("moved-row").hidden, false);
+});
+
+test("a Discord error that is no refusal by the friend is not called a cancel", async () => {
+  const world = page();
+  await world.ready();
+  const query = await world.press("discord-in");
+  world.say({ state: query.get("state"), error: "server_error" });
+  assert.equal(world.failure(), "Discord sign-in did not work. Try again.");
+});
+
+test("the listener hands the page's key and pass to the join", () => {
+  assert.match(read("web/www/listen.js"), /identity\(\),\s*passBytes\(\),/);
 });

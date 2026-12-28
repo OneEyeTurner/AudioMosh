@@ -245,7 +245,7 @@ test("the page speaks to the app with the iroh the app runs", () => {
 
 test("the old address offers the same invite at audiomosh.party, where sign-in works", () => {
   const js = read("site/join/join.js");
-  assert.match(js, /if \(location\.origin === OLD_ORIGIN\) \{\s*document\.getElementById\("moved"\)\.href = PAGE \+ \(dev \? "\?dev" : ""\) \+ "#" \+ ticket;/);
+  assert.match(js, /if \(location\.origin === OLD_ORIGIN\) document\.getElementById\("moved"\)\.href = PAGE \+ \(dev \? "\?dev" : ""\) \+ "#" \+ ticket;/);
   assert.match(js, /var OLD_ORIGIN = "https:\/\/oneeyeturner\.github\.io";\r?\nvar PAGE = "https:\/\/audiomosh\.party\/join\/";/);
   assert.match(read("site/join/index.html"), /<p id="moved-row" class="muted" hidden>/);
 });

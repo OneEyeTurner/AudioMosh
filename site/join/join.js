@@ -70,12 +70,9 @@ function main() {
         document.getElementById("status").textContent = "The listener could not load. Open the invite link again.";
       });
   });
-  // Sign-in works only at audiomosh.party, so the old address offers the same invite there. The
-  // ticket stays in the fragment, which no server sees.
-  if (location.origin === OLD_ORIGIN) {
-    document.getElementById("moved").href = PAGE + (dev ? "?dev" : "") + "#" + ticket;
-    document.getElementById("moved-row").hidden = false;
-  }
+  // Sign-in works only at audiomosh.party, so at the old address signin.js shows this link to the
+  // same invite there. The ticket stays in the fragment, which no server sees.
+  if (location.origin === OLD_ORIGIN) document.getElementById("moved").href = PAGE + (dev ? "?dev" : "") + "#" + ticket;
   document.getElementById("none").hidden = true;
   document.getElementById("invite").hidden = false;
   document.getElementById("get").textContent = "No AudioMosh yet?";

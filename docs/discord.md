@@ -142,7 +142,9 @@ The pass service is live at `api.audiomosh.party` (`services/api/README.md`). If
 
 A friend who only uses the invite page can sign in with Discord there. From then on the page shows its pass when it joins, so a host who is their Discord friend, with **Friends can walk in** on, lets them in with no knock. The room shows them the verified mark. The host's app needs no change. `docs/design/discord-friends.md`, "Sign in on the invite page", has the design.
 
-The button shows only at `https://audiomosh.party`. The app still writes invite links to the `github.io` address, where it never shows. So the page at the old address shows a line instead: **To sign in with Discord, open this invite at audiomosh.party.** Its link carries the same invite to the new address, in the part after `#`, which no server sees.
+Sign-in is switched off as shipped: `LIVE` in `site/join/signin.js` is `false`, so no page shows the button or the line below. The owner turns it on with that one line once the Developer Portal step is done and the pass service answers the page (#296 deployed).
+
+Once on, the button shows only at `https://audiomosh.party`. The app still writes invite links to the `github.io` address, where it never shows. So the page at the old address shows a line instead: **To sign in with Discord, open this invite at audiomosh.party.** Its link carries the same invite to the new address, in the part after `#`, which no server sees.
 
 Nobody has signed in a real Discord account on the page. The automated tests stand in for Discord and run the pass service's own code with a test key.
 
@@ -151,7 +153,8 @@ Nobody has signed in a real Discord account on the page. The automated tests sta
 - Signed out: **Sign in with Discord** under **Listen in the browser**, and what signing in shares.
 - After the click, Discord opens in a window of its own. The page says **Waiting for Discord in the other window…** and offers **Cancel**. Cancel forgets the attempt. It cannot close Discord's window, so the friend closes it.
 - Signed in: their Discord picture, **Signed in as** and their name, and **Sign out**. In the room, the host line adds **Signed in with Discord.** once the host has checked the pass.
-- In the last day of the pass, **Sign in again**.
+- In the last day of the pass, **Sign in again**, which runs the same sign-in.
+- A Discord error that is not the friend's own refusal reads **Discord sign-in did not work. Try again.**
 
 ### What is shared, and where it is kept
 
@@ -163,7 +166,7 @@ The browser keeps the pass, its expiry, the display name and the picture's id in
 
 ### Developer Portal step
 
-The owner adds one redirect, and only once the token that publishes `audiomosh.party` is out of reach of pull request jobs (`docs/design/discord-friends.md`, "What this costs"). Until then the button is there and Discord refuses the sign-in.
+The owner adds one redirect, and only once the token that publishes `audiomosh.party` is out of reach of pull request jobs (`docs/design/discord-friends.md`, "What this costs"). Until then `LIVE` stays `false` and the page offers no sign-in.
 
 1. Open the application in the Developer Portal, then **OAuth2**.
 2. Under **Redirects**, add exactly `https://audiomosh.party/join/discord/` and save.
@@ -171,20 +174,20 @@ The owner adds one redirect, and only once the token that publishes `audiomosh.p
 
 ### Check web sign-in by hand
 
-You need two Discord accounts that are friends, A and B. A hosts in AudioMosh, signed in. B uses a browser on another computer and needs no app. A third account, C, that is not A's friend, is needed for step 7.
+You need two Discord accounts that are friends, A and B. A hosts in AudioMosh, signed in. B uses a browser on another computer and needs no app. A third account, C, that is not A's friend, is needed for step 7. B and C each use a private window or a fresh browser profile: a browser that A once admitted from a knock is remembered by A's app and would skip the knock in steps 3, 6 and 7.
 
-Before you start: the redirect above is added, `npm run probe` in `services/api` passes against the live service, and `https://audiomosh.party/join/` serves this page.
+Before you start: the redirect above is added, `LIVE` is `true` in the published `signin.js`, `npm run probe` in `services/api` passes against the live service, and `https://audiomosh.party/join/` serves this page.
 
 1. **The host.** A opens **Settings**, **Discord** and checks that **Account** is signed in and counts B, and that **Friends can walk in** is on. A hosts a room and plays something. In **Invite links**, A ticks **Ask me before letting people in** and presses **Copy link**.
-2. **The link.** A sends B the link. B changes its address to `audiomosh.party/join/` as above and opens it. The page shows **Open AudioMosh**, **Listen in the browser** and **Sign in with Discord**.
+2. **The link.** A sends B the link. B opens it. At the old `github.io` address the page says **To sign in with Discord, open this invite at audiomosh.party.**, and B follows that link. The page there shows **Open AudioMosh**, **Listen in the browser** and **Sign in with Discord**.
 3. **Signed out.** B presses **Listen in the browser**, types a name and presses **Join**. The page says **Waiting for the host to let you in…**. B presses **Leave**. A must not press **Deny**: a denial keeps B out for 10 minutes.
-4. **Sign in.** B presses **Sign in with Discord**. A window opens on Discord's page, which asks to see B's profile and nothing about friends or email. B authorizes. The window closes by itself. The page shows B's picture and **Signed in as** with B's name. If the window stays open, or says something else, write down what it says.
+4. **Sign in.** B presses **Sign in with Discord**. A window opens on Discord's page, which asks to see B's profile and nothing about friends or email. B authorizes. The window then says **Done. You can close this window.** (some browsers close it by themselves). The invite page shows B's picture and **Signed in as** with B's name. If the window says something else, write down what it says.
 5. **Walk in.** B presses **Join**. B is in the room with no knock and hears the music. The page says **A is hosting. Signed in with Discord.** with A's name. A sees no knock card, sees B with the verified mark, and sees a notice that B joined from a new device.
 6. **Sign out.** B presses **Leave**, then **Sign out**. The button comes back. B presses **Join**. The page says **Waiting for the host to let you in…** again. B presses **Leave**.
 7. **Not a friend.** C opens the link in another browser, signs in and presses **Join**. C waits to be let in, as anyone does. If A admits C, the room shows C with the verified mark.
 8. **Decline.** B presses **Sign in with Discord**, then cancels on Discord's page. The page says **Discord sign-in was cancelled.** and offers the button again.
 9. **Cancel.** B presses **Sign in with Discord**, then **Cancel** on the invite page. The button comes back at once. Finishing in Discord's window afterwards changes nothing.
-10. **Renewal.** B signs in, then in the browser's console runs the line below and opens the link again. The page offers **Sign in again**. B presses it. Discord should not ask again, and the window closes by itself. Nobody has tried this with a real account.
+10. **Renewal.** B signs in, then in the browser's console runs the line below and opens the link again. The page offers **Sign in again**. B presses it. Discord asks again, B authorizes, and **Sign in again** goes away.
 
     ```js
     const r = JSON.parse(localStorage['audiomosh.web.discord']); r.expires_at_ms = Date.now() + 3600000; localStorage['audiomosh.web.discord'] = JSON.stringify(r);

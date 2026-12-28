@@ -168,6 +168,13 @@ async function cloudflarePages() {
   const out = path.join(dir, 'site');
   const stage = spawn('bash', [path.join(__dirname, '../../site/stage.sh'), 'cloudflare', out], { stdio: 'inherit' });
   assert.strictEqual(await new Promise((r) => stage.on('exit', r)), 0);
+  // The page ships with sign-in off at audiomosh.party until Discord lists the redirect address.
+  // This copy is the page as it will be once that one line is turned on.
+  const script = path.join(out, 'join/signin.js');
+  const off = '  var LIVE = false;\n';
+  const source = fs.readFileSync(script, 'utf8');
+  assert(source.includes(off), 'signin.js still ships with sign-in off');
+  fs.writeFileSync(script, source.replace(off, '  var LIVE = true;\n'));
   const child = spawn(WRANGLER, ['pages', 'dev', 'site', '--ip', '127.0.0.1', '--port', String(PAGES)], { cwd: dir, detached: true, stdio: 'ignore' });
   await until('wrangler pages dev', () => fetch(`http://127.0.0.1:${PAGES}/join/`).then((r) => r.ok, () => false), 60000);
   return { stop: () => process.kill(-child.pid, 'SIGKILL') };
