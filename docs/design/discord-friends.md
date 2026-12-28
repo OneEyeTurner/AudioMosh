@@ -28,7 +28,7 @@ Goals:
 4. The host stays the only judge of who gets in. Audio stays peer to peer.
 5. Everything works as today for anyone who does not sign in.
 
-Non-goals: a public room directory, rooms in shared servers (later), accounts of our own, the web listener and a Discord Activity.
+Non-goals: a public room directory, rooms in shared servers (later), accounts of our own and a Discord Activity. The web listener was a non-goal at first; "Sign in on the invite page" adds it.
 
 ## Discord's limits
 
@@ -128,6 +128,74 @@ The lobby lists only the friends who answered: those in a room, with Join when t
 The same link carries an invite. A host picks a friend who has AudioMosh open in the room's invite panel; the friend's lobby shows "Bix invited you to their room" with Join. An invited friend does not knock.
 
 Cost: one short hello per friend each minute or so while the lobby is open. For 20 friends that is small. It goes through the relays only for the hello, as every connection does.
+
+## Sign in on the invite page
+
+Status: design, 2026-12-28. Built in two PRs: the pass service answers the page (this section's "The service"), then the page signs in. It builds on the listen-only page of `web-listener.md`.
+
+The owner asked that a friend who only uses the invite page can still join friends easily. With this, a friend signs in with Discord once on the page. From then on the page sends a pass in its `Hello`, so a host who is their Discord friend lets them walk in with no knock, and the room shows the verified mark. The host's side does not change: it already checks a pass from any guest.
+
+```mermaid
+sequenceDiagram
+  participant P as Invite page
+  participant W as Sign-in window
+  participant D as Discord
+  participant A as api.audiomosh.party
+  participant H as Host's app
+  P->>W: open, with state and PKCE challenge
+  W->>D: authorize (identify)
+  D-->>W: redirect to /join/discord/ with code and state
+  W-->>P: code and state, same origin only
+  P->>D: code and PKCE verifier
+  D-->>P: access token
+  P->>A: token + the page key's signature
+  A-->>P: pass, 7 days
+  P->>P: keep the pass, forget the token
+  P->>H: Hello with the pass (audiomosh/32)
+```
+
+### What was tested first
+
+Discord's token endpoint answers a page. On 2026-12-28, from a page at the origin `https://audiomosh.party` in Chromium 159, `POST https://discord.com/api/v10/oauth2/token` with a junk code returned `400 invalid_grant` and the page could read it. Discord sends `access-control-allow-origin` with the caller's origin on the preflight and on the answer. `GET /users/@me` answers a page the same way. So the page exchanges the code itself, as the app does. The service gets no token-exchange route and no client secret exists.
+
+### The flow
+
+- **A window of its own.** **Sign in with Discord** opens Discord's consent page in a new window. The invite page stays open, so the invite, the PKCE verifier and the `state` stay in its memory and nothing is written to storage for the round trip.
+- **One redirect address.** Discord sends the window back to `https://audiomosh.party/join/discord/`, which the owner adds to the application's redirects. That page has one script. It takes `code` and `state` out of its address, removes them from the address bar, hands them to the invite page over a `BroadcastChannel`, and closes. A `BroadcastChannel` reaches only pages of the same origin.
+- **Checks.** The invite page acts on a message only while it waits for one, and only if its `state` equals the one it made (32 random bytes). It sends Discord the verifier (32 random bytes, S256 challenge). A code is single use and is worth nothing without the verifier, which never leaves the invite page's memory.
+- **Scope.** `identify` only. The page reads no friends list: the host decides who is a friend.
+- **The pass.** The page signs the pass request with its key (`audiomosh.web.identity`) using WebCrypto Ed25519, and posts it to `POST /v1/pass`. A browser without WebCrypto Ed25519 does not offer sign-in.
+- **The sign-in address is fixed.** The page offers sign-in only at `https://audiomosh.party`. The old GitHub Pages address shares its origin with the owner's other Pages sites, so it gets no redirect address and shows no button.
+
+### What the page keeps
+
+| What | Where | For how long |
+|---|---|---|
+| Discord access token | A variable, while it fetches the profile and the pass | Seconds. Never stored. |
+| `state`, PKCE verifier | Memory | Until the window answers or is closed |
+| Pass, its expiry, Discord display name, avatar id | `localStorage` (`audiomosh.web.discord`) | Until sign out or the pass expires, 7 days at most |
+| Page key | `localStorage`, as before | As before |
+
+The pass is stored because it is useless without the page key, which is already there, and because the owner wants one sign-in to last. The token is not stored. A stored refresh token would renew the pass quietly, but it would turn one read of the page's storage into a way to mint passes for as long as Discord honors it. So the page renews by signing in again: when the pass has less than a day left, the signed-in line offers **Sign in again**. Discord's documentation says `prompt=none` skips the consent screen for an account that already agreed, so that should be one click. Nobody has tried it on the page.
+
+**Sign out** deletes the pass and the profile from storage. The page does not revoke the token at Discord: Discord revokes an application's access for the whole account, which would sign the friend's desktop app out too. The token is in nobody's hands by then and ends by itself in 7 days.
+
+### The service
+
+`POST /v1/pass` answers a browser from exactly one origin, `https://audiomosh.party`, listed in the Worker's code. It answers that origin's preflight, and adds `access-control-allow-origin` for it to every answer so the page can read a refusal. A request that names any other origin is refused before the body is read. A request with no `Origin`, which is the app, is treated as before. Every other check and the rate limit stay.
+
+### What this costs
+
+- **A web redirect address.** Until now the application's redirects were loopback only, because the service gives a pass to whoever brings a token of the application. Now a script that runs at `https://audiomosh.party` can run the sign-in for a visitor who already agreed, with no click, and take a pass for a key of its own. So everything served at that origin is part of the trusted base: the invite page, the listener and the callback page. The origin serves nothing else, its CSP allows scripts from itself only, and `site/stage.sh` lists every served file.
+- **A pass and a key in one browser origin.** Whoever reads both joins as that Discord account for up to 7 days: a walk-in at friends' rooms. Sign out, or the pass's expiry, ends it. The device notice ("joined from a new device") does not help here, since the copy uses the same key.
+- **The CSP of `/join/` widens** by three hosts: `connect-src https://discord.com https://api.audiomosh.party` and `img-src https://cdn.discordapp.com` for the profile picture. The callback page keeps the narrow policy.
+- **Discord sees the visit.** The profile picture loads from Discord's CDN each time the signed-in page opens, with no referrer.
+
+A web guest stays listen only. The pass changes who gets in, not what the page can send.
+
+### Not proven
+
+Nobody has signed in a real Discord account on the page. The tests stand in for Discord, and run the service's own code with a test key. `docs/discord.md` has the hand check for the owner.
 
 ## What it costs us
 
