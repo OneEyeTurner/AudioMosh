@@ -1,0 +1,3 @@
+# Cargo reads this only when its working directory is this folder or one below it.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]

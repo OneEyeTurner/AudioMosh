@@ -1,0 +1,26 @@
+[package]
+name = "mosh-player"
+description = "The web listener's player: mosh-core's jitter buffer and drift control, and the stage mix, for an AudioWorklet."
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# The root workspace does not list this crate, and Cargo refuses a package under a workspace root that neither lists nor excludes it unless it is its own workspace.
+[workspace]
+
+[dependencies]
+mosh-core = { path = "../../crates/mosh-core" }
+rubato = { version = "5", default-features = false }
+
+[profile.dev]
+opt-level = 2
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

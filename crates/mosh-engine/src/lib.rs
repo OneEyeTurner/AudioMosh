@@ -28,9 +28,10 @@ mod wav;
 
 pub use friend::{FriendBook, FriendLink, Lobby, POLL_EVERY, test_pass};
 pub use guest::{runs_another_version, turned_away};
-pub use host::{CLOSE_LEFT, CLOSE_MOVED, CLOSE_ROOM_ENDED, GateView};
+pub use host::GateView;
 pub use iroh::{Endpoint, SecretKey};
 pub use looks::LooksTable;
+pub use mosh_core::wire::{CLOSE_LEFT, CLOSE_MOVED, CLOSE_ROOM_ENDED};
 pub use net::{IDENTITY_FILE, Relays, bind, load_or_create_identity};
 pub use room::{
     AtWork, AudioIn, Bubble, Contact, Delays, Handover, Press, Presses, Progresses, RejoinError,

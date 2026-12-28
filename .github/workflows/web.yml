@@ -1,0 +1,67 @@
+# Checks the invite page's listener. web/player and web/listener are workspaces of their own, so
+# ci.yml never builds them. Not a required check.
+name: web
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "crates/mosh-core/**"
+      - "crates/mosh-engine/src/ticket.rs"
+      - "crates/mosh-engine/src/net.rs"
+      - "prototypes/web-listener/harness/**"
+      - "site/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/web.yml"
+  pull_request:
+    paths:
+      - "web/**"
+      - "crates/mosh-core/**"
+      - "crates/mosh-engine/src/ticket.rs"
+      - "crates/mosh-engine/src/net.rs"
+      - "prototypes/web-listener/harness/**"
+      - "site/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/web.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The browser trial (prototypes/web-listener/README.md) builds mosh with this patch.
+      - name: Check the trial's relay patch
+        run: git apply --check prototypes/web-listener/harness/mosh-spike-relay.patch
+      - name: Check each crate
+        run: |
+          for crate in web/player web/listener; do
+            (cd "$crate" && cargo fmt --check &&
+              cargo clippy --locked --all-targets -- -D warnings &&
+              cargo test --locked)
+          done
+      - name: Build what the page serves
+        run: |
+          rustup target add wasm32-unknown-unknown
+          version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p}' web/listener/Cargo.lock)
+          cargo install wasm-bindgen-cli --locked --version "$version"
+          web/build.sh "$RUNNER_TEMP/listen"
+          site/stage.sh github "$RUNNER_TEMP/site" "$RUNNER_TEMP/listen"
+      - name: Test the built page
+        run: LISTEN_DIR="$RUNNER_TEMP/site/join/listen" node --test site/test/join.test.cjs
+      # The invite page as trial.sh serves it, for a trial on a machine without the wasm tools.
+      - if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: listen-page
+          path: ${{ runner.temp }}/site
+          if-no-files-found: error
+          retention-days: 14

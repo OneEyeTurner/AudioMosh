@@ -1,11 +1,6 @@
-diff --git a/crates/mosh-engine/src/net.rs b/crates/mosh-engine/src/net.rs
-index 4b4eb96..e9e8570 100644
 --- a/crates/mosh-engine/src/net.rs
 +++ b/crates/mosh-engine/src/net.rs
-@@ -77,6 +77,24 @@ pub enum Relays {
- 
- pub async fn bind(secret: SecretKey, relays: Relays) -> Result<Endpoint> {
-     let builder = match relays {
+@@ -80,3 +80,21 @@
 +        // Spike only (prototypes/web-listener): MOSH_SPIKE_RELAY makes that relay this endpoint's
 +        // only one, and MOSH_SPIKE_RELAY_ONLY drops UDP, so a native peer reaches others as a
 +        // browser does.

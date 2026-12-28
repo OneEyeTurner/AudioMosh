@@ -2,8 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <!-- The page loads nothing from anywhere else, and nothing on it can post a form or move its base. -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'">
+  <!-- The page loads only its own files, and nothing on it can post a form or move its base. It
+       connects only to n0's public relays, for "Listen in the browser", which the listener dials
+       without the trailing dot of n0's URLs. 'wasm-unsafe-eval' lets its WebAssembly compile. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self' https://use1-1.relay.n0.iroh.link wss://use1-1.relay.n0.iroh.link https://usw1-1.relay.n0.iroh.link wss://usw1-1.relay.n0.iroh.link https://euc1-1.relay.n0.iroh.link wss://euc1-1.relay.n0.iroh.link https://aps1-1.relay.n0.iroh.link wss://aps1-1.relay.n0.iroh.link; form-action 'none'; base-uri 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -23,6 +25,24 @@
       <p>A friend invited you to their room.</p>
       <a id="open" class="btn" href="#">Open AudioMosh</a>
       <p class="muted">Needs AudioMosh 0.3 or newer. It opens with the room filled in, and joins when you press Join.</p>
+      <button id="listen" class="btn quiet" type="button">Listen in the browser</button>
+    </section>
+
+    <section id="player" aria-label="Listen in the browser" hidden>
+      <div id="join" hidden>
+        <label for="name">Your name</label>
+        <input id="name" maxlength="32" autocomplete="nickname" spellcheck="false">
+        <button id="join-button" class="btn" type="button">Join</button>
+      </div>
+      <p id="status" role="status"></p>
+      <div id="room" hidden>
+        <p id="host"></p>
+        <p id="stage"></p>
+        <label class="volume">Volume <input id="volume" type="range" min="0" max="100" value="80"></label>
+        <div class="meter" aria-hidden="true"><div id="level"></div></div>
+      </div>
+      <button id="leave" class="btn quiet" type="button" hidden>Leave</button>
+      <p class="muted">Listen only. To share music, <a href="#get">get AudioMosh</a>.</p>
     </section>
 
     <p id="none">This page has no invite in it. Open the invite link again. In Discord, click the link in the message, not the preview card under it. The card leaves the invite out.</p>
