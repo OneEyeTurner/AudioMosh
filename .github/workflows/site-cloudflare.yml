@@ -4,7 +4,9 @@
 # token are part of the trusted base: the action is pinned by commit, wrangler and everything it
 # installs are pinned by hash in site/deploy/package-lock.json, and in this workflow only the
 # upload step sees the token (storybook-pages.yml uses the same token and the same wrangler, in a job that
-# runs none of the app's packages). docs/design/invites.md, "The page on audiomosh.party", has the rules.
+# runs none of the app's packages). The listener is built from web/ in a job with no secret, and
+# the upload job takes only its five files, which site/stage.sh lists, and runs none of them.
+# docs/design/invites.md, "The page on audiomosh.party", has the rules.
 name: site-cloudflare
 
 on:
@@ -23,27 +25,57 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  site:
-    name: site on cloudflare
+  # Runs the build scripts of the crates web/'s lockfiles pin, and the wasm-bindgen CLI. Never give
+  # this job a secret.
+  listener:
+    name: site listener build
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Test the page
-        run: node --test site/test/join.test.cjs
-      # Only the page's own files and the two files Cloudflare reads, never the tests or the tools.
-      - name: Stage the page
-        run: site/stage.sh cloudflare "$RUNNER_TEMP/site"
       - name: Build the listener
         run: |
           rustup target add wasm32-unknown-unknown
           version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p}' web/listener/Cargo.lock)
           cargo install wasm-bindgen-cli --locked --version "$version"
-          web/build.sh "$RUNNER_TEMP/site/join/listen"
+          web/build.sh "$RUNNER_TEMP/listen"
+      # stage.sh refuses a build that wrote other files than the five it serves.
       - name: Test the built page
-        run: LISTEN_DIR="$RUNNER_TEMP/site/join/listen" node --test site/test/join.test.cjs
+        run: |
+          site/stage.sh cloudflare "$RUNNER_TEMP/site" "$RUNNER_TEMP/listen"
+          LISTEN_DIR="$RUNNER_TEMP/site/join/listen" node --test site/test/join.test.cjs
+      - name: Show that the job holds no token
+        run: |
+          if env | cut -d= -f1 | grep -i cloudflare; then echo "A deploy secret is in the build job."; exit 1; fi
+          echo "No CLOUDFLARE variable in this job."
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-listener
+          path: ${{ runner.temp }}/listen
+          if-no-files-found: error
+          retention-days: 1
+
+  site:
+    name: site on cloudflare
+    needs: listener
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the page
+        run: node --test site/test/join.test.cjs
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site-listener
+          path: ${{ runner.temp }}/listen
+      # The page's own files from this checkout, the listener's five files from the build job and
+      # the two files Cloudflare reads; never the tests or the tools. The built files are data here.
+      - name: Stage the page
+        run: site/stage.sh cloudflare "$RUNNER_TEMP/site" "$RUNNER_TEMP/listen"
       - name: Install the pinned wrangler
         working-directory: site/deploy
         run: npm ci --ignore-scripts

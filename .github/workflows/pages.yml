@@ -1,9 +1,10 @@
 # Publishes the invite page to GitHub Pages, the address every link made so far points at
 # (site-cloudflare.yml publishes the same files to audiomosh.party). The page reads every invite clicked while it is served, so this
-# workflow and site/ are part of the trusted base: actions are pinned by commit, and the job has
-# only the permissions a Pages deploy needs. The job also builds web/ and the crates its lockfiles
-# pin, and the wasm-bindgen CLI at the lockfile's version from crates.io with that crate's own
-# lockfile. It uses the runner's own toolchain and no further action.
+# workflow and site/ are part of the trusted base: actions are pinned by commit, and the deploy
+# job has only the permissions a Pages deploy needs. A job with no permission but reading the
+# repository builds the listener from web/ and the crates its lockfiles pin, with the wasm-bindgen
+# CLI at the lockfile's version from crates.io with that crate's own lockfile, on the runner's own
+# toolchain. The deploy job takes only the listener's five files from it and runs none of them.
 name: pages
 
 on:
@@ -24,11 +25,40 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Runs the build scripts of the crates web/'s lockfiles pin, and the wasm-bindgen CLI.
+  listener:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the listener
+        run: |
+          rustup target add wasm32-unknown-unknown
+          version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p}' web/listener/Cargo.lock)
+          cargo install wasm-bindgen-cli --locked --version "$version"
+          web/build.sh "$RUNNER_TEMP/listen"
+      # stage.sh refuses a build that wrote other files than the five it serves.
+      - name: Test the built page
+        run: |
+          site/stage.sh github "$RUNNER_TEMP/site" "$RUNNER_TEMP/listen"
+          LISTEN_DIR="$RUNNER_TEMP/site/join/listen" node --test site/test/join.test.cjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pages-listener
+          path: ${{ runner.temp }}/listen
+          if-no-files-found: error
+          retention-days: 1
+
   deploy:
     # Only main is reviewed. A dispatch from another branch does nothing, but a dispatch runs the
     # workflow file from its own branch, which could drop this line. The binding rule is the
     # github-pages environment's deployment branch rule, which must allow main only.
     if: github.ref == 'refs/heads/main'
+    needs: listener
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -44,17 +74,14 @@ jobs:
       # The runner's own Node: every action here is pinned, and the test needs nothing newer.
       - name: Test the page
         run: node --test site/test/join.test.cjs
-      # Only the page's own files and the listener built from web/ are served, never the tests.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pages-listener
+          path: ${{ runner.temp }}/listen
+      # The page's own files from this checkout and the listener's five files, never the tests or
+      # anything else in the repo. The built files are data here.
       - name: Stage the page
-        run: site/stage.sh github _site
-      - name: Build the listener
-        run: |
-          rustup target add wasm32-unknown-unknown
-          version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p}' web/listener/Cargo.lock)
-          cargo install wasm-bindgen-cli --locked --version "$version"
-          web/build.sh _site/join/listen
-      - name: Test the built page
-        run: LISTEN_DIR=_site/join/listen node --test site/test/join.test.cjs
+        run: site/stage.sh github _site "$RUNNER_TEMP/listen"
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:

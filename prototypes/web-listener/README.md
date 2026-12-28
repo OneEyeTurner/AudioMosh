@@ -15,8 +15,8 @@ git -C "$W/src" apply "$H/mosh-spike-relay.patch"
 cargo build --release -p mosh-cli --manifest-path "$W/src/Cargo.toml" --target-dir "$W/target"
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --locked --version 0.2.130   # the version in web/listener/Cargo.lock
-site/stage.sh github "$W/site"
-web/build.sh "$W/site/join/listen"
+web/build.sh "$W/listen"
+site/stage.sh github "$W/site" "$W/listen"
 
 # Serve. The page takes ?relay= on localhost only.
 python3 -m http.server 8080 --bind 127.0.0.1 --directory "$W/site" & SERVER=$!
@@ -45,9 +45,9 @@ The page that shipped is the invite page (`site/join/`) with `web/`. The harness
 ```bash
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --locked --version 0.2.130   # the version in web/listener/Cargo.lock
-SITE=$(mktemp -d)/site
-site/stage.sh github "$SITE"
-web/build.sh "$SITE/join/listen"
+T=$(mktemp -d) && SITE=$T/site
+web/build.sh "$T/listen"
+site/stage.sh github "$SITE" "$T/listen"
 python3 -m http.server 8080 --bind 127.0.0.1 --directory "$SITE"
 ```
 

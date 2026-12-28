@@ -148,6 +148,28 @@ test("only the page's four files are staged, on either host", { skip: process.pl
   }
 });
 
+// A deploy builds the listener in a job of its own and stages only these files from it.
+test("the listener's five files are staged, and a folder with any other set is refused", { skip: process.platform === "win32" }, () => {
+  const { execFileSync } = require("node:child_process");
+  const os = require("node:os");
+  const built = ["listen.js", "mosh_listener.js", "mosh_listener_bg.wasm", "mosh_player.wasm", "player-worklet.js"];
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mosh-site-"));
+  const stage = (files, dirs = []) => {
+    const listener = fs.mkdtempSync(path.join(tmp, "listener-"));
+    for (const d of dirs) fs.mkdirSync(path.join(listener, d));
+    for (const f of files) fs.writeFileSync(path.join(listener, f), f);
+    const out = path.join(listener + "-out");
+    execFileSync("bash", [path.join(ROOT, "site/stage.sh"), "cloudflare", out, listener], { stdio: "pipe" });
+    return fs.readdirSync(path.join(out, "join/listen")).sort();
+  };
+  assert.deepEqual(stage(built), built);
+  assert.throws(() => stage([...built, "_worker.js"]), "an extra file");
+  assert.throws(() => stage(built.slice(1)), "a missing file");
+  assert.throws(() => stage([...built, "snippets/a.js"], ["snippets"]), "a folder");
+  assert.ok(!fs.readdirSync(tmp).some((d) => d.endsWith("-out") && fs.existsSync(path.join(tmp, d, "join/listen/_worker.js"))));
+  fs.rmSync(tmp, { recursive: true });
+});
+
 test("an invite offers to listen in the browser, under the button that opens the app", () => {
   const html = read("site/join/index.html");
   const invite = /<section id="invite" hidden>([\s\S]*?)<\/section>/.exec(html)[1];
@@ -159,8 +181,11 @@ test("the listener is loaded by the press alone, from the folder the workflow st
   const js = read("site/join/join.js");
   assert.equal(js.match(/import\(/g).length, 1);
   assert.match(js, /addEventListener\("click", function \(\) \{[^]*?import\("\.\/listen\/listen\.js"\)/);
-  assert.match(read(".github/workflows/pages.yml"), /web\/build\.sh _site\/join\/listen\r?\n/);
-  assert.match(read(".github/workflows/site-cloudflare.yml"), /web\/build\.sh "\$RUNNER_TEMP\/site\/join\/listen"\r?\n/);
+  for (const [workflow, host] of [["pages", "github"], ["site-cloudflare", "cloudflare"]]) {
+    const yml = read(`.github/workflows/${workflow}.yml`);
+    assert.match(yml, /web\/build\.sh "\$RUNNER_TEMP\/listen"\r?\n/, workflow);
+    assert.match(yml, new RegExp(`site/stage\\.sh ${host} \\S+ "\\$RUNNER_TEMP/listen"\\r?\\n`), workflow);
+  }
 });
 
 test("the listener logs nothing, and keeps only the name and the key", () => {
@@ -176,6 +201,18 @@ test("the page's lockfiles name this version of mosh-core", () => {
   for (const lock of ["web/listener/Cargo.lock", "web/player/Cargo.lock"]) {
     const locked = /name = "mosh-core"\r?\nversion = "([^"]+)"/.exec(read(lock))[1];
     assert.equal(locked, version, `${lock}: run "cargo update -p mosh-core" in its folder`);
+  }
+});
+
+// A mosh-core change that adds a dependency must add it here too, or both deploys stop at `--locked`.
+test("the page's lockfiles give mosh-core the dependencies its manifest names", () => {
+  const table = /^\[dependencies\]\r?\n([^]*?)^\[/m.exec(read("crates/mosh-core/Cargo.toml"))[1];
+  const named = [...table.matchAll(/^([\w-]+)\s*[.=]/gm)].map((m) => m[1]).sort();
+  assert.ok(named.includes("serde"));
+  for (const lock of ["web/listener/Cargo.lock", "web/player/Cargo.lock"]) {
+    const entry = /\[\[package\]\]\r?\nname = "mosh-core"\r?\nversion = "[^"]+"\r?\ndependencies = \[([^\]]*)\]/.exec(read(lock))[1];
+    const locked = [...entry.matchAll(/^\s*"([^" ]+)/gm)].map((m) => m[1]).sort();
+    assert.deepEqual(locked, named, `${lock}: run "cargo update -p mosh-core" in its folder`);
   }
 });
 
