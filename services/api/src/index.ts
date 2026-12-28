@@ -83,6 +83,7 @@ type Failure =
   | "wrong_application"
   | "missing_scope"
   | "discord_unavailable"
+  | "directory_unavailable"
   | "removed"
   | "slow_down"
   | "misconfigured";
@@ -100,6 +101,7 @@ const STATUS: Record<Failure, number> = {
   wrong_application: 403,
   missing_scope: 403,
   discord_unavailable: 502,
+  directory_unavailable: 503,
   removed: 409,
   slow_down: 429,
   misconfigured: 500,
@@ -380,6 +382,8 @@ async function removeListing(request: Request, env: Env, deps: Deps): Promise<Re
     const user = await discordUser(asked.token, config.appId, deps);
     if (!user.ok) return refuse(user.error);
     target = { kind: "account", hash: await keys.account(user.value.id) };
+    // Each of these writes a row, and a new key passes the device's limit, so the account has one too.
+    if (!(await directory.admitRemoval(target.hash, now))) return refuse("slow_down");
   }
   // The clock is read again: a check-in that arrived while Discord answered is older than this.
   await directory.remove({ ...target, check: keys.check, signedMs: asked.timestampMs, atMs: deps.now() });
@@ -387,6 +391,20 @@ async function removeListing(request: Request, env: Env, deps: Deps): Promise<Re
 }
 
 type Endpoint = (request: Request, env: Env, deps: Deps) => Promise<Response>;
+
+/**
+ * A directory route whose object failed (overloaded, or past a daily limit of the plan) answers
+ * like any refusal, so that a page can read it. Nothing of the failure is passed on or logged.
+ */
+const withDirectory =
+  (serve: Endpoint): Endpoint =>
+  async (request, env, deps) => {
+    try {
+      return await serve(request, env, deps);
+    } catch {
+      return refuse("directory_unavailable");
+    }
+  };
 
 async function answerPost(serve: Endpoint, request: Request, caller: Caller, env: Env, deps: Deps): Promise<Response> {
   if (request.method !== "POST") {
@@ -412,8 +430,8 @@ async function postEndpoint(serve: Endpoint, request: Request, env: Env, deps: D
 export async function handle(request: Request, env: Env, deps: Deps): Promise<Response> {
   const { pathname } = new URL(request.url);
   if (pathname === "/v1/pass") return postEndpoint(issuePass, request, env, deps);
-  if (pathname === "/v1/directory") return postEndpoint(checkIn, request, env, deps);
-  if (pathname === "/v1/directory/remove") return postEndpoint(removeListing, request, env, deps);
+  if (pathname === "/v1/directory") return postEndpoint(withDirectory(checkIn), request, env, deps);
+  if (pathname === "/v1/directory/remove") return postEndpoint(withDirectory(removeListing), request, env, deps);
   if (pathname === "/healthz") {
     if (request.method !== "GET") return refuse("method_not_allowed", { allow: "GET" });
     return json({ ok: true }, 200);

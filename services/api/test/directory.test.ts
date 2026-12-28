@@ -535,10 +535,13 @@ describe("what the directory stores", () => {
 
   it("forgets a removal after 10 minutes", async () => {
     const removals = () => stored((sql) => sql.exec("SELECT * FROM removed").toArray().length);
+    const { ada, bix, adaDevice, bixDevice } = await pair();
     clock = Date.now() - 11 * MINUTE;
-    await remove(await newDevice());
+    await checkIn(ada, adaDevice);
+    await remove(adaDevice);
     clock = Date.now();
-    await remove(await newDevice());
+    await checkIn(bix, bixDevice);
+    await remove(bixDevice);
     expect(await removals()).toBe(2);
     await runAlarm();
     expect(await removals()).toBe(1);
@@ -680,6 +683,38 @@ describe("POST /v1/directory/remove", () => {
     expect(await refusal(await inFlight)).toEqual([409, "removed"]);
     discord.meanwhile.clear();
     expect(await seenBy(bix)).toEqual([]);
+  });
+
+  it("writes nothing for a removal of a device that was never listed", async () => {
+    for (let i = 0; i < 8; i++) await remove(await newDevice());
+    expect(await stored((sql) => sql.exec("SELECT count(*) AS n FROM removed").one().n)).toBe(0);
+  });
+
+  it("still refuses an older check-in of a device that was never listed", async () => {
+    const { ada, adaDevice } = await pair();
+    const older = await checkInBody(adaDevice, ada.token);
+    await remove(adaDevice);
+    expect(await refusal(await send("/v1/directory", older))).toEqual([409, "removed"]);
+    clock += 1;
+    await checkIn(ada, adaDevice);
+  });
+
+  it("limits an account to 4 removals and then one every 30 s, whatever key signs", async () => {
+    const { ada } = await pair();
+    for (let i = 0; i < 4; i++) await remove(await newDevice(), ada);
+    const again = async () => send("/v1/directory/remove", await removeBody(await newDevice(), ada.token));
+    expect(await refusal(await again())).toEqual([429, "slow_down"]);
+    clock += 30 * 1000;
+    expect((await again()).status).toBe(200);
+  });
+
+  it("answers 503 in JSON when the object fails", async () => {
+    const { ada, adaDevice } = await pair();
+    const broken = { getByName: () => ({ admitCheckIn: () => Promise.reject(new Error("over the limit")) }) };
+    const response = await send("/v1/directory", await checkInBody(adaDevice, ada.token), {
+      DIRECTORY: broken as unknown as Env["DIRECTORY"],
+    });
+    expect(await refusal(response)).toEqual([503, "directory_unavailable"]);
   });
 
   it("limits a device to 4 removals and then one every 30 s", async () => {

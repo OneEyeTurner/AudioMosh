@@ -252,6 +252,10 @@ export class Directory extends DurableObject<unknown> {
   private check: string | undefined;
   private readonly checkIns = new Limiter(4, 5 * 60 * 1000);
   private readonly removals = new Limiter(4, 30 * 1000);
+  // Removals of a device that had no row. Kept here and not in a table, so that removals signed
+  // by keys minted for the purpose write nothing. A check-in still in flight for such a device
+  // finds its removal here, since the object stays in memory while requests reach it.
+  private readonly unlisted = new Map<string, { signedMs: number; atMs: number }>();
 
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env);
@@ -270,8 +274,9 @@ export class Directory extends DurableObject<unknown> {
     return this.checkIns.take(toHex(account), nowMs);
   }
 
-  admitRemoval(device: Uint8Array, nowMs: number): boolean {
-    return this.removals.take(toHex(device), nowMs);
+  /** `hash` is the device's, or for a removal of a whole account, the account's. */
+  admitRemoval(hash: Uint8Array, nowMs: number): boolean {
+    return this.removals.take(toHex(hash), nowMs);
   }
 
   /**
@@ -293,6 +298,10 @@ export class Directory extends DurableObject<unknown> {
       receivedMs,
     );
     if (removed.toArray().length > 0) return null;
+    const unlisted = this.unlisted.get(toHex(device));
+    if (unlisted && receivedMs - unlisted.atMs < REMOVED_MS) {
+      if (unlisted.signedMs >= signedMs || unlisted.atMs >= receivedMs) return null;
+    }
 
     // A second check-in on one UTC day changes neither column, and writes nothing.
     const filed = sql.exec(
@@ -341,7 +350,18 @@ export class Directory extends DurableObject<unknown> {
   async remove({ check, kind, hash, signedMs, atMs }: Removal): Promise<void> {
     this.open(check);
     const sql = this.ctx.storage.sql;
-    sql.exec(`DELETE FROM devices WHERE ${kind} = ?`, hash);
+    const deleted = sql.exec(`DELETE FROM devices WHERE ${kind} = ?`, hash).rowsWritten > 0;
+    if (kind === "device" && !deleted) {
+      const key = toHex(hash);
+      const last = this.unlisted.get(key);
+      this.unlisted.delete(key);
+      this.unlisted.set(key, {
+        signedMs: Math.max(signedMs, last?.signedMs ?? 0),
+        atMs: Math.max(atMs, last?.atMs ?? 0),
+      });
+      if (this.unlisted.size > LIMITER_ENTRIES) this.unlisted.delete(this.unlisted.keys().next().value!);
+      return;
+    }
     sql.exec(
       `INSERT INTO removed (hash, signed_ms, at_ms) VALUES (?, ?, ?)
        ON CONFLICT (hash) DO UPDATE

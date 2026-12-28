@@ -116,7 +116,8 @@ Both routes refuse as `POST /v1/pass` does, with the codes in its table. The dev
 | Status | Code | When |
 |---|---|---|
 | 409 | `removed` | A removal of this device or account came after this check-in. Sign a new one. |
-| 429 | `slow_down` | The account has checked in, or the device has removed, too often. Wait 5 minutes or 30 s. |
+| 429 | `slow_down` | The account has checked in, or the device or account has removed, too often. Wait 5 minutes or 30 s. |
+| 503 | `directory_unavailable` | The directory's object failed: overloaded, or past a daily limit of the plan. Try again on the next clock. |
 
 ### Limits
 
