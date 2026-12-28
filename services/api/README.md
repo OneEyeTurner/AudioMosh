@@ -35,15 +35,24 @@ Every refusal is `{ "error": "<code>" }`:
 | 400 | `stale_timestamp` | The timestamp is more than 5 minutes from the service's clock. |
 | 401 | `bad_signature` | The signature is not the device key's over this request, or the device key is no curve point or has small order. |
 | 401 | `discord_refused_token` | Discord answered 401 for the token. |
+| 403 | `origin_not_allowed` | A `POST` carries an `Origin` other than the invite page's. It is refused before the body is read. |
 | 403 | `wrong_application` | The token was issued to another Discord application. |
 | 403 | `missing_scope` | The token lacks the `identify` scope. |
-| 405 | `method_not_allowed` | Any method but `POST`. |
+| 405 | `method_not_allowed` | Any method but `POST`, except the invite page's preflight. |
 | 413 | `body_too_large` | The body is over 2048 bytes. |
 | 415 | `unsupported_media_type` | The content type is not `application/json`. |
 | 500 | `misconfigured` | The signing key, key id or application id is missing or malformed. |
 | 502 | `discord_unavailable` | Discord failed, timed out after 5 s, or answered something unexpected, a redirect included. |
 
-`GET /healthz` answers `{ "ok": true }`. The service sends no CORS headers, because its caller is the app's Rust side and never a web page.
+`GET /healthz` answers `{ "ok": true }`.
+
+### Callers
+
+The app's Rust side sends no `Origin` header. The one web page that may call is the invite page, at `https://audiomosh.party`. `PAGE_ORIGINS` in `src/index.ts` names it, in code, so that a deploy setting cannot widen the list. A browser sets `Origin` itself, so another site's page cannot claim to be this one.
+
+- The page's preflight (`OPTIONS` that asks for `POST`) gets `204`. It allows that origin, `POST` and the `content-type` header for 86400 s, and no credentials.
+- A `POST` from the page gets `access-control-allow-origin` on the pass and on every refusal, so the page can read the error code.
+- Every answer on `/v1/pass` carries `vary: Origin`. No other path sends CORS headers.
 
 ## Test
 
@@ -81,8 +90,8 @@ Whoever holds the seed can forge a pass for any Discord id. Keep it out of the r
 
 Each step is the owner's, in the Cloudflare, GitHub and Discord dashboards. The token comes last, because it is what lets the service go live.
 
-1. **Limit requests per IP.** The Worker has no storage, so it cannot count requests, and each request that passes the signature check costs one call to Discord from Cloudflare's addresses. So the `audiomosh.party` zone has a rate limiting rule (Security, WAF, Rate limiting rules), made on 2026-12-27: it matches `http.host eq "api.audiomosh.party" and http.request.uri.path eq "/v1/pass"`, counts by IP and Cloudflare data center, and blocks for 10 seconds above 10 requests in 10 seconds. Its id is `8d384db226d4436594588940f257bef2`. Check that it is still there and enabled before a deploy that changes the path. An app asks for a pass once in 7 days.
-2. **Keep the Discord application's redirect URIs to loopback only.** In the Discord developer portal (OAuth2, Redirects), list only `http://127.0.0.1` and `http://localhost` addresses. The service gives a pass to whoever brings a token of this application, so a redirect URI on a web site would let that site collect a token and take a pass for the account.
+1. **Limit requests per IP.** The Worker has no storage, so it cannot count requests, and each request that passes the signature check costs one call to Discord from Cloudflare's addresses. So the `audiomosh.party` zone has a rate limiting rule (Security, WAF, Rate limiting rules), made on 2026-12-27: it matches `http.host eq "api.audiomosh.party" and http.request.uri.path eq "/v1/pass"`, counts by IP and Cloudflare data center, and blocks for 10 seconds above 10 requests in 10 seconds. Its id is `8d384db226d4436594588940f257bef2`. Check that it is still there and enabled before a deploy that changes the path. An app asks for a pass once in 7 days. The invite page's preflight is one more request on that path, and the browser caches its answer for at most `max-age`.
+2. **Keep the Discord application's redirect URIs to loopback and the invite page.** In the Discord developer portal (OAuth2, Redirects), list only `http://127.0.0.1` and `http://localhost` addresses and exactly `https://audiomosh.party/join/discord/`. The service gives a pass to whoever brings a token of this application, so every listed redirect must be a place where only AudioMosh's own code runs. Never add another site.
 3. **Give the deploy workflow its token.** In Cloudflare (My Profile, API Tokens, Create Custom Token), make a token with two permissions: Account, Workers Scripts, Edit, for the AudioMosh account only; and Zone, Workers Routes, Edit, for the zone `audiomosh.party` only. In the repository on GitHub (Settings, Environments), make the environment `cloudflare-api`, limit its deployment branches to `main`, and only then save the token as its secret `CLOUDFLARE_WORKERS_API_TOKEN`. GitHub makes a missing environment by itself, with no branch rule, the first time the workflow runs, so the environment may be there already: set the rule before the secret. Adding the secret starts nothing, so then run the workflow by hand (Actions, api-deploy, Run workflow, on `main`). Whoever holds this token can deploy a Worker that reads the signing key, which is why it is an environment secret that only a run on `main` can read, and why it is not the Pages token that `storybook-pages.yml` gives to every pull request.
 
 ## After the first deploy
@@ -111,4 +120,4 @@ To change the key, make a new pair and ship an app release that pins the new pub
 npm run probe
 ```
 
-It asks the deployed service three questions that need no Discord account, and fails unless each gets its documented answer: `GET /healthz`, a request for a pass signed by another key (`401 bad_signature`), and a well signed request with a junk token (`401 discord_refused_token`). The deploy workflow runs it after each deploy, so a service that lost its key or its configuration fails the deploy. `--unkeyed` lets a service that has no signing key yet (`500 misconfigured`) pass with a warning. `npm run probe -- http://127.0.0.1:8787` asks a local `npm run dev`, which needs a test `PASS_SIGNING_KEY` in `.dev.vars` or the `--unkeyed` flag.
+It asks the deployed service five questions that need no Discord account, and fails unless each gets its documented answer: `GET /healthz`, a preflight from `https://audiomosh.party` (`204` that allows it), a preflight from `https://example.com` (no allowed origin), a request for a pass signed by another key (`401 bad_signature`), and a well signed request with a junk token (`401 discord_refused_token`). The deploy workflow runs it after each deploy, so a service that lost its key or its configuration fails the deploy. `--unkeyed` lets a service that has no signing key yet (`500 misconfigured`) pass with a warning. `npm run probe -- http://127.0.0.1:8787` asks a local `npm run dev`, which needs a test `PASS_SIGNING_KEY` in `.dev.vars` or the `--unkeyed` flag.

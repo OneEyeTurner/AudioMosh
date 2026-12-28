@@ -5,6 +5,9 @@
 // (src/pass.ts) that ties that Discord account to that device key for 7 days.
 //
 // It stores nothing and logs nothing: no token, pass or Discord id leaves a request's memory.
+//
+// Its callers are the app, which sends no Origin, and the pages in PAGE_ORIGINS, which a browser
+// lets read the answer (CORS).
 
 import {
   PASS_LIFETIME_MS,
@@ -44,6 +47,11 @@ const TOKEN = /^[\x21-\x7e]+$/;
 const SNOWFLAKE = /^[1-9][0-9]{0,19}$/;
 const DECIMAL = /^(?:0|[1-9][0-9]{0,9})$/;
 
+// The web pages that may ask for a pass. In code, so that a deploy setting cannot widen it.
+const PAGE_ORIGINS: readonly string[] = ["https://audiomosh.party"];
+// A browser may keep a preflight's answer for a day.
+const PREFLIGHT_MAX_AGE_S = 86_400;
+
 type Failure =
   | "not_found"
   | "method_not_allowed"
@@ -52,6 +60,7 @@ type Failure =
   | "bad_request"
   | "stale_timestamp"
   | "bad_signature"
+  | "origin_not_allowed"
   | "discord_refused_token"
   | "wrong_application"
   | "missing_scope"
@@ -66,6 +75,7 @@ const STATUS: Record<Failure, number> = {
   bad_request: 400,
   stale_timestamp: 400,
   bad_signature: 401,
+  origin_not_allowed: 403,
   discord_refused_token: 401,
   wrong_application: 403,
   missing_scope: 403,
@@ -87,6 +97,26 @@ function json(body: unknown, status: number, headers: Record<string, string> = {
 
 function refuse(error: Failure, headers?: Record<string, string>): Response {
   return json({ error }, STATUS[error], headers);
+}
+
+/** Who sent a request, by its `Origin` header, which a browser sets and no page can forge. */
+type Caller = { kind: "no_origin" } | { kind: "page"; origin: string } | { kind: "foreign" };
+
+function callerOf(origin: string | null): Caller {
+  if (origin === null) return { kind: "no_origin" };
+  return PAGE_ORIGINS.includes(origin) ? { kind: "page", origin } : { kind: "foreign" };
+}
+
+function preflight(origin: string): Response {
+  return new Response(null, {
+    status: 204,
+    headers: {
+      "access-control-allow-origin": origin,
+      "access-control-allow-methods": "POST",
+      "access-control-allow-headers": "content-type",
+      "access-control-max-age": String(PREFLIGHT_MAX_AGE_S),
+    },
+  });
 }
 
 interface Config {
@@ -192,7 +222,6 @@ async function discordUser(token: string, appId: string, deps: Deps): Promise<Re
 }
 
 async function issuePass(request: Request, env: Env, deps: Deps): Promise<Response> {
-  if (request.method !== "POST") return refuse("method_not_allowed", { allow: "POST" });
   const type = request.headers.get("content-type") ?? "";
   if ((type.split(";")[0] ?? "").trim().toLowerCase() !== "application/json") return refuse("unsupported_media_type");
   const config = readConfig(env);
@@ -221,9 +250,29 @@ async function issuePass(request: Request, env: Env, deps: Deps): Promise<Respon
   return json({ pass: toHex(pass), expires_at_ms: expiresAtMs }, 200);
 }
 
+async function answerPass(request: Request, caller: Caller, env: Env, deps: Deps): Promise<Response> {
+  if (request.method !== "POST") {
+    const asked = request.headers.get("access-control-request-method");
+    if (request.method === "OPTIONS" && asked === "POST" && caller.kind === "page") return preflight(caller.origin);
+    return refuse("method_not_allowed", { allow: "POST" });
+  }
+  // Another site's page is turned away before its body is read, even if it skipped the preflight.
+  if (caller.kind === "foreign") return refuse("origin_not_allowed");
+  const response = await issuePass(request, env, deps);
+  // On a refusal too, so that the page can read why.
+  if (caller.kind === "page") response.headers.set("access-control-allow-origin", caller.origin);
+  return response;
+}
+
+async function passEndpoint(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const response = await answerPass(request, callerOf(request.headers.get("origin")), env, deps);
+  response.headers.set("vary", "Origin");
+  return response;
+}
+
 export async function handle(request: Request, env: Env, deps: Deps): Promise<Response> {
   const { pathname } = new URL(request.url);
-  if (pathname === "/v1/pass") return issuePass(request, env, deps);
+  if (pathname === "/v1/pass") return passEndpoint(request, env, deps);
   if (pathname === "/healthz") {
     if (request.method !== "GET") return refuse("method_not_allowed", { allow: "GET" });
     return json({ ok: true }, 200);
