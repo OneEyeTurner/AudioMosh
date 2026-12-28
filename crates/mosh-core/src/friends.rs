@@ -3,8 +3,8 @@
 //! A friend is a Discord account on the signed-in user's Discord friends list. The app reads the
 //! list from Discord (`GET /users/@me/relationships`, entries of type 1) and caches it in
 //! [`FILE`], so whatever asks "is this person a friend" has an answer while Discord is out of
-//! reach. Each entry may also hold the device keys seen for that person, of two kinds
-//! ([`Friend::devices`] and [`Friend::heard`]).
+//! reach. Each entry may also hold the device keys seen for that person, of three kinds
+//! ([`Friend::devices`], [`Friend::heard`] and [`Friend::listed`]). No key is of two kinds.
 //!
 //! The file is one JSON object. Ids are decimal strings, because a Discord id does not fit a
 //! JSON number, and device keys are 64 lowercase hex characters:
@@ -13,14 +13,15 @@
 //! {
 //!   "fetchedAtMs": 1800000000000,
 //!   "friends": [
-//!     { "id": "80351110224678912", "name": "Ada", "avatar": "0123456789abcdef0123456789abcdef", "devices": [], "heard": [] }
+//!     { "id": "80351110224678912", "name": "Ada", "avatar": "0123456789abcdef0123456789abcdef", "devices": [], "heard": [], "listed": [] }
 //!   ]
 //! }
 //! ```
 //!
-//! `avatar` is left out when the friend has no picture, and `heard` when it holds no key. The file is read entry by entry, so a
-//! bad entry costs only itself, and unknown fields are ignored. Persisted formats only add
-//! fields (ARCHITECTURE.md, Persisted files): a new fact about a friend is a new field.
+//! `avatar` is left out when the friend has no picture, and `heard` and `listed` when they hold
+//! no key. The file is read entry by entry, so a bad entry costs only itself, and unknown fields
+//! are ignored. Persisted formats only add fields (ARCHITECTURE.md, Persisted files): a new fact
+//! about a friend is a new field.
 //!
 //! A [`FriendId`] says only what a file or Discord's list held. That a peer *is* that account is
 //! said by a [`VerifiedPass`](crate::pass::VerifiedPass) alone: look a friend up with
@@ -37,9 +38,11 @@ pub const FILE: &str = "friends.json";
 pub const MAX_FRIENDS: usize = 1000;
 /// The most device keys of one kind kept for one friend. A new one past this replaces the oldest.
 pub const MAX_DEVICES: usize = 8;
+/// The most device keys the friend directory lists for one friend.
+pub const MAX_LISTED: usize = 4;
 /// The most characters of a friend's name. Discord allows a display name 32.
 pub const MAX_NAME_CHARS: usize = 32;
-/// The most bytes read from the file: a full list with the longest entries takes under 1.5 MiB.
+/// The most bytes read from the file: a full list with the longest entries takes under 1.6 MiB.
 pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 /// The most bytes read of Discord's answer to the friends request.
 pub const MAX_RELATIONSHIPS_BYTES: usize = 4 * 1024 * 1024;
@@ -111,6 +114,8 @@ pub struct Friend {
     devices: Vec<PeerId>,
     /// See [`Friend::heard`]. No key here is in `devices` too.
     heard: Vec<PeerId>,
+    /// See [`Friend::listed`]. No key here is in `devices` or `heard` too.
+    listed: Vec<PeerId>,
 }
 
 impl Friend {
@@ -124,6 +129,12 @@ impl Friend {
     /// limits. They say where to ask, and vouch for nothing.
     pub fn heard(&self) -> &[PeerId] {
         &self.heard
+    }
+
+    /// The devices the friend directory gave in its last answer, at most [`MAX_LISTED`]. They
+    /// say where to ask, and vouch for nothing.
+    pub fn listed(&self) -> &[PeerId] {
+        &self.listed
     }
 }
 
@@ -158,16 +169,27 @@ fn peer(text: &str) -> Option<PeerId> {
     Some(PeerId(key))
 }
 
-/// The device keys listed under `field`: each once, at most [`MAX_DEVICES`], none of `not`.
-fn keys(entry: &Map<String, Value>, field: &str, not: &[PeerId]) -> Vec<PeerId> {
-    let listed = entry.get(field).and_then(Value::as_array);
-    let mut out = Vec::new();
-    for key in listed
+/// The device keys under `field` that read, in the order given.
+pub(crate) fn keys<'a>(
+    entry: &'a Map<String, Value>,
+    field: &str,
+) -> impl Iterator<Item = PeerId> + 'a {
+    let values = entry.get(field).and_then(Value::as_array);
+    values
         .into_iter()
         .flatten()
         .filter_map(|k| peer(k.as_str()?))
-    {
-        if out.len() < MAX_DEVICES && !out.contains(&key) && !not.contains(&key) {
+}
+
+/// The first `max` of `keys`, each once and none of them in a list of `taken`.
+pub(crate) fn distinct(
+    keys: impl IntoIterator<Item = PeerId>,
+    max: usize,
+    taken: &[&[PeerId]],
+) -> Vec<PeerId> {
+    let mut out = Vec::new();
+    for key in keys {
+        if out.len() < max && !out.contains(&key) && !taken.iter().any(|list| list.contains(&key)) {
             out.push(key);
         }
     }
@@ -242,14 +264,16 @@ impl Friends {
             .filter_map(|entry| {
                 let entry = entry.as_object()?;
                 let Seen { id, name, avatar } = seen(entry.get("id"), entry, &["name"])?;
-                let devices = keys(entry, "devices", &[]);
-                let heard = keys(entry, "heard", &devices);
+                let devices = distinct(keys(entry, "devices"), MAX_DEVICES, &[]);
+                let heard = distinct(keys(entry, "heard"), MAX_DEVICES, &[&devices]);
+                let listed = distinct(keys(entry, "listed"), MAX_LISTED, &[&devices, &heard]);
                 Some(Friend {
                     id,
                     name,
                     avatar,
                     devices,
                     heard,
+                    listed,
                 })
             })
             .collect();
@@ -280,6 +304,10 @@ impl Friends {
                     let heard: Vec<String> = f.heard.iter().map(hex).collect();
                     entry.insert("heard".into(), json!(heard));
                 }
+                if !f.listed.is_empty() {
+                    let listed: Vec<String> = f.listed.iter().map(hex).collect();
+                    entry.insert("listed".into(), json!(listed));
+                }
                 Value::Object(entry)
             })
             .collect();
@@ -307,6 +335,7 @@ impl Friends {
                     avatar: seen.avatar,
                     devices: kept.map(|f| f.devices.clone()).unwrap_or_default(),
                     heard: kept.map(|f| f.heard.clone()).unwrap_or_default(),
+                    listed: kept.map(|f| f.listed.clone()).unwrap_or_default(),
                 }
             })
             .collect();
@@ -334,9 +363,30 @@ impl Friends {
         Some(&mut self.list[i])
     }
 
+    /// Takes the friend directory's `answer` in place of every friend's [`Friend::listed`]. A
+    /// friend the answer leaves out is left with none, an id that is no friend's is ignored, and
+    /// of two entries for one id the first stands. A key already in [`Friend::devices`] or
+    /// [`Friend::heard`] is not listed too. True when any friend's list changed.
+    pub fn set_listed(&mut self, answer: &[(FriendId, Vec<PeerId>)]) -> bool {
+        let mut changed = false;
+        for friend in &mut self.list {
+            let given = answer.iter().find(|(id, _)| *id == friend.id);
+            let given = given.map(|(_, keys)| keys.as_slice()).unwrap_or_default();
+            let listed = distinct(
+                given.iter().copied(),
+                MAX_LISTED,
+                &[&friend.devices, &friend.heard],
+            );
+            changed |= friend.listed != listed;
+            friend.listed = listed;
+        }
+        changed
+    }
+
     /// Remembers that the friend a checked pass names was in a room this app hosts, on
-    /// `device`. True when the device is new to [`Friend::devices`], heard before or not. False,
-    /// and nothing changes, for one already there or an account that is not on the list.
+    /// `device`. True when the device is new to [`Friend::devices`], heard or listed before or
+    /// not. False, and nothing changes, for one already there or an account that is not on the
+    /// list.
     pub fn note_device(&mut self, discord: DiscordId, device: PeerId) -> bool {
         let Some(friend) = self.by_pass_mut(discord) else {
             return false;
@@ -345,13 +395,15 @@ impl Friends {
             return false;
         }
         friend.heard.retain(|known| *known != device);
+        friend.listed.retain(|known| *known != device);
         push(&mut friend.devices, device);
         true
     }
 
     /// Remembers that the friend a checked pass names asked over the friend link from `device`.
-    /// True when the device is new for that friend. False, and nothing changes, for one in
-    /// either list or an account that is not on the list.
+    /// True when the device is new to [`Friend::devices`] and [`Friend::heard`], listed before
+    /// or not. False, and nothing changes, for one in either or an account that is not on the
+    /// list.
     pub fn note_heard(&mut self, discord: DiscordId, device: PeerId) -> bool {
         let Some(friend) = self.by_pass_mut(discord) else {
             return false;
@@ -359,6 +411,7 @@ impl Friends {
         if friend.devices.contains(&device) || friend.heard.contains(&device) {
             return false;
         }
+        friend.listed.retain(|known| *known != device);
         push(&mut friend.heard, device);
         true
     }
@@ -400,6 +453,7 @@ pub fn fixture() -> Friends {
     let mut friends = Friends::default().refreshed(seen, 1_800_000_000_000);
     friends.list[0].devices = vec![PeerId([1; 32]), PeerId([2; 32])];
     friends.list[0].heard = vec![PeerId([3; 32])];
+    friends.list[0].listed = vec![PeerId([4; 32])];
     friends
 }
 
@@ -430,10 +484,11 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                r#"{{"fetchedAtMs":1800000000000,"friends":[{{"avatar":"a_{HASH}","devices":["{}","{}"],"heard":["{}"],"id":"80351110224678912","name":"Ada"}},{{"devices":[],"id":"18446744073709551615","name":""}}]}}"#,
+                r#"{{"fetchedAtMs":1800000000000,"friends":[{{"avatar":"a_{HASH}","devices":["{}","{}"],"heard":["{}"],"id":"80351110224678912","listed":["{}"],"name":"Ada"}},{{"devices":[],"id":"18446744073709551615","name":""}}]}}"#,
                 "01".repeat(32),
                 "02".repeat(32),
-                "03".repeat(32)
+                "03".repeat(32),
+                "04".repeat(32)
             )
         );
         assert_eq!(Friends::parse("{}"), Some(Friends::default()));
@@ -489,17 +544,21 @@ mod tests {
                 let heard: Vec<String> = (100..=100 + MAX_DEVICES as u8)
                     .map(|i| hex(&PeerId([i; 32])))
                     .collect();
+                let listed: Vec<String> = (200..=200 + MAX_LISTED as u8)
+                    .map(|i| hex(&PeerId([i; 32])))
+                    .collect();
                 let name = "\u{1f600}".repeat(MAX_NAME_CHARS);
                 let avatar = format!("a_{HASH}");
                 json!({ "id": id.to_string(), "name": name, "avatar": avatar,
-                        "devices": devices, "heard": heard })
+                        "devices": devices, "heard": heard, "listed": listed })
             })
             .collect();
         let friends = Friends::parse(&json!({ "friends": entries }).to_string()).unwrap();
         assert_eq!(friends.len(), MAX_FRIENDS);
         assert!(friends.iter().all(|f| f.devices().len() == MAX_DEVICES));
         assert!(friends.iter().all(|f| f.heard().len() == MAX_DEVICES));
-        assert!(friends.to_json().len() < MAX_FILE_BYTES * 3 / 4);
+        assert!(friends.iter().all(|f| f.listed().len() == MAX_LISTED));
+        assert!(friends.to_json().len() < MAX_FILE_BYTES * 4 / 5);
     }
 
     #[test]
@@ -671,6 +730,111 @@ mod tests {
         assert_eq!(one.devices(), [PeerId([0x0a; 32])]);
         assert_eq!(one.heard(), [PeerId([0x0b; 32])]);
         assert_eq!(friends.get(discord(2)).unwrap().heard(), []);
+    }
+
+    fn key(n: u8) -> PeerId {
+        PeerId([n; 32])
+    }
+
+    /// Ada's three lists, in the order of trust.
+    fn lists(friends: &Friends) -> (&[PeerId], &[PeerId], &[PeerId]) {
+        let ada = friends.get(discord(1)).unwrap();
+        (ada.devices(), ada.heard(), ada.listed())
+    }
+
+    #[test]
+    fn an_answer_replaces_every_listed_key() {
+        let mut friends =
+            Friends::default().refreshed(vec![seen(1, "Ada"), seen(2, "Bix"), seen(3, "Cy")], 10);
+        let answer = [
+            (FriendId(1), vec![key(1), key(2)]),
+            (FriendId(2), vec![key(3)]),
+            (FriendId(9), vec![key(4)]),
+            (FriendId(1), vec![key(5)]),
+        ];
+        assert!(friends.set_listed(&answer));
+        let listed = |friends: &Friends| -> Vec<(u64, Vec<PeerId>)> {
+            let each = friends.iter();
+            each.map(|f| (f.id.get(), f.listed().to_vec())).collect()
+        };
+        assert_eq!(
+            listed(&friends),
+            [(1, vec![key(1), key(2)]), (2, vec![key(3)]), (3, vec![])]
+        );
+        assert!(!friends.set_listed(&answer), "nothing new");
+        assert!(friends.set_listed(&[(FriendId(1), vec![key(6)])]));
+        assert_eq!(
+            listed(&friends),
+            [(1, vec![key(6)]), (2, vec![]), (3, vec![])]
+        );
+        assert!(friends.set_listed(&[]));
+        assert!(!friends.set_listed(&[]));
+        assert_eq!(friends.len(), 3, "an answer adds and drops no friend");
+    }
+
+    #[test]
+    fn a_listed_key_is_never_one_this_app_knows_already() {
+        let mut friends = Friends::default().refreshed(vec![seen(1, "Ada")], 10);
+        friends.note_device(discord(1), key(1));
+        friends.note_heard(discord(1), key(2));
+        let many: Vec<PeerId> = [1, 2, 3, 3, 4, 5, 6, 7].map(key).into();
+        assert!(friends.set_listed(&[(FriendId(1), many)]));
+        assert_eq!(
+            lists(&friends),
+            (
+                &[key(1)][..],
+                &[key(2)][..],
+                &[key(3), key(4), key(5), key(6)][..]
+            ),
+            "the known keys take no place under the cap"
+        );
+
+        assert!(friends.note_heard(discord(1), key(3)), "it asked");
+        assert_eq!(lists(&friends).2, [key(4), key(5), key(6)]);
+        assert!(!friends.note_heard(discord(1), key(3)), "heard already");
+        assert_eq!(Friends::parse(&friends.to_json()), Some(friends));
+    }
+
+    #[test]
+    fn a_listed_key_is_still_new_when_it_comes_into_a_room() {
+        let mut friends = Friends::default().refreshed(vec![seen(1, "Ada")], 10);
+        friends.set_listed(&[(FriendId(1), vec![key(1), key(2)])]);
+        assert!(friends.note_device(discord(1), key(1)), "new to the host");
+        assert_eq!(lists(&friends), (&[key(1)][..], &[][..], &[key(2)][..]));
+        assert!(!friends.note_device(discord(1), key(1)), "seen already");
+        assert_eq!(Friends::parse(&friends.to_json()), Some(friends));
+    }
+
+    #[test]
+    fn listed_keys_live_in_the_file_and_through_a_refresh() {
+        let mut friends = Friends::default().refreshed(vec![seen(1, "Ada")], 10);
+        assert!(!friends.to_json().contains("listed"), "left out when empty");
+        friends.set_listed(&[(FriendId(1), vec![key(2), key(1)])]);
+        assert_eq!(Friends::parse(&friends.to_json()), Some(friends.clone()));
+        let next = friends.refreshed(vec![seen(1, "Ada")], 20);
+        assert_eq!(lists(&next).2, [key(2), key(1)]);
+    }
+
+    #[test]
+    fn a_listed_key_in_a_file_reads_by_the_rules_of_a_device_and_stands_in_one_list() {
+        let [a, b, c, d, e, f, g] = [1, 2, 3, 4, 5, 6, 7].map(|n| hex(&key(n)));
+        let text = format!(
+            r#"{{"friends":[{{"id":"1","devices":["{a}"],"heard":["{b}"],"later":["{c}"],
+                "listed":["{a}","{b}","{c}","{c}","zz",4,"{d}","{e}","{f}","{g}"]}},
+              {{"id":"2","devices":["{a}"]}},{{"id":"3","listed":"none"}}]}}"#
+        );
+        let friends = Friends::parse(&text).unwrap();
+        assert_eq!(
+            lists(&friends),
+            (
+                &[key(1)][..],
+                &[key(2)][..],
+                &[key(3), key(4), key(5), key(6)][..]
+            )
+        );
+        let two = friends.get(discord(2)).unwrap();
+        assert_eq!((two.devices(), two.listed()), (&[key(1)][..], &[][..]));
+        assert_eq!(friends.get(discord(3)).unwrap().listed(), []);
     }
 
     #[test]
