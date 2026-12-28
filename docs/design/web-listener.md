@@ -154,6 +154,8 @@ So a reload, a dropped Wi-Fi or a closed tab comes back on the same key, with th
 
 WebCrypto cannot keep the key non-extractable, because iroh needs the raw bytes for its TLS handshake.
 
+**Sign in with Discord.** A friend can also sign in on the page at `https://audiomosh.party`. The page then keeps a pass for this key, with the Discord name and picture, in `localStorage` (`audiomosh.web.discord`) until sign out or until the pass expires. It never keeps a Discord token. A host that counts the account as a friend lets the page in with no knock. `discord-friends.md`, "Sign in on the invite page", has the design.
+
 ## What the host must change
 
 The spike joined an unchanged host, and the host treated the page as any guest. Three things still need a change:
@@ -236,6 +238,7 @@ The invite page reads every token clicked while it is served, which already make
 - The CSP widens: `script-src 'self' 'wasm-unsafe-eval'` and `connect-src` for the relays. List the relay hosts rather than `wss:`. The page refuses a ticket whose host relay is not on the list, so a crafted ticket cannot make it connect elsewhere.
 - Peer text (names, titles) goes into the DOM only as text, as Svelte does by default. The page shows no art (see "What the host must change").
 - The page never logs the ticket, the token or the key. The spike logs nothing to the console.
+- Sign in with Discord adds `discord.com`, `api.audiomosh.party` and Discord's picture CDN to the CSP, and a callback page with a narrower one (`discord-friends.md`).
 
 ## Out of scope
 
