@@ -296,11 +296,13 @@ async fn follow_room(room: &Room, presence: &Presence, offering: Offering) {
             let i = inputs.borrow_and_update();
             (i.offering(), i.members, i.offer_gen)
         };
-        let want = offering_on && room.is_host();
-        let (invites, knocks, kicks) = {
+        let (invites, knocks, kicks, hosting) = {
             let g = gate.borrow_and_update();
-            (g.invites.clone(), g.knocks.clone(), g.kicks)
+            (g.invites.clone(), g.knocks.clone(), g.kicks, g.hosting)
         };
+        // The state names a new host before the room takes its host commands, and the gate shows
+        // `hosting` only after. An invite asked for in between fails, and waits for the retry.
+        let want = offering_on && hosting && room.is_host();
         let sharing = want && members;
         // Members hold the code, and taking it back does not end it. Neither a member that was
         // kicked nor any member after the host stops sharing may keep one that works. A code
