@@ -137,11 +137,11 @@ The token goes only to Discord and to AudioMosh's pass service, `api.audiomosh.p
 
 ### Listed for friends
 
-**List this device for Discord friends**, under **Account**, is on when you sign in. While it is on, the app sends the service the same two things at sign-in and when you open the lobby, at most once in 5 minutes. The service keeps this device's key for 7 to 8 days after the last time, filed under a scrambled form of your Discord account, and answers with the keys of your Discord friends who are listed. It keeps no name, friends list or room (`services/api/README.md`, The friend directory). Turning the switch off removes this device and stops this. Friends whose app already met this device can still find it, and backups at our host can hold the scrambled entry for 30 more days.
+**List this device for Discord friends**, under **Account**, is on when you sign in. While it is on, the app sends the service the same two things at sign-in and when you open the lobby, at most once in 5 minutes, and tries again 5 minutes after one that failed. The service keeps this device's key for 7 to 8 days after the last time, filed under a scrambled form of your Discord account, and answers with the keys of your Discord friends who are listed. It keeps no name, friends list or room (`services/api/README.md`, The friend directory). Turning the switch off removes this device and stops this. Friends whose app already met this device can still find it, and backups at our host can hold the scrambled entry for 30 more days.
 
 ### Sign out
 
-Click **Sign out** under **Account**. AudioMosh removes every device of your account from the sign-in service, deletes `discord.json` and `friends.json` and revokes its access at Discord. If the service cannot be reached, its entries run out within 8 days. Discord revokes an application's access for your whole account, so another computer signed in with the same account is signed out too, the next time it renews. If Discord cannot be reached, take the access back yourself: open Discord's **User Settings**, **Authorized Apps**, and remove AudioMosh.
+Click **Sign out** under **Account**. AudioMosh deletes `discord.json` and `friends.json` and shows you signed out at once. Then it removes every device of your account from the sign-in service and revokes its access at Discord. If the service cannot be reached, its entries run out within 8 days. Discord revokes an application's access for your whole account, so another computer signed in with the same account is signed out too, the next time it renews. If Discord cannot be reached, take the access back yourself: open Discord's **User Settings**, **Authorized Apps**, and remove AudioMosh.
 
 ### Developer Portal setup
 

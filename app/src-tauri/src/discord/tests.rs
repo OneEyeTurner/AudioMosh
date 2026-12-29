@@ -1067,10 +1067,39 @@ async fn turning_the_setting_off_removes_this_device_after_the_check_in_on_its_w
     // Friends who already met this device still see it, and this app keeps what it knows.
     assert_eq!(folder.listed(11), [LISTED]);
 
-    // On again, it checks in at once.
+    // The switch cannot check in faster than the clock: on again, the next check-in waits.
+    for _ in 0..2 {
+        assert!(store.set_find_me(true));
+        assert!(!store.set_find_me(true), "no change");
+        store.apply_find_me(unix_ms()).await;
+        assert!(store.set_find_me(false));
+        store.apply_find_me(unix_ms()).await;
+    }
+    // Off still removes at once, each time.
+    assert_eq!((asked(&stub, CHECK_IN), asked(&stub, REMOVE)), (1, 3));
     assert!(store.set_find_me(true));
-    assert!(!store.set_find_me(true), "no change");
     store.apply_find_me(unix_ms()).await;
+    store.upkeep(unix_ms()).await;
+    assert_eq!(asked(&stub, CHECK_IN), 1);
+    store.upkeep(unix_ms() + FRIENDS_GAP_MS).await;
+    assert_eq!(asked(&stub, CHECK_IN), 2);
+}
+
+#[tokio::test]
+async fn turning_the_setting_on_checks_in_at_once_when_the_clock_allows() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    // Off since the start, so there is no check-in before this one.
+    let store = folder.unlisted_store(&stub);
+    sign_in(&store, &stub).await;
+    store.set_find_me(true);
+    store.apply_find_me(unix_ms()).await;
+    assert_eq!(asked(&stub, CHECK_IN), 1);
+    // And with the last one older than the clock.
+    store.set_find_me(false);
+    store.apply_find_me(unix_ms()).await;
+    store.set_find_me(true);
+    store.apply_find_me(unix_ms() + FRIENDS_GAP_MS).await;
     assert_eq!(asked(&stub, CHECK_IN), 2);
 }
 
@@ -1113,11 +1142,12 @@ async fn a_full_answer_keeps_the_devices_of_the_friends_it_leaves_out() {
 
     // The service sends 128 devices at most, so it may have left friend 11 out for room.
     stub.record().instead.insert(CHECK_IN.into(), answer(128));
-    store.apply_find_me(unix_ms()).await;
+    let now = unix_ms();
+    store.refresh(now + FRIENDS_GAP_MS).await;
     assert_eq!(folder.listed(11), [LISTED]);
     // One fewer, and leaving them out says they have no listed device.
     stub.record().instead.insert(CHECK_IN.into(), answer(127));
-    store.apply_find_me(unix_ms()).await;
+    store.refresh(now + 2 * FRIENDS_GAP_MS).await;
     assert_eq!(folder.listed(11), []);
 }
 
@@ -1134,7 +1164,7 @@ async fn a_wrong_clock_at_a_check_in_says_to_set_the_clock() {
     assert_eq!(signed_in(account), (Some(2), true, wrong));
 
     stub.record().instead.clear();
-    store.apply_find_me(unix_ms()).await;
+    store.upkeep(unix_ms() + FRIENDS_GAP_MS).await;
     assert_eq!(signed_in(store.show(unix_ms())), (Some(2), true, None));
 }
 
@@ -1201,4 +1231,173 @@ async fn no_check_in_follows_the_removal_of_a_sign_out() {
     };
     tokio::join!(store.sign_out(), opening);
     assert_eq!(asked(&stub, CHECK_IN), 1);
+}
+
+#[tokio::test]
+async fn a_sign_in_that_could_not_read_the_friends_list_checks_in_once_it_is_read() {
+    let stub = Stub::start().await;
+    stub.record()
+        .instead
+        .insert(FRIENDS.into(), down(500, "no"));
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    sign_in(&store, &stub).await;
+    store.upkeep(unix_ms()).await;
+    assert_eq!(asked(&stub, CHECK_IN), 0, "no list to keep the answer for");
+
+    // With no wait of five minutes.
+    stub.record().instead.clear();
+    store.refresh(unix_ms()).await;
+    assert_eq!(asked(&stub, CHECK_IN), 1);
+    assert_eq!(folder.listed(11), [LISTED]);
+}
+
+#[tokio::test]
+async fn a_sign_in_that_discord_gives_no_friends_list_still_checks_in() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    sign_in_without_friends(&store, &stub).await;
+    assert_eq!(
+        asked(&stub, CHECK_IN),
+        1,
+        "friends can still find this device"
+    );
+}
+
+#[tokio::test]
+async fn sign_out_reads_as_signed_out_before_the_service_answers() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    let (store, heard) = folder.heard_store(&stub);
+    sign_in(&store, &stub).await;
+    told(&heard);
+    stub.record().slow.insert(REMOVE.into());
+
+    let meanwhile = async {
+        sent(&stub, REMOVE).await;
+        // The removal is on its way and has no answer yet.
+        assert_eq!(told(&heard), [DiscordAccount::SignedOut]);
+        assert_eq!(store.show(unix_ms()), DiscordAccount::SignedOut);
+        assert!(!folder.has("discord.json") && !folder.has("friends.json"));
+        assert!(stub.record().revoked.is_empty(), "the removal goes first");
+    };
+    tokio::join!(store.sign_out(), meanwhile);
+    assert_eq!(stub.record().revoked.len(), 2);
+}
+
+#[tokio::test]
+async fn a_sign_in_while_a_sign_out_still_removes_keeps_its_tokens() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    sign_in(&store, &stub).await;
+    stub.record().slow.insert(REMOVE.into());
+
+    let again = async {
+        sent(&stub, REMOVE).await;
+        sign_in(&store, &stub).await;
+    };
+    tokio::join!(store.sign_out(), again);
+    // Revoking the old tokens would take the new ones with them: it is the same user.
+    assert!(stub.record().revoked.is_empty());
+    assert!(folder.has("discord.json"));
+}
+
+#[tokio::test]
+async fn a_sign_out_revokes_nothing_while_a_sign_in_still_waits() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    sign_in(&store, &stub).await;
+    {
+        let mut record = stub.record();
+        record.slow.insert(REMOVE.into());
+        record.slow.insert(PASS.into());
+        // The removal works whichever tokens the stub holds by then, so nothing falls back.
+        let removed = (200, String::new(), br#"{"ok":true}"#.to_vec());
+        record.instead.insert(REMOVE.into(), removed);
+    }
+
+    let again = async {
+        sent(&stub, REMOVE).await;
+        sign_in(&store, &stub).await;
+    };
+    tokio::join!(store.sign_out(), again);
+    // The removal answers while the new sign-in still waits for its pass. A revoke then would
+    // take the new sign-in's tokens too.
+    assert!(stub.record().revoked.is_empty());
+    assert!(folder.has("discord.json"));
+}
+
+#[tokio::test]
+async fn a_failed_check_in_is_tried_again_by_the_upkeep() {
+    let stub = Stub::start().await;
+    stub.record()
+        .instead
+        .insert(CHECK_IN.into(), down(429, "slow_down"));
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    sign_in(&store, &stub).await;
+    store.upkeep(unix_ms()).await;
+    assert_eq!(asked(&stub, CHECK_IN), 1, "not before five minutes");
+
+    stub.record().instead.clear();
+    store.upkeep(unix_ms() + FRIENDS_GAP_MS).await;
+    assert_eq!(asked(&stub, CHECK_IN), 2);
+    assert_eq!(folder.listed(11), [LISTED]);
+    // One that worked waits for the lobby.
+    store.upkeep(unix_ms() + 3 * FRIENDS_GAP_MS).await;
+    assert_eq!(asked(&stub, CHECK_IN), 2);
+}
+
+#[tokio::test]
+async fn a_failed_removal_is_tried_again_by_the_upkeep() {
+    let stub = Stub::start().await;
+    stub.record()
+        .instead
+        .insert(REMOVE.into(), down(502, "discord_unavailable"));
+    let folder = Folder::new();
+    let store = folder.unlisted_store(&stub);
+    sign_in(&store, &stub).await;
+    store.upkeep(unix_ms()).await;
+    assert_eq!(asked(&stub, REMOVE), 1, "not before five minutes");
+
+    stub.record().instead.clear();
+    store.upkeep(unix_ms() + FRIENDS_GAP_MS).await;
+    assert_eq!(asked(&stub, REMOVE), 2);
+    store.upkeep(unix_ms() + 3 * FRIENDS_GAP_MS).await;
+    assert_eq!((asked(&stub, REMOVE), asked(&stub, CHECK_IN)), (2, 0));
+}
+
+#[tokio::test]
+async fn a_token_the_directory_keeps_refusing_is_not_tried_again_by_the_upkeep() {
+    let stub = Stub::start().await;
+    stub.record()
+        .instead
+        .insert(CHECK_IN.into(), down(401, "discord_refused_token"));
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    sign_in(&store, &stub).await;
+    for gaps in 1..4 {
+        store.upkeep(unix_ms() + gaps * FRIENDS_GAP_MS).await;
+    }
+    // The first try and the one after the renewal.
+    assert_eq!((asked(&stub, TOKEN), asked(&stub, CHECK_IN)), (2, 2));
+}
+
+#[tokio::test]
+async fn a_refresh_that_discord_will_not_take_removes_this_device() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    sign_in(&store, &stub).await;
+    stub.record()
+        .instead
+        .insert(TOKEN.into(), down(400, "invalid_grant"));
+    store.upkeep(unix_ms() + 7 * DAY_MS).await;
+    assert_eq!(store.show(unix_ms()), DiscordAccount::SignedOut);
+    sent(&stub, REMOVE).await;
+    assert!(!body(&stub, REMOVE).contains("token"), "this device alone");
+    assert_eq!(asked(&stub, REMOVE), 1);
 }
