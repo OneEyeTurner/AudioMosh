@@ -296,11 +296,13 @@ async fn follow_room(room: &Room, presence: &Presence, offering: Offering) {
             let i = inputs.borrow_and_update();
             (i.offering(), i.members, i.offer_gen)
         };
-        let want = offering_on && room.is_host();
-        let (invites, knocks, kicks) = {
+        let (invites, knocks, kicks, hosting) = {
             let g = gate.borrow_and_update();
-            (g.invites.clone(), g.knocks.clone(), g.kicks)
+            (g.invites.clone(), g.knocks.clone(), g.kicks, g.hosting)
         };
+        // The state names a new host before the room takes its host commands, and the gate shows
+        // `hosting` only after. An invite asked for in between fails, and waits for the retry.
+        let want = offering_on && hosting && room.is_host();
         let sharing = want && members;
         // Members hold the code, and taking it back does not end it. Neither a member that was
         // kicked nor any member after the host stops sharing may keep one that works. A code
@@ -1669,6 +1671,59 @@ mod tests {
             .await;
             tokio::time::sleep(Duration::from_millis(300)).await;
             assert_eq!(shown_code(&hp), Some(second));
+        };
+        tokio::select! {
+            () = follow_room(&h, &hp, OFFERING) => panic!("the old host's follower stopped"),
+            () = follow_room(&g, &gp, OFFERING) => panic!("the new host's follower stopped"),
+            () = test => {}
+        }
+    }
+
+    /// A new host's room state names it before its link takes host commands. The app's runtime has
+    /// many threads, so its follower can look in between. Here it always does: the engine shows
+    /// the songs right after that state, and waits there while this test reads them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_new_host_offers_a_code_in_a_moment_however_early_it_hears_it_hosts() {
+        let (h, t) = host_and_ticket().await;
+        let g = Room::join(ep().await, &t, "ann".into()).await.unwrap();
+        let (hp, gp) = (ticked(), ticked());
+        let songs = g.playing();
+        let test = async {
+            until("the guest's profile", || shown_code(&gp).is_some()).await;
+            let first = shown_code(&gp).unwrap();
+            // On a thread of its own, with no tokio timer: the worker the engine waits on may
+            // be the one that runs the runtime's timers, and then none would ever fire.
+            let (held, holding) = tokio::sync::oneshot::channel();
+            let (state, gate, me) = (g.state(), g.gate_watch(), g.me());
+            let reader = std::thread::spawn(move || {
+                let reading = songs.borrow();
+                held.send(()).unwrap();
+                let start = std::time::Instant::now();
+                while state.borrow().host != me {
+                    assert!(start.elapsed() < Duration::from_secs(20), "never named");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                std::thread::sleep(Duration::from_millis(300));
+                assert!(!gate.borrow().hosting, "not hosting yet");
+                drop(reading);
+            });
+            holding.await.unwrap();
+            let moved = h.transfer(g.me()).await;
+            reader.join().unwrap();
+            moved.unwrap();
+            // Far inside the 30 s wait after a room that would not make an invite.
+            let second = timeout(Duration::from_secs(5), async {
+                let second = next_code("the new host's own code", &gp, &first).await;
+                until("its member shows it", || {
+                    shown_code(&hp) == Some(second.clone())
+                })
+                .await;
+                second
+            })
+            .await
+            .expect("a code from the new host within a moment");
+            let named = mosh_engine::parse_join_code(&second).unwrap();
+            assert_eq!(PeerId(*named.addr.id.as_bytes()), g.peer());
         };
         tokio::select! {
             () = follow_room(&h, &hp, OFFERING) => panic!("the old host's follower stopped"),
