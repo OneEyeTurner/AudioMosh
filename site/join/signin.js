@@ -9,10 +9,10 @@
 
   var ORIGIN = "https://audiomosh.party";
   var OLD_ORIGIN = "https://oneeyeturner.github.io";
-  // Off until Discord lists the redirect address and the pass service answers this page
-  // (docs/discord.md, Developer Portal step). Until then Discord would refuse every sign-in, so
-  // the page offers none. A page on this machine, as the tests serve it, always offers it.
-  var LIVE = false;
+  // On since Discord lists the redirect address and the pass service answers this page
+  // (docs/discord.md, Developer Portal step). Off, the page offers no sign-in, except on this
+  // machine, as the tests serve it.
+  var LIVE = true;
   var LOCAL = ["localhost", "127.0.0.1"];
   var CLIENT_ID = "1579251998383939636";
   var AUTHORIZE_URL = "https://discord.com/oauth2/authorize";

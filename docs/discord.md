@@ -142,9 +142,9 @@ The pass service is live at `api.audiomosh.party` (`services/api/README.md`). If
 
 A friend who only uses the invite page can sign in with Discord there. From then on the page shows its pass when it joins, so a host who is their Discord friend, with **Friends can walk in** on, lets them in with no knock. The room shows them the verified mark. The host's app needs no change. `docs/design/discord-friends.md`, "Sign in on the invite page", has the design.
 
-Sign-in is switched off as shipped: `LIVE` in `site/join/signin.js` is `false`, so no page shows the button or the line below. The owner turns it on with that one line once the Developer Portal step is done and the pass service answers the page (#296 deployed).
+`LIVE` in `site/join/signin.js` switches sign-in on. It was off until the owner had done the Developer Portal step and the pass service answered the page. Off, no page shows the button or the line below.
 
-Once on, the button shows only at `https://audiomosh.party`. The app still writes invite links to the `github.io` address, where it never shows. So the page at the old address shows a line instead: **To sign in with Discord, open this invite at audiomosh.party.** Its link carries the same invite to the new address, in the part after `#`, which no server sees.
+The button shows only at `https://audiomosh.party`. The app still writes invite links to the `github.io` address, where it never shows. So the page at the old address shows a line instead: **To sign in with Discord, open this invite at audiomosh.party.** Its link carries the same invite to the new address, in the part after `#`, which no server sees.
 
 Nobody has signed in a real Discord account on the page. The automated tests stand in for Discord and run the pass service's own code with a test key.
 
@@ -166,7 +166,7 @@ The browser keeps the pass, its expiry, the display name and the picture's id in
 
 ### Developer Portal step
 
-The owner adds one redirect, and only once the owner has decided about the token that publishes `audiomosh.party` (`docs/design/discord-friends.md`, "What this costs"). Until then `LIVE` stays `false` and the page offers no sign-in.
+The owner adds one redirect, and only once the owner has decided about the token that publishes `audiomosh.party` (`docs/design/discord-friends.md`, "What this costs"). `LIVE` in `signin.js` is turned on only after this step.
 
 1. Open the application in the Developer Portal, then **OAuth2**.
 2. Under **Redirects**, add exactly `https://audiomosh.party/join/discord/` and save.
