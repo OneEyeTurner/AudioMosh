@@ -104,9 +104,25 @@ test("the page loads only its own files and links only to the releases", () => {
 // with no invite. Sending them back to "the link from Discord" sends them to the card again.
 test("without an invite, the page sends the reader to the message's link, not the card", () => {
   const html = fs.readFileSync(path.join(ROOT, "site/join/index.html"), "utf8");
-  const none = /<p id="none">([^<]*)<\/p>/.exec(html)[1];
+  const none = /<p id="none"[^>]*>([^<]*)<\/p>/.exec(html)[1];
   assert.match(none, /link in the message/);
   assert.match(none, /not the preview card/);
+});
+
+// The profile's Get AudioMosh button opens the page with no invite, and it must read so with
+// scripts off or inside a frame.
+test("the page as written says what AudioMosh is, where to get it, and what a failed Join means", () => {
+  const html = read("site/join/index.html");
+  const text = html.replace(/<!--[\s\S]*?-->/g, "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ");
+  assert.match(html, /<title>Get AudioMosh<\/title>/);
+  assert.match(html, /<span id="title">Get AudioMosh<\/span>/);
+  assert.ok(text.includes("AudioMosh shares live computer audio with your friends in a room. It is free, for Windows, macOS and Linux."));
+  assert.ok(text.includes("If you pressed Join in Discord and nothing happened, you do not have AudioMosh yet: get it here."));
+  for (const os of ["windows", "macos", "linux"]) {
+    const link = new RegExp(`<li data-os="${os}"><a href="https://github\\.com/OneEyeTurner/AudioMosh/releases/latest"`);
+    assert.match(html, link);
+  }
+  assert.doesNotMatch(html, /<[^>]*class="[^"]*no-invite[^>]*\shidden/);
 });
 
 test("the script never stores, sends or opens anything on its own", () => {
