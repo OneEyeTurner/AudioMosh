@@ -53,7 +53,7 @@ Linux: test the Discord `.deb` or `.tar.gz`, and the Flatpak (`com.discordapp.Di
 
 Before friends could walk in, this setting was **Let Discord friends ask to join**, and everyone who used it knocked. Now a Discord friend of a signed-in host who presses it walks in, unless the host turns off **Friends can walk in**: the join code is the same always-ask invite, and the friend's pass is what skips the knock (`docs/design/invites.md`, decision 9). Everyone else knocks, as described below.
 
-Only while **Show my room on my Discord profile** is on. The button shows only while the member hosts: a guest's profile shows **Get AudioMosh** whatever this box says, and the setting's help text says so. Until you tick or untick it, it is ticked while you are signed in with Discord and unticked while you are not. Your own tick or untick stays. Turning presence off forgets a tick, so a signed-out host has to tick it again, and it keeps an untick. A settings file from an older build counts a ticked box as your choice and an unticked box as never touched. While the member hosts, the app makes an invite labelled `Discord` that always asks first, and puts its **join code** on the profile as Discord's join secret. Discord then shows **Ask to Join** instead of **Get AudioMosh**.
+Only while **Show my room on my Discord profile** is on. While the member hosts, the button is its own, as this section says. While it is a guest, its profile shows the host's button when the host shares it, and **Get AudioMosh** when not ([Members show it too](#members-show-it-too)). Until you tick or untick it, it is ticked while you are signed in with Discord and unticked while you are not. Your own tick or untick stays. Turning presence off forgets a tick, so a signed-out host has to tick it again, and it keeps an untick. A settings file from an older build counts a ticked box as your choice and an unticked box as never touched. While the member hosts, the app makes an invite labelled `Discord` that always asks first, and puts its **join code** on the profile as Discord's join secret. Discord then shows **Ask to Join** instead of **Get AudioMosh**.
 
 1. A friend clicks **Ask to Join** on the host's profile. Discord asks the host's AudioMosh, which says yes at once: the real gate is the knock.
 2. The friend clicks **Join** in Discord. Discord opens their AudioMosh through `discord-1579251998383939636://`, and hands it the join code over its local socket.
@@ -69,6 +69,21 @@ What Discord gets: the join code alone, which is a `mosh2` ticket with the host'
 **What the local socket can do.** From Discord's own client library (`discord-rpc`), whose protocol the app speaks: `SET_ACTIVITY` takes `secrets.join` (at most 128 bytes) beside a `party` with an id and a size; `SUBSCRIBE` to `ACTIVITY_JOIN` brings the join secret when the user clicks Join on a friend's profile or invite, and to `ACTIVITY_JOIN_REQUEST` brings the user id of a friend who asks; `SEND_ACTIVITY_JOIN_INVITE` and `CLOSE_ACTIVITY_JOIN_REQUEST` answer a request. Discord opens an app that is not running through the scheme `discord-<application id>://`, and hands the secret over only once the app connects and subscribes, so the app waits 60 s for it. No Social SDK is needed for this: the hand test below (Test Ask to Join by hand) passed on 2026-12-08 with AudioMosh 0.3.0, so Discord still honours join secrets from the local socket. If a later Discord client stops showing **Ask to Join**, the Social SDK is the next step. Not documented: whether Discord shows custom buttons beside a join secret, so the app sends no button while it offers a code.
 
 **The scheme.** The app registers `discord-1579251998383939636`, and on Linux the copy installed or started last owns it, as on Windows and macOS. Since P33 (#98) there is one app, with dev builds as a setting, so no second app competes for the scheme. A link with that scheme carries nothing, so anyone who opens one only makes the app ask Discord for a join code for a minute.
+
+### Members show it too
+
+A member's profile can show the host's Join, so a friend who sees them in a room can join it. Two people decide, each for their own profile:
+
+- **The host**, with **Members can put Join on their profiles too**. It is ticked unless you untick it, and it applies only while you are signed in with Discord and **Put a Join button on my profile** is on. Otherwise the box is disabled and its help text says what to turn on.
+- **The member**, with its own **Show my room on my Discord profile** and **Put a Join button on my profile**.
+
+The host's app sends its members the join code it offers and nothing else, over the room's own encrypted connection. The browser listener and builds before room version `audiomosh/35` are not sent it. A member's app drops a code that names any computer but the one it is connected to, so a host cannot make its members advertise someone else's. The design is decision 10 in `docs/design/invites.md`.
+
+**Who gets in.** Whoever presses Join on a member's profile dials the host and uses the host's always-ask Discord invite. A Discord friend of the host walks in while **Friends can walk in** is on. Everyone else knocks at the host, a member's own friends included, and the card says `Discord` whichever profile they pressed. All Discord knocks still share 4 of the 8 waiting places. More profiles mean more strangers can fill those 4, so untick the box when that happens.
+
+**What it gives away.** The host's device id, as above, now to the Discord friends of each member and the people in servers they share. The host may not know them, and it cannot be taken back: unticking the box stops new people, not the ones who already pressed Join. The member's profile tells whoever presses Join which host the member is with.
+
+**Taking it back.** Unticking the members' box, and kicking a member while the box is ticked, each replace the code at once, because members hold the old one. The app makes a fresh code for the host's own profile, sends it to the members that remain when the box is ticked, and expires the old one. Knocks already waiting stay, and so do the people already let in. The host's profile and the members' can go blank for up to 15 s while the code changes. **Turn off all links** ends the code on every profile. A member that leaves by itself changes nothing. A kicked person who can see a member's profile can still press Join there and knock from a new device, and the host sees that knock without a "was kicked" mark. Untick the box to stop that.
 
 ### Test Ask to Join by hand
 
@@ -94,20 +109,41 @@ You need two Discord accounts that are friends, both in the **desktop** Discord 
 4. Quit AudioMosh, move `settings.json` aside and start it signed out. Turn presence on and host. The box is unticked, and the friend sees **Get AudioMosh**. Sign in: without a save, the box is ticked and the friend sees **Join**. Sign out: the friend sees **Get AudioMosh** again.
 5. In a build from before this change, tick the box, then update. The box is still ticked, signed in or out, and the friend sees **Join**.
 
+### Test Join on a member's profile by hand
+
+You need three Discord accounts in the **desktop** client and three computers: a host, a member and a visitor who is a Discord friend of the member and not of the host. With two computers, run the host and the member on them and look at the member's profile from a third account on a phone. The phone shows whether the button is there and cannot press it. Use dev builds of `main` on each.
+
+1. On the host, sign in with Discord in AudioMosh, turn on **Show my room on my Discord profile**, and leave both Join boxes ticked. Host a room, and let the member in through a link.
+2. On the member, turn on **Show my room on my Discord profile** and **Put a Join button on my profile**. Within about 15 s the visitor sees **Join** or **Ask to Join** on the member's profile.
+3. As the visitor, press it and join. The lobby shows the host's device fingerprint, not the member's. The host sees a knock card through `Discord`. Click **Admit**. The visitor is in.
+4. Have the visitor leave. On the host, untick **Members can put Join on their profiles too**. Within about 15 s the member's profile shows **Get AudioMosh**, and the host's own still shows **Join**. A Join the visitor's Discord still offers from before now fails with an expired invite.
+5. Tick the box again. The member's profile shows **Join** within about 15 s.
+6. Let one more member in and kick it. The host's profile and the remaining member's show **Join** again within about 15 s. A Join offered from before the kick fails.
+7. On the member, untick **Put a Join button on my profile**. Its profile shows **Get AudioMosh**, and the host's does not change. Tick it again.
+8. Hand the room to the member (**Make host now**), with the member signed in with Discord. Both profiles show **Join** within about 15 s, and it now leads to the new host's fingerprint.
+9. Join with a member on a build from before this change. Its profile shows **Get AudioMosh**, and nothing else about the room changes for it. If you have no third computer, join from the invite page in a browser too: that listener plays as before.
+
 ## If it does not show
 
 - In Discord, **User Settings**, **Activity Privacy**: "Share my activity" must be on.
 - A debug build (`npm --prefix app run tauri dev`) prints `discord presence: ...` lines to the terminal when Discord refuses or drops an update. A release build stays silent.
 - Discord takes at most 5 activity updates per 20 s, so AudioMosh sends at most one every 15 s. A change can take that long to show.
 
-A host with both boxes ticked can still show **Get AudioMosh** instead of the Join button:
+A host with **Show my room on my Discord profile** and **Put a Join button on my profile** both ticked can still show **Get AudioMosh** instead of the Join button:
 
 - **The first 15 s of a room.** The profile can show the room before its first join code is made. The code then waits for the next update.
 - **Discord refused the join code.** Settings, **Discord** says so under **Put a Join button on my profile**. AudioMosh tries each code once, and makes a fresh one every 10 minutes. To try at once, untick the box and tick it again.
-- **The host turned off all links.** That turns the Discord invite off too, and AudioMosh makes no new one in that room until the box is unticked and ticked again.
+- **The host turned off all links.** That turns the Discord invite off too, and AudioMosh makes no new one in that room until **Put a Join button on my profile** is unticked and ticked again. The members' box does not restart it.
 - **Four live Discord invites.** A room holds at most 4 at a time. AudioMosh asks again every 30 s, and gets a code once one of them expires or is turned off.
 
-A guest's profile always shows **Get AudioMosh**. Only the host's profile gets the Join button.
+A guest's profile shows **Get AudioMosh** instead of the host's Join button when any of these holds:
+
+- **The guest's own boxes.** **Show my room on my Discord profile** and **Put a Join button on my profile** must both be on for the guest too.
+- **The host does not share it.** The host must be signed in with Discord, with **Put a Join button on my profile** and **Members can put Join on their profiles too** ticked.
+- **An older build.** The host and the guest both need a build with this change.
+- **The guest lost its connection to the host.** The button goes once the guest notices, about 10 s after a host vanishes, and comes back once the guest is back in the room.
+- **The host has no code to share**, for one of the reasons above: it turned off all links, or it has four live Discord invites.
+- **Discord refused the join code** on the guest's side. The guest's Settings says so, as a host's does.
 
 ## Sign in with Discord
 

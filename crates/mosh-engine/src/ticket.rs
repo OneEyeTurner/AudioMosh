@@ -38,8 +38,7 @@ pub const SCHEME: &str = "audiomosh";
 pub const DEV_SCHEME: &str = "audiomosh-dev";
 /// The longest wrapper around a ticket that the parser accepts, measured on top of it.
 const MAX_WRAPPER_CHARS: usize = 512;
-/// The longest join code. Discord keeps a join secret of at most 128 bytes.
-pub const MAX_JOIN_CODE_CHARS: usize = 128;
+pub use mosh_core::wire::MAX_JOIN_CODE_CHARS;
 
 #[derive(Clone)]
 pub struct RoomTicket {

@@ -2,9 +2,9 @@
 //! the caller passes the time the member joined and the random party id.
 //!
 //! The payload holds fixed text, numbers and a party id that is random per room session. No
-//! ticket, room secret, peer id, name, source label or track title has a field to go into. A host
-//! that lets Discord friends ask to join adds one more string: the join code of an ask-first
-//! invite, which carries no address (`RoomTicket::join_code`).
+//! ticket, room secret, peer id, name, source label or track title has a field to go into. A
+//! member that lets people on Discord join adds one more string: the join code of the host's
+//! ask-first invite, which carries no address (`RoomTicket::join_code`).
 
 use std::fmt;
 
@@ -37,8 +37,11 @@ pub struct InRoom {
     hosting: bool,
     plays: Plays,
     members: usize,
-    /// The join code of this room's Discord invite, while this member hosts and offers one.
+    /// The join code of this member's own Discord invite, while it hosts and offers one.
     join: Option<JoinCode>,
+    /// The join code this member's host shares, while it is a guest. Apart from `join`, so taking
+    /// away the one never takes the other.
+    host_join: Option<JoinCode>,
 }
 
 /// A join code. It carries an invite token, so `Debug` never prints it.
@@ -63,6 +66,7 @@ impl InRoom {
             plays: Plays::Live,
             members: 1,
             join: None,
+            host_join: None,
         };
         r.follow(me, room);
         r
@@ -89,18 +93,31 @@ impl InRoom {
         self.party
     }
 
+    /// The join code for this member's role: its own while it hosts, its host's otherwise.
+    fn offered(&self) -> Option<&JoinCode> {
+        match self.hosting {
+            true => self.join.as_ref(),
+            false => self.host_join.as_ref(),
+        }
+    }
+
     /// The join code Discord gets, if any.
     #[cfg(test)]
     pub fn join(&self) -> Option<&str> {
-        self.join.as_ref().map(|c| c.0.as_str())
+        self.offered().map(|c| c.0.as_str())
     }
 
-    /// Sets the join code Discord gets, or takes it away with `None`. True when it changed.
+    /// Sets the join code of this member's own invite, or takes it away with `None`. True when it
+    /// changed.
     pub fn set_join(&mut self, code: Option<String>) -> bool {
         let code = code.map(JoinCode);
-        let changed = self.join != code;
-        self.join = code;
-        changed
+        std::mem::replace(&mut self.join, code.clone()) != code
+    }
+
+    /// Sets the join code the host shares, as [`InRoom::set_join`] sets this member's own.
+    pub fn set_host_join(&mut self, code: Option<String>) -> bool {
+        let code = code.map(JoinCode);
+        std::mem::replace(&mut self.host_join, code.clone()) != code
     }
 }
 
@@ -113,7 +130,7 @@ pub struct Activity {
     timestamps: Timestamps,
     assets: Assets,
     party: Party,
-    /// Only for a host that lets Discord friends ask to join. Discord then shows its own Ask to
+    /// Only while the member's Join button is on and there is a code. Discord then shows its own
     /// Join button, and none of ours: a button with a join secret is not documented to work.
     #[serde(skip_serializing_if = "Option::is_none")]
     secrets: Option<Secrets>,
@@ -139,7 +156,7 @@ impl Activity {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct Secrets {
-    /// The join code of the host's Discord invite.
+    /// The join code of the room's Discord invite.
     join: JoinCode,
 }
 
@@ -183,14 +200,13 @@ fn state_text(hosting: bool, plays: Plays) -> &'static str {
 }
 
 /// The activity to show, or `None` to show nothing: the setting is off, or there is no room.
-/// `ask` is "Let Discord friends ask to join".
+/// `ask` is whether this member's profile gets the Join button.
 pub fn activity(enabled: bool, ask: bool, room: Option<&InRoom>) -> Option<Activity> {
     let room = room.filter(|_| enabled)?;
     let secrets = room
-        .join
-        .clone()
-        .filter(|_| ask && room.hosting)
-        .map(|join| Secrets { join });
+        .offered()
+        .filter(|_| ask)
+        .map(|join| Secrets { join: join.clone() });
     let buttons = secrets.is_none().then_some(GET_BUTTON);
     Some(Activity {
         details: DETAILS,
@@ -221,7 +237,9 @@ pub fn is_app_id(id: &str) -> bool {
 mod tests {
     use super::*;
     use mosh_core::ids::{PeerAddr, PeerId, SourceId};
-    use mosh_core::room::{Intent, ModeKind, SourceInfo, SourceKind, apply, join, move_host};
+    use mosh_core::room::{
+        Intent, ModeKind, SourceInfo, SourceKind, apply, join, move_host, transfer,
+    };
 
     /// The first member to join hosts.
     const HOST: MemberIdx = MemberIdx(0);
@@ -477,7 +495,7 @@ mod tests {
         assert_eq!(json(&refused), plain, "a refused code leaves the button");
         assert_eq!(plain["buttons"][0]["label"], BUTTON_LABEL);
         assert_eq!(activity(false, true, Some(&r)), None);
-        // A guest never offers one, even with a code left from when it hosted.
+        // A guest never shows its own, left from when it hosted.
         let mut g = InRoom::new(PARTY, JOINED, guest, &s);
         g.set_join(Some(CODE.into()));
         assert!(
@@ -531,13 +549,61 @@ mod tests {
         json(&activity(true, ask, Some(&r)).unwrap())
     }
 
+    const HOSTS_CODE: &str = "mosh2thehostsjoincodeforthetests";
+
+    fn secret(ask: bool, r: &InRoom) -> Option<String> {
+        let v = json(&activity(true, ask, Some(r)).unwrap());
+        assert_ne!(v.get("secrets").is_some(), v.get("buttons").is_some());
+        v["secrets"]["join"].as_str().map(str::to_owned)
+    }
+
+    #[test]
+    fn a_guest_shows_its_hosts_code_while_its_own_join_is_on() {
+        let (s, guest) = room();
+        let mut r = InRoom::new(PARTY, JOINED, guest, &s);
+        assert!(r.set_host_join(Some(HOSTS_CODE.into())));
+        assert!(!r.set_host_join(Some(HOSTS_CODE.into())));
+        assert_eq!(secret(true, &r).as_deref(), Some(HOSTS_CODE));
+        assert_eq!(secret(false, &r), None, "its own Join is off");
+        assert_eq!(activity(false, true, Some(&r)), None);
+        let printed = format!("{r:?}");
+        assert!(!printed.contains(HOSTS_CODE), "{printed}");
+        // The party stays the member's own, so two profiles do not show one party.
+        let v = json(&activity(true, true, Some(&r)).unwrap());
+        assert_eq!(v["party"]["id"], format!("{PARTY:032x}"));
+        assert!(r.set_host_join(None));
+        assert_eq!(secret(true, &r), None);
+    }
+
+    #[test]
+    fn the_role_picks_the_code_and_clearing_ones_own_keeps_the_hosts() {
+        let (mut s, guest) = room();
+        let mut r = InRoom::new(PARTY, JOINED, HOST, &s);
+        r.set_join(Some(CODE.into()));
+        assert_eq!(secret(true, &r).as_deref(), Some(CODE));
+        // It gives the room away and hears the new host's code before it drops its own.
+        transfer(&mut s, guest).unwrap();
+        r.follow(HOST, &s);
+        assert_eq!(secret(true, &r), None);
+        r.set_host_join(Some(HOSTS_CODE.into()));
+        assert_eq!(secret(true, &r).as_deref(), Some(HOSTS_CODE));
+        assert!(r.set_join(None));
+        assert_eq!(secret(true, &r).as_deref(), Some(HOSTS_CODE));
+        // It hosts again: the host's code is not its to show.
+        transfer(&mut s, HOST).unwrap();
+        r.follow(HOST, &s);
+        assert_eq!(secret(true, &r), None);
+        r.set_join(Some(CODE.into()));
+        assert_eq!(secret(true, &r).as_deref(), Some(CODE));
+    }
+
     fn assert_button_alone(v: &serde_json::Value) {
         assert_eq!(v["buttons"][0]["label"], BUTTON_LABEL);
         assert!(v.get("secrets").is_none(), "{v}");
     }
 
     #[test]
-    fn a_guest_shows_the_button() {
+    fn a_guest_whose_host_shares_no_code_shows_the_button() {
         let (_, guest) = room();
         assert_button_alone(&shown(guest, true, Some(CODE)));
     }

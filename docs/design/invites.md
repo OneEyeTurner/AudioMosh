@@ -179,6 +179,58 @@ Every build makes links with no query (`page_link(false)` in `app/src-tauri/src/
 
 A custom-scheme URL never reaches a server, so the deep link carries the ticket in its path. A path survives every OS hand-off. A fragment might not.
 
+### 10. Members share the host's Join
+
+Added 2026-12-29, on the owner's word: "definitely want join on guest profiles too". A friend who sees someone in a room on Discord expects to join it, and until now only the host's profile could offer Join. A guest cannot make an invite, and the link it came in by may be used up and is not ask-first, so the host has to hand members something to show.
+
+**What the host sends.** While the host offers a Discord join code, and its setting **Members can put Join on their profiles too** applies, it sends every member that same join code. Nothing else: no new invite, no second token, no party id. The code is the one in decision 9 and in `docs/discord.md`: a `mosh2` ticket with the host's id, the Discord invite's token and no address, at most 128 characters. "Offers" means the offer is on and the host's gate lists the invite as live, whether or not the host's own Discord is running or took the code.
+
+| Event | The host sends | A member shows |
+|---|---|---|
+| The host starts offering a code, or a member joins while it does | `ProfileJoin(Some(code))` | Join, if its own presence and Join box are on |
+| The code rotates (every 10 minutes) | the new code | the new code, by the rules of the 15 s gap; the profile may be blank for up to 15 s, as a host's is |
+| The host stops offering (its Join or presence goes off, it signs out, Turn off all links) | `ProfileJoin(None)` | Get AudioMosh |
+| The host unticks **Members can put Join on their profiles too** | `ProfileJoin(None)`, and it makes a fresh code for itself and retires the old one at once | Get AudioMosh |
+| The host kicks a member while it shares the code | a fresh code to the members that remain, and the old one is retired at once | the fresh code |
+| A member's link to the host goes down, for any reason | | forgets the code at once: Get AudioMosh until a host sends one again |
+| The member becomes host | | makes its own code, by the host rules |
+
+**The wire.** One new message, last in `HostMsg`, registered under a new room version, `audiomosh/35` (33 and 34 are the friend link and the watch, which are no room versions): `ProfileJoin(Option<ProfileJoinCode>)`, whole value, latest wins, sent after `Welcome` when there is one and then on change. It follows `Delays` (`audiomosh/30`). A host never sends it on a connection that speaks an older version (`encode_frame_for`), so an older guest receives nothing, and an older host never sends it. A host also skips members that only listen (`listen_only`), such as the browser listener, which could not use it; that saves copies and is no security boundary, and a listener built after this change ignores the message if it ever gets one. `RoomState` does not change, so the code is in no snapshot and does not survive a host change.
+
+**Parsing, at the boundary.** The host is untrusted like any peer, and it writes the room state, so the state cannot vouch for it. Two checks, which fail differently:
+
+- `validate` in `mosh-core` refuses a code that is empty, longer than 128 characters, or not `mosh2` and base32 letters. Like every over-limit message this is a protocol error and ends the connection.
+- The member's guest task parses the code with `parse_join_code` and drops it unless the id inside is the key of the connection that carried it (`conn.remote_id()`), which TLS proved. So a host cannot make its members advertise another computer, whatever its state says. A dropped code counts as none and the connection stays. The member keeps the parsed ticket and gives presence `ticket.join_code()`, never the host's own string.
+
+The type that holds the code prints as `ProfileJoinCode(..)` in `Debug`, and no log line or event to the page carries it. A hostile host that changes the code fast cannot make a member hammer Discord: the presence task already sends at most one update per 15 s and hangs up at most once per change inside that gap.
+
+**In the member's presence.** The member's own code (from when it hosts) and the host's code are two fields, and the role picks one: a host shows its own, a guest shows the host's. A member that steps down, or a failed invite, clears only its own. Each member keeps its own random party id, which also names its room guard; the host's is not shared, so two profiles do not show one party, and the activity alone still does not say they share a room.
+
+**Who decides.** Two people, each for their own profile:
+
+- The host: **Members can put Join on their profiles too** (`discordJoinMembers`), a plain bool, on in a new file and in a file without it. One function beside `join_button` says when it applies: the box is on, the host is signed in with Discord, and the host's own Join is on. Signed out, or with Join off, Settings shows the box disabled and says why, so a ticked box never looks like it does something it does not. A signed-out host who ticked Join for their own profile is therefore not opted in to more by an update.
+- The member: its own **Show my room on my Discord profile** and **Put a Join button on my profile**, the same boxes and the same default as for hosting (decision 9, `Settings::join_button`). The help text of that box changes: it no longer says the button shows only while you host.
+
+**What it reveals, and to whom.**
+
+- To members: the Discord invite's token. They are in the room already and know the host's id and address. The token admits nobody by itself, since the invite always asks.
+- To each member's Discord audience (their friends, and people in servers they share): the host's device id. As `docs/discord.md` says under "What the join code gives away", anyone who presses Join, admitted or denied, keeps a stable handle on the host's computer: they can recognize it in a later room, look up its relay whenever it is in a room, and may learn its public IP address. With this setting that reaches people the host did not pick and may not know, and it cannot be taken back: unticking stops new people, not the ones who already pressed. The setting's help text says all three: network address, people you may not know, cannot be undone.
+- Of the member: its profile shows Join, and anyone who presses it learns which host the member is with, since the code names the host's id. Nobody connects to the member: whoever presses Join dials the host.
+
+**Who gets in.** Nobody new without the host. Everyone who presses Join on a member's profile uses the host's always-ask Discord invite: a Discord friend of the host with a checked pass walks in if **Friends can walk in** is on, and takes no waiting place. Everyone else knocks at the host, who sees a card through `Discord` and cannot tell its own profile from a member's. A member's friends are strangers to the host and knock.
+
+**Knocks, honestly.** All Discord knocks share 4 of the room's 8 waiting places (`shared_knocks`), so the host's own links always keep 4. But the host's own Discord friends who are not signed in, or all of them while **Friends can walk in** is off, wait in those same 4 places, and more profiles showing Join means strangers can fill them. Keys are free, so **Deny** stops a device and not a person. The remedy is the host's box: unticking it retires the code members hold at once. **Turn off all links** ends every Discord invite.
+
+**Taking it back.** A token in members' hands outlives a `None`, so two events make the host rotate at once rather than wait out the 10 minutes: unticking the members' box, and a kick while the code is shared. A code that no member was sent stays through a kick. The host makes a fresh invite and retires the old one, which expires it for new people and keeps the knocks waiting on it and the devices admitted through it; it is not revoked. The fresh code is not sent to the kicked member, whose connection lingers for a second. A member that leaves by itself causes no rotation: it gained nothing it lacked, and a join-and-leave loop would otherwise churn every profile. What this does not stop: a kicked person who can see any member's profile can press Join there, get the current code and knock from a fresh key with no "was kicked" mark, as they could through any live link they could reach before. The stops for that are the members' box and **Turn off all links**.
+
+**What stays as it is.** The invite panel never lists the Discord invite. No guest can copy the code from the UI: it goes from the engine to the presence task and to Discord, and to no page. Discord's own Join still does nothing visible on a computer without AudioMosh. A member whose Discord refuses the code gets the same Settings line as a host.
+
+**Updating.** Two things change with no action from the user, as the owner asked, and the release note says both: a signed-in host with Join on starts sharing it with members, and a member's existing tick on **Put a Join button on my profile** now also shows the host's Join. An older build that saves the settings file drops `discordJoinMembers`, so an untick comes back on after going back and updating again, as with `friendsWalkIn`.
+
+**Not done.** A member cannot offer Join when the host does not. A member's own Discord friends do not walk in: only the host's do. One shared party on Discord is left out (it needs a display id apart from the guard's, and tells any viewer that two profiles share a room). A second invite kept for members' profiles, so the host could tell the knocks apart and turn off only that one, is a possible follow-up; it would have to stay in the shared 4 knock places.
+
+**Adversarial review, 2026-12-29.** An independent reviewer read the first draft against the code and blocked it on two points, both taken above: the id check trusted the room state, which the host writes, and now uses the connection's key; and `None` did not take a live token back, so untick and kick now rotate. It also had the shared party id dropped, the code cleared when the link goes down, the two codes kept in separate fields, and the listener, knock and privacy text corrected.
+
 ## Formats
 
 ### Ticket

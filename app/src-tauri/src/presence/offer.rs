@@ -5,7 +5,9 @@
 //! The invite is labelled [`DISCORD_LABEL`], a label no link from the invite panel may take, so
 //! the app knows it and never lets it lose its approval. It admits new people for 15 minutes and
 //! a fresh one replaces it after 10. Once the host's gate lists the fresh one, the old one
-//! expires at once, so only the code Discord shows admits anyone new. A friend the old one let in
+//! expires at once, so only the code Discord shows admits anyone new. A kick, and the host no
+//! longer sharing the code with its members, replace it at once ([`Offers::rotate_now`]), since
+//! members hold the old one. A friend the old one let in
 //! still gets back in on its key, and a knock waiting on it still waits for the host. Turning the
 //! setting off, turning presence off and losing the host role turn every Discord invite off at
 //! once, with the knocks waiting on any of them.
@@ -58,6 +60,8 @@ pub enum Step {
 pub struct Offers {
     /// The invite whose code Discord shows, and when it was made.
     current: Option<(InviteId, u64)>,
+    /// That invite must go now: people hold its code who should not.
+    due: bool,
     /// The host turned that invite off. No new one until the offer stops and starts again.
     stopped: bool,
 }
@@ -85,6 +89,7 @@ impl Offers {
         };
         if !want {
             self.stopped = false;
+            self.due = false;
             let open = open();
             return match self.current.take().is_some() || !open.is_empty() {
                 true => Step::Withdraw(open),
@@ -102,10 +107,11 @@ impl Offers {
         match shown.map(|i| i.status) {
             Some(InviteStatus::Revoked) => {
                 self.current = None;
+                self.due = false;
                 self.stopped = true;
                 Step::Withdraw(open())
             }
-            Some(InviteStatus::Live) if now_ms < rotate_at => {
+            Some(InviteStatus::Live) if now_ms < rotate_at && !self.due => {
                 // The gate lists the shown invite, so the code works: older ones go.
                 let older: Vec<InviteId> = invites
                     .iter()
@@ -122,14 +128,32 @@ impl Offers {
         }
     }
 
-    /// The invite whose code Discord shows.
-    pub fn current(&self) -> Option<InviteId> {
-        self.current.map(|(id, _)| id)
+    /// Whether the gate lists the invite whose code Discord shows as live, so the code works.
+    pub fn live(&self, invites: &[InviteInfo]) -> bool {
+        self.current.is_some_and(|(id, _)| {
+            invites
+                .iter()
+                .any(|i| i.id == id && i.status == InviteStatus::Live)
+        })
+    }
+
+    /// Replaces the shown invite at the next step instead of when its time comes. The old one is
+    /// retired, never revoked, so whoever it let in stays and whoever knocks on it still waits.
+    pub fn rotate_now(&mut self) {
+        self.due = self.current.is_some();
+    }
+
+    /// The room would not make a fresh invite. The one that had to go now, if any, goes all the
+    /// same: retire it.
+    pub fn mint_failed(&mut self) -> Option<InviteId> {
+        let due = std::mem::take(&mut self.due);
+        self.current.filter(|_| due).map(|(id, _)| id)
     }
 
     /// The invite `id` was made at `now_ms`, and Discord shows its code from now on.
     pub fn minted(&mut self, id: InviteId, now_ms: u64) {
         self.current = Some((id, now_ms));
+        self.due = false;
     }
 }
 
@@ -239,6 +263,69 @@ mod tests {
         assert_eq!(o.step(false, &after, &[], 6, ROTATE), Step::Wait(None));
         // Starting again makes a fresh one.
         assert_eq!(o.step(true, &after, &[], 7, ROTATE), Step::Mint);
+    }
+
+    #[test]
+    fn a_rotation_due_now_mints_at_once_and_retires_the_old_code() {
+        let mut o = Offers::default();
+        o.rotate_now();
+        assert_eq!(o.step(true, &[], &[], 0, ROTATE), Step::Mint);
+        o.minted(InviteId(1), 0);
+        let one = [discord(1, InviteStatus::Live)];
+        assert_eq!(
+            o.step(true, &one, &[], 1, ROTATE),
+            Step::Wait(Some(1_000)),
+            "nothing was due before the first code"
+        );
+        o.rotate_now();
+        // Due until a fresh one is made, however often it is asked for.
+        o.rotate_now();
+        assert_eq!(o.step(true, &one, &[], 2, ROTATE), Step::Mint);
+        o.minted(InviteId(2), 2);
+        let two = [
+            discord(1, InviteStatus::Live),
+            discord(2, InviteStatus::Live),
+        ];
+        assert_eq!(
+            o.step(true, &two, &[], 3, ROTATE),
+            Step::Retire(vec![InviteId(1)])
+        );
+        assert_eq!(
+            o.step(true, &two[1..], &[], 4, ROTATE),
+            Step::Wait(Some(1_002)),
+            "once"
+        );
+    }
+
+    #[test]
+    fn a_code_that_had_to_go_goes_when_no_fresh_one_can_be_made() {
+        let mut o = Offers::default();
+        o.minted(InviteId(1), 0);
+        assert_eq!(o.mint_failed(), None, "a timed rotation keeps the old code");
+        o.rotate_now();
+        assert_eq!(o.mint_failed(), Some(InviteId(1)));
+        assert_eq!(o.mint_failed(), None);
+        let retired = [discord(1, InviteStatus::Expired)];
+        assert!(!o.live(&retired));
+        assert_eq!(o.step(true, &retired, &[], 1, ROTATE), Step::Mint);
+    }
+
+    #[test]
+    fn stopping_the_offer_forgets_a_rotation_that_was_due() {
+        let mut o = Offers::default();
+        o.minted(InviteId(1), 0);
+        o.rotate_now();
+        let live = [discord(1, InviteStatus::Live)];
+        assert_eq!(
+            o.step(false, &live, &[], 1, ROTATE),
+            Step::Withdraw(vec![InviteId(1)])
+        );
+        o.minted(InviteId(2), 2);
+        let fresh = [discord(2, InviteStatus::Live)];
+        assert_eq!(
+            o.step(true, &fresh, &[], 3, ROTATE),
+            Step::Wait(Some(1_002))
+        );
     }
 
     fn knock(id: u32, invite: u32) -> Knock {

@@ -35,7 +35,8 @@ use mosh_core::room::{
 use mosh_core::shot::{Shot, Volley};
 use mosh_core::turns::TurnRule;
 use mosh_core::wire::{
-    AudioHeader, GuestMsg, MAX_MEMBERS, MAX_SUBSCRIPTIONS, ON_KEY, Version, encode_datagram,
+    AudioHeader, GuestMsg, MAX_MEMBERS, MAX_SUBSCRIPTIONS, ON_KEY, ProfileJoinCode, Version,
+    encode_datagram,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -572,6 +573,8 @@ pub struct Room {
     /// Who works in which menu, as the host shows it.
     at_work: watch::Receiver<AtWork>,
     delays: watch::Receiver<Delays>,
+    /// The join code the host shares, while this member is its guest.
+    profile_join: watch::Receiver<Option<ProfileJoinCode>>,
     /// The invites and knocks while this member hosts. Empty otherwise.
     gate: watch::Receiver<GateView>,
     // Async mutexes so one task can receive through `&Room` while other threads call `send_audio`.
@@ -733,6 +736,7 @@ impl Room {
         let (shots_tx, _) = broadcast::channel(SHOT_QUEUE);
         let (at_work_tx, at_work) = watch::channel(AtWork::new());
         let (delays_tx, delays) = watch::channel(Delays::new());
+        let (profile_join_tx, profile_join) = watch::channel(None);
         let (gate_view, gate) = watch::channel(GateView::default());
         let (audio_tx, audio) = mpsc::channel(AUDIO_QUEUE);
         let (events_tx, events) = mpsc::channel(EVENT_QUEUE);
@@ -754,6 +758,7 @@ impl Room {
             shots_tx: shots_tx.clone(),
             at_work_tx,
             delays_tx,
+            profile_join_tx,
             gate_view,
             clock,
             keys,
@@ -778,6 +783,7 @@ impl Room {
             shots: shots_tx,
             at_work,
             delays,
+            profile_join,
             gate,
             audio: audio.into(),
             events: events.into(),
@@ -1184,6 +1190,22 @@ impl Room {
         {
             let _ = cmd.try_send(GuestMsg::OwnDelay(ms));
         }
+    }
+
+    /// The host's Discord join code, for this member to put on its own profile. It names the host
+    /// whose connection brought it, checked against the key that connection proved. `None` while
+    /// the host shares none, as soon as the link to it goes down, while this member hosts, and
+    /// always in a room whose host speaks no `audiomosh/35`.
+    pub fn profile_join(&self) -> watch::Receiver<Option<ProfileJoinCode>> {
+        self.profile_join.clone()
+    }
+
+    /// Host only: the join code every member may put on its Discord profile, or `None` to take
+    /// it back. A member that only listens, or speaks no `audiomosh/35`, is not sent it. A member
+    /// that takes over the room starts with `None`.
+    pub fn set_profile_join(&self, code: Option<String>) -> Result<()> {
+        let code = code.map(ProfileJoinCode::new).transpose()?;
+        self.host_cmd(HostCmd::SetProfileJoin(code))
     }
 
     /// Each member's looks as the host shows them: an entry for every member that set some, which
@@ -1597,6 +1619,7 @@ struct Driver {
     shots_tx: broadcast::Sender<Shot>,
     at_work_tx: watch::Sender<AtWork>,
     delays_tx: watch::Sender<Delays>,
+    profile_join_tx: watch::Sender<Option<ProfileJoinCode>>,
     gate_view: watch::Sender<GateView>,
     /// The gate's clock, for every term this member hosts.
     clock: Clock,
@@ -1790,6 +1813,7 @@ impl Driver {
             waiting: Default::default(),
             door: watch::channel(Default::default()).0,
             gate_view: self.gate_view.clone(),
+            kicks: 0,
             gate_dirty: true,
             door_members: Vec::new(),
             first,
@@ -1844,6 +1868,7 @@ impl Driver {
             shots_tx: &self.shots_tx,
             at_work_tx: &self.at_work_tx,
             delays_tx: &self.delays_tx,
+            profile_join_tx: &self.profile_join_tx,
             shared: &self.shared,
             cmd_rx,
             events: &self.events,
@@ -1852,6 +1877,9 @@ impl Driver {
         };
         let end = task.run(stop).await;
         self.shared.set_link(Link::Down);
+        // However the link ended: the code is that host's, and a kick or a hand-off kills it.
+        self.profile_join_tx
+            .send_if_modified(|code| code.take().is_some());
         match end {
             GuestEnd::Done => Next::Done,
             GuestEnd::Moved {

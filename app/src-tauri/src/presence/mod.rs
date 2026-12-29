@@ -1,6 +1,7 @@
 //! Discord Rich Presence: a member's Discord profile shows that they are moshing with friends, as
 //! host or listener, live or queue, and how full the room is. Opt-in, off by default. A host can
-//! also let Discord friends ask to join (`offer`), again off by default.
+//! also let people on Discord ask to join (`offer`), and share that offer with its members, whose
+//! profiles then show it too.
 //!
 //! One task talks to Discord, off the audio threads and the commands. It reconnects when Discord
 //! starts or restarts, keeps updates to one per [`Timing::gap`], and gives up silently while
@@ -77,8 +78,10 @@ pub const OFFERING: Offering = Offering {
 #[derive(Clone, Debug, Default)]
 struct Inputs {
     enabled: bool,
-    /// "Let Discord friends ask to join".
+    /// Whether this member's profile gets the Join button.
     ask: bool,
+    /// Whether this member, while it hosts, shares its join code with its members.
+    members: bool,
     room: Option<InRoom>,
     /// When Discord last opened the app to join a friend. The task waits for the join code for
     /// [`Timing::listen`] from then.
@@ -90,7 +93,7 @@ struct Inputs {
 }
 
 impl Inputs {
-    /// Whether a host offers Discord friends a join code: both settings are on.
+    /// Whether a host offers people on Discord a join code: both settings are on.
     fn offering(&self) -> bool {
         self.enabled && self.ask
     }
@@ -152,10 +155,17 @@ impl Presence {
             .send_if_modified(|i| i.set(|i| std::mem::replace(&mut i.enabled, on) != on));
     }
 
-    /// The user's setting, "Let Discord friends ask to join".
+    /// Whether this member's profile gets the Join button (`Settings::join_button`).
     pub fn set_ask(&self, on: bool) {
         self.tx
             .send_if_modified(|i| i.set(|i| std::mem::replace(&mut i.ask, on) != on));
+    }
+
+    /// Whether this member, while it hosts, shares its join code with its members
+    /// (`Settings::join_members`).
+    pub fn set_members(&self, on: bool) {
+        self.tx
+            .send_if_modified(|i| std::mem::replace(&mut i.members, on) != on);
     }
 
     /// Discord opened the app to join a friend's room. The task connects, even outside a room
@@ -218,11 +228,19 @@ impl RoomGuard {
         });
     }
 
-    /// Sets the join code Discord shows for this room while it is the presence's room, or takes
-    /// it away with `None`.
+    /// Sets the join code this member shows while it hosts, or takes it away with `None`.
     pub fn set_join(&self, code: Option<String>) {
         self.tx.send_if_modified(|i| match &mut i.room {
             Some(r) if r.party() == self.party => r.set_join(code),
+            _ => false,
+        });
+    }
+
+    /// Sets the join code the host shares, which this member shows while it is a guest, or takes
+    /// it away with `None`.
+    pub fn set_host_join(&self, code: Option<String>) {
+        self.tx.send_if_modified(|i| match &mut i.room {
+            Some(r) if r.party() == self.party => r.set_host_join(code),
             _ => false,
         });
     }
@@ -241,9 +259,11 @@ impl Drop for RoomGuard {
 }
 
 /// Follows one room session: its head count and mode reach the presence until the room ends,
-/// and while this member hosts with "Let Discord friends ask to join" on, so does the join code
-/// of its Discord invite. Leaving aborts this task, and the guard it holds clears the room, and
-/// with it the code, from the presence.
+/// and so does a join code: the one of its own Discord invite while this member hosts with the Join
+/// button on, and its host's while it is a guest. As host it sends its members the code while it
+/// shares it, and replaces the code at once when it stops sharing or kicks a member. Leaving
+/// aborts this task, and the guard it holds clears the room, and with it the code, from the
+/// presence.
 pub fn follow(app: &AppHandle, session: &Arc<Session>) -> JoinHandle<()> {
     let (app, session) = (app.clone(), session.clone());
     tauri::async_runtime::spawn(async move {
@@ -259,21 +279,44 @@ async fn follow_room(room: &Room, presence: &Presence, offering: Offering) {
     let guard = presence.enter(room.me(), &state.borrow_and_update());
     let mut inputs = presence.tx.subscribe();
     let mut gate = room.gate_watch();
+    let mut host_code = room.profile_join();
     let start = Instant::now();
     let now_ms = || u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     let mut offers = Offers::default();
     let mut seen_gen = inputs.borrow().offer_gen;
     let mut retry_at: Option<Instant> = None;
+    // The code of the invite `offers` shows, as members get it.
+    let mut own_code: Option<String> = None;
+    let mut was_sharing = false;
+    let mut seen_kicks = gate.borrow().kicks;
     loop {
-        let (offering_on, generation) = {
+        let hosts_code = host_code.borrow_and_update().clone();
+        guard.set_host_join(hosts_code.map(|c| c.as_str().to_owned()));
+        let (offering_on, members, generation) = {
             let i = inputs.borrow_and_update();
-            (i.offering(), i.offer_gen)
+            (i.offering(), i.members, i.offer_gen)
         };
         let want = offering_on && room.is_host();
-        let (invites, knocks) = {
+        let (invites, knocks, kicks) = {
             let g = gate.borrow_and_update();
-            (g.invites.clone(), g.knocks.clone())
+            (g.invites.clone(), g.knocks.clone(), g.kicks)
         };
+        let sharing = want && members;
+        // Members hold the code, and taking it back does not end it. Neither a member that was
+        // kicked nor any member after the host stops sharing may keep one that works. A code
+        // that was never shared stays.
+        if was_sharing && (!sharing || kicks > seen_kicks) {
+            offers.rotate_now();
+            retry_at = None;
+        }
+        was_sharing = sharing;
+        seen_kicks = kicks;
+        // Before the steps, so a code is out of the members' hands before the next is made. The
+        // room sends on only a change. A guest has none to share, and the room says so.
+        let shared = own_code
+            .clone()
+            .filter(|_| sharing && offers.live(&invites));
+        let _ = room.set_profile_join(shared);
         let now = now_ms();
         let mut steps = Vec::with_capacity(2);
         // The offer went off and on again since the last look: end the old one first.
@@ -291,6 +334,7 @@ async fn follow_room(room: &Room, presence: &Presence, offering: Offering) {
         for step in steps {
             match step {
                 Step::Withdraw(ids) => {
+                    own_code = None;
                     guard.set_join(None);
                     for id in ids {
                         // Only fails once this member no longer hosts, and the invite died then.
@@ -310,7 +354,8 @@ async fn follow_room(room: &Room, presence: &Presence, offering: Offering) {
                     {
                         Ok((id, ticket)) => {
                             offers.minted(id, now);
-                            guard.set_join(Some(ticket.join_code()));
+                            own_code = Some(ticket.join_code());
+                            guard.set_join(own_code.clone());
                             // The host answers before it publishes the gate. Until the gate lists
                             // the new invite, the rules would think it gone and make another.
                             let listed = gate.wait_for(|g| g.invites.iter().any(|i| i.id == id));
@@ -318,18 +363,22 @@ async fn follow_room(room: &Room, presence: &Presence, offering: Offering) {
                             wake = Some(Instant::now());
                         }
                         // A code already shown keeps working until its invite expires, and goes
-                        // once it does.
-                        Err(_) => {
-                            let live = invites.iter().any(|i| {
-                                Some(i.id) == offers.current()
-                                    && i.status == mosh_core::invite::InviteStatus::Live
-                            });
-                            if !live {
+                        // once it does. One that had to go now goes now, and the place it leaves
+                        // in the gate may be the one a fresh invite needs, so that one is asked
+                        // for as soon as the gate shows it gone.
+                        Err(_) => match offers.mint_failed() {
+                            Some(id) => {
                                 guard.set_join(None);
+                                let _ = room.retire_invite(id);
                             }
-                            retry_at =
-                                Some(Instant::now() + Duration::from_millis(offering.retry_ms))
-                        }
+                            None => {
+                                if !offers.live(&invites) {
+                                    guard.set_join(None);
+                                }
+                                retry_at =
+                                    Some(Instant::now() + Duration::from_millis(offering.retry_ms))
+                            }
+                        },
                     }
                 }
                 Step::Wait(at) => {
@@ -346,13 +395,15 @@ async fn follow_room(room: &Room, presence: &Presence, offering: Offering) {
             },
             changed = inputs.changed() => if changed.is_err() { break },
             changed = gate.changed() => if changed.is_err() { break },
+            changed = host_code.changed() => if changed.is_err() { break },
             () = sleep_until_some(wake.or(retry_at)) => {}
         }
     }
 }
 
-/// Hands presence "Show AudioMosh on my Discord profile" and whether to offer the Join button
-/// ([`Settings::join_button`]). Call it at start, on every save and whenever the account may
+/// Hands presence "Show AudioMosh on my Discord profile", whether to offer the Join button
+/// ([`Settings::join_button`]) and whether to share it with the members of a room this member
+/// hosts ([`Settings::join_members`]). Call it at start, on every save and whenever the account may
 /// have changed.
 pub fn sync(app: &AppHandle) {
     let (Some(p), Some(settings)) = (
@@ -368,6 +419,7 @@ pub fn sync(app: &AppHandle) {
     let s = settings.get();
     p.set_enabled(s.discord_presence);
     p.set_ask(s.join_button(signed_in));
+    p.set_members(s.join_members(signed_in));
 }
 
 /// Tells the page each time [`Presence::join_refused`] changes.
@@ -1436,6 +1488,196 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_code_discord_refuses_leaves_a_guest_with_the_get_button_until_the_next() {
+        let mut server = Server::bind(addr("guest-refused"));
+        let p = start(server.addr(), FAST);
+        p.set_ask(true);
+        let guard = p.enter(MemberIdx(1), &room(2));
+        guard.set_host_join(Some(code(20).0));
+        p.set_enabled(true);
+        let mut peer = connected(&mut server).await;
+        peer.refuse().await;
+        until("the page hears of it", || *p.join_refused.borrow()).await;
+        let plain = peer.activity().await;
+        assert_eq!(plain["state"], "Listening · Live");
+        assert_eq!(plain["buttons"][0]["label"], activity::BUTTON_LABEL);
+        // The host rotates, and Discord takes the next one.
+        let (next, _) = code(21);
+        guard.set_host_join(Some(next.clone()));
+        let shown = peer.activity().await;
+        assert_eq!(shown["secrets"]["join"], next.as_str());
+        assert_eq!(peer.command().await["evt"], ipc::ACTIVITY_JOIN_REQUEST);
+        until("the button is back", || !*p.join_refused.borrow()).await;
+        drop(guard);
+        p.close().await;
+    }
+
+    /// A presence with every box ticked, on no Discord.
+    fn ticked() -> Presence {
+        let p = Presence::start_with(None, Vec::new, FAST);
+        p.set_enabled(true);
+        p.set_ask(true);
+        p.set_members(true);
+        p
+    }
+
+    async fn host_and_ticket() -> (Room, RoomTicket) {
+        let h = Room::host(ep().await, "host".into()).await.unwrap();
+        let open = mosh_core::invite::InvitePolicy::OPEN;
+        let (_, t) = h.invite(open, None).await.unwrap();
+        (h, t)
+    }
+
+    fn statuses(room: &Room) -> Vec<mosh_core::invite::InviteStatus> {
+        discord_invites(room).iter().map(|i| i.status).collect()
+    }
+
+    /// Waits until `p` shows a code that is not `old`.
+    async fn next_code(what: &str, p: &Presence, old: &str) -> String {
+        until(what, || shown_code(p).is_some_and(|c| c != old)).await;
+        shown_code(p).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_guest_shows_its_hosts_code_until_the_host_stops_sharing_and_the_code_goes() {
+        use mosh_core::invite::InviteStatus::{Expired, Live};
+        let (h, t) = host_and_ticket().await;
+        let g = Room::join(ep().await, &t, "ann".into()).await.unwrap();
+        let (hp, gp) = (ticked(), ticked());
+        let test = async {
+            until("the guest's profile", || shown_code(&gp).is_some()).await;
+            let first = shown_code(&hp).unwrap();
+            assert_eq!(shown_code(&gp).as_deref(), Some(first.as_str()));
+            assert!(discord_invites(&g).is_empty(), "a guest makes no invite");
+            let party = |p: &Presence| p.tx.borrow().room.as_ref().unwrap().party();
+            assert_ne!(party(&hp), party(&gp));
+            // The host unticks the members' box: its own profile goes on with a fresh code, and
+            // the one its members held is retired, not revoked.
+            hp.set_members(false);
+            until("the guest's is gone", || shown_code(&gp).is_none()).await;
+            let second = next_code("a fresh one of its own", &hp, &first).await;
+            until("one live", || statuses(&h) == [Expired, Live]).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(shown_code(&gp).is_none());
+            assert_eq!(shown_code(&hp).as_deref(), Some(second.as_str()), "once");
+            // Ticked again, the members get the code there is.
+            hp.set_members(true);
+            until("shared again", || shown_code(&gp) == Some(second.clone())).await;
+            assert_eq!(statuses(&h), [Expired, Live]);
+            // The host's own Join going off ends it for everyone.
+            hp.set_ask(false);
+            until("nobody shows one", || {
+                shown_code(&gp).is_none() && shown_code(&hp).is_none()
+            })
+            .await;
+        };
+        tokio::select! {
+            () = follow_room(&h, &hp, OFFERING) => panic!("the host's follower stopped"),
+            () = follow_room(&g, &gp, OFFERING) => panic!("the guest's follower stopped"),
+            () = test => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn turning_off_all_links_takes_the_code_off_the_members_profiles() {
+        let (h, t) = host_and_ticket().await;
+        let g = Room::join(ep().await, &t, "ann".into()).await.unwrap();
+        let (hp, gp) = (ticked(), ticked());
+        let test = async {
+            until("the guest's profile", || shown_code(&gp).is_some()).await;
+            h.revoke_all_invites().unwrap();
+            until("gone", || shown_code(&gp).is_none()).await;
+        };
+        tokio::select! {
+            () = follow_room(&h, &hp, OFFERING) => panic!("the host's follower stopped"),
+            () = follow_room(&g, &gp, OFFERING) => panic!("the guest's follower stopped"),
+            () = test => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn a_kick_replaces_the_code_and_a_leave_does_not() {
+        use mosh_core::invite::InviteStatus::{Expired, Live};
+        let (h, t) = host_and_ticket().await;
+        let stays = Room::join(ep().await, &t, "ann".into()).await.unwrap();
+        let leaves = Room::join(ep().await, &t, "bo".into()).await.unwrap();
+        let kicked = Room::join(ep().await, &t, "cy".into()).await.unwrap();
+        let (hp, gp) = (ticked(), ticked());
+        let members = |n| h.state().borrow().members.len() == n;
+        let test = async {
+            until("the guest's profile", || shown_code(&gp).is_some()).await;
+            let first = shown_code(&gp).unwrap();
+            leaves.leave().await;
+            until("one left", || members(3)).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(statuses(&h), [Live], "a leave changes nothing");
+            assert_eq!(shown_code(&gp).as_deref(), Some(first.as_str()));
+            h.kick(kicked.me()).unwrap();
+            let fresh = next_code("a fresh code", &gp, &first).await;
+            assert_eq!(shown_code(&hp), Some(fresh));
+            until("the old one retired", || statuses(&h) == [Expired, Live]).await;
+        };
+        tokio::select! {
+            () = follow_room(&h, &hp, OFFERING) => panic!("the host's follower stopped"),
+            () = follow_room(&stays, &gp, OFFERING) => panic!("the guest's follower stopped"),
+            () = test => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn a_kick_retires_the_code_even_when_the_room_has_no_place_for_a_fresh_one() {
+        use mosh_core::invite::InviteStatus::Live;
+        let (h, t) = host_and_ticket().await;
+        let kicked = Room::join(ep().await, &t, "cy".into()).await.unwrap();
+        for _ in 1..mosh_core::invite::MAX_LIVE_SHARED {
+            let label = Some("Raid".into());
+            h.invite(offer::POLICY, label).await.unwrap();
+        }
+        let hp = ticked();
+        let test = async {
+            until("a code", || shown_code(&hp).is_some()).await;
+            let first = shown_code(&hp).unwrap();
+            let old = discord_invites(&h)[0].id;
+            h.kick(kicked.me()).unwrap();
+            // Its own retired invite makes the place, so there is no wait for the retry.
+            next_code("a fresh code", &hp, &first).await;
+            let old = discord_invites(&h).into_iter().find(|i| i.id == old);
+            assert_ne!(old.unwrap().status, Live);
+        };
+        tokio::select! {
+            () = follow_room(&h, &hp, OFFERING) => panic!("the follower stopped"),
+            () = test => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_that_gives_the_room_away_shows_the_new_hosts_code() {
+        let (h, t) = host_and_ticket().await;
+        let g = Room::join(ep().await, &t, "ann".into()).await.unwrap();
+        let (hp, gp) = (ticked(), ticked());
+        let test = async {
+            until("the guest's profile", || shown_code(&gp).is_some()).await;
+            let first = shown_code(&gp).unwrap();
+            h.transfer(g.me()).await.unwrap();
+            let second = next_code("the new host's own code", &gp, &first).await;
+            let named = mosh_engine::parse_join_code(&second).unwrap();
+            assert_eq!(PeerId(*named.addr.id.as_bytes()), g.peer());
+            // The old host withdrew its own code by now, which leaves the one it was sent.
+            until("the old host shows it", || {
+                shown_code(&hp) == Some(second.clone())
+            })
+            .await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(shown_code(&hp), Some(second));
+        };
+        tokio::select! {
+            () = follow_room(&h, &hp, OFFERING) => panic!("the old host's follower stopped"),
+            () = follow_room(&g, &gp, OFFERING) => panic!("the new host's follower stopped"),
+            () = test => {}
+        }
+    }
+
+    #[tokio::test]
     async fn a_member_that_takes_over_starts_offering() {
         let h = Room::host(ep().await, "host".into()).await.unwrap();
         let (_, t) = h
@@ -1448,7 +1690,7 @@ mod tests {
             p.set_enabled(true);
             p.set_ask(true);
             tokio::time::sleep(Duration::from_millis(300)).await;
-            assert!(shown_code(&p).is_none(), "a guest offers nothing");
+            assert!(shown_code(&p).is_none(), "its host shares no code");
             assert!(discord_invites(&h).is_empty());
             h.leave().await;
             until("a code from the new host", || shown_code(&p).is_some()).await;
