@@ -59,6 +59,18 @@
         <div><button type="button" class="btn btn-sm" data-testid="discord-ask-again" onclick={() => void signIn()}>Ask Discord again</button></div>
       </div>
     {/if}
+    <label class="check">
+      <input
+        type="checkbox"
+        data-testid="friends-find-me-toggle"
+        checked={store.settings.friendsFindMe}
+        onchange={(e) => void store.saveSettings({ friendsFindMe: e.currentTarget.checked })}
+      />
+      <span>
+        <span class="setting-label">List this device for Discord friends</span>
+        <span class="help">While this is on, AudioMosh keeps this device's AudioMosh key with its sign-in service, filed under a scrambled form of your Discord account, for about a week at a time. Your Discord friends who use AudioMosh can get it, so their app can find yours and show you in their lobby. With it they can also learn your IP address while AudioMosh is open, as anyone in a room with you can. Nothing else is kept: no name, no friends list, no rooms. Turn this off or sign out to remove it. Friends whose app already met this device can still find it. Backups at our host can hold the scrambled entry for 30 more days.</span>
+      </span>
+    </label>
   {:else}
     <div><button type="button" class="btn discord" data-testid="discord-sign-in" disabled={waiting} onclick={() => void signIn()}>Sign in with Discord</button></div>
   {/if}
@@ -74,6 +86,7 @@
   {#if account.kind !== "signedIn"}
     <div class="setting">
       <p class="help">Signing in shares your Discord username and avatar with AudioMosh, and lets it see your friends list.</p>
+      <p class="help">AudioMosh's sign-in service keeps this device's key for about a week so your friends can find you. You can turn that off.</p>
       <p class="help">Your browser opens Discord, which asks you first. AudioMosh never sees your password.</p>
     </div>
   {/if}
@@ -91,4 +104,8 @@
   .said.empty { position: absolute; }
   .status { overflow-wrap: anywhere; min-width: 0; }
   .status.error { color: var(--red-text); }
+  /* As FriendsSetting draws its box. */
+  .check { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; cursor: pointer; }
+  .check input { accent-color: var(--accent-strong); width: 16px; height: 16px; margin: 2px 0 0; flex: none; }
+  .check > span { display: flex; flex-direction: column; gap: 2px; }
 </style>
