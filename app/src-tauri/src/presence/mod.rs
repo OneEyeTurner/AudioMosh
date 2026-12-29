@@ -962,6 +962,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refused_code_leaves_the_room_and_the_get_button_on_the_profile() {
+        let mut server = Server::bind(addr("refused-first"));
+        let p = start(server.addr(), FAST);
+        p.set_ask(true);
+        let guard = p.enter(HOST, &room(2));
+        guard.set_join(Some(code(9).0));
+        p.set_enabled(true);
+        let mut peer = connected(&mut server).await;
+        peer.refuse().await;
+        let refused_at = Instant::now();
+        let plain = peer.activity().await;
+        assert!(
+            refused_at.elapsed() >= FAST.gap / 2,
+            "{:?}",
+            refused_at.elapsed()
+        );
+        assert!(plain.get("secrets").is_none(), "{plain}");
+        assert_eq!(plain["buttons"][0]["label"], activity::BUTTON_LABEL);
+        assert_eq!(size(&plain), serde_json::json!([2, 16]));
+        drop(guard);
+        p.close().await;
+    }
+
+    #[tokio::test]
     async fn a_friend_who_asks_once_the_code_is_gone_is_turned_away() {
         let mut server = Server::bind(addr("late-ask"));
         let p = start(server.addr(), FAST);
