@@ -9,13 +9,14 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
 use iroh::endpoint::{Accepting, Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, SecretKey};
 use mosh_core::friend::{
-    ALPN, AskLimiter, Heard, MAX_FRAME, Msg, Seen, hear_answer, hear_ask, room_now, settle,
+    ALPN, ASK_EVERY_MS, AskLimiter, Heard, MAX_FRAME, Msg, Seen, hear_answer, hear_ask, room_now,
+    settle,
 };
 use mosh_core::ids::{PeerAddr, PeerId};
 use mosh_core::pass::{DiscordId, Pass, PassError, ServiceKey};
@@ -30,10 +31,13 @@ use crate::room::Shared;
 mod invite;
 pub(crate) use invite::Asking;
 
-/// How often the lobby asks each friend's device.
-pub const POLL_EVERY: Duration = Duration::from_secs(60);
-/// A friend who answered stays in the lobby this long, so one lost ask does not hide them.
-const KEEP_FOR: Duration = Duration::from_secs(150);
+/// How often the lobby asks each friend's device. A friend's app answers one ask every
+/// [`ASK_EVERY_MS`] once a device has spent its burst, so asking any faster would get silence.
+pub const POLL_EVERY: Duration = Duration::from_secs(20);
+const _: () = assert!(POLL_EVERY.as_millis() > ASK_EVERY_MS as u128);
+/// Asks in a row a friend who answered may miss and still show, so one lost ask does not hide
+/// them: the ask that lands while their app moves from the lobby to a room, say.
+const MISSES_KEPT: u32 = 1;
 /// One ask, from dial to answer.
 const ASK_DEADLINE: Duration = Duration::from_secs(6);
 /// One answer, from the QUIC handshake to the answer's last byte: the room's own deadline for
@@ -428,7 +432,8 @@ impl Lobby {
         })
     }
 
-    /// The friends who answered in the last [`KEEP_FOR`], updated as each answer arrives.
+    /// The friends who answer, updated as each answer arrives. One who stops answering goes
+    /// with the second ask in a row they miss.
     pub fn seen(&self) -> watch::Receiver<Vec<Seen>> {
         self.seen.clone()
     }
@@ -474,7 +479,8 @@ async fn poll(endpoint: Endpoint, link: Weak<Inner>, seen: watch::Sender<Vec<See
     else {
         return;
     };
-    let mut last: HashMap<PeerId, (Heard, Instant)> = HashMap::new();
+    // Each friend's last answer, and the asks they have missed since.
+    let mut last: HashMap<PeerId, (Heard, u32)> = HashMap::new();
     loop {
         book_set.borrow_and_update();
         let Some(devices) = unrevoked(&link).map(|l| l.0.book.borrow().devices()) else {
@@ -488,32 +494,44 @@ async fn poll(endpoint: Endpoint, link: Weak<Inner>, seen: watch::Sender<Vec<See
                 continue;
             };
             let (endpoint, link, asking) = (endpoint.clone(), link.clone(), asking.clone());
+            let device = *device;
             asks.spawn(async move {
-                let _slot = asking.acquire_owned().await.ok()?;
-                FriendLink::ask(&link, &endpoint, addr).await
+                let _slot = asking.acquire_owned().await;
+                (device, FriendLink::ask(&link, &endpoint, addr).await)
             });
         }
         // Each answer shows at once, so a friend who is here never waits on one who is not.
-        let show = |last: &mut HashMap<PeerId, (Heard, Instant)>| {
-            last.retain(|_, (_, at)| at.elapsed() < KEEP_FOR);
+        let show = |last: &HashMap<PeerId, (Heard, u32)>| {
             let heard: Vec<Heard> = last.values().map(|(heard, _)| *heard).collect();
             seen.send_replace(settle(&heard, me));
         };
         // Someone the new book dropped leaves at once.
-        show(&mut last);
+        show(&last);
         let next_round = tokio::time::sleep(POLL_EVERY);
         tokio::pin!(next_round);
         loop {
             tokio::select! {
                 Some(done) = asks.join_next() => {
-                    if let Ok(Some(heard)) = done {
-                        let Some(link) = link.upgrade().map(FriendLink) else {
-                            return;
-                        };
-                        link.withdraw_closed(&heard);
-                        last.insert(heard.who.device(), (heard, Instant::now()));
+                    match done {
+                        Ok((device, Some(heard))) => {
+                            let Some(link) = link.upgrade().map(FriendLink) else {
+                                return;
+                            };
+                            link.withdraw_closed(&heard);
+                            last.insert(device, (heard, 0));
+                        }
+                        Ok((device, None)) => {
+                            let gone = last.get_mut(&device).is_some_and(|(_, missed)| {
+                                *missed += 1;
+                                *missed > MISSES_KEPT
+                            });
+                            if gone {
+                                last.remove(&device);
+                            }
+                        }
+                        Err(_) => {}
                     }
-                    show(&mut last);
+                    show(&last);
                 }
                 // A new book starts a new round. Dropping `asks` ends the old one's.
                 changed = book_set.changed() => match changed {

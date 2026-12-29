@@ -425,8 +425,8 @@ pub fn settle(heard: &[Heard], me: PeerId) -> Vec<Seen> {
         .collect()
 }
 
-/// Asks one device may make before it waits: a lobby asks about once a minute, and a reconnect or
-/// two must not lock a friend out.
+/// Asks one device may make before it waits: a lobby asks every 20 s, and a reconnect or two must
+/// not lock a friend out.
 pub const ASK_BURST: u32 = 4;
 /// One more ask is allowed every this long.
 pub const ASK_EVERY_MS: u64 = 15_000;
