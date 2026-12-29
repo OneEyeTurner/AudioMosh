@@ -156,17 +156,22 @@ A friend who only uses the invite page can sign in with Discord there. From then
 
 `LIVE` in `site/join/signin.js` switches sign-in on. It was off until the owner had done the Developer Portal step and the pass service answered the page. Off, no page shows the button or the line below.
 
-The button shows only at `https://audiomosh.party`. The app still writes invite links to the `github.io` address, where it never shows. So the page at the old address shows a line instead: **To sign in with Discord, open this invite at audiomosh.party.** Its link carries the same invite to the new address, in the part after `#`, which no server sees.
+The button shows only at `https://audiomosh.party`. The app still writes invite links to the `github.io` address, where it never shows. So the page at the old address shows a line above **Listen in the browser** instead: **Want to skip waiting in your Discord friends' rooms? Sign in with Discord at audiomosh.party.** Its link carries the same invite to the new address, in the part after `#`, which no server sees. It adds `?signin` before the `#`, so the page it opens puts sign-in first. The mark is in the query because an older copy of the page and the app's join box take nothing but the ticket after `#`, so both still take this link.
 
 Nobody has signed in a real Discord account on the page. The automated tests stand in for Discord and run the pass service's own code with a test key.
 
 ### What the friend sees
 
-- Signed out: **Sign in with Discord** under **Listen in the browser**, and what signing in shares.
+- Signed out: above **Listen in the browser**, the line **Discord friends walk in without waiting.**, **Sign in with Discord**, and what signing in shares.
+- Signed out, having followed the old address's link: **Sign in with Discord first**, the button in the page's purple, and **Your Discord friends' rooms let you in without waiting.** **Listen in the browser** stays below. After signing in the page adds **Now press Listen in the browser.** until they press it.
+- Waiting to be let in, signed out: under **Waiting for the host to let you in…**, the line **Sign in with Discord to skip this wait in your Discord friends' rooms.**, **Sign in with Discord** and what signing in shares. While a sign-in is under way, **Waiting for Discord in the other window…** and **Cancel**, or **Signing in…**, take the button's place. Signing in there leaves the wait and joins again at once, so a Discord friend of the host is let in with nothing else pressed. Anyone else waits again. A sign-in that is cancelled or fails leaves the wait as it was. A visitor who knocked signed in sees no such offer.
+- In the player, **Signed in as** and their name, or **Not signed in with Discord.** Signed in after joining, the line adds **This host has not checked it. Discord friends can leave and join again to use it.** A host that left a shown pass unchecked gets the first sentence alone. Signed out in the room, it reads **Signed out of Discord. This host shows you as signed in until you leave.**
+- A browser that cannot sign in reads **Update your browser to sign in with Discord. This one lacks** and what is missing (Ed25519 in Web Crypto, or BroadcastChannel), where the button would be.
 - After the click, Discord opens in a window of its own. The page says **Waiting for Discord in the other window…** and offers **Cancel**. Cancel forgets the attempt. It cannot close Discord's window, so the friend closes it.
 - Signed in: their Discord picture, **Signed in as** and their name, and **Sign out**. In the room, the host line adds **Signed in with Discord.** once the host has checked the pass.
 - In the last day of the pass, **Sign in again**, which runs the same sign-in.
 - A Discord error that is not the friend's own refusal reads **Discord sign-in did not work. Try again.**
+- The host's app drops a knock after 120 s, and a first Discord sign-in with two-factor authentication can take longer. The page then says **The host did not answer. Try again.**, **Signed in as** and their name once they have finished, and **Join**. One more press joins with the pass.
 
 ### What is shared, and where it is kept
 
@@ -186,28 +191,29 @@ The owner adds one redirect, and only once the owner has decided about the token
 
 ### Check web sign-in by hand
 
-You need two Discord accounts that are friends, A and B. A hosts in AudioMosh, signed in. B uses a browser on another computer and needs no app. A third account, C, that is not A's friend, is needed for step 7. B and C each use a private window or a fresh browser profile: a browser that A once admitted from a knock is remembered by A's app and would skip the knock in steps 3, 6 and 7.
+You need two Discord accounts that are friends, A and B. A hosts in AudioMosh, signed in. B uses a browser on another computer and needs no app. A third account, C, that is not A's friend, is needed for step 8. B and C each use a private window or a fresh browser profile: a browser that A once admitted from a knock is remembered by A's app and would skip the knock in steps 3, 6, 7 and 8.
 
 Before you start: the redirect above is added, `LIVE` is `true` in the published `signin.js`, `npm run probe` in `services/api` passes against the live service, and `https://audiomosh.party/join/` serves this page.
 
 1. **The host.** A opens **Settings**, **Discord** and checks that **Account** is signed in and counts B, and that **Friends can walk in** is on. A hosts a room and plays something. In **Invite links**, A ticks **Ask me before letting people in** and presses **Copy link**.
-2. **The link.** A sends B the link. B opens it. At the old `github.io` address the page says **To sign in with Discord, open this invite at audiomosh.party.**, and B follows that link. The page there shows **Open AudioMosh**, **Listen in the browser** and **Sign in with Discord**.
-3. **Signed out.** B presses **Listen in the browser**, types a name and presses **Join**. The page says **Waiting for the host to let you in…**. B presses **Leave**. A must not press **Deny**: a denial keeps B out for 10 minutes.
-4. **Sign in.** B presses **Sign in with Discord**. A window opens on Discord's page, which asks to see B's profile and nothing about friends or email. B authorizes. The window then says **Done. You can close this window.** (some browsers close it by themselves). The invite page shows B's picture and **Signed in as** with B's name. If the window says something else, write down what it says.
+2. **The link.** A sends B the link. B opens it. At the old `github.io` address the page says **Want to skip waiting in your Discord friends' rooms? Sign in with Discord at audiomosh.party.** above **Listen in the browser**, and B follows that link. The page there shows **Open AudioMosh**, then **Sign in with Discord first** with a purple **Sign in with Discord**, then **Listen in the browser**. The address bar shows nothing after `/join/`.
+3. **Signed out.** B presses **Listen in the browser**, types a name and presses **Join**. The page says **Waiting for the host to let you in…** and offers **Sign in with Discord** under that line, with **Not signed in with Discord.** below the button. B presses **Leave**. A must not press **Deny**: a denial keeps B out for 10 minutes.
+4. **Sign in.** B presses **Sign in with Discord**. A window opens on Discord's page, which asks to see B's profile and nothing about friends or email. B authorizes. The window then says **Done. You can close this window.** (some browsers close it by themselves). The invite page shows B's picture and **Signed in as** with B's name, and **Now press Listen in the browser.** if B has not pressed it yet. If the window says something else, write down what it says.
 5. **Walk in.** B presses **Join**. B is in the room with no knock and hears the music. The page says **A is hosting. Signed in with Discord.** with A's name. A sees no knock card, sees B with the verified mark, and sees a notice that B joined from a new device.
 6. **Sign out.** B presses **Leave**, then **Sign out**. The button comes back. B presses **Join**. The page says **Waiting for the host to let you in…** again. B presses **Leave**.
-7. **Not a friend.** C opens the link in another browser, signs in and presses **Join**. C waits to be let in, as anyone does. If A admits C, the room shows C with the verified mark.
-8. **Decline.** B presses **Sign in with Discord**, then cancels on Discord's page. The page says **Discord sign-in was cancelled.** and offers the button again.
-9. **Cancel.** B presses **Sign in with Discord**, then **Cancel** on the invite page. The button comes back at once. Finishing in Discord's window afterwards changes nothing.
-10. **Renewal.** B signs in, then in the browser's console runs the line below and opens the link again. The page offers **Sign in again**. B presses it. Discord asks again, B authorizes, and **Sign in again** goes away.
+7. **Sign in while waiting.** B presses **Join** again. While the page waits, B presses **Sign in with Discord** under the waiting line and authorizes. With nothing else pressed, the page says **Signed in. Joining again…**, and B is in the room and hears the music. A's knock card goes away by itself. B presses **Leave**, then **Sign out**.
+8. **Not a friend.** C opens the link in another browser, signs in and presses **Join**. C waits to be let in, as anyone does. If A admits C, the room shows C with the verified mark.
+9. **Decline.** B presses **Sign in with Discord**, then cancels on Discord's page. The page says **Discord sign-in was cancelled.** and offers the button again.
+10. **Cancel.** B presses **Sign in with Discord**, then **Cancel** on the invite page. The button comes back at once. Finishing in Discord's window afterwards changes nothing.
+11. **Renewal.** B signs in, then in the browser's console runs the line below and opens the link again. The page offers **Sign in again**. B presses it. Discord asks again, B authorizes, and **Sign in again** goes away.
 
     ```js
     const r = JSON.parse(localStorage['audiomosh.web.discord']); r.expires_at_ms = Date.now() + 3600000; localStorage['audiomosh.web.discord'] = JSON.stringify(r);
     ```
 
-11. **The desktop app.** If B also has AudioMosh signed in with the same account, it is still signed in after step 6, also after a restart.
+12. **The desktop app.** If B also has AudioMosh signed in with the same account, it is still signed in after step 6, also after a restart.
 
-Try steps 4 and 5 in Chrome, Firefox and Safari. Only Chromium has run them, against the stand-in.
+Try steps 4, 5 and 7 in Chrome, Firefox and Safari. Only Chromium has run them, against the stand-in. Firefox and Safari have their own rules for audio after a pop-up, which step 7 checks.
 
 ## Friends in the lobby
 

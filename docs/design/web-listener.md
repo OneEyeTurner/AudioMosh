@@ -117,7 +117,7 @@ The page then shows, in the app's dark palette:
 
 - The room: who is hosting, and who and what is on stage, with each member's alien.
 - A name field, filled from the last visit, before the first join.
-- **Waiting for the host to let you in** while the host's approval is pending, with **Leave** beside it.
+- **Waiting for the host to let you in** while the host's approval is pending, with **Leave** beside it, and for a signed-out visitor an offer to sign in with Discord (`discord-friends.md`, "Sign in on the invite page").
 - A volume slider and a level meter.
 - **Leave**, which closes the connection with code 7, so the host drops the member at once rather than after 20 s away. Closing the tab leaves too, except in Firefox, which drops the socket first: its host waits out the idle timeout (28 s measured with Firefox 155).
 - A line under it: "Listen only. To share music, get AudioMosh.", linking to the downloads that are already on the page.

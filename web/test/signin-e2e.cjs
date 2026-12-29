@@ -13,8 +13,8 @@
 // SITE and API are absolute paths. The relay is the one page-e2e.cjs uses. CERT and KEY default to
 // relay.pem and relay.key beside RELAY_CONFIG.
 //
-// The browser resolves discord.com, cdn.discordapp.com, api.audiomosh.party and audiomosh.party to
-// one local HTTPS server, and every other name to nothing.
+// The browser resolves discord.com, cdn.discordapp.com, api.audiomosh.party, audiomosh.party and
+// oneeyeturner.github.io to one local HTTPS server, and every other name to nothing.
 const playwright = require('playwright');
 const assert = require('node:assert');
 const crypto = require('node:crypto');
@@ -37,6 +37,7 @@ const FRONT = 8443;
 const PAGES = 8788;
 const LOCAL = `http://localhost:${PORT}`;
 const PARTY = 'https://audiomosh.party';
+const OLD = 'https://oneeyeturner.github.io';
 const APP_ID = '1579251998383939636';
 // The test service key of services/api/test/vectors/pass.json, which signin-mosh.patch pins.
 const SERVICE_SEED = '11'.repeat(32);
@@ -152,7 +153,7 @@ function front(mf) {
         return res.end(fs.readFileSync(path.join(SITE, 'join/icon.png')));
       }
       if (host === 'api.audiomosh.party') return toPassService(mf, req, body, res).catch(() => res.destroy());
-      // audiomosh.party: the site as Cloudflare Pages serves it, headers and all.
+      // audiomosh.party and the old address: the site as Cloudflare Pages serves it, headers and all.
       http.get({ host: '127.0.0.1', port: PAGES, path: req.url }, (from) => {
         res.writeHead(from.statusCode, from.headers);
         from.pipe(res);
@@ -166,7 +167,7 @@ function front(mf) {
 async function cloudflarePages() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mosh-pages-'));
   const out = path.join(dir, 'site');
-  const stage = spawn('bash', [path.join(__dirname, '../../site/stage.sh'), 'cloudflare', out], { stdio: 'inherit' });
+  const stage = spawn('bash', [path.join(__dirname, '../../site/stage.sh'), 'cloudflare', out, path.join(SITE, 'join/listen')], { stdio: 'inherit' });
   assert.strictEqual(await new Promise((r) => stage.on('exit', r)), 0);
   // The page with sign-in on at audiomosh.party, whichever way the file ships.
   const script = path.join(out, 'join/signin.js');
@@ -188,7 +189,7 @@ async function cloudflarePages() {
   const relay = start(RELAY_BIN, ['--config-path', RELAY_CONFIG], process.env);
   await until('the relay', () => fetch('http://127.0.0.1:3340/').then(() => true, () => false));
   const to = `127.0.0.1:${FRONT}`;
-  const rules = ['discord.com', 'cdn.discordapp.com', 'api.audiomosh.party', 'audiomosh.party'].map((h) => `MAP ${h} ${to}`);
+  const rules = ['discord.com', 'cdn.discordapp.com', 'api.audiomosh.party', 'audiomosh.party', new URL(OLD).hostname].map((h) => `MAP ${h} ${to}`);
   // Chromium takes a proxy from the environment even with --no-proxy-server, and a proxy would
   // resolve the names itself and reach the real Discord.
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(https?|all|ftp)_proxy$/i.test(k)));
@@ -208,6 +209,15 @@ async function cloudflarePages() {
   async function profile() {
     const context = await browser.newContext({ viewport: { width: 520, height: 900 }, deviceScaleFactor: 2, colorScheme: 'dark', ignoreHTTPSErrors: true });
     await context.addInitScript(probe);
+    await context.addInitScript(() => {
+      window.audioContexts = 0;
+      window.AudioContext = class extends AudioContext {
+        constructor(options) {
+          super(options);
+          window.audioContexts++;
+        }
+      };
+    });
     context.on('request', (r) => requested.push({ url: r.url(), referer: r.headers().referer ?? '' }));
     context.on('page', (page) => {
       page.on('console', (m) => consoleLines.push(`${m.type()}: ${m.text()}`));
@@ -215,10 +225,10 @@ async function cloudflarePages() {
     });
     return context;
   }
-  async function visit(context, ticket, origin = LOCAL) {
+  async function visit(context, ticket, origin = LOCAL, marks = []) {
     const page = await context.newPage();
-    const query = origin === LOCAL ? `?relay=${RELAY}` : '';
-    await page.goto(`${origin}/join/${query}#${ticket}`);
+    const query = [...(origin === LOCAL ? [`relay=${RELAY}`] : []), ...marks].join('&');
+    await page.goto(`${origin}/join/${query && `?${query}`}#${ticket}`);
     await page.waitForSelector('#discord:not([hidden])');
     return page;
   }
@@ -233,29 +243,43 @@ async function cloudflarePages() {
     await page.fill('#name', 'web tester');
     await page.click('#join-button');
   }
-  async function pressSignIn(page) {
-    const [popup] = await Promise.all([page.waitForEvent('popup'), page.click('#discord-in')]);
+  async function pressSignIn(page, button = '#discord-in') {
+    const [popup] = await Promise.all([page.waitForEvent('popup'), page.click(button)]);
     return popup;
   }
-  async function signIn(page, user = FRIEND) {
+  async function signIn(page, user = FRIEND, button = '#discord-in') {
     discord.user = user;
-    const popup = await pressSignIn(page);
+    const popup = await pressSignIn(page, button);
     if (!popup.isClosed()) await popup.waitForEvent('close');
     await page.waitForSelector('#discord-user:not([hidden])');
     return popup;
   }
   /** A host whose Discord friend is FRIEND and nobody else. */
-  async function host(...more) {
-    const h = mosh(['host', '--name', 'host', '--output', 'none', '--publish', 'tone:440', '--pass-service', serviceKey, '--discord', IDS.host, '--friend', IDS.friend, ...more], '');
+  async function host(more = [], env = {}) {
+    const h = mosh(['host', '--name', 'host', '--output', 'none', '--publish', 'tone:440', '--pass-service', serviceKey, '--discord', IDS.host, '--friend', IDS.friend, ...more], '', { env });
     await until('a ticket', () => h.ticket);
     return h;
   }
-  /** A one-person invite that a `mosh join` peer has used up. */
-  async function usedUp() {
-    const h = await host('--invite-uses', '1');
-    const app = mosh(['join', '-', '--name', 'app', '--output', 'none', '--publish', 'tone:660'], `${h.ticket}\n`);
+  /** A one-person invite that a `mosh join` peer has used up, given what `paste` makes of it. */
+  async function usedUp(paste = (ticket) => ticket) {
+    const h = await host(['--invite-uses', '1']);
+    const app = mosh(['join', '-', '--name', 'app', '--output', 'none', '--publish', 'tone:660'], `${paste(h.ticket)}\n`);
     await until('the app guest', () => app.log().some((l) => l.text.startsWith('joined as')));
     return { h, app };
+  }
+  /** A host whose invite asks before it lets a stranger in, and says who waits. */
+  const asking = () => host([], { MOSH_E2E_ASK: '1' });
+  const knocks = (h) => h.log().filter((l) => l.text.startsWith('knocks ')).map((l) => l.text);
+  const text = (page, id) => page.textContent(id);
+  const top = async (page, selector) => (await page.locator(selector).boundingBox()).y;
+  const background = (page, selector) => page.$eval(selector, (e) => getComputedStyle(e).backgroundColor);
+  /** The room's 440 Hz is coming out of the page. */
+  async function hears(page) {
+    await until('audio', async () => (await page.evaluate(() => window.moshListen.decoded)) >= 250);
+    await sleep(500);
+    const played = await page.evaluate(() => window.played());
+    assert(Math.abs(played.hz - 440) <= 3 && played.peak > 0.05, JSON.stringify(played));
+    return played;
   }
   const roomLine = (p) => p.log().filter((l) => l.text.startsWith('host ')).at(-1)?.text ?? '';
   const walkedIn = (h) => h.log().some((l) => l.text.startsWith('a friend walked in'));
@@ -290,7 +314,13 @@ async function cloudflarePages() {
 
   await check('sign in', async () => {
     const page = await visit(await profile(), 'mosh2' + 'a'.repeat(80));
+    // A visitor who just follows the link: the row stands above Listen and says what it gets them.
+    assert(await top(page, '#discord-in') < await top(page, '#listen'));
+    assert.strictEqual(await text(page, '#discord-lead'), 'Discord friends walk in without waiting.');
+    assert(!(await page.isVisible('#discord-first')) && !(await page.isVisible('#discord-why')));
+    assert.notStrictEqual(await background(page, '#discord-in'), await background(page, '#open'));
     await shot(page, 'signin-button.png');
+    await shot(page, 'signin-prominent.png');
 
     discord.hold = true;
     const held = await pressSignIn(page);
@@ -345,10 +375,8 @@ async function cloudflarePages() {
     await signIn(page);
     await join(page);
     await saying(page, /^You are in the room\.$/);
-    await until('audio', async () => (await page.evaluate(() => window.moshListen.decoded)) >= 250);
-    await sleep(500);
-    const played = await page.evaluate(() => window.played());
-    assert(Math.abs(played.hz - 440) <= 3 && played.peak > 0.05, JSON.stringify(played));
+    await hears(page);
+    assert.strictEqual(await text(page, '#account'), 'Signed in as Webby.');
     assert(!(await page.evaluate(() => window.statuses)).some((s) => s.includes('Waiting for the host')), 'no knock');
     await until('the host to say a friend walked in', () => walkedIn(h));
     await until('the verified mark at the host', () => roomLine(h).includes('verified ["web tester"]'));
@@ -473,6 +501,156 @@ async function cloudflarePages() {
     const api = heard.slice(from).filter((r) => r.host === 'api.audiomosh.party').map((r) => `${r.method} ${r.origin} ${r.status}`);
     say('  the pass service heard:', api.join(', '));
     assert.deepStrictEqual(api, [`OPTIONS ${PARTY} 204`, `POST ${PARTY} 200`]);
+  });
+
+  await check('old address to sign in', async () => {
+    const context = await profile();
+    const ticket = 'mosh2' + 'a'.repeat(80);
+    const old = await context.newPage();
+    await old.goto(`${OLD}/join/#${ticket}`);
+    await old.waitForSelector('#moved-row:not([hidden])');
+    assert(!(await old.isVisible('#discord')), 'no sign-in at the old address');
+    assert.strictEqual(await old.getAttribute('#moved', 'href'), `${PARTY}/join/?signin#${ticket}`);
+    assert.strictEqual(await text(old, '#moved-row'), "Want to skip waiting in your Discord friends' rooms? Sign in with Discord at audiomosh.party.");
+    assert(await top(old, '#moved-row') < await top(old, '#listen'));
+    await shot(old, 'signin-old-address.png');
+    await old.click('#moved');
+    await old.waitForURL(`${PARTY}/join/`);
+    await old.waitForSelector('#discord:not([hidden])');
+    assert.strictEqual(old.url(), `${PARTY}/join/`, 'no fragment left');
+    assert.strictEqual(await text(old, '#discord-first'), 'Sign in with Discord first');
+    assert(await old.isVisible('#discord-first'));
+    assert.strictEqual(await text(old, '#discord-why'), "Your Discord friends' rooms let you in without waiting.");
+    assert(await old.isVisible('#discord-why') && !(await old.isVisible('#discord-lead')));
+    assert(await top(old, '#discord-in') < await top(old, '#listen'));
+    // The page's primary button, as Open AudioMosh is, and as wide.
+    assert.strictEqual(await background(old, '#discord-in'), await background(old, '#open'));
+    assert.strictEqual((await old.locator('#discord-in').boundingBox()).width, (await old.locator('#open').boundingBox()).width);
+    assert(await old.isEnabled('#listen'), 'listening is never blocked');
+    await shot(old, 'signin-first.png');
+    await signIn(old);
+    assert.strictEqual(await text(old, '#discord-next'), 'Now press Listen in the browser.');
+    assert(await old.isVisible('#discord-next'));
+    await old.click('#listen');
+    await old.waitForSelector('#join:not([hidden])');
+    assert(!(await old.isVisible('#discord-next')));
+    assert.strictEqual(await text(old, '#account'), 'Signed in as Webby.');
+    assert.deepStrictEqual(await old.evaluate(() => window.violations), []);
+  });
+
+  await check('arrives to sign in, then walks in', async () => {
+    // The app takes the link of a sign-in arrival: a friend who pastes it into AudioMosh joins.
+    const { h } = await usedUp((ticket) => `${PARTY}/join/?signin#${ticket}`);
+    const page = await visit(await profile(), h.ticket, LOCAL, ['signin']);
+    assert.strictEqual(page.url(), `${LOCAL}/join/?relay=${RELAY}`, 'neither the ticket nor the mark is left');
+    assert(await page.isVisible('#discord-first'));
+    await signIn(page);
+    assert(await page.isVisible('#discord-next'));
+    await join(page);
+    await saying(page, /^You are in the room\.$/);
+    await until('the host to say a friend walked in', () => walkedIn(h));
+    await until('the verified mark at the host', () => roomLine(h).includes('verified ["web tester"]'));
+    assert(!(await page.evaluate(() => window.statuses)).some((s) => s.includes('Waiting for the host')), 'no knock');
+  });
+
+  await check('knocks, signs in, walks in', async () => {
+    const h = await asking();
+    const context = await profile();
+    const page = await visit(context, h.ticket);
+    await join(page);
+    await saying(page, /^Waiting for the host to let you in\u2026$/);
+    await until('the knock at the host', () => knocks(h).length === 1);
+    const first = knocks(h)[0];
+    assert.match(first, /"web tester"/);
+    assert(await page.isVisible('#knock-signin'));
+    assert.strictEqual(await text(page, '#knock-signin p'), "Sign in with Discord to skip this wait in your Discord friends' rooms.");
+    // Signing in here sends the account to the host with no further press, so it says so here.
+    assert(await page.getByText('The host of a room you join sees your Discord account.').filter({ visible: true }).isVisible());
+    assert.strictEqual(await page.getByText('The host of a room you join sees your Discord account.').filter({ visible: true }).count(), 1);
+    assert.strictEqual(await text(page, '#account'), 'Not signed in with Discord.');
+    assert(!(await page.isVisible('#discord-in')), 'one sign-in button on the screen');
+    await shot(page, 'signin-knocking.png');
+
+    // Cancelled: the knock stays as it was.
+    discord.hold = true;
+    const held = await pressSignIn(page, '#knock-signin-button');
+    await held.waitForURL(/discord\.com/);
+    // The offer shows the sign-in under way, and no button to start a second one.
+    assert(!(await page.isVisible('#knock-signin-button')) && !(await page.isVisible('#discord-wait')));
+    assert.strictEqual(await text(page, '#knock-wait-text'), 'Waiting for Discord in the other window\u2026');
+    assert(await page.isVisible('#knock-wait'));
+    await page.click('#knock-cancel');
+    await held.close();
+    discord.hold = false;
+    await sleep(500);
+    assert(await page.isVisible('#knock-signin'));
+    assert.deepStrictEqual(knocks(h), [first]);
+
+    await signIn(page, FRIEND, '#knock-signin-button');
+    // Nothing more is pressed.
+    await saying(page, /^You are in the room\.$/);
+    const played = await hears(page);
+    await until('the host to say a friend walked in', () => walkedIn(h));
+    await until('the verified mark at the host', () => roomLine(h).includes('verified ["web tester"]'));
+    await until('nobody left waiting', () => knocks(h).at(-1) === 'knocks []');
+    assert((await page.evaluate(() => window.statuses)).includes('Signed in. Joining again\u2026'));
+    assert.strictEqual(await page.evaluate(() => window.audioContexts), 1, "the first press's AudioContext");
+    assert.strictEqual(await text(page, '#host'), 'host is hosting. Signed in with Discord.');
+    assert.strictEqual(await text(page, '#account'), 'Signed in as Webby.');
+    assert(!(await page.isVisible('#knock-signin')) && !(await page.isVisible('#join')));
+    say('  host:', knocks(h).join(' then '), '| played:', JSON.stringify(played));
+
+    // Signed out in the room: the host still counts the pass it checked, and the page says so.
+    await page.click('#discord-signout');
+    assert.strictEqual(await text(page, '#account'), 'Signed out of Discord. This host shows you as signed in until you leave.');
+  });
+
+  await check('signed in, not a friend, waits', async () => {
+    const h = await asking();
+    const context = await profile();
+    const page = await visit(context, h.ticket);
+    await signIn(page, STRANGER);
+    await join(page);
+    await saying(page, /^Waiting for the host/);
+    await until('the knock at the host', () => knocks(h).length === 1);
+    assert(!(await page.isVisible('#knock-signin')));
+    assert.strictEqual(await text(page, '#account'), 'Signed in as Sam.');
+    await page.click('#leave');
+    await until('the host to drop the knock', () => knocks(h).at(-1) === 'knocks []');
+    await context.close();
+
+    // A stranger who signs in from the waiting screen knocks once more, with nothing extra after.
+    const late = await visit(await profile(), h.ticket);
+    const from = knocks(h).length;
+    await join(late);
+    await until('the knock', () => knocks(h).length > from);
+    const before = knocks(h).at(-1);
+    await signIn(late, STRANGER, '#knock-signin-button');
+    await until('the new knock', () => /"web tester"/.test(knocks(h).at(-1)) && knocks(h).at(-1) !== before);
+    await saying(late, /^Waiting for the host/);
+    await sleep(1000);
+    assert(!(await late.isVisible('#knock-signin')));
+    assert.strictEqual(await text(late, '#account'), 'Signed in as Sam.');
+    assert.strictEqual(knocks(h).filter((l) => l !== 'knocks []').length, 3, knocks(h).join(' then '));
+    assert(!walkedIn(h));
+  });
+
+  await check('cannot sign in', async () => {
+    for (const [missing, take] of [
+      // about:blank, where the script runs too, has no SubtleCrypto.
+      ['Ed25519 in Web Crypto', () => { if (window.SubtleCrypto) SubtleCrypto.prototype.importKey = async () => { throw new DOMException('Unrecognized name.', 'NotSupportedError'); }; }],
+      ['BroadcastChannel', () => { delete window.BroadcastChannel; }],
+    ]) {
+      const context = await profile();
+      await context.addInitScript(take);
+      const page = await context.newPage();
+      await page.goto(`${PARTY}/join/?signin#mosh2${'a'.repeat(80)}`);
+      await page.waitForSelector('#discord-unable:not([hidden])');
+      assert.strictEqual(await text(page, '#discord-unable'), `Update your browser to sign in with Discord. This one lacks ${missing}.`);
+      assert(!(await page.isVisible('#discord')));
+      assert(await page.isEnabled('#listen') && await page.isVisible('#listen'));
+      await context.close();
+    }
   });
 
   const tokens = [...discord.tokens.keys()];

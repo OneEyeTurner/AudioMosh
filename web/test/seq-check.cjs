@@ -26,6 +26,8 @@ const SENT = [...Array(30).keys()].filter((i) => i !== 7 && i !== 8 && i !== 9);
   const page = await browser.newPage();
   await page.goto(`http://localhost:${server.address().port}/`);
   const got = await page.evaluate(async (sent) => {
+    // listen.js takes the page's key and pass from signin.js as it loads.
+    window.moshPage = {};
     const { Visit } = await import('/listen.js');
     const packets = [];
     const encoder = new AudioEncoder({

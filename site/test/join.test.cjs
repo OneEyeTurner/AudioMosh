@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { ticketFrom, appLink, osOf } = require("../join/join.js");
+const { revalidates } = require("./cache.cjs");
 
 const ROOT = path.join(__dirname, "..", "..");
 const RELAY_HOSTS = ["use1-1", "usw1-1", "euc1-1", "aps1-1"].map((r) => r + ".relay.n0.iroh.link");
@@ -49,6 +50,7 @@ test("anything else in the fragment is refused", () => {
     "#" + t + "\n",
     "#" + t + "%41",
     "#" + t + "&dev",
+    "#" + t + "&signin",
     "#" + t + "#" + t,
     "#audiomosh://join/" + t,
     "#https://oneeyeturner.github.io/AudioMosh/join/#" + t,
@@ -205,6 +207,86 @@ test("an invite offers to listen in the browser, under the button that opens the
   assert.match(html, /<section id="player" [^>]*hidden>/);
 });
 
+// The row, or at the old address the line that links to it, sits where a visitor meets it before
+// "Listen in the browser", with one line that says what signing in gets them.
+test("the sign-in row, and the old address's line, stand above Listen", () => {
+  const html = read("site/join/index.html");
+  const at = (mark) => {
+    const i = html.indexOf(mark);
+    assert.ok(i >= 0, mark);
+    return i;
+  };
+  const order = [
+    'id="open"',
+    'id="discord" hidden',
+    'id="discord-first"',
+    'id="discord-lead"',
+    'id="discord-in"',
+    'id="discord-why"',
+    'id="discord-next"',
+    'id="discord-unable"',
+    'id="moved-row"',
+    'id="listen"',
+    'id="status"',
+    'id="knock-signin"',
+    'id="account"',
+    'id="leave"',
+  ].map(at);
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
+  assert.match(html, /<button id="discord-in" class="btn quiet" type="button">Sign in with Discord<\/button>/);
+  assert.match(html, /<p id="discord-lead">Discord friends walk in without waiting\.<\/p>/);
+  assert.match(html, /<h2 id="discord-first" hidden>Sign in with Discord first<\/h2>/);
+  assert.match(html, /<p id="discord-why" hidden>Your Discord friends' rooms let you in without waiting\.<\/p>/);
+  assert.match(html, /<p class="muted">AudioMosh sees your Discord account, name and picture, and no friends list\. The host of a room you join sees your Discord account\.<\/p>/);
+  assert.match(html, /<p id="discord-next" class="muted" hidden>Now press Listen in the browser\.<\/p>/);
+  // In the text's own colour and size, not the small muted print.
+  assert.match(html, /<p id="moved-row" hidden>Want to skip waiting in your Discord friends' rooms\? <a id="moved" href="#">Sign in with Discord at audiomosh\.party<\/a>\.<\/p>/);
+  assert.match(html, /<div id="knock-signin" hidden>\s*<p>Sign in with Discord to skip this wait in your Discord friends' rooms\.<\/p>\s*<button id="knock-signin-button" class="btn" type="button">Sign in with Discord<\/button>/);
+  // The waiting screen's offer and the row's button, or its line about a sign-in under way, are
+  // never both shown.
+  assert.match(read("site/join/join.css"), /body:has\(#knock-signin:not\(\[hidden\]\)\) :is\(#discord-out, #discord-wait\) \{ display: none; \}/);
+});
+
+// The row's signed-out block, with what signing in shares, is hidden while the waiting screen
+// offers the sign-in, so the offer says it too, under its own button.
+test("the waiting screen's offer says what signing in shares, as the row does", () => {
+  const html = read("site/join/index.html");
+  const row = /<div id="discord-out">([^]*?)<\/div>/.exec(html)[1];
+  const offer = /<div id="knock-signin" hidden>([^]*?)\n      <\/div>/.exec(html)[1];
+  const shares = /<p class="muted">(AudioMosh sees [^<]*)<\/p>/.exec(row)[1];
+  assert.match(shares, /The host of a room you join sees your Discord account\./);
+  assert.ok(offer.indexOf(`<p class="muted">${shares}</p>`) > offer.indexOf('id="knock-signin-button"'), "under the button");
+});
+
+// A zone setting once had browsers keep the page's scripts for 4 hours, so a new index.html ran an
+// old signin.js and showed no sign-in at all. served.cjs asks this of every file on Cloudflare.
+test("a cached copy must be checked with the server before each use", () => {
+  for (const ok of ["public, max-age=0, must-revalidate", "no-cache", "private, No-Cache", "max-age=0,must-revalidate", "no-store", "no-store, max-age=14400"]) {
+    assert.equal(revalidates(ok), true, ok);
+  }
+  for (const stale of [
+    "public, max-age=14400, must-revalidate",
+    "public, max-age=600",
+    "max-age=0",
+    "must-revalidate",
+    "public, max-age=0, must-revalidate, immutable",
+    "no-cache, immutable",
+    "max-age=00600, must-revalidate",
+    "public, max-age=0, must-revalidate, stale-while-revalidate=86400",
+    "no-cache, stale-while-revalidate=60",
+    "max-age=0, must-revalidate, max-age=14400",
+    "max-age=14400, max-age=0, must-revalidate",
+    // Only the named header must be checked again, so the file itself is reused.
+    'no-cache="set-cookie", max-age=14400',
+    "x-no-store, max-age=14400",
+    "",
+    null,
+  ]) {
+    assert.equal(revalidates(stale), false, String(stale));
+  }
+  assert.match(read("site/test/served.cjs"), /if \(github\) return;[^]*?assert\.ok\(revalidates\(r\.headers\.get\("cache-control"\)\)/);
+});
+
 test("the listener is loaded by the press alone, from the folder the workflow stages", () => {
   const js = read("site/join/join.js");
   assert.equal(js.match(/import\(/g).length, 1);
@@ -257,11 +339,4 @@ test("the CSP lists the relays the built listener dials", { skip: !process.env.L
 test("the page speaks to the app with the iroh the app runs", () => {
   const iroh = (lock) => /name = "iroh"\r?\nversion = "([^"]+)"/.exec(read(lock))[1];
   assert.equal(iroh("web/listener/Cargo.lock"), iroh("Cargo.lock"));
-});
-
-test("the old address offers the same invite at audiomosh.party, where sign-in works", () => {
-  const js = read("site/join/join.js");
-  assert.match(js, /if \(location\.origin === OLD_ORIGIN\) document\.getElementById\("moved"\)\.href = PAGE \+ \(dev \? "\?dev" : ""\) \+ "#" \+ ticket;/);
-  assert.match(js, /var OLD_ORIGIN = "https:\/\/oneeyeturner\.github\.io";\r?\nvar PAGE = "https:\/\/audiomosh\.party\/join\/";/);
-  assert.match(read("site/join/index.html"), /<p id="moved-row" class="muted" hidden>/);
 });
