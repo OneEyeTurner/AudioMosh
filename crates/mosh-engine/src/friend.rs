@@ -617,7 +617,8 @@ async fn poll(endpoint: Endpoint, link: Weak<Inner>, seen: watch::Sender<Vec<See
                             last.insert(device, (heard, 0));
                         }
                         Event::Due => {
-                            waiting.push_back(device);
+                            // Ahead of the devices still waiting: this one answered a moment ago.
+                            waiting.push_front(device);
                             ask_more(&mut asks, &mut waiting, &mut dialed, &watches);
                         }
                         Event::Gone => {
