@@ -19,7 +19,7 @@ Goals:
 1. A click on a link in Discord, then **Open AudioMosh** on the page it opens, brings up the app with the join form filled in. The friend presses **Join**. A pasted link or a bare ticket also works.
 2. A leaked link alone does not get a stranger into the room.
 3. The host can make a link stop working, one link or all of them, without closing the room.
-4. No central server of our own. No analytics, trackers or third-party scripts.
+4. No central server carries a room or its audio. One small service of our own signs passes for people who sign in with Discord, and keeps each listed device's key, sealed, under keyed hashes with a date, for about a week (`friend-directory.md`). No analytics, trackers or third-party scripts.
 5. Old tickets fail with a clear message.
 
 Non-goals:

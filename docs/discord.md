@@ -96,7 +96,7 @@ A member can sign in with their Discord account in **Settings**, under **Discord
 
 - Signed out: a **Sign in with Discord** button, and what signing in shares.
 - After the click, your browser opens Discord, which asks you first. AudioMosh says **Waiting for Discord in your browser…** and offers **Cancel**.
-- Signed in: your Discord picture, name and username, the number of friends on Discord, and **Sign out**.
+- Signed in: your Discord picture, name and username, the number of friends on Discord, **Sign out**, and **List this device for Discord friends** ([below](#listed-for-friends)).
 - If Discord shares your profile and no friends list, AudioMosh says so and offers **Ask Discord again**. You stay signed in as you were unless the new sign-in works.
 - If AudioMosh cannot read the list just then, it reads it when you next open the lobby.
 - A line of text appears when something needs your attention, such as a sign-in service that AudioMosh cannot reach, or a wrong clock.
@@ -112,11 +112,15 @@ Two files in the app config folder, beside `identity.key`:
 - `discord.json` holds the sign-in: the tokens Discord gave, your profile and your pass. Treat it like a password.
 - `friends.json` holds your friends list.
 
-The token goes only to Discord and to AudioMosh's pass service, `api.audiomosh.party`. The app sends the service the token with this computer's public AudioMosh key, and gets back a pass: a signed note that this Discord account holds that key. The service stores nothing (`services/api/README.md`). No other person in a room gets your token.
+The token goes only to Discord and to AudioMosh's pass service, `api.audiomosh.party`. The app sends the service the token with this computer's public AudioMosh key, and gets back a pass: a signed note that this Discord account holds that key. A request for a pass stores nothing. No other person in a room gets your token.
+
+### Listed for friends
+
+**List this device for Discord friends**, under **Account**, is on when you sign in. While it is on, the app sends the service the same two things at sign-in and when you open the lobby, at most once in 5 minutes. The service keeps this device's key for 7 to 8 days after the last time, filed under a scrambled form of your Discord account, and answers with the keys of your Discord friends who are listed. It keeps no name, friends list or room (`services/api/README.md`, The friend directory). Turning the switch off removes this device and stops this. Friends whose app already met this device can still find it, and backups at our host can hold the scrambled entry for 30 more days.
 
 ### Sign out
 
-Click **Sign out** under **Account**. AudioMosh deletes `discord.json` and `friends.json` and revokes its access at Discord. Discord revokes an application's access for your whole account, so another computer signed in with the same account is signed out too, the next time it renews. If Discord cannot be reached, take the access back yourself: open Discord's **User Settings**, **Authorized Apps**, and remove AudioMosh.
+Click **Sign out** under **Account**. AudioMosh removes every device of your account from the sign-in service, deletes `discord.json` and `friends.json` and revokes its access at Discord. If the service cannot be reached, its entries run out within 8 days. Discord revokes an application's access for your whole account, so another computer signed in with the same account is signed out too, the next time it renews. If Discord cannot be reached, take the access back yourself: open Discord's **User Settings**, **Authorized Apps**, and remove AudioMosh.
 
 ### Developer Portal setup
 
@@ -204,12 +208,14 @@ While you are signed in and your pass is in date, the lobby shows a slim rail of
 ### Who shows
 
 - Only friends who answered in the last minute. A friend whose app is closed does not show. Discord gives no online status, and no server holds one: your app asks each friend's app directly, every 20 seconds, while your lobby is open.
-- Only friends whose AudioMosh your app has met. Your app learns a friend's device when that friend walks into a room you host, or when their app asks yours. Two friends who never shared a room do not see each other yet.
+- Only friends whose AudioMosh your app knows where to find. Your app gets a friend's device from the sign-in service while they are listed, so two friends who never shared a room see each other. It also learns a device when that friend walks into a room you host, or when their app asks yours.
 - The rail is off while you are signed out, while your pass is out of date, and while you are in a room. In a room your app still answers friends who ask, so they see your room.
 
 Names and pictures in the rail are the ones Discord gave for your friends list. A friend's app cannot change them.
 
 ### What others can learn
+
+While you are listed, every Discord friend of yours who signs in can get this computer's AudioMosh device key, and with it your IP addresses while your lobby is open or you are in a room.
 
 AudioMosh answers friends and gives everyone else the same silence. Someone who is not your friend, but already holds this computer's AudioMosh device key, for example from an old invite link or a room you shared, can still connect to it while your lobby is open or you are in a room. From that alone they can learn:
 
@@ -223,16 +229,15 @@ While your lobby is open, your app also sends your pass, and so your Discord id,
 
 ### Check friends by hand
 
-Nobody has run this with two real accounts. The automated tests use test keys on one machine. It takes two people, A and B, each on the development build, both signed in, friends with each other on Discord.
+Nobody has run this with two real accounts. The automated tests use stand-ins for Discord and the sign-in service. It takes two people, A and B, friends on Discord, who have **never shared a room**, each on the development build with a fresh config folder.
 
-1. **Settings.** On both computers, **Settings**, **Discord**, **Account** shows the account and a friends count that includes the other person. **Friends can walk in** is on for A.
-2. **First contact.** A hosts a room and sends B an invite link. B joins through the link. Both names show the verified mark. Both leave the room.
-3. **Open in the lobby.** Both sit in the lobby. Within two minutes each rail shows the other's picture, and its card says **Has AudioMosh open**. If only one side shows, wait one more minute: the other side learns the device from the first ask.
-4. **A room shows.** A hosts a room. Within 20 seconds B's rail shows **A's room** with **1 of** the room's size and **Join**.
-5. **Walk in.** B presses **Join**. B is in the room with no knock on A's side. A's room lists B with the verified mark.
-6. **Back to the lobby.** B leaves. Within 20 seconds B's rail shows A's room again.
-7. **Setting off.** A turns **Friends can walk in** off. Within 20 seconds B's rail shows A's room with **Ask for an invite link to join.** and no Join.
-8. **Sign out.** B signs out in Settings. B's rail goes away at once. A's rail drops B within a minute.
-9. **A stranger.** Optional, with a third person C who is signed in and is not A's friend on Discord: C never shows in A's rail, and A never shows in C's.
+1. **Sign in.** Both sign in. **Settings**, **Discord**, **Account** shows **List this device for Discord friends** ticked, with its text, and a friends count that includes the other person.
+2. **First contact.** Both sit in the lobby. Within two minutes each rail shows the other with **Has AudioMosh open**. If only one side shows, wait one more minute: the other side learns the device from the first ask.
+3. **Walk in.** A hosts a room. Within 20 seconds B's rail shows **A's room** with **Join**. B presses it and is in, with no link and no knock. A sees that B joined from a new device.
+4. **Walk in off.** B leaves. A turns **Friends can walk in** off. Within 20 seconds B's rail shows A's room with **Ask for an invite link to join.** and no Join. A turns it on again.
+5. **Switch off.** B unticks **List this device for Discord friends**. A still sees B, because A's app already met B's device. That is expected.
+6. **A friend who signs in later.** C, a friend of B on Discord who has never shared a room with B, signs in with a fresh config folder. C does not see B. B ticks the switch. With both in the lobby, C sees B within two minutes.
+7. **Sign out.** B signs out. C signs out and in again with a fresh config folder. C does not see B.
+8. **Not a friend.** D is no friend of A on Discord: D never shows for A, and A never for D.
 
-If a step fails, note the step and the time, and send both computers' logs. The logs hold no pass, token or Discord id.
+If a step fails, note the step and the time, and send both computers' logs. The logs hold no pass, token, key or Discord id.

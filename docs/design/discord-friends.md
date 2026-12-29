@@ -87,7 +87,7 @@ The app pins the service's public key. A host checks a pass offline, in `mosh-co
 
 Properties:
 
-- **The service stores nothing.** No database, no list of users, no social graph, no rooms. It cannot see who joins whom.
+- **The service stores nothing.** No database, no list of users, no social graph, no rooms. It cannot see who joins whom. (Since `friend-directory.md` it keeps one thing: a listed device's key, sealed, under keyed hashes. Still no social graph or rooms.)
 - **A pass works for one device key only**, so a stolen pass is useless without that device's key file.
 - **A pass lasts 7 days** and the app renews it quietly with Discord's refresh token.
 - **If the service is down**, people already holding a pass are unaffected for up to 7 days, and everything that works today still works.
@@ -200,7 +200,7 @@ Nobody has signed in a real Discord account on the page. The tests stand in for 
 
 ## What it costs us
 
-- **The "no central server" rule ends.** `ARCHITECTURE.md` and `invites.md` both state it. The service is small and stores nothing, but it exists, it can be down, and its key is worth stealing. Whoever holds the key can forge a pass for any Discord id and walk into rooms whose hosts allow friends.
+- **The "no central server" rule ends.** `ARCHITECTURE.md` and `invites.md` both state it. The service is small and stores only the entries of `friend-directory.md`, but it exists, it can be down, and its key is worth stealing. Whoever holds the key can forge a pass for any Discord id and walk into rooms whose hosts allow friends.
 - **A new wire version** (`audiomosh/32`) to carry the pass in `Hello`, and one new small protocol for presence.
 - **A new trusted deploy path.** The Worker must be built and deployed from `main` by a pinned workflow, as the invite page is.
 - **Discord sign-in in the app**, which `docs/discord.md` rules out today ("no secret, no OAuth, no redirect URL"). It still needs no secret.
@@ -217,7 +217,7 @@ What only the SDK gives is friends' Discord status and activity, and invites sen
 
 | Option | Why not |
 |---|---|
-| A server that holds friends, presence and room addresses | Simpler presence, and it works while a friend's app is closed. But it stores who knows whom and who is online, which is the data Discord's policy and our own privacy stance care most about. |
+| A server that holds friends, presence and room addresses (still rejected: `friend-directory.md` keeps keys only) | Simpler presence, and it works while a friend's app is closed. But it stores who knows whom and who is online, which is the data Discord's policy and our own privacy stance care most about. |
 | Trust the Discord id from the local Discord socket | Any local program can fake it. |
 | Longer-lived or permanent invite links | Removes the "no live link" pain with no sign-in, and is worth doing anyway as a small first step. It does not give identity, friends or presence. |
 
@@ -261,7 +261,7 @@ Steps 3 and 4 need the verify skill's journeys and a second signed-in account to
 - **The host can invite a friend** from the room's invite panel. The invite goes from one AudioMosh to the other over the same friend link as the lobby list, with no Discord permission. An invited friend does not knock.
 
 The mock of all of this is in Storybook under `Mocks/Discord` (PR #277).
-- **A service of our own.** `api.audiomosh.party` is accepted. It stores nothing. `ARCHITECTURE.md` changes its "no central server" line in the PR that adds the service.
+- **A service of our own.** `api.audiomosh.party` is accepted. It stored nothing until `friend-directory.md`. `ARCHITECTURE.md` changes its "no central server" line in the PR that adds the service.
 - **Who sees a member's Discord identity.** The whole room sees a verified mark. The Discord id stays with the host.
 - **A friend on a new device** walks in, and the host sees a notice.
 
