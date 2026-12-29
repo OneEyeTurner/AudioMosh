@@ -1,0 +1,27 @@
+{
+  "device_key": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+  "timestamp_ms": 1800000000000,
+  "token": "tok.en-1",
+  "check_in_message": "617564696f6d6f73682d6469726563746f72792d7631a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0000001a3185c50006a75657df8fd48ae5b6685ffc3a4428df102fcbad61793a640e402336130daa6",
+  "remove_device_message": "617564696f6d6f73682d6469726563746f72792d72656d6f76652d7631a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0000001a3185c5000",
+  "remove_account_message": "617564696f6d6f73682d6469726563746f72792d72656d6f76652d7631a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0000001a3185c50006a75657df8fd48ae5b6685ffc3a4428df102fcbad61793a640e402336130daa6",
+  "answer": {
+    "body": "{\"expires_at_ms\":1800662400000,\"friends\":[{\"id\":\"80351110224678912\",\"devices\":[\"0101010101010101010101010101010101010101010101010101010101010101\",\"abababababababababababababababababababababababababababababababab\"]},{\"id\":\"18446744073709551615\",\"devices\":[\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"]}]}",
+    "expires_at_ms": 1800662400000,
+    "friends": [
+      {
+        "id": "80351110224678912",
+        "devices": [
+          "0101010101010101010101010101010101010101010101010101010101010101",
+          "abababababababababababababababababababababababababababababababab"
+        ]
+      },
+      {
+        "id": "18446744073709551615",
+        "devices": [
+          "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        ]
+      }
+    ]
+  }
+}
