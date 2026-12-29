@@ -7,6 +7,9 @@
   // Worker does. .github/workflows/api-deploy.yml deploys from main (README.md, Deploy).
   "routes": [{ "pattern": "api.audiomosh.party", "custom_domain": true }],
   "workers_dev": false,
+  // The friend directory (src/directory.ts). A deploy makes the object and its database.
+  "durable_objects": { "bindings": [{ "name": "DIRECTORY", "class_name": "Directory" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Directory"] }],
   // The service logs nothing, and nothing collects what it might.
   "observability": { "enabled": false },
   "vars": {

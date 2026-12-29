@@ -142,9 +142,9 @@ The pass service is live at `api.audiomosh.party` (`services/api/README.md`). If
 
 A friend who only uses the invite page can sign in with Discord there. From then on the page shows its pass when it joins, so a host who is their Discord friend, with **Friends can walk in** on, lets them in with no knock. The room shows them the verified mark. The host's app needs no change. `docs/design/discord-friends.md`, "Sign in on the invite page", has the design.
 
-Sign-in is switched off as shipped: `LIVE` in `site/join/signin.js` is `false`, so no page shows the button or the line below. The owner turns it on with that one line once the Developer Portal step is done and the pass service answers the page (#296 deployed).
+`LIVE` in `site/join/signin.js` switches sign-in on. It was off until the owner had done the Developer Portal step and the pass service answered the page. Off, no page shows the button or the line below.
 
-Once on, the button shows only at `https://audiomosh.party`. The app still writes invite links to the `github.io` address, where it never shows. So the page at the old address shows a line instead: **To sign in with Discord, open this invite at audiomosh.party.** Its link carries the same invite to the new address, in the part after `#`, which no server sees.
+The button shows only at `https://audiomosh.party`. The app still writes invite links to the `github.io` address, where it never shows. So the page at the old address shows a line instead: **To sign in with Discord, open this invite at audiomosh.party.** Its link carries the same invite to the new address, in the part after `#`, which no server sees.
 
 Nobody has signed in a real Discord account on the page. The automated tests stand in for Discord and run the pass service's own code with a test key.
 
@@ -166,7 +166,7 @@ The browser keeps the pass, its expiry, the display name and the picture's id in
 
 ### Developer Portal step
 
-The owner adds one redirect, and only once the owner has decided about the token that publishes `audiomosh.party` (`docs/design/discord-friends.md`, "What this costs"). Until then `LIVE` stays `false` and the page offers no sign-in.
+The owner adds one redirect, and only once the owner has decided about the token that publishes `audiomosh.party` (`docs/design/discord-friends.md`, "What this costs"). `LIVE` in `signin.js` is turned on only after this step.
 
 1. Open the application in the Developer Portal, then **OAuth2**.
 2. Under **Redirects**, add exactly `https://audiomosh.party/join/discord/` and save.
@@ -203,7 +203,7 @@ While you are signed in and your pass is in date, the lobby shows a slim rail of
 
 ### Who shows
 
-- Only friends who answered in the last few minutes. A friend whose app is closed does not show. Discord gives no online status, and no server holds one: your app asks each friend's app directly, about once a minute, while your lobby is open.
+- Only friends who answered in the last minute. A friend whose app is closed does not show. Discord gives no online status, and no server holds one: your app asks each friend's app directly, every 20 seconds, while your lobby is open.
 - Only friends whose AudioMosh your app has met. Your app learns a friend's device when that friend walks into a room you host, or when their app asks yours. Two friends who never shared a room do not see each other yet.
 - The rail is off while you are signed out, while your pass is out of date, and while you are in a room. In a room your app still answers friends who ask, so they see your room.
 
@@ -219,7 +219,7 @@ AudioMosh answers friends and gives everyone else the same silence. Someone who 
 
 While your lobby is open, your app also publishes its home relay under that key, as a room does. Before friends in the lobby, an app that sat in the lobby could not be reached at all, so for the lobby all of this is new.
 
-While your lobby is open, your app also sends your pass, and so your Discord id, about once a minute to each device it has for a friend on your list, whether or not that device's owner lists you back.
+While your lobby is open, your app also sends your pass, and so your Discord id, every 20 seconds to each device it has for a friend on your list, whether or not that device's owner lists you back.
 
 ### Check friends by hand
 
@@ -228,11 +228,11 @@ Nobody has run this with two real accounts. The automated tests use test keys on
 1. **Settings.** On both computers, **Settings**, **Discord**, **Account** shows the account and a friends count that includes the other person. **Friends can walk in** is on for A.
 2. **First contact.** A hosts a room and sends B an invite link. B joins through the link. Both names show the verified mark. Both leave the room.
 3. **Open in the lobby.** Both sit in the lobby. Within two minutes each rail shows the other's picture, and its card says **Has AudioMosh open**. If only one side shows, wait one more minute: the other side learns the device from the first ask.
-4. **A room shows.** A hosts a room. Within a minute B's rail shows **A's room** with **1 of** the room's size and **Join**.
+4. **A room shows.** A hosts a room. Within 20 seconds B's rail shows **A's room** with **1 of** the room's size and **Join**.
 5. **Walk in.** B presses **Join**. B is in the room with no knock on A's side. A's room lists B with the verified mark.
-6. **Back to the lobby.** B leaves. Within a minute B's rail shows A's room again.
-7. **Setting off.** A turns **Friends can walk in** off. Within a minute B's rail shows A's room with **Ask for an invite link to join.** and no Join.
-8. **Sign out.** B signs out in Settings. B's rail goes away at once. A's rail drops B within three minutes.
+6. **Back to the lobby.** B leaves. Within 20 seconds B's rail shows A's room again.
+7. **Setting off.** A turns **Friends can walk in** off. Within 20 seconds B's rail shows A's room with **Ask for an invite link to join.** and no Join.
+8. **Sign out.** B signs out in Settings. B's rail goes away at once. A's rail drops B within a minute.
 9. **A stranger.** Optional, with a third person C who is signed in and is not A's friend on Discord: C never shows in A's rail, and A never shows in C's.
 
 If a step fails, note the step and the time, and send both computers' logs. The logs hold no pass, token or Discord id.

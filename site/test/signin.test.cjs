@@ -240,8 +240,8 @@ async function until(test) {
 }
 
 /** An invite page at `origin`. `answers` stands in for the network, by URL. */
-// The page as it will run once sign-in is live, unless `live` is false: the file ships with it off.
-const LIVE_OFF = "  var LIVE = false;\n";
+// The page with sign-in on, or with `live: false` switched off, whichever way the file ships.
+const LIVE = /^  var LIVE = (?:true|false);$/m;
 function page({ origin = "https://audiomosh.party", kept = {}, answers = {}, popups = true, framed = false, keeps = true, live = true } = {}) {
   const elements = new Map();
   const element = () => {
@@ -310,8 +310,8 @@ function page({ origin = "https://audiomosh.party", kept = {}, answers = {}, pop
   world.parse = vm.runInContext("JSON.parse", context);
   world.say = (data) => world.channel.onmessage({ data: world.parse(JSON.stringify(data)) });
   const source = read("site/join/signin.js");
-  assert.ok(source.includes(LIVE_OFF));
-  vm.runInContext(live ? source.replace(LIVE_OFF, "  var LIVE = true;\n") : source, context);
+  assert.match(source, LIVE);
+  vm.runInContext(source.replace(LIVE, `  var LIVE = ${live};`), context);
   world.moshPage = window.moshPage;
   world.shows = () => ["discord-out", "discord-wait", "discord-user"].filter((id) => !$(id).hidden).join();
   world.failure = () => ($("discord-failure").hidden ? "" : $("discord-failure").textContent);
@@ -483,7 +483,7 @@ test("the button does not show on the old address or in a frame, and the listene
   }
 });
 
-test("as shipped, audiomosh.party and the old address offer no sign-in yet", async () => {
+test("switched off, audiomosh.party and the old address offer no sign-in", async () => {
   for (const origin of ["https://audiomosh.party", "https://oneeyeturner.github.io"]) {
     const world = page({ origin, live: false });
     await new Promise((r) => setTimeout(r, 50));
