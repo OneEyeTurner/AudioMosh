@@ -1,28 +1,29 @@
 //! The friend link's I/O: answering a friend's ask from the lobby or from inside a room, and
-//! asking each friend's device while the lobby is open. The rules are `mosh_core::friend`.
+//! asking each friend's device while the lobby is open. The rules are `mosh_core::friend`. A
+//! friend whose app speaks the watch stays connected and hears each change (`friend/watch.rs`).
 //!
 //! A [`FriendLink`] is this device's side of the link: its pass, the keys it pins and its friends.
 //! While one is alive, every endpoint of this device answers asks: a [`Lobby`]'s own endpoint, and
 //! a room's, whose accept paths hand friend-link connections to [`sort`]. A room says what it is
 //! through [`in_room`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
 use iroh::endpoint::{Accepting, Connection, RecvStream, SendStream};
-use iroh::{Endpoint, EndpointAddr, SecretKey};
+use iroh::{Endpoint, SecretKey};
 use mosh_core::friend::{
-    ALPN, ASK_EVERY_MS, AskLimiter, Heard, MAX_FRAME, Msg, Seen, hear_answer, hear_ask, room_now,
+    ALPN, ASK_EVERY_MS, AskLimiter, Heard, MAX_FRAME, Msg, Seen, WATCH_ALPN, hear_ask, room_now,
     settle,
 };
 use mosh_core::friends::Friend;
 use mosh_core::ids::{PeerAddr, PeerId};
 use mosh_core::pass::{DiscordId, Pass, PassError, ServiceKey};
 use mosh_core::room::RoomState;
-use tokio::sync::{Semaphore, broadcast, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::host::Slots;
@@ -30,10 +31,15 @@ use crate::net::{self, Relays};
 use crate::room::Shared;
 
 mod invite;
+// Not named `watch`: that is the tokio channel here.
+#[path = "friend/watch.rs"]
+mod watching;
 pub(crate) use invite::Asking;
+use watching::{Event, Reply, Watches};
 
-/// How often the lobby asks each friend's device. A friend's app answers one ask every
-/// [`ASK_EVERY_MS`] once a device has spent its burst, so asking any faster would get silence.
+/// How often the lobby asks each friend's device that it holds no watch on. A friend's app answers
+/// one ask every [`ASK_EVERY_MS`] once a device has spent its burst, so asking any faster would get
+/// silence.
 pub const POLL_EVERY: Duration = Duration::from_secs(20);
 const _: () = assert!(POLL_EVERY.as_millis() > ASK_EVERY_MS as u128);
 /// Asks in a row a friend who answered may miss and still show, so one lost ask does not hide
@@ -169,6 +175,13 @@ impl FriendBook {
         let asked = all.into_iter().take(MAX_DEVICES);
         asked.map(|(_, _, device)| device.to_dial()).collect()
     }
+
+    /// Where to dial `device`. `None` when the book does not hold it.
+    fn hint(&self, device: PeerId) -> Option<PeerAddr> {
+        let mut all = self.friends.values().flatten();
+        all.find(|known| known.key == device)
+            .map(|known| known.hint.clone())
+    }
 }
 
 struct Inner {
@@ -195,6 +208,7 @@ struct Inner {
     revoked: AtomicBool,
     learned: broadcast::Sender<(DiscordId, PeerId)>,
     invites: invite::Invites,
+    watched: watching::Watched,
 }
 
 /// What this process knows about one device key of its own: the link that answers for it and the
@@ -238,14 +252,16 @@ impl FriendLink {
             revoked: AtomicBool::new(false),
             learned: broadcast::Sender::new(64),
             invites: Default::default(),
+            watched: Default::default(),
         });
         local(device, |l| l.link = Arc::downgrade(&inner));
         Ok(Self(inner))
     }
 
     /// Stops this link for good, at once: no endpoint of this device answers on it again, and it
-    /// writes its pass nowhere again, in an answer, an ask or an invite. The app calls it when
-    /// the account signs out or its pass is replaced or runs out.
+    /// writes its pass nowhere again, in an answer, an ask or an invite. The watches it holds end
+    /// at once, and those held on it within a second. The app calls it when the account signs out
+    /// or its pass is replaced or runs out.
     pub fn revoke(&self) {
         self.0.revoked.store(true, Relaxed);
         local(self.0.device, |l| {
@@ -253,6 +269,8 @@ impl FriendLink {
                 l.link = Weak::new();
             }
         });
+        // The round this starts finds the link revoked, and ends the asking.
+        self.0.book_set.send_modify(|n| *n += 1);
     }
 
     fn revoked(&self) -> bool {
@@ -295,21 +313,33 @@ impl FriendLink {
             _ = evicted => return,
             asked = tokio::time::timeout(SERVE_DEADLINE, self.receive(accepting)) => asked,
         };
-        let Ok(Some((conn, send, frame))) = asked else {
+        let Ok(Some((conn, send, recv, frame))) = asked else {
             return;
         };
-        let answered = tokio::time::timeout(SERVE_DEADLINE, self.answer(&conn, send, &frame));
+        let answer = async {
+            if conn.alpn() == WATCH_ALPN {
+                return self.answer_watch(&conn, send, recv, &frame).await;
+            }
+            drop(recv);
+            self.answer(&conn, send, &frame).await
+        };
+        let answered = tokio::time::timeout(SERVE_DEADLINE, answer);
         if !matches!(answered.await, Ok(Some(()))) {
             // Every refusal looks the same from outside.
             conn.close(0u32.into(), b"");
         }
     }
 
-    /// The handshake and the ask's bytes, from a device within its limit.
-    async fn receive(&self, accepting: Accepting) -> Option<(Connection, SendStream, Vec<u8>)> {
+    /// The handshake and the first frame's bytes, from a device within its limit.
+    async fn receive(
+        &self,
+        accepting: Accepting,
+    ) -> Option<(Connection, SendStream, RecvStream, Vec<u8>)> {
         let conn = accepting.await.ok()?;
         let peer = PeerId(*conn.remote_id().as_bytes());
-        let limiter = match self.0.book.borrow().holds(peer) {
+        let in_book = self.0.book.borrow().holds(peer);
+        let limiter = match in_book {
+            _ if conn.alpn() == WATCH_ALPN => self.0.watched.limiter(in_book),
             true => &self.0.limiter,
             false => &self.0.stranger_limiter,
         };
@@ -321,7 +351,7 @@ impl FriendLink {
         if asked.is_none() {
             conn.close(0u32.into(), b"");
         }
-        asked.map(|(send, frame)| (conn, send, frame))
+        asked.map(|(send, recv, frame)| (conn, send, recv, frame))
     }
 
     async fn answer(&self, conn: &Connection, mut send: SendStream, frame: &[u8]) -> Option<()> {
@@ -333,11 +363,7 @@ impl FriendLink {
         if let Ok(Msg::Invite { .. }) = Msg::parse(frame) {
             return self.receive_invite(frame, peer);
         }
-        let slots = match self.0.book.borrow().holds(peer) {
-            true => &self.0.serving,
-            false => &self.0.serving_unknown,
-        };
-        let _slot = slots.clone().try_acquire_owned().ok()?;
+        let _slot = self.answer_slot(peer)?;
         let is_friend = |id| self.0.book.borrow().knows(id);
         let asker = hear_ask(frame, &peer, &self.0.keys, is_friend, unix_ms()).ok()?;
         if self.revoked() {
@@ -351,6 +377,14 @@ impl FriendLink {
         write_frame(&mut send, &answer.to_bytes()).await?;
         let _ = tokio::time::timeout(CLOSE_WAIT, conn.closed()).await;
         Some(())
+    }
+
+    fn answer_slot(&self, peer: PeerId) -> Option<OwnedSemaphorePermit> {
+        let slots = match self.0.book.borrow().holds(peer) {
+            true => &self.0.serving,
+            false => &self.0.serving_unknown,
+        };
+        slots.clone().try_acquire_owned().ok()
     }
 
     fn room(&self, asker: PeerId) -> Option<mosh_core::friend::RoomNow> {
@@ -369,26 +403,6 @@ impl FriendLink {
         if new {
             let _ = self.0.learned.send((discord, device));
         }
-    }
-
-    /// Asks the device at `addr` and checks its answer. `None` for no answer, or one that does
-    /// not count. The link is held only to read it, never across a wait.
-    async fn ask(link: &Weak<Inner>, endpoint: &Endpoint, addr: EndpointAddr) -> Option<Heard> {
-        let asked = async {
-            let conn = endpoint.connect(addr, ALPN).await.ok()?;
-            let peer = PeerId(*conn.remote_id().as_bytes());
-            let (mut send, mut recv) = conn.open_bi().await.ok()?;
-            let ask = Msg::Ask {
-                pass: unrevoked(link)?.0.pass,
-            };
-            write_frame(&mut send, &ask.to_bytes()).await?;
-            let frame = read_frame(&mut recv).await?;
-            conn.close(0u32.into(), b"");
-            let link = link.upgrade()?;
-            let is_friend = |id| link.book.borrow().knows(id);
-            hear_answer(&frame, &peer, &link.keys, is_friend, unix_ms()).ok()
-        };
-        tokio::time::timeout(ASK_DEADLINE, asked).await.ok()?
     }
 }
 
@@ -441,7 +455,7 @@ fn live(me: PeerId) -> Option<FriendLink> {
 /// does for a room connection.
 pub(crate) async fn sort(me: PeerId, mut accepting: Accepting) -> Option<Accepting> {
     match accepting.alpn().await {
-        Ok(alpn) if alpn == ALPN => {
+        Ok(alpn) if alpn == ALPN || alpn == WATCH_ALPN => {
             let link = live(me);
             if let Some(link) = link {
                 tokio::spawn(async move { link.serve(accepting).await });
@@ -474,7 +488,8 @@ pub(crate) fn answer_or_refuse(endpoint: &Endpoint, incoming: iroh::endpoint::In
 }
 
 /// The friend link while the lobby is open: an endpoint of its own that answers friends and asks
-/// each friend's device every [`POLL_EVERY`]. Close it before a room binds this device's key.
+/// each friend's device every [`POLL_EVERY`], unless it holds a watch on it. Close it before a room
+/// binds this device's key.
 pub struct Lobby {
     endpoint: Endpoint,
     seen: watch::Receiver<Vec<Seen>>,
@@ -502,8 +517,8 @@ impl Lobby {
         })
     }
 
-    /// The friends who answer, updated as each answer arrives. One who stops answering goes
-    /// with the second ask in a row they miss.
+    /// The friends who answer, updated as each answer or change arrives. One whose watch is lost
+    /// goes within seconds, and one who is only asked with the second ask in a row they miss.
     pub fn seen(&self) -> watch::Receiver<Vec<Seen>> {
         self.seen.clone()
     }
@@ -551,18 +566,21 @@ async fn poll(endpoint: Endpoint, link: Weak<Inner>, seen: watch::Sender<Vec<See
     };
     // Each friend's last answer, and the asks they have missed since.
     let mut last: HashMap<PeerId, (Heard, u32)> = HashMap::new();
+    let mut watches = Watches::new(link.clone(), endpoint);
     loop {
         book_set.borrow_and_update();
         let round = |l: FriendLink| l.0.book.borrow().round(|d| last.contains_key(d));
         let Some(devices) = unrevoked(&link).map(round) else {
             return;
         };
-        last.retain(|device, _| devices.iter().any(|(known, _)| known == device));
-        let mut waiting = devices.iter().filter_map(|(device, hint)| {
-            crate::addr::dial_addr(&endpoint, *device, hint).map(|addr| (*device, addr))
-        });
+        let in_book = |device: PeerId| devices.iter().any(|(known, _)| *known == device);
+        last.retain(|device, _| in_book(*device));
+        watches.retain(in_book);
+        let mut waiting: VecDeque<PeerId> = devices.iter().map(|(device, _)| *device).collect();
+        // Each device is dialed at most once a round, and not at all while it is watched.
+        let mut dialed = HashSet::new();
         let mut asks = JoinSet::new();
-        ask_more(&mut asks, &mut waiting, &endpoint, &link);
+        ask_more(&mut asks, &mut waiting, &mut dialed, &watches);
         // Each answer shows at once, so a friend who is here never waits on one who is not.
         let show = |last: &HashMap<PeerId, (Heard, u32)>| {
             let heard: Vec<Heard> = last.values().map(|(heard, _)| *heard).collect();
@@ -576,12 +594,8 @@ async fn poll(endpoint: Endpoint, link: Weak<Inner>, seen: watch::Sender<Vec<See
             tokio::select! {
                 Some(done) = asks.join_next() => {
                     match done {
-                        Ok((device, Some(heard))) => {
-                            let Some(link) = link.upgrade().map(FriendLink) else {
-                                return;
-                            };
-                            link.withdraw_closed(&heard);
-                            last.insert(device, (heard, 0));
+                        Ok((device, Some(reply))) => {
+                            last.insert(device, (watches.take(device, reply), 0));
                         }
                         Ok((device, None)) => {
                             let gone = last.get_mut(&device).is_some_and(|(_, missed)| {
@@ -594,7 +608,22 @@ async fn poll(endpoint: Endpoint, link: Weak<Inner>, seen: watch::Sender<Vec<See
                         }
                         Err(_) => {}
                     }
-                    ask_more(&mut asks, &mut waiting, &endpoint, &link);
+                    ask_more(&mut asks, &mut waiting, &mut dialed, &watches);
+                    show(&last);
+                }
+                (device, event) = watches.next() => {
+                    match event {
+                        Event::Heard(heard) => {
+                            last.insert(device, (heard, 0));
+                        }
+                        Event::Due => {
+                            waiting.push_back(device);
+                            ask_more(&mut asks, &mut waiting, &mut dialed, &watches);
+                        }
+                        Event::Gone => {
+                            last.remove(&device);
+                        }
+                    }
                     show(&last);
                 }
                 // A new book starts a new round. Dropping `asks` ends the old one's.
@@ -609,30 +638,39 @@ async fn poll(endpoint: Endpoint, link: Weak<Inner>, seen: watch::Sender<Vec<See
 }
 
 /// Asks the next of a round's `waiting` devices until [`MAX_ASKING`] asks are out, so they go
-/// out in the round's order.
+/// out in the round's order. It skips a device that is watched or that this round `dialed`.
 fn ask_more(
-    asks: &mut JoinSet<(PeerId, Option<Heard>)>,
-    waiting: &mut impl Iterator<Item = (PeerId, EndpointAddr)>,
-    endpoint: &Endpoint,
-    link: &Weak<Inner>,
+    asks: &mut JoinSet<(PeerId, Option<Reply>)>,
+    waiting: &mut VecDeque<PeerId>,
+    dialed: &mut HashSet<PeerId>,
+    watches: &Watches,
 ) {
     while asks.len() < MAX_ASKING {
-        let Some((device, addr)) = waiting.next() else {
+        let Some(device) = waiting.pop_front() else {
             return;
         };
-        let (endpoint, link) = (endpoint.clone(), link.clone());
-        asks.spawn(async move { (device, FriendLink::ask(&link, &endpoint, addr).await) });
+        if watches.holds(device) || !dialed.insert(device) {
+            continue;
+        }
+        let asked = watches.ask(device);
+        asks.spawn(async move { (device, asked.await) });
     }
 }
 
-async fn read_ask(conn: &Connection) -> Option<(SendStream, Vec<u8>)> {
+async fn read_ask(conn: &Connection) -> Option<(SendStream, RecvStream, Vec<u8>)> {
     let (send, mut recv) = conn.accept_bi().await.ok()?;
-    Some((send, read_frame(&mut recv).await?))
+    let frame = read_frame(&mut recv).await?;
+    Some((send, recv, frame))
 }
 
 async fn read_frame(recv: &mut RecvStream) -> Option<Vec<u8>> {
     let mut len = [0; 2];
     recv.read_exact(&mut len).await.ok()?;
+    read_body(recv, len).await
+}
+
+/// The rest of a frame whose two bytes of length were read.
+async fn read_body(recv: &mut RecvStream, len: [u8; 2]) -> Option<Vec<u8>> {
     let len = usize::from(u16::from_be_bytes(len));
     if len > MAX_FRAME {
         return None;
@@ -642,11 +680,17 @@ async fn read_frame(recv: &mut RecvStream) -> Option<Vec<u8>> {
     Some(frame)
 }
 
+/// Writes the last frame of a stream.
 async fn write_frame(send: &mut SendStream, frame: &[u8]) -> Option<()> {
+    write_open(send, frame).await?;
+    send.finish().ok()
+}
+
+/// Writes a frame that more may follow.
+async fn write_open(send: &mut SendStream, frame: &[u8]) -> Option<()> {
     let len = u16::try_from(frame.len()).ok()?;
     send.write_all(&len.to_be_bytes()).await.ok()?;
-    send.write_all(frame).await.ok()?;
-    send.finish().ok()
+    send.write_all(frame).await.ok()
 }
 
 fn unix_ms() -> u64 {

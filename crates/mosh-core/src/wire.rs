@@ -2164,7 +2164,13 @@ mod tests {
                 number
             );
         }
-        for other in [&b"audiomosh/19"[..], b"audiomosh/33", b"audiomosh/2", b""] {
+        for other in [
+            &b"audiomosh/19"[..],
+            b"audiomosh/33",
+            b"audiomosh/34",
+            b"audiomosh/2",
+            b"",
+        ] {
             assert_eq!(Version::from_alpn(other), None);
         }
     }

@@ -225,7 +225,8 @@ While you are signed in and your pass is in date, the lobby shows a slim rail of
 
 ### Who shows
 
-- Only friends who answered in the last minute. A friend whose app is closed does not show. Discord gives no online status, and no server holds one: your app asks each friend's app directly, every 20 seconds, while your lobby is open.
+- Only friends whose app is answering. A friend whose app is closed does not show. Discord gives no online status, and no server holds one: your app connects to each friend's app directly while your lobby is open, and that app tells it each change. A room that opens or closes, its headcount and **Friends can walk in** show within a couple of seconds. A friend who quits goes within about 5 seconds, and one whose computer drops off the network within about 13.
+- A friend on an AudioMosh from before this is asked every 20 seconds instead, so their changes take up to 20 seconds to show, and they go within a minute of quitting.
 - Only friends whose AudioMosh your app knows where to find. Your app gets a friend's device from the sign-in service while they are listed, so two friends who never shared a room see each other. It also learns a device when that friend walks into a room you host, or when their app asks yours.
 - The rail is off while you are signed out, while your pass is out of date, and while you are in a room. In a room your app still answers friends who ask, so they see your room.
 
@@ -243,7 +244,7 @@ AudioMosh answers friends and gives everyone else the same silence. Someone who 
 
 While your lobby is open, your app also publishes its home relay under that key, as a room does. Before friends in the lobby, an app that sat in the lobby could not be reached at all, so for the lobby all of this is new.
 
-While your lobby is open, your app also sends your pass, and so your Discord id, every 20 seconds to each device it has for a friend on your list, whether or not that device's owner lists you back.
+While your lobby is open, your app also sends your pass, and so your Discord id, to each device it has for a friend on your list, whether or not that device's owner lists you back. It sends the pass every 20 seconds until that device's app keeps the connection open to tell yours each change. An app from before this never does. Neither does a friend's app that already tells as many devices as it can, or yours past the 64 it listens to. Those devices get your pass every 20 seconds for as long as your lobby is open.
 
 ### Check friends by hand
 
@@ -251,11 +252,12 @@ Nobody has run this with two real accounts. The automated tests use stand-ins fo
 
 1. **Sign in.** Both sign in. **Settings**, **Discord**, **Account** shows **List this device for Discord friends** ticked, with its text, and a friends count that includes the other person.
 2. **First contact.** Both sit in the lobby. Within two minutes each rail shows the other with **Has AudioMosh open**. If only one side shows, wait one more minute: the other side learns the device from the first ask.
-3. **Walk in.** A hosts a room. Within 20 seconds B's rail shows **A's room** with **Join**. B presses it and is in, with no link and no knock. A sees that B joined from a new device.
-4. **Walk in off.** B leaves. A turns **Friends can walk in** off. Within 20 seconds B's rail shows A's room with **Ask for an invite link to join.** and no Join. A turns it on again.
+3. **Walk in.** A hosts a room. Within a couple of seconds B's rail shows **A's room** with **Join**. B presses it and is in, with no link and no knock. A sees that B joined from a new device.
+4. **Walk in off.** B leaves. A turns **Friends can walk in** off. Within a couple of seconds B's rail shows A's room with **Ask for an invite link to join.** and no Join. A turns it on again.
 5. **Switch off.** B unticks **List this device for Discord friends**. A still sees B, because A's app already met B's device. That is expected.
 6. **A friend who signs in later.** C, a friend of B on Discord who has never shared a room with B, signs in with a fresh config folder. C does not see B. B ticks the switch. With both in the lobby, C sees B within two minutes.
 7. **Sign out.** B signs out. C signs out and in again with a fresh config folder. C does not see B.
 8. **Not a friend.** D is no friend of A on Discord: D never shows for A, and A never for D.
+9. **Quit.** With A and B in the lobby and each in the other's rail, A quits AudioMosh. B's rail drops A within about 5 seconds.
 
 If a step fails, note the step and the time, and send both computers' logs. The logs hold no pass, token, key or Discord id.

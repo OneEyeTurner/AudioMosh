@@ -6,7 +6,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::*;
 use iroh::{EndpointAddr, EndpointId, SecretKey, TransportAddr};
-use mosh_core::friend::{ALPN, ASK_BURST, HostTag, Invite, MAX_ASKERS, Msg, RoomNow, Seen, WalkIn};
+use mosh_core::friend::{
+    ALPN, ASK_BURST, HostTag, Invite, MAX_ASKERS, Msg, RoomNow, Seen, WalkIn, WatchMsg,
+};
 use mosh_core::friend_invite::{INVITE_TTL_MS, Pending};
 use mosh_core::friends::Friends;
 use mosh_core::ids::{PeerAddr, PeerId};
@@ -947,8 +949,9 @@ async fn a_rooms_asking_stops_once_its_link_is_revoked() {
     let at = hint(&peer);
     ada.knows(&[(&bix, at.clone())]);
     let mut seen = room.friends_seen().expect("Ada is signed in");
-    let first = heard(dialed(&peer).await).await.expect("an ask");
-    assert_eq!(Msg::parse(&first), Ok(Msg::Ask { pass: ada.pass }));
+    let first = heard(dialed(&peer).await).await.expect("a watch");
+    let watch = WatchMsg::Watch { pass: ada.pass };
+    assert_eq!(WatchMsg::parse(&first), Ok(watch));
 
     // Each new book starts a round. Revoked while this one's ask dials, it says nothing.
     ada.knows(&[(&bix, at.clone())]);
