@@ -561,9 +561,13 @@ impl DiscordStore {
         if let Some(account) = left {
             // First: a token Discord has revoked removes nothing.
             self.leave_directory(&account.tokens.access).await;
-            // The same user may have signed in again meanwhile.
-            self.discard(&account.tokens, Some(account.profile.id))
-                .await;
+            // The same user may have signed in again meanwhile, or be signing in: a revoke takes
+            // every token Discord gave this app for the user, a waiting sign-in's too.
+            let signing_in = matches!(self.lock().state, State::SigningIn { .. });
+            if !signing_in {
+                self.discard(&account.tokens, Some(account.profile.id))
+                    .await;
+            }
         }
         self.show(unix_ms())
     }
@@ -577,6 +581,10 @@ impl DiscordStore {
         };
         let all = client.remove_account(token, &key, unix_ms());
         if matches!(timeout(LEAVE_WAIT, all).await, Ok(Ok(()))) {
+            return;
+        }
+        // A sign-in since then may have filed this device again, and this would take it out.
+        if !matches!(self.lock().state, State::SignedOut) {
             return;
         }
         let one = client.remove_device(&key, unix_ms());

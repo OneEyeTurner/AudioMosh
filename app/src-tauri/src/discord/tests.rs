@@ -1305,6 +1305,32 @@ async fn a_sign_in_while_a_sign_out_still_removes_keeps_its_tokens() {
 }
 
 #[tokio::test]
+async fn a_sign_out_revokes_nothing_while_a_sign_in_still_waits() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    sign_in(&store, &stub).await;
+    {
+        let mut record = stub.record();
+        record.slow.insert(REMOVE.into());
+        record.slow.insert(PASS.into());
+        // The removal works whichever tokens the stub holds by then, so nothing falls back.
+        let removed = (200, String::new(), br#"{"ok":true}"#.to_vec());
+        record.instead.insert(REMOVE.into(), removed);
+    }
+
+    let again = async {
+        sent(&stub, REMOVE).await;
+        sign_in(&store, &stub).await;
+    };
+    tokio::join!(store.sign_out(), again);
+    // The removal answers while the new sign-in still waits for its pass. A revoke then would
+    // take the new sign-in's tokens too.
+    assert!(stub.record().revoked.is_empty());
+    assert!(folder.has("discord.json"));
+}
+
+#[tokio::test]
 async fn a_failed_check_in_is_tried_again_by_the_upkeep() {
     let stub = Stub::start().await;
     stub.record()
