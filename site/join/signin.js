@@ -720,7 +720,9 @@
      * the one device, signed with its own key. */
     async function removeFromDirectory() {
       try {
-        var response = await request(REMOVE_URL, post(await removeRequest(identity(), Date.now())));
+        var init = post(await removeRequest(identity(), Date.now()));
+        // The tab may close or reload right after the press.
+        var response = await request(REMOVE_URL, Object.assign(init, { keepalive: true }));
         if (response.ok) return;
       } catch (e) {}
       if (state.kind === "signed-out") show(state, NOT_REMOVED);

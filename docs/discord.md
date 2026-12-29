@@ -212,7 +212,7 @@ The browser keeps two records in `localStorage`, beside the page's key:
 
 It keeps them until sign out or until the pass expires, 7 days at most. It never keeps Discord's token, so the page cannot read the list again by itself. The token goes only to Discord and to `api.audiomosh.party`.
 
-**Sign out** removes both records from the browser at once, and then takes the browser's key out of the sign-in service. If the service cannot be reached, the page says so, and the key runs out within 8 days. Sign out cannot end a copy of the pass that someone already took. Only the pass's expiry does that. The page does not revoke the token at Discord, because Discord would then sign the friend's desktop app out too.
+**Sign out** removes both records from the browser at once, and then takes the browser's key out of the sign-in service. If the service cannot be reached, the page says so, and the key runs out within 8 days. Once that request has started, the browser finishes it even if you close or reload the tab. A tab closed or reloaded before it could start, right after the press, leaves the key there until it expires, 7 to 8 days after the last sign-in. Sign out cannot end a copy of the pass that someone already took. Only the pass's expiry does that. The page does not revoke the token at Discord, because Discord would then sign the friend's desktop app out too.
 
 ### Developer Portal step
 

@@ -467,6 +467,7 @@ test("signing in goes through Discord's window to a stored pass, and keeps no to
   for (const { init } of world.requests) {
     assert.deepEqual([init.credentials, init.referrerPolicy, init.redirect, init.cache], ["omit", "no-referrer", "error", "no-store"]);
     assert.ok(init.signal instanceof AbortSignal);
+    assert.equal(init.keepalive, undefined, "only sign-out's removal outlives the tab");
   }
   const sent = new URLSearchParams(String(world.requests[0].init.body));
   assert.deepEqual([...sent.keys()], ["grant_type", "code", "client_id", "redirect_uri", "code_verifier"]);
@@ -1533,6 +1534,7 @@ test("sign out forgets at once and takes this browser out of the directory", asy
   assert.equal(url, REMOVE_URL);
   assert.deepEqual(Object.keys(JSON.parse(init.body)), ["device_key", "timestamp_ms", "signature"], "no token");
   assert.deepEqual([init.method, init.credentials, init.redirect], ["POST", "omit", "error"]);
+  assert.equal(init.keepalive, true, "a tab closed or reloaded now still gets it sent");
   // What the round still says is nobody's now.
   world.rounds[0].say(view());
   assert.equal(world.$("friends").hidden, true);
