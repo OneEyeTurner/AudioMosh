@@ -210,10 +210,12 @@ pub struct Settings {
     pub stage_visual: StageVisual,
     /// Whether Discord shows AudioMosh on the user's profile while they are in a room.
     pub discord_presence: bool,
-    /// Whether a host lets Discord friends ask to join, through an ask-first invite. Only while
-    /// `discord_presence` is on: turning presence off turns this off too, so it needs its own
-    /// opt-in again.
+    /// Whether a host lets Discord friends ask to join, through an ask-first invite. It holds the
+    /// user's own choice only while `discord_join_set` is true; `join_button` says what applies.
     pub discord_join: bool,
+    /// The user ticked or unticked "Put a Join button on my profile" themselves. A field of its
+    /// own, since older builds read `discord_join` and drop this one.
+    pub discord_join_set: bool,
     /// "Friends can walk in": a Discord friend of the host joins without a knock while the room has
     /// space. On by default. Whether the host is signed in is not part of this setting.
     pub friends_walk_in: bool,
@@ -318,6 +320,7 @@ impl Default for Settings {
             stage_visual: StageVisual::default(),
             discord_presence: false,
             discord_join: false,
+            discord_join_set: false,
             friends_walk_in: true,
             avatar: Avatar::default(),
             look: Look::from_old(Avatar::default()),
@@ -410,6 +413,34 @@ impl Settings {
         }
     }
 
+    /// Whether the profile gets the Join button. The user's own choice if they made one, else on
+    /// for a member signed in with Discord. Only while presence is on.
+    ///
+    /// `discord_join == false` alone cannot say "never chose" from "chose off", so
+    /// `discord_join_set` does: false is never chose, true with `discord_join` false is chose
+    /// off. A file without the marker, as older builds write it, chose only if it says on.
+    pub fn join_button(&self, signed_in: bool) -> bool {
+        self.discord_presence
+            && if self.discord_join_set {
+                self.discord_join
+            } else {
+                signed_in
+            }
+    }
+
+    /// With presence off a chosen "on" goes back to "never chose", so a signed-out host needs
+    /// its own opt-in again. A chosen "off" stays.
+    fn normalize_join(&mut self) {
+        if !self.discord_presence && self.discord_join {
+            self.discord_join = false;
+            self.discord_join_set = false;
+        }
+        // Only a tick makes it true, so "on" is always a choice, in a file edited by hand too.
+        if self.discord_join {
+            self.discord_join_set = true;
+        }
+    }
+
     /// The default gain for streams that hold no seat, as the mixer takes it.
     pub fn gain(&self) -> f32 {
         self.volume as f32 / 100.0
@@ -475,9 +506,7 @@ impl Settings {
         if !self.remember_share {
             self.last_apps.clear();
         }
-        if !self.discord_presence {
-            self.discord_join = false;
-        }
+        self.normalize_join();
         if self.saucer.is_none() {
             self.saucer_look = None;
         }
@@ -630,7 +659,10 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
     let stage_bars = field(&obj, "stageBars", |_: &BarStyle| true).unwrap_or(d.stage_bars);
     let temperament = read_temperament(&obj, field(&obj, "chatter", |_: &Chatter| true));
     let volume = field(&obj, "volume", |v: &u32| *v <= MAX_VOLUME).unwrap_or(d.volume);
-    let settings = Settings {
+    let discord_join = field(&obj, "discordJoin", |_: &bool| true).unwrap_or(d.discord_join);
+    // Older builds never write the marker, and only a tick by hand made their `discordJoin` true.
+    let discord_join_set = field(&obj, "discordJoinSet", |_: &bool| true).unwrap_or(discord_join);
+    let mut settings = Settings {
         name: field(&obj, "name", |n: &String| name_ok(n.trim()))
             .map(|n| n.trim().to_owned())
             .unwrap_or(d.name),
@@ -667,8 +699,8 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
             },
         ),
         discord_presence,
-        discord_join: discord_presence
-            && field(&obj, "discordJoin", |_: &bool| true).unwrap_or(d.discord_join),
+        discord_join,
+        discord_join_set,
         friends_walk_in: field(&obj, "friendsWalkIn", |_: &bool| true).unwrap_or(d.friends_walk_in),
         update_channel: field(&obj, "updateChannel", |_: &Channel| true)
             .unwrap_or(d.update_channel),
@@ -704,6 +736,7 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
             && field(&obj, "youtubeSignIn", |_: &bool| true).unwrap_or(d.youtube_sign_in),
         youtube_browser: saved_browser.unwrap_or(d.youtube_browser),
     };
+    settings.normalize_join();
     Some(Loaded {
         settings,
         drawn: avatar.is_none(),
@@ -904,7 +937,7 @@ pub async fn set_settings(
     crate::commands::apply_looks(&app);
     crate::commands::apply_room_control(&app);
     crate::lasers::apply_menu_presence(&app);
-    crate::presence::show(&app, saved.discord_presence, saved.discord_join);
+    crate::presence::sync(&app);
     app.state::<crate::friends_door::FriendsDoor>()
         .set_walk_in(saved.friends_walk_in);
     Ok(saved)
@@ -920,7 +953,7 @@ pub async fn reset_settings(app: AppHandle, store: State<'_, SettingsStore>) -> 
     crate::commands::apply_looks(&app);
     crate::commands::apply_room_control(&app);
     crate::lasers::apply_menu_presence(&app);
-    crate::presence::show(&app, saved.discord_presence, saved.discord_join);
+    crate::presence::sync(&app);
     app.state::<crate::friends_door::FriendsDoor>()
         .set_walk_in(saved.friends_walk_in);
     Ok(saved)
@@ -986,6 +1019,7 @@ mod tests {
             stage_visual: StageVisual::Moons,
             discord_presence: true,
             discord_join: true,
+            discord_join_set: true,
             friends_walk_in: false,
             avatar: Avatar::random([9, 9, 9, 9, 9, 9, 9, 9]),
             look: Look::strict(&[
@@ -1882,31 +1916,98 @@ mod tests {
 
     #[test]
     fn letting_discord_friends_ask_is_off_until_turned_on() {
-        assert!(!Settings::fresh(DRAWN).discord_join);
-        assert!(
-            parse(r#"{"discordPresence":true,"discordJoin":true}"#)
-                .unwrap()
-                .discord_join
-        );
-        assert!(!parse(r#"{"discordJoin":"yes"}"#).unwrap().discord_join);
+        let fresh = Settings::fresh(DRAWN);
+        assert!(!fresh.discord_join && !fresh.discord_join_set);
+        let on = parse(r#"{"discordPresence":true,"discordJoin":true}"#).unwrap();
+        assert!(on.discord_join);
+        let edited =
+            parse(r#"{"discordPresence":true,"discordJoin":true,"discordJoinSet":false}"#).unwrap();
+        assert!(edited.discord_join_set, "on is always a choice");
+        let bad = parse(r#"{"discordJoin":"yes","discordJoinSet":"yes"}"#).unwrap();
+        assert!(!bad.discord_join && !bad.discord_join_set);
     }
 
     #[test]
-    fn turning_presence_off_turns_ask_to_join_off_until_it_is_turned_on_again() {
+    fn a_fresh_file_puts_the_join_button_only_on_a_signed_in_profile() {
+        let s = Settings {
+            discord_presence: true,
+            ..Settings::fresh(DRAWN)
+        };
+        assert!(s.join_button(true));
+        assert!(!s.join_button(false));
+    }
+
+    #[test]
+    fn an_older_file_with_join_off_never_chose() {
+        let s = parse(r#"{"discordPresence":true,"discordJoin":false}"#).unwrap();
+        assert!(!s.discord_join_set);
+        assert!(s.join_button(true));
+        assert!(!s.join_button(false));
+    }
+
+    #[test]
+    fn an_older_file_with_join_on_is_a_choice() {
+        let s = parse(r#"{"discordPresence":true,"discordJoin":true}"#).unwrap();
+        assert!(s.discord_join_set);
+        assert!(s.join_button(true));
+        assert!(s.join_button(false));
+    }
+
+    #[test]
+    fn a_chosen_off_stays_off_through_presence_off_and_on() {
+        let off =
+            parse(r#"{"discordPresence":true,"discordJoin":false,"discordJoinSet":true}"#).unwrap();
+        assert!(!off.join_button(true));
+        let away = Settings {
+            discord_presence: false,
+            ..off
+        }
+        .checked()
+        .unwrap();
+        let back = Settings {
+            discord_presence: true,
+            ..away
+        }
+        .checked()
+        .unwrap();
+        assert!(back.discord_join_set);
+        assert!(!back.join_button(true));
+    }
+
+    #[test]
+    fn turning_presence_off_turns_a_chosen_on_back_into_never_chose() {
         let off = Settings {
             discord_presence: false,
             ..full()
-        };
-        assert!(!off.checked().unwrap().discord_join, "saved off");
+        }
+        .checked()
+        .unwrap();
+        assert!(!off.discord_join && !off.discord_join_set, "saved off");
         // A file an older build saved with presence off and ask on.
         let old = parse(r#"{"discordPresence":false,"discordJoin":true}"#).unwrap();
-        assert!(!old.discord_join);
-        // Presence back on: Ask to Join stays off until its own box is ticked.
+        assert!(!old.discord_join && !old.discord_join_set);
+        // Presence back on: a signed-out host needs to tick the box again.
         let back = Settings {
             discord_presence: true,
             ..old
-        };
-        assert!(!back.checked().unwrap().discord_join);
+        }
+        .checked()
+        .unwrap();
+        assert!(!back.join_button(false));
+        assert!(back.join_button(true));
+    }
+
+    #[test]
+    fn with_presence_off_there_is_never_a_join_button() {
+        for (discord_join, discord_join_set) in [(false, false), (false, true), (true, true)] {
+            let s = Settings {
+                discord_presence: false,
+                discord_join,
+                discord_join_set,
+                ..full()
+            };
+            assert!(!s.join_button(true) && !s.join_button(false));
+        }
     }
 
     #[test]

@@ -39,6 +39,7 @@ function main() {
   if (window.top !== window.self) return;
   var dev = new URLSearchParams(location.search).has("dev");
   var ticket = ticketFrom(location.hash);
+  var lost = !ticket && location.hash.length > 1;
   if (location.hash) {
     // The token leaves the address bar. The browser may have recorded the link already.
     try {
@@ -55,6 +56,12 @@ function main() {
   if (mine) {
     list.insertBefore(mine, list.firstChild);
     mine.className = "mine";
+  }
+  if (lost) {
+    // The link held something that is no invite, as a cut-off link does: say so first.
+    var none = document.getElementById("none");
+    none.className = "no-invite";
+    none.parentNode.insertBefore(none, document.querySelector(".no-invite"));
   }
   if (!ticket) return;
   document.getElementById("open").href = appLink(ticket, dev);
@@ -73,7 +80,9 @@ function main() {
   // Sign-in works only at audiomosh.party, so at the old address signin.js shows this link to the
   // same invite there. The ticket stays in the fragment, which no server sees.
   if (location.origin === OLD_ORIGIN) document.getElementById("moved").href = PAGE + (dev ? "?dev" : "") + "#" + ticket;
-  document.getElementById("none").hidden = true;
+  var noInvite = document.querySelectorAll(".no-invite");
+  for (var j = 0; j < noInvite.length; j++) noInvite[j].hidden = true;
+  document.title = document.getElementById("title").textContent = "Join an AudioMosh room";
   document.getElementById("invite").hidden = false;
   document.getElementById("get").textContent = "No AudioMosh yet?";
 }

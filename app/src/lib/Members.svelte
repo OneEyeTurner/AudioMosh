@@ -7,6 +7,7 @@
   import { AIM, MENU_LABEL } from "./lasers";
   import { findMember } from "./util";
   import { tick } from "svelte";
+  import { joinButton } from "./settings";
   import { hostMenuItems, nextHostTitle, transferConfirmLines } from "./transfer";
   import { holdsStage } from "./seats";
   import { crewLine, quietNote } from "./crew";
@@ -143,7 +144,7 @@
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
           <div class="confirm transfer" role="group" aria-label={`Confirm handing the room to ${m.name}`} data-testid={`transfer-confirm-${m.idx}`} tabindex="-1" onkeydown={(e) => { if (e.key === "Escape") { e.stopPropagation(); cancelTransfer(m.idx); } }}>
             <ul class="lines">
-              {#each transferConfirmLines(m.name, store.gate.knocks.map((k) => k.name), store.settings.discordPresence && store.settings.discordJoin) as line}
+              {#each transferConfirmLines(m.name, store.gate.knocks.map((k) => k.name), joinButton(store.settings, store.discordAccount.kind === "signedIn")) as line}
                 <li>{line}</li>
               {/each}
             </ul>

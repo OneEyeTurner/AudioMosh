@@ -10,7 +10,7 @@
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Join an AudioMosh room</title>
+  <title>Get AudioMosh</title>
   <meta property="og:title" content="Join an AudioMosh room">
   <meta property="og:description" content="Share live computer audio with your friends.">
   <meta property="og:type" content="website">
@@ -21,7 +21,9 @@
 </head>
 <body>
   <main class="card">
-    <h1><img src="icon.png" alt="" width="32" height="32"> Join an AudioMosh room</h1>
+    <!-- The page as written is the one with no invite, which the profile's Get AudioMosh button
+         opens. join.js turns it into the invite page. -->
+    <h1><img src="icon.png" alt="" width="32" height="32"> <span id="title">Get AudioMosh</span></h1>
 
     <section id="invite" hidden>
       <p>A friend invited you to their room.</p>
@@ -62,16 +64,19 @@
       <p class="muted">Listen only. To share music, <a href="#get">get AudioMosh</a>.</p>
     </section>
 
-    <p id="none">This page has no invite in it. Open the invite link again. In Discord, click the link in the message, not the preview card under it. The card leaves the invite out.</p>
+    <p class="no-invite">AudioMosh shares live computer audio with your friends in a room. It is free, for Windows, macOS and Linux.</p>
 
     <section class="downloads">
-      <h2 id="get">Get AudioMosh</h2>
+      <h2 id="get">Downloads</h2>
       <ul id="list">
         <li data-os="windows"><a href="https://github.com/OneEyeTurner/AudioMosh/releases/latest" rel="noreferrer">Windows</a>: pick the <code>.exe</code> installer.</li>
         <li data-os="macos"><a href="https://github.com/OneEyeTurner/AudioMosh/releases/latest" rel="noreferrer">macOS</a>: pick the <code>.dmg</code> and move AudioMosh to Applications.</li>
         <li data-os="linux"><a href="https://github.com/OneEyeTurner/AudioMosh/releases/latest" rel="noreferrer">Linux</a>: pick the <code>.AppImage</code>, make it executable and open it once.</li>
       </ul>
     </section>
+
+    <p class="no-invite">If you pressed Join in Discord and nothing happened, you do not have AudioMosh yet: <a href="#get">get it here</a>.</p>
+    <p id="none" class="muted no-invite">Expected an invite? This page has none in it. Open the invite link again. In Discord, click the link in the message, not the preview card under it. The card leaves the invite out.</p>
   </main>
 </body>
 </html>
