@@ -1790,3 +1790,26 @@ test("the list is not asked while another tab listens, and a tab that starts to 
     world.close();
   }
 });
+
+test("a tab that starts to listen while a round is still getting ready is heard", async () => {
+  const locks = fakeLocks();
+  let release;
+  const held = new Promise((r) => { release = r; });
+  // The other tab takes its lock after this answer was made.
+  locks.query = async () => { await held; return { held: [] }; };
+  const world = await listener({ name: "Webby" }, { locks });
+  try {
+    const round = world.module.askFriends([ADA_PC], [ADA], () => {});
+    const other = new BroadcastChannel("audiomosh.web.listening");
+    other.postMessage("another tab");
+    other.close();
+    await settle();
+    release();
+    await settle();
+    assert.equal(world.asks.length, 0, "no ask, which would cut that tab's room off");
+    assert.deepEqual(await round, { busy: true });
+  } finally {
+    world.asks.forEach((ask) => ask.done());
+    world.close();
+  }
+});

@@ -506,10 +506,8 @@ export async function openFriend({ host, name, context }) {
 export async function askFriends(devices, friends, onView) {
   const locks = globalThis.navigator?.locks;
   const round = async () => {
-    // This tab's own visit shares its connection with the asks.
-    const here = visit && !visit.over;
-    if (!here && locks && (await locks.query()).held.some((lock) => lock.name === LISTENING)) return { busy: true };
-    const { Listener, Lobby } = await load();
+    // Open before the first await, so that a tab which starts to listen during one is heard. The
+    // lock query below tells of one that started before.
     let busy = false;
     const channel = new BroadcastChannel(LISTENING);
     // A tab that starts to listen now takes the round's place.
@@ -521,8 +519,15 @@ export async function askFriends(devices, friends, onView) {
       };
     });
     try {
-      lobby ??= new Lobby();
-      await lobby.ask(identity(), passBytes(), devices, friends, relays(Listener.default_relays()), onView, cancelled);
+      // This tab's own visit shares its connection with the asks.
+      const here = visit && !visit.over;
+      if (!here && locks && (await locks.query()).held.some((lock) => lock.name === LISTENING)) return { busy: true };
+      const { Listener, Lobby } = await load();
+      // lobby.ask connects before it looks at `cancelled`.
+      if (!busy) {
+        lobby ??= new Lobby();
+        await lobby.ask(identity(), passBytes(), devices, friends, relays(Listener.default_relays()), onView, cancelled);
+      }
     } finally {
       channel.close();
     }
