@@ -805,11 +805,11 @@ test("the listener reads the sign-in through window.moshPage: account, signIn an
 
 /** web/www/listen.js itself, beside a stand-in for the built listener, on a page of the few things
  * it touches. `joins` holds one entry for each Listener.join, for the test to answer. */
-async function listener(account, { oldPage = false, oldScript = false } = {}) {
+async function listener(account, { oldPage = false, oldScript = false, locks, storedName = "web tester" } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mosh-listen-"));
   fs.writeFileSync(path.join(dir, "package.json"), '{"type":"module"}');
   fs.copyFileSync(path.join(ROOT, "web/www/listen.js"), path.join(dir, "listen.js"));
-  fs.writeFileSync(path.join(dir, "mosh_listener.js"), "export default async function init() {}\nexport const Listener = globalThis.FakeListener;\n");
+  fs.writeFileSync(path.join(dir, "mosh_listener.js"), "export default async function init() { globalThis.inits.push(1); }\nexport const Listener = globalThis.FakeListener;\nexport const Lobby = globalThis.FakeLobby;\n");
   const elements = new Map();
   const $ = (id) => {
     if (oldPage && !OLD_PAGE_IDS.includes(id)) return null;
@@ -827,9 +827,9 @@ async function listener(account, { oldPage = false, oldScript = false } = {}) {
     }
     return elements.get(id);
   };
-  const world = { $, joins: [], players: [], contexts: 0, account, signIns: 0, cancels: 0 };
+  const world = { $, joins: [], players: [], contexts: 0, account, signIns: 0, cancels: 0, asks: [], inits: [], closed: 0 };
   const moshPage = {
-    store: { get: () => "web tester", set: () => {} },
+    store: { get: () => storedName, set: () => {} },
     identity: () => new Uint8Array(32),
     passBytes: () => new Uint8Array(world.account?.name ? 142 : 0),
     account: () => world.account,
@@ -854,7 +854,7 @@ async function listener(account, { oldPage = false, oldScript = false } = {}) {
         this.destination = {};
       }
       resume() {}
-      close() {}
+      close() { world.closed++; }
     },
     AudioWorkletNode: class {
       constructor() {
@@ -868,8 +868,22 @@ async function listener(account, { oldPage = false, oldScript = false } = {}) {
       }
     },
     fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(0) }),
+    inits: world.inits,
+    FakeLobby: class {
+      ask(key, pass, devices, friends, relays, onView, cancelled) {
+        return new Promise((done) => {
+          const ask = { devices, friends, view: onView, done, cancelled: false };
+          world.asks.push(ask);
+          cancelled.then(() => {
+            ask.cancelled = true;
+            done();
+          });
+        });
+      }
+    },
     FakeListener: {
       default_relays: () => [],
+      join_friend: (host, ...rest) => globalThis.FakeListener.join(host, ...rest),
       join: (ticket, name, key, pass, relays, onEvent, onAudio, cancelled) => new Promise((resolve, reject) => {
         const join = { ticket, name, passed: pass.length, event: onEvent, audio: onAudio, left: false };
         world.joins.push(join);
@@ -886,6 +900,7 @@ async function listener(account, { oldPage = false, oldScript = false } = {}) {
       }),
     },
   };
+  if (locks) globals.navigator = { locks };
   const before = Object.fromEntries(Object.keys(globals).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
   for (const [k, value] of Object.entries(globals)) Object.defineProperty(globalThis, k, { value, configurable: true, writable: true });
   world.close = () => {
@@ -895,9 +910,9 @@ async function listener(account, { oldPage = false, oldScript = false } = {}) {
     }
     fs.rmSync(dir, { recursive: true, force: true });
   };
-  const { open } = await import(pathToFileURL(path.join(dir, "listen.js")).href);
+  world.module = await import(pathToFileURL(path.join(dir, "listen.js")).href);
   world.counters = globals.window.moshListen;
-  await open(TICKET);
+  if (!world.friendOnly) await world.module.open(TICKET);
   world.press = async () => {
     const at = world.joins.length;
     $("join-button").click();
@@ -1587,4 +1602,125 @@ test("a cached index.html from before the list asks Discord for no friends, as i
   const bare = page({ hash: "", missing: NEW_PARTS });
   await settle();
   assert.equal(bare.$("discord").hidden, true);
+});
+
+/** Presses a friend's Listen, as signin.js does. */
+async function friendListen(world, host, name = "Discord Name") {
+  const at = world.joins.length;
+  await world.module.openFriend({ host, name });
+  await until(() => world.joins.length > at);
+  return world.joins[at];
+}
+
+test("a friend's Listen joins the host by its key, under the last name or the Discord one", async () => {
+  const world = await listener({ name: "Webby" });
+  try {
+    const join = await friendListen(world, ADA_PC);
+    assert.deepEqual([join.ticket, join.name, join.passed], [ADA_PC, "web tester", 142]);
+    join.event(room(true));
+    assert.equal(world.shown().status, "You are in the room.");
+    // A refusal that may pass on another try offers Join, which goes back to the same friend.
+    join.event({ type: "ended", reason: "refused", again: true, detail: "A member already uses that name." });
+    assert.equal(world.$("join").hidden, false);
+    world.$("name").value = "other name";
+    const again = await world.press();
+    assert.deepEqual([again.ticket, again.name], [ADA_PC, "other name"]);
+    again.event({ type: "ended", reason: "refused", again: false, detail: "This room is not letting friends walk in." });
+    assert.equal(world.$("join").hidden, true);
+    assert.equal(world.shown().status, "This room is not letting friends walk in.");
+    assert.equal(world.inits.length, 1, "the listener is set up once");
+  } finally {
+    world.close();
+  }
+  for (const [name, taken] of [["  Ada\u200e Lovelace\n", "Ada Lovelace"], ["\u{1F47D}".repeat(40), "\u{1F47D}".repeat(32)], ["\u200f", "Listener"]]) {
+    const world = await listener({ name: "Webby" }, { storedName: null });
+    try {
+      assert.equal((await friendListen(world, ADA_PC, name)).name, taken);
+    } finally {
+      world.close();
+    }
+  }
+});
+
+test("another Listen leaves the room listened to, and the invite stays a press away", async () => {
+  const world = await listener({ name: null, busy: null });
+  try {
+    world.$("invite").hidden = false;
+    const invited = await world.press();
+    invited.event(room(false));
+    assert.equal(world.$("listen").hidden, true);
+    const first = await friendListen(world, ADA_PC);
+    assert.equal(invited.left, true);
+    assert.equal(world.$("listen").hidden, false);
+    assert.equal(world.$("room").hidden, true);
+    const second = await friendListen(world, BIX_PC);
+    assert.equal(first.left, true);
+    assert.equal(second.ticket, BIX_PC);
+    // What the room left behind still says changes nothing.
+    first.event({ type: "ended", reason: "lost", again: true });
+    assert.equal(world.shown().status, "Connecting\u2026");
+    assert.equal(world.closed, 2, "each room left closes its own audio");
+    await world.module.open(TICKET);
+    assert.equal(second.left, true);
+    assert.equal(world.$("join").hidden, false);
+    assert.equal((await world.press()).ticket, TICKET);
+    // A second set of listeners would join twice on one press.
+    await settle();
+    assert.equal(world.joins.length, 4);
+  } finally {
+    world.close();
+  }
+});
+
+/** Web Locks as far as listen.js uses them. */
+function fakeLocks() {
+  const held = [];
+  return {
+    held,
+    query: async () => ({ held: [...held] }),
+    async request(name, options, run) {
+      const lock = { name };
+      held.push(lock);
+      try {
+        return await (run ?? options)();
+      } finally {
+        held.splice(held.indexOf(lock), 1);
+      }
+    },
+  };
+}
+
+test("the list is not asked while another tab listens, and a tab that starts to ends a round", async () => {
+  const locks = fakeLocks();
+  const world = await listener({ name: "Webby" }, { locks });
+  const listening = "audiomosh.web.listening";
+  try {
+    locks.held.push({ name: listening });
+    assert.deepEqual(await world.module.askFriends([ADA_PC], [ADA], () => {}), { busy: true });
+    assert.equal(world.asks.length, 0);
+    locks.held.length = 0;
+
+    const round = world.module.askFriends([ADA_PC], [ADA], () => {});
+    await until(() => world.asks.length === 1);
+    assert.deepEqual([world.asks[0].devices, world.asks[0].friends], [[ADA_PC], [ADA]]);
+    const other = new BroadcastChannel(listening);
+    other.postMessage("another tab");
+    other.close();
+    assert.deepEqual(await round, { busy: true });
+    assert.equal(world.asks[0].cancelled, true);
+
+    // This tab's own room shares its connection, so it asks while it listens.
+    const join = await world.press();
+    assert.deepEqual(locks.held.map((l) => l.name), [listening]);
+    const during = world.module.askFriends([ADA_PC], [ADA], () => {});
+    await until(() => world.asks.length === 2);
+    await settle();
+    assert.equal(world.asks[1].cancelled, false, "its own visit is no other tab's");
+    world.asks[1].done();
+    assert.deepEqual(await during, { busy: false });
+    join.event({ type: "ended", reason: "left", again: true });
+    await until(() => locks.held.length === 0);
+  } finally {
+    world.close();
+  }
 });
