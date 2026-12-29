@@ -237,7 +237,7 @@ test("the sign-in row, and the old address's line, stand above Listen", () => {
   assert.match(html, /<p id="discord-lead">Discord friends walk in without waiting\.<\/p>/);
   assert.match(html, /<h2 id="discord-first" hidden>Sign in with Discord first<\/h2>/);
   assert.match(html, /<p id="discord-why" hidden>Your Discord friends' rooms let you in without waiting\.<\/p>/);
-  assert.match(html, /<p class="muted">AudioMosh sees your Discord account, name and picture, and no friends list\. The host of a room you join sees your Discord account\.<\/p>/);
+  assert.match(html, /<p id="discord-shares" class="muted"><\/p>/);
   assert.match(html, /<p id="discord-next" class="muted" hidden>Now press Listen in the browser\.<\/p>/);
   // In the text's own colour and size, not the small muted print.
   assert.match(html, /<p id="moved-row" hidden>Want to skip waiting in your Discord friends' rooms\? <a id="moved" href="#">Sign in with Discord at audiomosh\.party<\/a>\.<\/p>/);
@@ -251,11 +251,24 @@ test("the sign-in row, and the old address's line, stand above Listen", () => {
 // offers the sign-in, so the offer says it too, under its own button.
 test("the waiting screen's offer says what signing in shares, as the row does", () => {
   const html = read("site/join/index.html");
-  const row = /<div id="discord-out">([^]*?)<\/div>/.exec(html)[1];
   const offer = /<div id="knock-signin" hidden>([^]*?)\n      <\/div>/.exec(html)[1];
-  const shares = /<p class="muted">(AudioMosh sees [^<]*)<\/p>/.exec(row)[1];
-  assert.match(shares, /The host of a room you join sees your Discord account\./);
-  assert.ok(offer.indexOf(`<p class="muted">${shares}</p>`) > offer.indexOf('id="knock-signin-button"'), "under the button");
+  assert.ok(offer.indexOf('<p id="knock-shares" class="muted"></p>') > offer.indexOf('id="knock-signin-button"'), "under the button");
+  // signin.js alone holds the sentence, and writes it into each place (signin.test.cjs).
+  assert.doesNotMatch(html, /AudioMosh sees/);
+});
+
+// The friends list stands under the invite's row and above the player, and with no invite the
+// sign-in row goes above it.
+test("the friends list stands between the invite and the player", () => {
+  const html = read("site/join/index.html");
+  const marks = ['id="invite"', 'id="listen"', 'class="no-invite">AudioMosh shares', 'id="home"', 'id="friends"', 'id="player"', 'id="list"'];
+  const order = marks.map((mark) => html.indexOf(mark));
+  assert.ok(order.every((i) => i >= 0), marks.join());
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
+  // Each control that asks Discord for the friends list has the sentence's place beside it.
+  assert.match(html, /id="see-friends"[^>]*>See friends' rooms<\/button>\s*<p id="see-shares"/);
+  assert.match(html, /id="find-friends"[^>]*>Find new friends<\/button>\s*<\/p>\s*<p id="find-shares"/);
+  assert.match(html, /id="look-again"[^>]*>Look again<\/button>/);
 });
 
 // A zone setting once had browsers keep the page's scripts for 4 hours, so a new index.html ran an
