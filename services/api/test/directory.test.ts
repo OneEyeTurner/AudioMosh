@@ -5,9 +5,11 @@ import { reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:tes
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { checkInMessage, removeMessage } from "../src/directory.ts";
 import worker, { type Env, handle } from "../src/index.ts";
 import { SMALL_ORDER_KEYS, fromHex, requestMessage, toHex } from "../src/pass.ts";
 import { type Account, APP_ID, FRIEND_ID, ME, REDIRECTED_TOKEN, discord as newDiscord, relationship } from "./discord.ts";
+import shared from "./vectors/directory.json";
 import vectors from "./vectors/pass.json";
 
 const PAGE = "https://audiomosh.party";
@@ -157,6 +159,30 @@ const storedRows = () =>
   );
 const relationshipCalls = () => discord.calls.filter((c) => c.path === "/users/@me/relationships").length;
 const runAlarm = () => runDurableObjectAlarm(env.DIRECTORY.getByName("v1"));
+
+describe("the vectors shared with mosh-core", () => {
+  const signed = {
+    deviceKey: fromHex(shared.device_key, 32)!,
+    timestampMs: shared.timestamp_ms,
+    signature: new Uint8Array(64),
+  };
+
+  it("signs the bytes mosh-core signs", async () => {
+    expect(toHex(await checkInMessage({ ...signed, token: shared.token }))).toBe(shared.check_in_message);
+    expect(toHex(await removeMessage({ ...signed, token: null }))).toBe(shared.remove_device_message);
+    expect(toHex(await removeMessage({ ...signed, token: shared.token }))).toBe(shared.remove_account_message);
+  });
+
+  it("answers in the shape mosh-core parses", async () => {
+    const { ada, bix, adaDevice } = await pair();
+    await checkIn(ada, adaDevice);
+    const answer = await checkIn(bix, await newDevice());
+    const sample = JSON.parse(shared.answer.body) as Answer;
+    expect(Object.keys(answer)).toEqual(Object.keys(sample));
+    expect(Object.keys(answer.friends[0]!)).toEqual(Object.keys(sample.friends[0]!));
+    expect(answer.friends).toEqual([listing(ada, adaDevice)]);
+  });
+});
 
 describe("POST /v1/directory", () => {
   it("files the caller's device, and a friend's check-in reads it", async () => {

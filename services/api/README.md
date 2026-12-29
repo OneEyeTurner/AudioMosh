@@ -71,7 +71,7 @@ One row for each listed device, in the SQLite database of one Durable Object (cl
 | `sealed` | 60 | The device's public key, encrypted under a key made from the Discord user id. |
 | `expires_ms` | 8 | When the row runs out. |
 
-A second table, `removed`, holds the `device` or `account` hash of each removal for 10 minutes, with the time the request was signed and the time it was applied. One more value, the check word, says which seed made the hashes.
+A second table, `removed`, holds the `device` or `account` hash of each removal for 10 minutes, with the time the request was signed and the time it was applied. A removal of a device that had no row is held in the object's memory for those 10 minutes and writes nothing, so removals signed by keys made for the purpose cannot spend the plan's daily writes. One more value, the check word, says which seed made the hashes.
 
 No Discord id, name, picture, token, pass, friends list, room, address or IP is stored. The service reads a caller's friends list from Discord with the caller's own token, uses it for that one answer and drops it.
 
