@@ -244,7 +244,7 @@ AudioMosh answers friends and gives everyone else the same silence. Someone who 
 
 While your lobby is open, your app also publishes its home relay under that key, as a room does. Before friends in the lobby, an app that sat in the lobby could not be reached at all, so for the lobby all of this is new.
 
-While your lobby is open, your app also sends your pass, and so your Discord id, to each device it has for a friend on your list, every 20 seconds until that device's app answers, whether or not that device's owner lists you back.
+While your lobby is open, your app also sends your pass, and so your Discord id, to each device it has for a friend on your list, whether or not that device's owner lists you back. It sends the pass every 20 seconds until that device's app keeps the connection open to tell yours each change. An app from before this never does. Neither does a friend's app that already tells as many devices as it can, or yours past the 64 it listens to. Those devices get your pass every 20 seconds for as long as your lobby is open.
 
 ### Check friends by hand
 

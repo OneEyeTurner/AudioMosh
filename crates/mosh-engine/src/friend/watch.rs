@@ -34,6 +34,8 @@ const HEARTBEAT_TICKS: u32 = 3;
 const WRITE_DEADLINE: Duration = Duration::from_secs(2);
 /// The longest one watch lives before the watcher proves its pass again.
 const MAX_WATCH: Duration = Duration::from_secs(600);
+/// The longest the watcher reads one watch. The friend's app ends it first, unless it lies.
+const MAX_READ: Duration = MAX_WATCH.saturating_add(Duration::from_secs(30));
 /// Watches this app answers at once, and how many of them one account may hold.
 const MAX_WATCHERS: usize = 64;
 const MAX_WATCHERS_PER_FRIEND: usize = 4;
@@ -135,9 +137,8 @@ impl FriendLink {
 
     /// What this app would answer `who` now. `None` once it would not answer at all.
     fn would_tell(&self, who: &VerifiedPass) -> Option<Option<RoomNow>> {
-        let entitled = !self.revoked()
-            && self.0.book.borrow().knows(who.discord())
-            && unix_ms() < who.expires_at_ms();
+        let entitled =
+            !self.revoked() && self.0.book.borrow().knows(who.discord()) && who.in_date(unix_ms());
         entitled.then(|| self.room(who.device()))
     }
 }
@@ -208,7 +209,9 @@ struct Open {
     heard: Heard,
     /// Whether a Now has come.
     told: bool,
-    _place: OwnedSemaphorePermit,
+    /// When it is lost, whatever the friend still says.
+    until: Instant,
+    place: OwnedSemaphorePermit,
 }
 
 /// How reading a watch came to a stop.
@@ -244,8 +247,9 @@ pub(super) struct Watches {
     running: JoinSet<(PeerId, Done)>,
     /// When each friend whose watch was lost stops showing.
     fading: HashMap<PeerId, Instant>,
-    /// Counts the losses that dial again at once, with the numbers the friend's app counts
-    /// watches by. A device whose watches keep ending is left to the round.
+    /// Counts each device's watches with the numbers the friend's app counts them by: one for a
+    /// watch the round began, and one for each loss that dials again at once. Past them the
+    /// friend's app would answer with silence, so the device is left to the round.
     quick: AskLimiter,
 }
 
@@ -285,15 +289,23 @@ impl Watches {
         let places = self.places.clone();
         async move {
             let asked = async {
-                let (conn, place) = dial(&link, &endpoint, device, &places).await?;
-                talk(&link, conn, place).await
+                let mut place = places.try_acquire_owned().ok();
+                let conn = dial(&link, &endpoint, device, place.is_some()).await?;
+                talk(&link, conn, &mut place).await
             };
             timeout(ASK_DEADLINE, asked).await.ok()?
         }
     }
 
-    /// Takes a device's answer, and keeps its watch.
+    /// Takes a device's answer to [`Watches::ask`], and keeps its watch.
     pub(super) fn take(&mut self, device: PeerId, reply: Reply) -> Heard {
+        if reply.watch.is_some() {
+            self.quick.allow(device, mono_ms());
+        }
+        self.keep(device, reply)
+    }
+
+    fn keep(&mut self, device: PeerId, reply: Reply) -> Heard {
         self.fading.remove(&device);
         if let Some(open) = reply.watch {
             self.read(device, open);
@@ -345,20 +357,19 @@ impl Watches {
                 Some(Event::Heard(heard))
             }
             Done::Read(_, Read::OnlyAsked) => None,
-            Done::Read(_, Read::Lost) => {
+            Done::Read(Open { place, .. }, Read::Lost) => {
                 self.fading.insert(device, Instant::now() + GRACE);
                 if !self.quick.allow(device, mono_ms()) {
                     return Some(Event::Due);
                 }
                 let (link, endpoint) = (self.link.clone(), self.endpoint.clone());
-                let places = self.places.clone();
                 self.run(device, async move {
-                    let dialed = timeout(GRACE, redial(link, endpoint, device, places)).await;
+                    let dialed = timeout(GRACE, redial(link, endpoint, device, place)).await;
                     Done::Redialed(dialed.ok().flatten())
                 });
                 None
             }
-            Done::Redialed(Some(reply)) => Some(Event::Heard(self.take(device, reply))),
+            Done::Redialed(Some(reply)) => Some(Event::Heard(self.keep(device, reply))),
             Done::Redialed(None) => Some(Event::Due),
         }
     }
@@ -397,6 +408,9 @@ impl Open {
             let (Ok(now), Some(link)) = (hear_now(&frame, self.heard.who), unrevoked(link)) else {
                 return Read::Lost;
             };
+            if Instant::now() >= self.until || !now.who.in_date(unix_ms()) {
+                return Read::Lost;
+            }
             self.told = true;
             link.withdraw_closed(&now);
             if now != self.heard {
@@ -427,78 +441,78 @@ async fn read_next(recv: &mut RecvStream) -> Next {
     }
 }
 
-/// Connects to `device`, offering the watch while there is a place for one. The place comes back
-/// only when the device's app picked the watch.
+/// Connects to `device`, offering the watch beside the ask when `watch` is set.
 async fn dial(
     link: &Weak<Inner>,
     endpoint: &Endpoint,
     device: PeerId,
-    places: &Arc<Semaphore>,
-) -> Option<(Connection, Option<OwnedSemaphorePermit>)> {
+    watch: bool,
+) -> Option<Connection> {
     let hint = unrevoked(link)?.0.book.borrow().hint(device)?;
     let addr = crate::addr::dial_addr(endpoint, device, &hint)?;
-    let place = places.clone().try_acquire_owned().ok();
-    let conn = net::dial_friend(endpoint, addr, place.is_some()).await;
-    let conn = conn.ok()?;
-    let place = place.filter(|_| conn.alpn() == WATCH_ALPN);
-    Some((conn, place))
+    net::dial_friend(endpoint, addr, watch).await.ok()
 }
 
-/// Asks over `conn`, or watches when it has a place, and checks the answer. `None` for no answer,
-/// or one that does not count. The link is held only to read it, never across a wait.
+/// Watches over `conn` when the device's app picked the watch, or asks, and checks the answer.
+/// `None` for no answer, or one that does not count. Only a watch takes `place`. The link is held
+/// only to read it, never across a wait.
 async fn talk(
     link: &Weak<Inner>,
     conn: Connection,
-    place: Option<OwnedSemaphorePermit>,
+    place: &mut Option<OwnedSemaphorePermit>,
 ) -> Option<Reply> {
+    let watched = conn.alpn() == WATCH_ALPN;
     let peer = PeerId(*conn.remote_id().as_bytes());
     let (mut send, mut recv) = conn.open_bi().await.ok()?;
     let pass = unrevoked(link)?.0.pass;
-    let frame = match place {
-        Some(_) => WatchMsg::Watch { pass }.to_bytes(),
-        None => Msg::Ask { pass }.to_bytes(),
+    let frame = match watched {
+        true => WatchMsg::Watch { pass }.to_bytes(),
+        false => Msg::Ask { pass }.to_bytes(),
     };
     write_frame(&mut send, &frame).await?;
     let frame = read_frame(&mut recv).await?;
-    if place.is_none() {
+    if !watched {
         conn.close(0u32.into(), b"");
     }
     let link = FriendLink(link.upgrade()?);
     let is_friend = |id| link.0.book.borrow().knows(id);
     let heard = hear_answer(&frame, &peer, &link.0.keys, is_friend, unix_ms()).ok()?;
     link.withdraw_closed(&heard);
+    let place = place.take_if(|_| watched);
     let watch = place.map(|place| Open {
         _conn: conn,
         recv,
         heard,
         told: false,
-        _place: place,
+        until: Instant::now() + MAX_READ,
+        place,
     });
     Some(Reply { heard, watch })
 }
 
 /// Dials `device` at each of [`REDIAL_AT`] and takes the first answer. The dials overlap, since
 /// one to an endpoint that just went runs for seconds. Only one connection at a time sends its
-/// Watch: a second one would end the first.
+/// Watch: a second one would end the first. They share `place`, the lost watch's own.
 async fn redial(
     link: Weak<Inner>,
     endpoint: Endpoint,
     device: PeerId,
-    places: Arc<Semaphore>,
+    place: OwnedSemaphorePermit,
 ) -> Option<Reply> {
+    let mut place = Some(place);
     let mut dials = JoinSet::new();
     for after in REDIAL_AT {
-        let (link, endpoint, places) = (link.clone(), endpoint.clone(), places.clone());
+        let (link, endpoint) = (link.clone(), endpoint.clone());
         dials.spawn(async move {
             sleep(after).await;
-            dial(&link, &endpoint, device, &places).await
+            dial(&link, &endpoint, device, true).await
         });
     }
     while let Some(dialed) = dials.join_next().await {
-        let Ok(Some((conn, place))) = dialed else {
+        let Ok(Some(conn)) = dialed else {
             continue;
         };
-        if let Some(reply) = talk(&link, conn, place).await {
+        if let Some(reply) = talk(&link, conn, &mut place).await {
             return Some(reply);
         }
     }

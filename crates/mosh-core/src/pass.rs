@@ -170,6 +170,12 @@ impl VerifiedPass {
     pub fn expires_at_ms(&self) -> u64 {
         self.expires_at_ms
     }
+
+    /// Whether the pass still counts at `now_ms`, for whoever holds it past [`Pass::verify`],
+    /// which asks the same.
+    pub fn in_date(&self, now_ms: u64) -> bool {
+        now_ms < self.expires_at_ms.saturating_add(CLOCK_SKEW_MS)
+    }
 }
 
 #[cfg(test)]
@@ -287,14 +293,15 @@ impl Pass {
         if self.issued_at_ms > now_ms.saturating_add(CLOCK_SKEW_MS) {
             return Err(PassError::NotYetValid);
         }
-        if now_ms >= self.expires_at_ms.saturating_add(CLOCK_SKEW_MS) {
-            return Err(PassError::Expired);
-        }
-        Ok(VerifiedPass {
+        let verified = VerifiedPass {
             discord: DiscordId(self.discord),
             device: self.device,
             expires_at_ms: self.expires_at_ms,
-        })
+        };
+        match verified.in_date(now_ms) {
+            true => Ok(verified),
+            false => Err(PassError::Expired),
+        }
     }
 
     fn signed(&self) -> [u8; SIGNED_LEN] {
@@ -586,6 +593,10 @@ pub(crate) mod tests {
             Err(PassError::Expired)
         );
         assert_eq!(check(&bytes, u64::MAX), Err(PassError::Expired));
+
+        let held = check(&bytes, NOW).unwrap();
+        assert!(held.in_date(expires + CLOCK_SKEW_MS - 1));
+        assert!(!held.in_date(expires + CLOCK_SKEW_MS));
     }
 
     #[test]

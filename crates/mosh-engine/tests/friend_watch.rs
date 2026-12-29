@@ -4,25 +4,33 @@
 mod common;
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::*;
-use iroh::endpoint::{ConnectOptions, Connection, QuicTransportConfig, RecvStream, presets};
+use iroh::endpoint::{
+    ConnectOptions, Connection, QuicTransportConfig, RecvStream, SendStream, presets,
+};
 use iroh::{EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
 use mosh_core::friend::{
     ALPN, ASK_BURST, HostTag, Invite, Msg, RoomNow, Seen, WATCH_ALPN, WalkIn, WatchMsg,
 };
 use mosh_core::ids::{PeerAddr, PeerId};
 use mosh_core::invite::InvitePolicy;
-use mosh_core::pass::{KeyId, Pass, ServiceKey};
+use mosh_core::pass::{CLOCK_SKEW_MS, KeyId, PASS_LIFETIME_MS, Pass, ServiceKey};
 use mosh_core::wire::{ALPNS, MAX_MEMBERS};
-use mosh_engine::{Endpoint, FriendBook, FriendLink, Lobby, Relays, Room, bind, test_pass};
+use mosh_engine::{Endpoint, FriendBook, FriendLink, Lobby, Relays, Room, bind};
 use tokio::net::UdpSocket;
 use tokio::sync::watch;
 
 const ADA: u64 = 80_351_110_224_678_912;
 const BIX: u64 = 80_351_110_224_678_913;
 const CY: u64 = 80_351_110_224_678_914;
+
+/// How long a test waits for what must come. Only a hang or a break reaches it.
+const PATIENCE: Duration = Duration::from_secs(30);
+/// A change that was pushed shows in 1 s, and one that waited for the round in up to 20 s. This
+/// tells them apart on a machine that stalls.
+const PUSHED: f64 = 5.0;
 
 fn service() -> SecretKey {
     SecretKey::from_bytes(&[7; 32])
@@ -37,14 +45,27 @@ struct Person {
     link: FriendLink,
 }
 
+fn unix_ms() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    since.as_millis() as u64
+}
+
 fn person(discord: u64) -> Person {
+    person_until(discord, unix_ms() + PASS_LIFETIME_MS)
+}
+
+/// Someone whose pass counts until `counts_until`, which is its expiry and the clock skew.
+fn person_until(discord: u64, counts_until: u64) -> Person {
     let pinned = vec![ServiceKey {
         id: KeyId(1),
         public: *service().public().as_bytes(),
     }];
     let secret = SecretKey::generate();
     let device = PeerId(*secret.public().as_bytes());
-    let pass = test_pass(&service(), KeyId(1), discord, device).unwrap();
+    let expires = counts_until - CLOCK_SKEW_MS;
+    let issued = expires - PASS_LIFETIME_MS;
+    let sign = |m: &[u8]| service().sign(m).to_bytes();
+    let pass = Pass::sign_with(KeyId(1), discord, device, issued, expires, sign).unwrap();
     let link = FriendLink::new(pinned, pass, device).unwrap();
     Person {
         discord,
@@ -99,7 +120,7 @@ fn dial(device: PeerId, hint: &PeerAddr) -> EndpointAddr {
 /// Seconds until `seen` matches, from now.
 async fn secs_until(seen: &mut watch::Receiver<Vec<Seen>>, pred: impl Fn(&[Seen]) -> bool) -> f64 {
     let from = Instant::now();
-    let found = tokio::time::timeout(Duration::from_secs(20), seen.wait_for(|s| pred(s)));
+    let found = tokio::time::timeout(PATIENCE, seen.wait_for(|s| pred(s)));
     found
         .await
         .expect("the lobby showed the change in time")
@@ -126,25 +147,26 @@ async fn ada_watches(ada: &Person, bix: &Person) -> (Lobby, Lobby, watch::Receiv
     (ada_lobby, bix_lobby, seen)
 }
 
-/// Runs `secs` of the lobbies' clocks in a moment, in steps short enough that every timer and the
-/// packets it sends keep their order. Needs a test's own single-threaded runtime.
+/// Runs `secs` of the lobbies' clocks in a moment.
 async fn skip(secs: u64) {
-    skip_by(1, secs, Duration::from_millis(5)).await;
+    skip_to(tokio::time::Instant::now(), secs).await;
 }
 
-/// `steps` steps of `secs` seconds, with `real` time after each for its packets.
-async fn skip_by(secs: u64, steps: u64, real: Duration) {
-    for _ in 0..steps {
+/// Runs the lobbies' clocks to `secs` seconds after `from`, in steps short enough that every timer
+/// and the packets it sends keep their order. Needs a test's own single-threaded runtime.
+async fn skip_to(from: tokio::time::Instant, secs: u64) {
+    while from.elapsed() < Duration::from_secs(secs) {
         tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(secs)).await;
+        tokio::time::advance(Duration::from_secs(1)).await;
         tokio::time::resume();
-        tokio::time::sleep(real).await;
+        // For the step's packets.
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
 /// How long each change takes to show, from the moment the friend's app makes it.
 #[tokio::test]
-async fn each_change_shows_within_two_seconds_and_a_friend_who_quits_goes_in_five() {
+async fn each_change_is_pushed_and_a_friend_who_quits_goes_after_the_grace() {
     let (ada, bix) = (person(ADA), person(BIX));
     let (_ada_lobby, bix_lobby, mut seen) = ada_watches(&ada, &bix).await;
 
@@ -163,8 +185,11 @@ async fn each_change_shows_within_two_seconds_and_a_friend_who_quits_goes_in_fiv
     room.end().await;
     let closed = secs_until(&mut seen, here).await;
 
+    // From before the close, so a slow close cannot make the grace look short.
+    let from = Instant::now();
     bix_lobby.close().await;
-    let quit = secs_until(&mut seen, |s| s.is_empty()).await;
+    secs_until(&mut seen, |s| s.is_empty()).await;
+    let quit = from.elapsed().as_secs_f64();
 
     println!("room opened  -> shown   {opened:4.2} s");
     println!("guest joined -> shown   {headcount:4.2} s");
@@ -172,9 +197,9 @@ async fn each_change_shows_within_two_seconds_and_a_friend_who_quits_goes_in_fiv
     println!("room closed  -> gone    {closed:4.2} s");
     println!("friend quit  -> dropped {quit:4.2} s");
     for shown in [opened, headcount, walk_in, closed] {
-        assert!(shown < 2.0, "{shown}");
+        assert!(shown < PUSHED, "{shown}");
     }
-    assert!((4.0..6.5).contains(&quit), "{quit}");
+    assert!((4.0..12.0).contains(&quit), "{quit}");
 }
 
 /// A socket at one address that carries one dialer's packets to wherever [`Forward::to`] last
@@ -224,7 +249,7 @@ impl Forward {
 /// What the app does on Host: the lobby closes, and a room binds the same key at a new address.
 /// Then back. Ada holds one address for Bix throughout, and never sees them leave.
 #[tokio::test]
-async fn a_friend_who_moves_between_lobby_and_room_shows_the_room_within_three_seconds() {
+async fn a_friend_who_moves_between_lobby_and_room_never_leaves_the_rail() {
     let (ada, bix) = (person(ADA), person(BIX));
     let (ada_lobby, bix_lobby) = (ada.lobby().await, bix.lobby().await);
     bix.knows(&ada, PeerAddr::default());
@@ -243,7 +268,7 @@ async fn a_friend_who_moves_between_lobby_and_room_shows_the_room_within_three_s
     let shown = secs_until(&mut seen, |s| s.is_empty() || in_a_room(s)).await;
     println!("lobby -> room shown {shown:4.2} s after the room is up");
     assert!(in_a_room(&seen.borrow()), "Bix never left the lobby");
-    assert!(shown < 3.0, "{shown}");
+    assert!(shown < PUSHED, "{shown}");
 
     room.end().await;
     let back = bix.lobby().await;
@@ -251,7 +276,35 @@ async fn a_friend_who_moves_between_lobby_and_room_shows_the_room_within_three_s
     let shown = secs_until(&mut seen, |s| s.is_empty() || here(s)).await;
     println!("room -> lobby shown {shown:4.2} s after the lobby is up");
     assert!(here(&seen.borrow()), "Bix never left the lobby");
-    assert!(shown < 3.0, "{shown}");
+    assert!(shown < PUSHED, "{shown}");
+}
+
+/// The next watch on `peer`, answered as `who` in no room. The caller says the rest.
+async fn answers(peer: &Endpoint, who: &Person) -> (Connection, SendStream, RecvStream) {
+    loop {
+        let incoming = peer.accept().await.expect("the endpoint is open");
+        // A dial that lost to another one ends before its stream.
+        let Ok(conn) = incoming.await else { continue };
+        let Ok((mut send, recv)) = conn.accept_bi().await else {
+            continue;
+        };
+        assert_eq!(conn.alpn(), WATCH_ALPN);
+        tell(&mut send, &answer(who, None).unwrap()).await.unwrap();
+        return (conn, send, recv);
+    }
+}
+
+async fn tell(send: &mut SendStream, frame: &[u8]) -> Option<()> {
+    let len = (frame.len() as u16).to_be_bytes();
+    send.write_all(&[&len, frame].concat()).await.ok()
+}
+
+/// Repeats a heartbeat for as long as the watcher holds the watch.
+async fn beats(mut send: SendStream) {
+    let now = WatchMsg::Now { room: None }.to_bytes();
+    while tell(&mut send, &now).await.is_some() {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
 }
 
 /// A watch as a peer that writes the bytes itself.
@@ -277,7 +330,7 @@ impl RawWatch {
             self.recv.read_exact(&mut frame).await.ok()?;
             Some(frame)
         };
-        tokio::time::timeout(WAIT, read)
+        tokio::time::timeout(PATIENCE, read)
             .await
             .expect("a frame or a close in time")
     }
@@ -285,7 +338,7 @@ impl RawWatch {
     /// Waits for the peer's close, which gives code 0 and no reason, and says how long it took.
     async fn closed(&self) -> Duration {
         let from = Instant::now();
-        let why = tokio::time::timeout(WAIT, self.conn.closed()).await;
+        let why = tokio::time::timeout(PATIENCE, self.conn.closed()).await;
         match why.expect("the peer closed in time") {
             iroh::endpoint::ConnectionError::ApplicationClosed(why) => {
                 assert_eq!((why.error_code, why.reason.len()), (0u32.into(), 0));
@@ -299,8 +352,7 @@ impl RawWatch {
 /// Sends one frame on a new stream and leaves the stream open.
 async fn say(conn: &Connection, frame: &[u8]) -> RecvStream {
     let (mut send, recv) = conn.open_bi().await.expect("a stream");
-    let len = (frame.len() as u16).to_be_bytes();
-    let _ = send.write_all(&[&len, frame].concat()).await;
+    let _ = tell(&mut send, frame).await;
     // Dropping it would end the stream, which a watcher may do.
     recv
 }
@@ -326,13 +378,14 @@ async fn a_watcher_gets_the_answer_and_then_heartbeats() {
     bix.knows(&ada, PeerAddr::default());
     let to = dial(bix.device, &lobby.hint());
     let endpoint = ada.endpoint().await;
+    // From before the watch, so a slow start cannot make the first silence look short.
+    let from = Instant::now();
     let mut held = RawWatch::open(&endpoint, to, &watch_frame(&ada)).await;
     assert_eq!(held.frame().await, answer(&bix, None));
-    let from = Instant::now();
-    let idle = WatchMsg::Now { room: None }.to_bytes();
-    assert_eq!(held.frame().await, Some(idle));
+    let idle = Some(WatchMsg::Now { room: None }.to_bytes());
+    assert_eq!(held.frame().await, idle);
     let quiet = from.elapsed().as_secs_f64();
-    assert!((2.5..4.5).contains(&quiet), "{quiet}");
+    assert!((2.5..7.5).contains(&quiet), "{quiet}");
 
     let _room = bix.hosts().await;
     let room = Some(RoomNow {
@@ -341,7 +394,11 @@ async fn a_watcher_gets_the_answer_and_then_heartbeats() {
         capacity: MAX_MEMBERS as u8,
         walk_in: WalkIn::No,
     });
-    assert_eq!(held.frame().await, Some(WatchMsg::Now { room }.to_bytes()));
+    let mut told = held.frame().await;
+    while told == idle {
+        told = held.frame().await;
+    }
+    assert_eq!(told, Some(WatchMsg::Now { room }.to_bytes()));
 }
 
 #[tokio::test]
@@ -379,14 +436,14 @@ async fn unfriending_and_revoking_each_end_a_watch() {
     let mut held = RawWatch::open(&endpoint, to.clone(), &watch_frame(&ada)).await;
     assert_eq!(held.frame().await, answer(&bix, None));
     bix.link.set_book(FriendBook::default());
-    assert!(held.closed().await < Duration::from_secs(2));
+    assert!(held.closed().await.as_secs_f64() < PUSHED);
     assert_eq!(held.frame().await, None);
 
     bix.knows(&ada, PeerAddr::default());
     let mut held = RawWatch::open(&endpoint, to, &watch_frame(&ada)).await;
     assert_eq!(held.frame().await, answer(&bix, None));
     bix.link.revoke();
-    assert!(held.closed().await < Duration::from_secs(2));
+    assert!(held.closed().await.as_secs_f64() < PUSHED);
 }
 
 #[tokio::test]
@@ -400,16 +457,100 @@ async fn dropping_the_link_ends_the_watches_on_a_room() {
     let mut held = RawWatch::open(&endpoint, to, &watch_frame(&ada)).await;
     assert!(held.frame().await.is_some());
     drop(bix.link);
-    assert!(held.closed().await < Duration::from_secs(2));
+    assert!(held.closed().await.as_secs_f64() < PUSHED);
 }
 
 #[tokio::test]
 async fn a_watcher_that_revokes_its_link_ends_the_watches_it_holds() {
     let (ada, bix) = (person(ADA), person(BIX));
-    let (_ada_lobby, _bix_lobby, mut seen) = ada_watches(&ada, &bix).await;
+    let peer = bix.endpoint().await;
+    let lobby = ada.lobby().await;
+    ada.knows(&bix, hint(&peer));
+    let mut seen = lobby.seen();
+    let (held, _) = tokio::join!(answers(&peer, &bix), secs_until(&mut seen, here));
+    let from = Instant::now();
     ada.link.revoke();
-    let ended = tokio::time::timeout(WAIT, seen.wait_for(|_| false)).await;
+    let ended = tokio::time::timeout(PATIENCE, seen.wait_for(|_| false)).await;
     assert!(ended.expect("the asking ended").is_err());
+    // The lobby's endpoint is still open, and Bix's silence would end the watch only at 8 s.
+    let gone = tokio::time::timeout(PATIENCE, held.0.closed()).await;
+    gone.expect("Bix saw the watch end");
+    assert!(from.elapsed().as_secs_f64() < PUSHED);
+}
+
+/// A pass admits its device until its expiry and the clock skew, and a watch lasts as long.
+#[tokio::test]
+async fn a_watch_ends_when_the_watchers_pass_stops_counting() {
+    let counts_until = unix_ms() + 8_000;
+    let (ada, bix) = (person_until(ADA, counts_until), person(BIX));
+    let lobby = bix.lobby().await;
+    bix.knows(&ada, PeerAddr::default());
+    let to = dial(bix.device, &lobby.hint());
+    let endpoint = ada.endpoint().await;
+    let mut held = RawWatch::open(&endpoint, to, &watch_frame(&ada)).await;
+    assert_eq!(held.frame().await, answer(&bix, None));
+    while held.frame().await.is_some() {}
+    let past = unix_ms().checked_sub(counts_until);
+    let past = past.expect("the watch lived as long as the pass counted");
+    assert!(past < 5_000, "{past} ms");
+    held.closed().await;
+}
+
+/// Bix's app goes on after its pass stops counting, and Ada's lobby drops it all the same.
+#[tokio::test]
+async fn a_friend_whose_pass_stops_counting_leaves_the_rail() {
+    let counts_until = unix_ms() + 8_000;
+    let (ada, bix) = (person(ADA), person_until(BIX, counts_until));
+    let peer = bix.endpoint().await;
+    let lobby = ada.lobby().await;
+    ada.knows(&bix, hint(&peer));
+    let mut seen = lobby.seen();
+    let (held, _) = tokio::join!(answers(&peer, &bix), secs_until(&mut seen, here));
+    let (_conn, send, _recv) = held;
+    let beating = tokio::spawn(beats(send));
+    secs_until(&mut seen, |s| s.is_empty()).await;
+    assert!(unix_ms() >= counts_until);
+    beating.await.expect("Ada's app closed the watch");
+}
+
+/// Bix's app never ends the watch, as an honest one does at ten minutes.
+#[tokio::test]
+async fn a_watcher_leaves_a_watch_that_outlives_ten_minutes() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let peer = bix.endpoint().await;
+    let lobby = ada.lobby().await;
+    ada.knows(&bix, hint(&peer));
+    let mut seen = lobby.seen();
+    let (held, _) = tokio::join!(answers(&peer, &bix), secs_until(&mut seen, here));
+    let from = tokio::time::Instant::now();
+    let (conn, send, _recv) = held;
+    let _beating = tokio::spawn(beats(send));
+    skip_to(from, 605).await;
+    assert!(conn.close_reason().is_none(), "the honest end comes first");
+    skip_to(from, 635).await;
+    let left = tokio::time::timeout(Duration::from_secs(5), conn.closed()).await;
+    left.expect("Ada's app left the watch");
+}
+
+/// Bix's app breaks each watch right after its Answer. It would answer a burst of four and meet a
+/// fifth with silence, so Ada's app leaves that one to the round.
+#[tokio::test]
+async fn a_burst_of_lost_watches_stays_within_what_the_friends_app_answers() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let peer = bix.endpoint().await;
+    let _lobby = ada.lobby().await;
+    ada.knows(&bix, hint(&peer));
+    let mut watches = 0;
+    // Longer than the four quick dials take, and short of the next round.
+    let quick = Duration::from_secs(6);
+    while let Ok((conn, mut send, _recv)) = tokio::time::timeout(quick, answers(&peer, &bix)).await
+    {
+        watches += 1;
+        // The length of a frame longer than any may be.
+        send.write_all(&u16::MAX.to_be_bytes()).await.unwrap();
+        conn.closed().await;
+    }
+    assert_eq!(watches, ASK_BURST);
 }
 
 #[tokio::test]
@@ -456,12 +597,17 @@ async fn an_account_past_its_four_watches_is_answered_as_an_ask_is() {
         let to = dial(bix.device, &lobby.hint());
         let endpoint = device.endpoint().await;
         let mut watch = RawWatch::open(&endpoint, to, &watch_frame(device)).await;
-        assert_eq!(watch.frame().await, answer(&bix, None));
+        if held.len() < 4 {
+            assert_eq!(watch.frame().await, answer(&bix, None));
+        } else {
+            // One read to the end, since the answerer closes the connection after 2 s.
+            let all = watch.recv.read_to_end(1024).await;
+            let all = all.expect("the stream ends after the answer");
+            assert_eq!(all[2..], answer(&bix, None).unwrap());
+        }
         held.push((endpoint, watch));
     }
-    let (_, mut fifth) = held.pop().unwrap();
-    let ended = fifth.recv.read(&mut [0]).await;
-    assert_eq!(ended.unwrap(), None, "the stream ends after the answer");
+    held.pop();
     for (_, watch) in &mut held {
         assert!(watch.frame().await.is_some(), "the first four go on");
     }
@@ -474,18 +620,13 @@ async fn a_friend_whose_app_holds_no_watch_stays_by_the_round() {
     let peer = bix.endpoint().await;
     let lobby = ada.lobby().await;
     ada.knows(&bix, hint(&peer));
-    let answers = async {
-        let conn = peer.accept().await.unwrap().await.unwrap();
-        assert_eq!(conn.alpn(), WATCH_ALPN);
-        let (mut send, _recv) = conn.accept_bi().await.unwrap();
-        let frame = answer(&bix, None).unwrap();
-        send.write_all(&144u16.to_be_bytes()).await.unwrap();
-        send.write_all(&frame).await.unwrap();
+    let asked = async {
+        let (conn, mut send, _recv) = answers(&peer, &bix).await;
         send.finish().unwrap();
         conn.closed().await;
     };
     let mut seen = lobby.seen();
-    tokio::join!(answers, secs_until(&mut seen, here));
+    tokio::join!(asked, secs_until(&mut seen, here));
     // Past the grace a lost watch gets, and short of the next round.
     skip(10).await;
     assert!(here(&seen.borrow()));
@@ -499,20 +640,15 @@ async fn a_friend_whose_machine_vanishes_is_gone_in_thirteen_seconds() {
     let lobby = ada.lobby().await;
     ada.knows(&bix, hint(&peer));
     let mut seen = lobby.seen();
-    let answers = async {
-        let conn = peer.accept().await.unwrap().await.unwrap();
-        let (mut send, recv) = conn.accept_bi().await.unwrap();
-        let frame = answer(&bix, None).unwrap();
-        send.write_all(&144u16.to_be_bytes()).await.unwrap();
-        send.write_all(&frame).await.unwrap();
-        (conn, send, recv)
-    };
     // QUIC keeps the connection alive: only the watch is silent.
-    let (_held, _) = tokio::join!(answers, secs_until(&mut seen, here));
-    skip(6).await;
+    let (_held, _) = tokio::join!(answers(&peer, &bix), secs_until(&mut seen, here));
+    let from = tokio::time::Instant::now();
+    skip_to(from, 6).await;
     assert!(here(&seen.borrow()));
-    skip(8).await;
-    secs_until(&mut seen, |s| s.is_empty()).await;
+    skip_to(from, 13).await;
+    let gone = seen.wait_for(|s| s.is_empty());
+    let gone = tokio::time::timeout(Duration::from_secs(2), gone).await;
+    gone.expect("gone by then").unwrap();
 }
 
 #[tokio::test]
@@ -524,9 +660,10 @@ async fn a_watch_ends_after_ten_minutes() {
     let endpoint = ada.endpoint().await;
     let mut held = RawWatch::open(&endpoint, to, &watch_frame(&ada)).await;
     assert_eq!(held.frame().await, answer(&bix, None));
-    skip_by(2, 285, Duration::from_millis(5)).await;
+    let from = tokio::time::Instant::now();
+    skip_to(from, 570).await;
     assert!(held.conn.close_reason().is_none());
-    skip(32).await;
+    skip_to(from, 601).await;
     held.closed().await;
 }
 
@@ -537,12 +674,13 @@ async fn a_watch_that_runs_out_is_renewed_and_nobody_leaves_the_rail() {
     let (_ada_lobby, _bix_lobby, mut seen) = ada_watches(&ada, &bix).await;
     let mut all = seen.clone();
     let stays = tokio::spawn(async move { all.wait_for(|s| s.is_empty()).await.is_err() });
-    skip_by(2, 290, Duration::from_millis(5)).await;
-    // Slowly past the end, since the new watch needs whole handshakes.
-    skip_by(1, 25, Duration::from_millis(150)).await;
+    let from = tokio::time::Instant::now();
+    skip_to(from, 597).await;
+    // In real time past the end and the grace, since the new watch needs whole handshakes.
+    tokio::time::sleep_until(from + Duration::from_secs(607)).await;
     let _room = bix.hosts().await;
     let shown = secs_until(&mut seen, in_a_room).await;
-    assert!(shown < 2.0, "{shown}");
+    assert!(shown < PUSHED, "{shown}");
     assert!(!stays.is_finished(), "Bix left the rail");
 }
 
@@ -562,7 +700,7 @@ async fn an_invite_goes_with_the_room_it_is_for() {
     let mut invites = ada.link.invites();
     assert_eq!(invites.borrow_and_update().len(), 1);
     room.end().await;
-    let gone = tokio::time::timeout(WAIT, invites.wait_for(|i| i.is_empty())).await;
+    let gone = tokio::time::timeout(PATIENCE, invites.wait_for(|i| i.is_empty())).await;
     gone.expect("the invite went with the room").unwrap();
 }
 
