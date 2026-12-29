@@ -238,7 +238,7 @@ So the page cannot check in again by itself. What follows from that:
 
 The friends record lives only beside a sign-in. Every read of it first reads the sign-in record, and deletes the friends record when there is none or its pass is out of date. A probe showed why: with a pass out of date the page shows signed out with no Sign out button, and a tab still running an older script signs out without knowing the new record.
 
-Not kept: the token, the whole friends list, pictures, and what any friend answered.
+Not kept: the token, the whole friends list, pictures, and what any friend answered. The record's order does show which keys answered last, since they and their friends move to the front so that the next round asks them first.
 
 ### Reaching a device from a browser
 
