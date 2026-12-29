@@ -1,4 +1,4 @@
-// Asks a deployed pass service the five questions that need no Discord account, and fails unless
+// Asks a deployed pass service the eight questions that need no Discord account, and fails unless
 // each gets its documented answer. Run with `npm run probe`, or `npm run probe -- <origin>`.
 //
 //   GET  /healthz                                  200 {"ok":true}
@@ -6,18 +6,23 @@
 //   OPTIONS /v1/pass from https://example.com      405, which allows no origin
 //   POST /v1/pass, signed by another key           401 bad_signature
 //   POST /v1/pass, well signed, with a junk token  401 discord_refused_token
+//   POST /v1/directory, well signed, junk token    401 discord_refused_token
+//   POST /v1/directory/remove, by another key      401 bad_signature
+//   POST /v1/directory/remove, this device         200 {"ok":true}, which needs the Durable Object
 //
 // The device key is made here and thrown away, and the token is the word "junk". With `--unkeyed`,
 // a service that answers 500 misconfigured passes with a warning: the first deploy comes before the
 // key. When Discord itself fails, the service answers 502 discord_unavailable to the junk token,
 // which is a warning too, since the service did its part.
-import { generateKeyPairSync, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 
 import { requestMessage, toHex } from "../src/pass.ts";
 
 const args = process.argv.slice(2);
 const unkeyed = args.includes("--unkeyed");
 const origin = args.find((arg) => !arg.startsWith("--")) ?? "https://api.audiomosh.party";
+
+type Device = ReturnType<typeof device>;
 
 function device() {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -49,7 +54,7 @@ async function preflight(from: string): Promise<Answer> {
   return { status: response.status, body: { allows: response.headers.get("access-control-allow-origin") } };
 }
 
-function askForPass(signer: ReturnType<typeof device>, named: Uint8Array): Promise<Answer> {
+function askForPass(signer: Device, named: Uint8Array): Promise<Answer> {
   const timestampMs = Date.now();
   const signature = sign(null, requestMessage(named, timestampMs), signer.privateKey);
   return ask("/v1/pass", {
@@ -63,6 +68,31 @@ function askForPass(signer: ReturnType<typeof device>, named: Uint8Array): Promi
     }),
   });
 }
+
+// The two messages of docs/design/friend-directory.md (Who may write, How a user removes
+// themselves), written here because src/directory.ts loads only in the Workers runtime.
+function askDirectory(path: string, domain: string, token: string | null, signer: Device, named: Uint8Array) {
+  const timestampMs = Date.now();
+  const time = Buffer.alloc(8);
+  time.writeBigUInt64BE(BigInt(timestampMs));
+  const tail = token === null ? Buffer.alloc(0) : createHash("sha256").update(token).digest();
+  const signature = sign(null, Buffer.concat([Buffer.from(domain), named, time, tail]), signer.privateKey);
+  return ask(path, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      ...(token === null ? {} : { token }),
+      device_key: toHex(named),
+      timestamp_ms: timestampMs,
+      signature: toHex(new Uint8Array(signature)),
+    }),
+  });
+}
+
+const checkIn = (signer: Device) =>
+  askDirectory("/v1/directory", "audiomosh-directory-v1", "junk", signer, signer.raw);
+const remove = (signer: Device, named: Uint8Array) =>
+  askDirectory("/v1/directory/remove", "audiomosh-directory-remove-v1", null, signer, named);
 
 const mine = device();
 const checks: [string, Answer, Answer][] = [
@@ -83,10 +113,14 @@ const checks: [string, Answer, Answer][] = [
     await askForPass(mine, mine.raw),
     { status: 401, body: { error: "discord_refused_token" } },
   ],
+  ["a junk token at the directory", await checkIn(mine), { status: 401, body: { error: "discord_refused_token" } }],
+  ["a removal signed by another key", await remove(device(), mine.raw), { status: 401, body: { error: "bad_signature" } }],
+  ["a removal of an unlisted device", await remove(mine, mine.raw), { status: 200, body: { ok: true } }],
 ];
 
 const noConfig = JSON.stringify({ status: 500, body: { error: "misconfigured" } });
 const noDiscord = JSON.stringify({ status: 502, body: { error: "discord_unavailable" } });
+const junkRefused = JSON.stringify({ status: 401, body: { error: "discord_refused_token" } });
 let failed = false;
 for (const [name, got, want] of checks) {
   const answer = JSON.stringify(got);
@@ -94,7 +128,7 @@ for (const [name, got, want] of checks) {
     console.log(`ok       ${name}: ${answer}`);
   } else if (unkeyed && answer === noConfig) {
     console.log(`::warning::${name}: no PASS_SIGNING_KEY yet, or it, PASS_KEY_ID or DISCORD_APP_ID is malformed (${answer})`);
-  } else if (want.status === 401 && name.startsWith("a junk token") && answer === noDiscord) {
+  } else if (JSON.stringify(want) === junkRefused && answer === noDiscord) {
     console.log(`::warning::${name}: Discord did not answer the service (${answer})`);
   } else {
     console.log(`REFUSED  ${name}: got ${answer}, want ${JSON.stringify(want)}`);
