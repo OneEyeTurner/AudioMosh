@@ -248,15 +248,24 @@ The page dials a listed key with all four allowed relays as its address (`member
 
 Not chosen: storing a relay beside the key in the directory (one more stored fact, stale when the device moves), and iroh's DNS lookup from the page (a new host in `connect-src`, and n0 would see which keys each visitor looks up).
 
-**Unproven:** nobody has dialed a first contact this way from a browser. The build's first step is a probe in the e2e rig with two local relays, the device homed on the second: the ask must be answered, and the time it takes is measured.
+**Proven by a probe** on 2026-12-29: headless Chromium, the wasm listener with a throwaway export, three local relays and a patched `mosh`.
+
+| Case, with two relays allowed | Runs | Answered | Median ask |
+|---|---|---|---|
+| Device homed on the second relay, new endpoint | 9 | 9 | 55 ms |
+| Device homed on the first relay, new endpoint | 9 | 9 | 57 ms |
+| One allowed URL dead, device on the other | 10 | 10 | 48 to 56 ms |
+| Unknown key, a key homed on a third relay, a device that quit | 3 each | 0 | never fails early: waits the whole limit (iroh's own is 30 s) |
+
+The ask passed `hear_answer`, a stranger's pass was closed in 46 ms, and a join on the host's key got `Welcome` in about 50 ms and played audio. These are localhost relays, so real ones add network time. What it changed: a device that is not there costs the whole wait, so the round below asks many at once with a short limit, and shows each answer as it comes.
 
 ### Asking and joining, in the listener
 
 `web/listener` gains what the page needs. All of the rules are `mosh-core`'s, which the crate already compiles:
 
-- **Ask.** On `audiomosh/33`: one bidirectional stream, the ask frame with the page's pass, one frame back. The answer goes through `friend::hear_answer` with the key that was dialed, `pass::SERVICE_KEYS` and "is this id in `audiomosh.web.friends`". A wrong pass, a pass for another device, a stranger's id, or a bad frame is no answer. At most 128 devices a round, 8 at once, 6 s each. The page asks when the list opens and on **Look again**, not on a timer. It holds no watch (`audiomosh/34`).
+- **Ask.** On `audiomosh/33`: one bidirectional stream, the ask frame with the page's pass, one frame back. The answer goes through `friend::hear_answer` with the key that was dialed, `pass::SERVICE_KEYS` and "is this id in `audiomosh.web.friends`". A wrong pass, a pass for another device, a stranger's id, or a bad frame is no answer. At most 128 devices a round, 32 at once, 4 s each, and each answer shows as it arrives. Devices that answered last time are asked first: the page moves an answering key to the front of its friend's list in `audiomosh.web.friends`. So a round with every key dead takes 16 s, and a live friend who answered before shows in the first batch. (The probe's 8 at once and 6 s made a live friend behind 16 dead keys wait 12 s.) The page asks when the list opens and on **Look again**, not on a timer. It holds no watch (`audiomosh/34`).
 - **Settle.** `friend::settle` turns the answers into rooms, as in the app: a room shows **Listen** only when its host is a friend who answered, hosts that room and says yes. A guest's answer names its host by tag only.
-- **Join.** A second entry beside `join(ticket, …)`: `join_friend(host key, …)`. It dials the host's key on the relays allowed, sends `Hello` with the pass, `listen_only` and no invite (`RoomTicket::on_key`). The host's gate decides again. A host that will not take it closes without a word, and the page says the room is not letting friends walk in.
+- **Join.** A second entry beside `join(ticket, …)`: `join_friend(host key, …)`. It dials the host's key on the relays allowed, sends `Hello` with the pass, `listen_only` and no invite (`RoomTicket::on_key`). The host's gate decides again. A host that will not take it closes at once with close code 1 and no frame (25 to 67 ms in the probe), the same close an unknown invite gets, so a join on a key reads that close as "This room is not letting friends walk in."
 
 The app's side needs no change. It answers a friend's ask from any device, saves the page's key as heard, and its gate walks a friend in on a pass for the connection's own key.
 
@@ -287,7 +296,7 @@ The copy says nothing of an IP address, unlike the app's. The browser build has 
 
 ### Proof
 
-Chromium e2e in `web/test/`, on the rig of `signin-e2e.cjs`: a stand-in Discord that serves relationships, the Worker's real code in workerd with its Durable Object and the vectors' test key, a local relay, and a patched `mosh host` whose account lists the page's account as a friend and lets friends walk in. The test files the host's key in the directory with the host's own key and a stand-in token, as the app would. Then the page signs in, shows the host's room, and **Listen** joins it and plays its tone. A second case: a host with walk-in off shows no **Listen**. A third: Discord withholds the friends list and the page still signs in.
+Chromium e2e in `web/test/`, on the rig of `signin-e2e.cjs`: a stand-in Discord that serves relationships, the Worker's real code in workerd with its Durable Object and the vectors' test key, a local relay, and a patched `mosh host` whose account lists the page's account as a friend and lets friends walk in. The patch must also call `FriendLink::set_walk_in_open`: today's `mosh` answers "walk in: no" even when its gate walks friends in, so **Listen** would never show. The test files the host's key in the directory with the host's own key and a stand-in token, as the app would. Then the page signs in, shows the host's room, and **Listen** joins it and plays its tone. A second case: a host with walk-in off shows no **Listen**. A third: Discord withholds the friends list and the page still signs in.
 
 Not provable here: a real Discord account on the page, Firefox, Safari, and n0's relays.
 
