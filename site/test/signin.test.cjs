@@ -1665,10 +1665,22 @@ test("a friend's Listen joins the host by its key, under the last name or the Di
   } finally {
     world.close();
   }
-  for (const [name, taken] of [["  Ada\u200e Lovelace\n", "Ada Lovelace"], ["\u{1F47D}".repeat(40), "\u{1F47D}".repeat(32)], ["\u200f", "Listener"]]) {
+  // The room refuses a name that mosh_core::wire::valid_name does, so none of these may reach it.
+  const names = [
+    ["  Ada\u200e Lovelace\n", "Ada Lovelace"],
+    ["\u{1F47D}".repeat(40), "\u{1F47D}".repeat(32)],
+    ["\u200f", "Listener"],
+    ["\u202eAda\u2066 \u2069L\u2028\u2029\ufff9\ufffb", "Ada L"],
+    ["\u3164", "Listener"],
+    ["\u200b\u200d\u2060\ufeff \u{e0001}", "Listener"],
+    ["\u200b".repeat(32) + "Ada", "Listener"],
+    // Joiners inside a name stay, as the room lets them.
+    ["\u{1F468}\u200d\u{1F469}", "\u{1F468}\u200d\u{1F469}"],
+  ];
+  for (const [name, taken] of names) {
     const world = await listener({ name: "Webby" }, { storedName: null });
     try {
-      assert.equal((await friendListen(world, ADA_PC, name)).name, taken);
+      assert.equal((await friendListen(world, ADA_PC, name)).name, taken, JSON.stringify(name));
     } finally {
       world.close();
     }

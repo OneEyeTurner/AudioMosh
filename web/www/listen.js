@@ -2,8 +2,12 @@ const NAME = 'audiomosh.web.name';
 const OPUS = { codec: 'opus', sampleRate: 48000, numberOfChannels: 2 };
 const FRAME_US = 20000;
 const LOCAL = ['localhost', '127.0.0.1'];
-// MAX_NAME_CHARS in crates/mosh-core/src/wire.rs.
+// MAX_NAME_CHARS in crates/mosh-core/src/wire.rs, and what valid_name there refuses: controls,
+// direction marks and the characters breaks_text lists. It also refuses a name of nothing but
+// white space and characters that render as nothing.
 const MAX_NAME_CHARS = 32;
+const REFUSED = /[\p{Cc}\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufff9-\ufffb]/gu;
+const UNSEEN = /[\p{White_Space}\p{Default_Ignorable_Code_Point}]/gu;
 // A relay hands the page key's packets to its newest connection alone, so a tab that asks while
 // another listens would cut the room off. A tab holds this lock and speaks on a channel of the
 // same name while it listens, and ASKING while it asks.
@@ -454,10 +458,11 @@ export async function open(ticket) {
   $('name').focus();
 }
 
-/** `name` as a room takes it: no control or direction characters, and at most 32. */
+/** `name` as a room takes it, or "Listener" when nothing of it can be seen. */
 function roomName(name) {
-  const plain = name.replace(/[\p{Cc}\u061c\u200e\u200f]/gu, '').trim();
-  return [...plain].slice(0, MAX_NAME_CHARS).join('').trim() || 'Listener';
+  const plain = name.replace(REFUSED, '').trim();
+  const cut = [...plain].slice(0, MAX_NAME_CHARS).join('').trim();
+  return cut.replace(UNSEEN, '') ? cut : 'Listener';
 }
 
 /** Listen, on the friends list: joins the room that the friend's device `host` is hosting, under
