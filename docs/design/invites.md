@@ -179,6 +179,43 @@ Every build makes links with no query (`page_link(false)` in `app/src-tauri/src/
 
 A custom-scheme URL never reaches a server, so the deep link carries the ticket in its path. A path survives every OS hand-off. A fragment might not.
 
+### 10. Members share the host's Join
+
+Added 2026-12-29, on the owner's word: "definitely want join on guest profiles too". A friend who sees someone in a room on Discord expects to join it, and until now only the host's profile could offer Join. A guest cannot make an invite, and the link it came in by may be used up and is not ask-first, so the host has to hand members something to show.
+
+**What the host sends.** While the host shows a Discord join code on its own profile, and its setting **Members can put Join on their profiles too** is on, it sends every member the same join code and a party id. Nothing else: no new invite, no second token. The code is the one in decision 9 and in `docs/discord.md`: a `mosh2` ticket with the host's id, the Discord invite's token and no address, at most 128 characters. The party id is the 128 random bits the host's presence drew for this room session, so Discord shows the host and its members as one party.
+
+| Event | The host sends | A member shows |
+|---|---|---|
+| The host starts offering a code, or a member joins while it does | `ProfileJoin(Some { code, party })` | Join, if its own presence and Join box are on |
+| The code rotates (every 10 minutes) | the new pair | the new code; the old one is hung up or replaced by the rules of the 15 s gap |
+| The host stops offering (setting off, presence off, signs out, Turn off all links, Discord refused its code) | `ProfileJoin(None)` | Get AudioMosh |
+| The host changes | nothing; the new host starts with none | the member forgets the pair at once, and shows the new host's when it comes |
+| The member becomes host | | forgets the pair and makes its own code, by the host rules |
+
+**The wire.** One new message, last in `HostMsg`, registered under a new room version, `audiomosh/35` (33 and 34 are the friend link and the watch): `ProfileJoin(Option<ProfileJoin>)`, whole value, latest wins, sent after `Welcome` when there is one and then on change. It follows `Delays` (`audiomosh/30`). A host never sends it on a connection that speaks an older version (`encode_frame_for`), so older guests and the browser listener see nothing new, and an older host never sends it at all. `RoomState` does not change, so nothing about it survives a host change or reaches a snapshot.
+
+**Parsing, at the boundary.** The host is untrusted like any peer. `validate` in `mosh-core` refuses a code that is empty, longer than 128 characters or not lowercase base32 after `mosh2`. The member's engine then parses it with `parse_join_code` and drops it unless the id inside is the id of the room's host as the room state names it, so a host cannot make its members advertise some other computer. A dropped pair shows as none. The type that holds the code prints as `ProfileJoinCode(..)` in `Debug`, and no log line or event to the page carries it.
+
+**Who decides.** Two people, each for their own profile and their own id:
+
+- The host: **Members can put Join on their profiles too** (`discordJoinMembers`), a plain bool, on in a new file and in a file without it. Like **Friends can walk in**, it does nothing until the host has signed in with Discord, so a signed-out host who ticked Join for their own profile is not opted in to more by an update. It also needs the host's own Join to be on. Unticking it sends `None` at once.
+- The member: its own **Show my room on my Discord profile** and **Put a Join button on my profile**, the same boxes and the same default as for hosting (decision 9, and `Settings::join_button`).
+
+**What it reveals, and to whom.**
+
+- To members: the Discord invite's token. They are in the room already and know the host's id and address from the room state. The token admits nobody by itself: the invite always asks.
+- To each member's Discord audience (their friends, and people in servers they share): the host's device id, the same stable handle `docs/discord.md` describes under "What the join code gives away", now to people the host did not pick and may not know. This is the cost of the feature, and why the host can turn it off. The setting's help text says it.
+- Of the member: nothing. The code names the host. Whoever presses Join on a member's profile connects to the host and never to the member.
+
+**Who gets in.** Nobody new without the host. Everyone who presses Join on a member's profile uses the host's always-ask Discord invite: a Discord friend of the host with a checked pass walks in if **Friends can walk in** is on, and everyone else knocks at the host, who sees a card through `Discord`. A member's friends are strangers to the host and knock. The knocks share the Discord invites' 4 of the room's 8 waiting places (`shared_knocks`), so more profiles showing Join cannot take the places the host's own links need; they can fill those 4 faster, and the host's **Deny** keeps a device out for 10 minutes as before.
+
+**Lifetime.** The invite behind the code lives 15 minutes and is replaced every 10. Once the host's gate lists the fresh one the old one admits nobody new, so a member that still shows the old code for a moment shows a Join that ends in "this invite has expired", never a way in. A member that loses the host keeps the pair only until its link is back or the host changes; while it searches, its profile may show a code whose host is gone, which fails the same way.
+
+**What stays as it is.** The invite panel never lists the Discord invite. No guest can copy the code from the UI: it goes from the engine to the presence task and to Discord, and to no page. Discord's own Join still does nothing visible on a computer without AudioMosh.
+
+**Not done.** A member cannot offer Join when the host does not, and a member's own Discord friends do not walk in: only the host's do.
+
 ## Formats
 
 ### Ticket
