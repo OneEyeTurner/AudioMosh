@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { joinButton } from "./settings";
+  import { joinButton, joinMembers } from "./settings";
   import { store } from "./store.svelte";
 
   const signedIn = $derived(store.discordAccount.kind === "signedIn");
   const joinOn = $derived(joinButton(store.settings, signedIn));
+  const canShare = $derived(signedIn && joinOn);
 </script>
 
 <!-- The body of the Discord category in Settings.svelte. -->
@@ -34,13 +35,33 @@
     {:else}
       <span class="help">Everyone who presses Join knocks, and you choose Admit or Deny.</span>
     {/if}
-    <span class="help">The button shows only while you host the room. As a guest your profile shows Get AudioMosh.</span>
-    <span class="help">The Join button gives this computer's AudioMosh ID to whoever presses it, which can reveal its network address.</span>
+    <span class="help">As a guest your profile shows the host's Join button when the host shares it, and Get AudioMosh when not.</span>
+    <span class="help">While you host, the button gives this computer's AudioMosh ID to whoever presses it, which can reveal its network address.</span>
     {#if store.settings.discordPresence && !store.settings.discordJoinSet && signedIn}
       <span class="help">On because you are signed in with Discord. Untick it to show Get AudioMosh instead.</span>
     {/if}
     {#if joinOn && store.discordJoinRefused}
       <span class="help" data-testid="presence-join-refused">Discord refused the Join button, so your profile does not show it. AudioMosh tries again with the next join code, in about 10 minutes.</span>
+    {/if}
+  </span>
+</label>
+<label class="check" class:off={!canShare}>
+  <input
+    type="checkbox"
+    data-testid="presence-members-toggle"
+    disabled={!canShare}
+    checked={joinMembers(store.settings, signedIn)}
+    onchange={(e) => void store.saveSettings({ discordJoinMembers: e.currentTarget.checked })}
+  />
+  <span>
+    <span class="setting-label">Members can put Join on their profiles too</span>
+    {#if canShare}
+      <span class="help">While you host, your members' Discord friends and people in servers they share can press Join. Everyone still knocks unless they are your Discord friend.</span>
+      <span class="help">It gives this computer's AudioMosh ID to people you may not know, which can reveal its network address. That cannot be undone.</span>
+    {:else if !signedIn}
+      <span class="help">Sign in with Discord to let members show your Join button.</span>
+    {:else}
+      <span class="help">Tick {store.settings.discordPresence ? "Put a Join button on my profile" : "Show my room on my Discord profile"} to let members show your Join button.</span>
     {/if}
   </span>
 </label>
