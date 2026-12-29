@@ -327,7 +327,7 @@ function page({ origin = "https://audiomosh.party", kept = {}, answers = {}, pop
     location: window.location,
     history: { replaceState: (state, title, to) => { world.address = to; window.location.hash = ""; } },
     navigator: { userAgent: "" },
-    document: { getElementById: $, createElement: () => element(false), querySelector: () => null, querySelectorAll: () => [] },
+    document: { getElementById: $, createElement: (tag) => Object.assign(element(false), { tagName: tag }), querySelector: () => null, querySelectorAll: () => [] },
     setTimeout: (run, ms) => { world.timers.push({ run, ms }); },
     AudioContext: class {
       constructor(options) {
@@ -1498,6 +1498,20 @@ test("a room says Listen only where its host lets friends walk in, and names onl
   assert.deepEqual(world.rows(), [["Ada's room", "3 of 16", "With Bix", "Listen"]]);
   say({ rooms: [{ ...view().rooms[0], host: { friend: "999", device: CY_PC }, friends: ["999"] }], open: [], answered: [] });
   assert.deepEqual(world.rows(), [], "a friend the record does not name is not shown");
+});
+
+test("each name after \"With\" is set apart, so that one cannot reorder the others", async () => {
+  const kept = listed();
+  const record = JSON.parse(kept["audiomosh.web.friends"]);
+  record.friends[1].name = "Bix\u202e";
+  record.friends.push({ id: CY, name: "Cy", devices: [CY_PC] });
+  const world = page({ kept: { ...kept, "audiomosh.web.friends": JSON.stringify(record) } });
+  await world.ready();
+  await until(() => world.rounds.length === 1);
+  world.rounds[0].say({ ...view(), rooms: [{ ...view().rooms[0], friends: [ADA, BIX, CY] }] });
+  const line = world.$("friends-list").children[0].children[2];
+  assert.equal(line.textContent, "With Bix\u202e, Cy");
+  assert.deepEqual(line.children.map((c) => (typeof c === "string" ? c : [c.tagName, c.textContent])), ["With ", ["bdi", "Bix\u202e"], ", ", ["bdi", "Cy"]]);
 });
 
 test("Listen starts audio inside the press and joins the host by its key, under the Discord name", async () => {

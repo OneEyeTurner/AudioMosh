@@ -840,7 +840,15 @@
       else title.append(named, "'s room");
       item.append(title, element("p", "muted", room.count));
       var others = room.host === null ? room.others.slice(1) : room.others;
-      if (others.length) item.append(element("p", "muted", "With " + others.join(", ")));
+      if (others.length) {
+        var also = element("p", "muted");
+        also.append("With ");
+        others.forEach(function (name, i) {
+          if (i) also.append(", ");
+          also.append(element("bdi", "", name));
+        });
+        item.append(also);
+      }
       if (room.device === null) {
         item.append(element("p", "muted", ASK_FOR_LINK));
         return item;
