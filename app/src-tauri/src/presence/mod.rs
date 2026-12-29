@@ -1677,6 +1677,48 @@ mod tests {
         }
     }
 
+    /// A new host's room state names it before its link takes host commands. The app's runtime has
+    /// many threads, so its follower can look in between. Here it always does: the engine shows
+    /// the songs right after that state, and waits there while this test reads them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_new_host_offers_a_code_in_a_moment_however_early_it_hears_it_hosts() {
+        let (h, t) = host_and_ticket().await;
+        let g = Room::join(ep().await, &t, "ann".into()).await.unwrap();
+        let (hp, gp) = (ticked(), ticked());
+        let songs = g.playing();
+        let test = async {
+            until("the guest's profile", || shown_code(&gp).is_some()).await;
+            let first = shown_code(&gp).unwrap();
+            let reading = songs.borrow();
+            let given = async {
+                until("the state names it", || g.is_host()).await;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                assert!(!g.gate_watch().borrow().hosting, "not hosting yet");
+                drop(reading);
+            };
+            let (moved, ()) = tokio::join!(h.transfer(g.me()), given);
+            moved.unwrap();
+            // Far inside the 30 s wait after a room that would not make an invite.
+            let second = timeout(Duration::from_secs(5), async {
+                let second = next_code("the new host's own code", &gp, &first).await;
+                until("its member shows it", || {
+                    shown_code(&hp) == Some(second.clone())
+                })
+                .await;
+                second
+            })
+            .await
+            .expect("a code from the new host within a moment");
+            let named = mosh_engine::parse_join_code(&second).unwrap();
+            assert_eq!(PeerId(*named.addr.id.as_bytes()), g.peer());
+        };
+        tokio::select! {
+            () = follow_room(&h, &hp, OFFERING) => panic!("the old host's follower stopped"),
+            () = follow_room(&g, &gp, OFFERING) => panic!("the new host's follower stopped"),
+            () = test => {}
+        }
+    }
+
     #[tokio::test]
     async fn a_member_that_takes_over_starts_offering() {
         let h = Room::host(ep().await, "host".into()).await.unwrap();
