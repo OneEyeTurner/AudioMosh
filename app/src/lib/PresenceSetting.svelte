@@ -33,6 +33,7 @@
     {:else}
       <span class="help">Everyone who presses Join knocks, and you choose Admit or Deny.</span>
     {/if}
+    <span class="help">The button shows only while you host the room. As a guest your profile shows Get AudioMosh.</span>
     <span class="help">The Join button gives this computer's AudioMosh ID to whoever presses it, which can reveal its network address.</span>
     {#if store.settings.discordPresence && !store.settings.discordJoinSet && signedIn}
       <span class="help">On because you are signed in with Discord. Untick it to show Get AudioMosh instead.</span>
