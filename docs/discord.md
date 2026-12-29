@@ -83,7 +83,7 @@ The host's app sends its members the join code it offers and nothing else, over 
 
 **What it gives away.** The host's device id, as above, now to the Discord friends of each member and the people in servers they share. The host may not know them, and it cannot be taken back: unticking the box stops new people, not the ones who already pressed Join. The member's profile tells whoever presses Join which host the member is with.
 
-**Taking it back.** Unticking the members' box and kicking a member each replace the code at once, because members hold the old one. The app makes a fresh code for the host's own profile, sends it to the members that remain when the box is ticked, and expires the old one. Knocks already waiting stay, and so do the people already let in. The host's profile and the members' can go blank for up to 15 s while the code changes. **Turn off all links** ends the code on every profile. A member that leaves by itself changes nothing. A kicked person who can see a member's profile can still press Join there and knock from a new device, and the host sees that knock without a "was kicked" mark. Untick the box to stop that.
+**Taking it back.** Unticking the members' box, and kicking a member while the box is ticked, each replace the code at once, because members hold the old one. The app makes a fresh code for the host's own profile, sends it to the members that remain when the box is ticked, and expires the old one. Knocks already waiting stay, and so do the people already let in. The host's profile and the members' can go blank for up to 15 s while the code changes. **Turn off all links** ends the code on every profile. A member that leaves by itself changes nothing. A kicked person who can see a member's profile can still press Join there and knock from a new device, and the host sees that knock without a "was kicked" mark. Untick the box to stop that.
 
 ### Test Ask to Join by hand
 
@@ -129,11 +129,11 @@ You need three Discord accounts in the **desktop** client and three computers: a
 - A debug build (`npm --prefix app run tauri dev`) prints `discord presence: ...` lines to the terminal when Discord refuses or drops an update. A release build stays silent.
 - Discord takes at most 5 activity updates per 20 s, so AudioMosh sends at most one every 15 s. A change can take that long to show.
 
-A host with both boxes ticked can still show **Get AudioMosh** instead of the Join button:
+A host with **Show my room on my Discord profile** and **Put a Join button on my profile** both ticked can still show **Get AudioMosh** instead of the Join button:
 
 - **The first 15 s of a room.** The profile can show the room before its first join code is made. The code then waits for the next update.
 - **Discord refused the join code.** Settings, **Discord** says so under **Put a Join button on my profile**. AudioMosh tries each code once, and makes a fresh one every 10 minutes. To try at once, untick the box and tick it again.
-- **The host turned off all links.** That turns the Discord invite off too, and AudioMosh makes no new one in that room until the box is unticked and ticked again.
+- **The host turned off all links.** That turns the Discord invite off too, and AudioMosh makes no new one in that room until **Put a Join button on my profile** is unticked and ticked again. The members' box does not restart it.
 - **Four live Discord invites.** A room holds at most 4 at a time. AudioMosh asks again every 30 s, and gets a code once one of them expires or is turned off.
 
 A guest's profile shows **Get AudioMosh** instead of the host's Join button when any of these holds:
@@ -141,7 +141,7 @@ A guest's profile shows **Get AudioMosh** instead of the host's Join button when
 - **The guest's own boxes.** **Show my room on my Discord profile** and **Put a Join button on my profile** must both be on for the guest too.
 - **The host does not share it.** The host must be signed in with Discord, with **Put a Join button on my profile** and **Members can put Join on their profiles too** ticked.
 - **An older build.** The host and the guest both need a build with this change.
-- **The guest lost its connection to the host.** The button goes at once and comes back once the guest is back in the room.
+- **The guest lost its connection to the host.** The button goes once the guest notices, about 10 s after a host vanishes, and comes back once the guest is back in the room.
 - **The host has no code to share**, for one of the reasons above: it turned off all links, or it has four live Discord invites.
 - **Discord refused the join code** on the guest's side. The guest's Settings says so, as a host's does.
 

@@ -261,8 +261,9 @@ impl Drop for RoomGuard {
 /// Follows one room session: its head count and mode reach the presence until the room ends,
 /// and so does a join code: the one of its own Discord invite while this member hosts with the Join
 /// button on, and its host's while it is a guest. As host it sends its members the code while it
-/// shares it, and replaces the code at once when it stops sharing or kicks a member. Leaving aborts this task, and the guard it holds clears the room, and
-/// with it the code, from the presence.
+/// shares it, and replaces the code at once when it stops sharing or kicks a member. Leaving
+/// aborts this task, and the guard it holds clears the room, and with it the code, from the
+/// presence.
 pub fn follow(app: &AppHandle, session: &Arc<Session>) -> JoinHandle<()> {
     let (app, session) = (app.clone(), session.clone());
     tauri::async_runtime::spawn(async move {
@@ -302,8 +303,9 @@ async fn follow_room(room: &Room, presence: &Presence, offering: Offering) {
         };
         let sharing = want && members;
         // Members hold the code, and taking it back does not end it. Neither a member that was
-        // kicked nor any member after the host stops sharing may keep one that works.
-        if was_sharing && !sharing || kicks > seen_kicks {
+        // kicked nor any member after the host stops sharing may keep one that works. A code
+        // that was never shared stays.
+        if was_sharing && (!sharing || kicks > seen_kicks) {
             offers.rotate_now();
             retry_at = None;
         }
