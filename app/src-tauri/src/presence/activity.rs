@@ -18,7 +18,8 @@ pub const DETAILS: &str = "Moshing with friends";
 pub const LOGO_ASSET: &str = "logo";
 pub const LOGO_TEXT: &str = "AudioMosh";
 pub const BUTTON_LABEL: &str = "Get AudioMosh";
-pub const BUTTON_URL: &str = "https://github.com/OneEyeTurner/AudioMosh/releases/latest";
+/// The page that offers the download. A constant, so no invite can ride on the button.
+pub const BUTTON_URL: &str = "https://audiomosh.party/join/";
 
 /// What the room plays: live shares (Open, Elected, Round robin) or the shared queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -293,7 +294,7 @@ mod tests {
                 "party": { "id": "0123456789abcdeffedcba9876543210", "size": [2, 16] },
                 "buttons": [{
                     "label": "Get AudioMosh",
-                    "url": "https://github.com/OneEyeTurner/AudioMosh/releases/latest"
+                    "url": "https://audiomosh.party/join/"
                 }],
             })
         );
@@ -507,5 +508,48 @@ mod tests {
         ] {
             assert!(!is_app_id(bad), "{bad:?}");
         }
+    }
+
+    /// What `me` shows with the join setting `ask` and, once one is made, the join code.
+    fn shown(me: MemberIdx, ask: bool, code: Option<&str>) -> serde_json::Value {
+        let (s, _) = room();
+        let mut r = InRoom::new(PARTY, JOINED, me, &s);
+        r.set_join(code.map(str::to_owned));
+        json(&activity(true, ask, Some(&r)).unwrap())
+    }
+
+    fn assert_button_alone(v: &serde_json::Value) {
+        assert_eq!(v["buttons"][0]["label"], BUTTON_LABEL);
+        assert!(v.get("secrets").is_none(), "{v}");
+    }
+
+    #[test]
+    fn a_guest_shows_the_button() {
+        let (_, guest) = room();
+        assert_button_alone(&shown(guest, true, Some(CODE)));
+    }
+
+    #[test]
+    fn a_host_with_join_off_shows_the_button() {
+        assert_button_alone(&shown(HOST, false, Some(CODE)));
+    }
+
+    #[test]
+    fn a_host_with_join_on_and_no_code_yet_shows_the_button() {
+        assert_button_alone(&shown(HOST, true, None));
+    }
+
+    #[test]
+    fn a_host_with_a_join_code_shows_the_secret_and_no_button() {
+        let v = shown(HOST, true, Some(CODE));
+        assert_eq!(v["secrets"]["join"], CODE);
+        assert!(v.get("buttons").is_none(), "{v}");
+    }
+
+    #[test]
+    fn the_button_opens_the_join_page_with_no_invite_on_it() {
+        let (_, guest) = room();
+        let url = shown(guest, false, None)["buttons"][0]["url"].clone();
+        assert_eq!(url, "https://audiomosh.party/join/");
     }
 }

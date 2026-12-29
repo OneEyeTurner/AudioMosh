@@ -3,7 +3,7 @@
 // parses the file and has the last word on every field: `app/src-tauri/src/settings.rs`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_SETTINGS, MAX_TURN_SEC, MIN_TURN_SEC, accentChoice, accentPatch, hostIntent, hostRule, migrate, plausibleName, turnSec } from "./settings.ts";
+import { DEFAULT_SETTINGS, MAX_TURN_SEC, MIN_TURN_SEC, accentChoice, accentPatch, hostIntent, hostRule, joinButton, migrate, plausibleName, turnSec } from "./settings.ts";
 import { DEFAULT_AVATAR } from "./avatar.ts";
 import { encode, fromOld } from "./look.ts";
 
@@ -100,6 +100,7 @@ test("the defaults match the Rust defaults", () => {
     stageVisual: "haloRibbons",
     discordPresence: false,
     discordJoin: false,
+    discordJoinSet: false,
     friendsWalkIn: true,
     friendsFindMe: true,
     // `Settings::default()`. A first run and a reset draw a random alien instead.
@@ -129,4 +130,19 @@ test("the defaults match the Rust defaults", () => {
     youtubeSignIn: false,
     youtubeBrowser: "firefox",
   });
+});
+
+test("the Join button is on by default only when signed in, and a choice wins", () => {
+  const on = (discordJoin, discordJoinSet, signedIn) =>
+    joinButton({ discordPresence: true, discordJoin, discordJoinSet }, signedIn);
+  assert.equal(on(false, false, true), true, "never chose, signed in");
+  assert.equal(on(false, false, false), false, "never chose, signed out");
+  assert.equal(on(false, true, true), false, "chose off");
+  assert.equal(on(true, true, false), true, "chose on");
+});
+
+test("with presence off there is no Join button", () => {
+  for (const [discordJoin, discordJoinSet] of [[false, false], [false, true], [true, true]]) {
+    assert.equal(joinButton({ discordPresence: false, discordJoin, discordJoinSet }, true), false);
+  }
 });

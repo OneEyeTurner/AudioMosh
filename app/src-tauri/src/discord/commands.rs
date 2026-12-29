@@ -62,9 +62,11 @@ pub fn find_me(app: &AppHandle, on: bool) {
     });
 }
 
-/// The account, its pass or its friends list may have changed: the gate and the rail hear it.
+/// The account, its pass or its friends list may have changed: the gate, the rail and the
+/// profile hear it.
 fn friends_changed(app: &AppHandle) {
     crate::friends_door::sync(app);
+    crate::presence::sync(app);
     Rail::sync(app);
 }
 

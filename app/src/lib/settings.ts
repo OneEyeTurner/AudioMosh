@@ -73,8 +73,11 @@ export interface Settings {
   stageVisual: StageVisual;
   /** Show AudioMosh on my Discord profile. Off by default. */
   discordPresence: boolean;
-  /** Put a Join button on my profile. Only while `discordPresence` is on. Off by default. */
+  /** Put a Join button on my profile. It holds your own choice only while `discordJoinSet`;
+   * `joinButton` says what applies. */
   discordJoin: boolean;
+  /** You ticked or unticked the Join button box yourself. */
+  discordJoinSet: boolean;
   /** A Discord friend joins the room without a knock while it has space. On by default. */
   friendsWalkIn: boolean;
   /** "List this device for Discord friends": while signed in, AudioMosh's sign-in service keeps this
@@ -165,6 +168,7 @@ export const DEFAULT_SETTINGS: Settings = {
   stageVisual: "haloRibbons",
   discordPresence: false,
   discordJoin: false,
+  discordJoinSet: false,
   friendsWalkIn: true,
   friendsFindMe: true,
   // The Rust side always sends a saved avatar; this stands in only until settings load. It is
@@ -196,6 +200,16 @@ export const DEFAULT_SETTINGS: Settings = {
   youtubeSignIn: false,
   youtubeBrowser: "firefox",
 };
+
+/** Whether the profile gets the Join button: your own choice if you made one, else on while you
+ * are signed in with Discord, and never with presence off. `Settings::join_button` in
+ * `settings.rs` is the same rule. */
+export function joinButton(
+  s: Pick<Settings, "discordPresence" | "discordJoin" | "discordJoinSet">,
+  signedIn: boolean,
+): boolean {
+  return s.discordPresence && (s.discordJoinSet ? s.discordJoin : signedIn);
+}
 
 export const MAX_VOLUME = 200;
 /** `MIN_TURN_MS` and `MAX_TURN_MS` in `mosh-core`, in seconds. */

@@ -28,6 +28,9 @@ use activity::{Activity, InRoom};
 use ipc::{Conn, Event, Failure};
 use offer::{Offers, Step};
 
+use crate::discord::DiscordStore;
+use crate::settings::SettingsStore;
+
 /// The AudioMosh application id from the Discord Developer Portal. It is a public client id, not
 /// a secret. A build whose id is not a snowflake hides the setting and never starts presence.
 /// `docs/discord.md` says how to get the id.
@@ -112,6 +115,8 @@ pub struct Presence {
     task: Mutex<Option<JoinHandle<()>>>,
     /// Join codes from Discord, each a friend's room the user chose to join.
     joins: Mutex<Option<mpsc::Receiver<RoomTicket>>>,
+    /// Held by [`sync`], so an older read never lands after a newer one.
+    syncing: Mutex<()>,
 }
 
 impl Presence {
@@ -134,6 +139,7 @@ impl Presence {
             tx,
             task: Mutex::new(task),
             joins: Mutex::new(Some(joins)),
+            syncing: Mutex::new(()),
         }
     }
 
@@ -336,13 +342,23 @@ async fn follow_room(room: &Room, presence: &Presence, offering: Offering) {
     }
 }
 
-/// "Show AudioMosh on my Discord profile" and "Let Discord friends ask to join", from the
-/// settings file: at start and on every save.
-pub fn show(app: &AppHandle, enabled: bool, ask: bool) {
-    if let Some(p) = app.try_state::<Presence>() {
-        p.set_enabled(enabled);
-        p.set_ask(ask);
-    }
+/// Hands presence "Show AudioMosh on my Discord profile" and whether to offer the Join button
+/// ([`Settings::join_button`]). Call it at start, on every save and whenever the account may
+/// have changed.
+pub fn sync(app: &AppHandle) {
+    let (Some(p), Some(settings)) = (
+        app.try_state::<Presence>(),
+        app.try_state::<SettingsStore>(),
+    ) else {
+        return;
+    };
+    let _one = p.syncing.lock().unwrap_or_else(|e| e.into_inner());
+    let signed_in = app
+        .try_state::<DiscordStore>()
+        .is_some_and(|store| store.signed_in());
+    let s = settings.get();
+    p.set_enabled(s.discord_presence);
+    p.set_ask(s.join_button(signed_in));
 }
 
 /// Prints why Discord did not take an update, in debug builds only. Nothing printed here comes

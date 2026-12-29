@@ -180,11 +180,12 @@ fn main() {
                 settings::SettingsStore::load(settings::path(app.handle()), now, rand::random());
             {
                 let s = store.get();
-                presence::show(app.handle(), s.discord_presence, s.discord_join);
                 app.state::<friends_door::FriendsDoor>()
                     .set_walk_in(s.friends_walk_in);
             }
             app.manage(store);
+            // The account is not loaded yet; `discord::commands::setup` syncs again once it is.
+            presence::sync(app.handle());
             app.manage(favorites::Favorites::load(
                 favorites::path(app.handle()),
                 favorites::covers_path(app.handle()),

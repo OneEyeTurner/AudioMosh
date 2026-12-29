@@ -1,5 +1,8 @@
 <script lang="ts">
+  import { joinButton } from "./settings";
   import { store } from "./store.svelte";
+
+  const signedIn = $derived(store.discordAccount.kind === "signedIn");
 </script>
 
 <!-- The body of the Discord category in Settings.svelte. -->
@@ -8,10 +11,7 @@
     type="checkbox"
     data-testid="presence-toggle"
     checked={store.settings.discordPresence}
-    onchange={(e) =>
-      void store.saveSettings(
-        e.currentTarget.checked ? { discordPresence: true } : { discordPresence: false, discordJoin: false },
-      )}
+    onchange={(e) => void store.saveSettings({ discordPresence: e.currentTarget.checked })}
   />
   <span>
     <span class="setting-label">Show my room on my Discord profile</span>
@@ -23,8 +23,8 @@
     type="checkbox"
     data-testid="presence-join-toggle"
     disabled={!store.settings.discordPresence}
-    checked={store.settings.discordJoin}
-    onchange={(e) => void store.saveSettings({ discordJoin: e.currentTarget.checked })}
+    checked={joinButton(store.settings, signedIn)}
+    onchange={(e) => void store.saveSettings({ discordJoin: e.currentTarget.checked, discordJoinSet: true })}
   />
   <span>
     <span class="setting-label">Put a Join button on my profile</span>
@@ -33,7 +33,11 @@
     {:else}
       <span class="help">Everyone who presses Join knocks, and you choose Admit or Deny.</span>
     {/if}
+    <span class="help">The button shows only while you host the room. As a guest your profile shows Get AudioMosh.</span>
     <span class="help">The Join button gives this computer's AudioMosh ID to whoever presses it, which can reveal its network address.</span>
+    {#if store.settings.discordPresence && !store.settings.discordJoinSet && signedIn}
+      <span class="help">On because you are signed in with Discord. Untick it to show Get AudioMosh instead.</span>
+    {/if}
   </span>
 </label>
 
