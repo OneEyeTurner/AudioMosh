@@ -164,6 +164,28 @@ async fn skip_to(from: tokio::time::Instant, secs: u64) {
     }
 }
 
+/// A device that only the friend directory listed is watched as one the app has met is.
+#[tokio::test]
+async fn a_device_the_directory_listed_is_watched() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let (ada_lobby, bix_lobby) = (ada.lobby().await, bix.lobby().await);
+    bix.knows(&ada, PeerAddr::default());
+    let key = data_encoding::HEXLOWER.encode(&bix.device.0);
+    let file = format!(r#"{{"friends":[{{"id":"{BIX}","listed":["{key}"]}}]}}"#);
+    let mut book = FriendBook::default();
+    for friend in mosh_core::friends::Friends::parse(&file).unwrap().iter() {
+        book.note_friend(friend, |_| bix_lobby.hint());
+    }
+    ada.link.set_book(book);
+    let mut seen = ada_lobby.seen();
+    secs_until(&mut seen, here).await;
+
+    let endpoint = bind(bix.secret.clone(), Relays::Disabled).await.unwrap();
+    let _room = Room::host(endpoint, "bix".into()).await.unwrap();
+    let opened = secs_until(&mut seen, |s| s.iter().any(|f| f.room.is_some())).await;
+    assert!(opened < PUSHED, "{opened}");
+}
+
 /// How long each change takes to show, from the moment the friend's app makes it.
 #[tokio::test]
 async fn each_change_is_pushed_and_a_friend_who_quits_goes_after_the_grace() {
