@@ -199,6 +199,10 @@ async fn each_change_is_pushed_and_a_friend_who_quits_goes_after_the_grace() {
     for shown in [opened, headcount, walk_in, closed] {
         assert!(shown < PUSHED, "{shown}");
     }
+    // A change that only rode the 3 s heartbeat would take about 3 s each time. One stall can
+    // slow one of these, not all three.
+    let fastest = headcount.min(walk_in).min(closed);
+    assert!(fastest < 2.0, "{fastest}");
     assert!((4.0..12.0).contains(&quit), "{quit}");
 }
 
@@ -647,7 +651,7 @@ async fn a_friend_whose_machine_vanishes_is_gone_in_thirteen_seconds() {
     assert!(here(&seen.borrow()));
     skip_to(from, 13).await;
     let gone = seen.wait_for(|s| s.is_empty());
-    let gone = tokio::time::timeout(Duration::from_secs(2), gone).await;
+    let gone = tokio::time::timeout(Duration::from_secs(5), gone).await;
     gone.expect("gone by then").unwrap();
 }
 

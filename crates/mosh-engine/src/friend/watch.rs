@@ -249,7 +249,8 @@ pub(super) struct Watches {
     fading: HashMap<PeerId, Instant>,
     /// Counts each device's watches with the numbers the friend's app counts them by: one for a
     /// watch the round began, and one for each loss that dials again at once. Past them the
-    /// friend's app would answer with silence, so the device is left to the round.
+    /// friend's app would likely answer with silence, so the device is left to the round. The
+    /// friend's app counts each connection, and one loss can open more than one.
     quick: AskLimiter,
 }
 
