@@ -127,7 +127,60 @@ The lobby lists only the friends who answered: those in a room, with Join when t
 
 The same link carries an invite. A host picks a friend who has AudioMosh open in the room's invite panel; the friend's lobby shows "Bix invited you to their room" with Join. An invited friend does not knock.
 
-Cost: one short hello per friend every 20 seconds while the lobby is open. For 20 friends that is small. It goes through the relays only for the hello, as every connection does.
+Cost: one connection held per friend who is here, and one short hello every 20 seconds per device that is away, while the lobby is open (**Cost** below). It goes through the relays only for the hello, as every connection does.
+
+### Live status: the watch
+
+Status: built in this PR, 2026-12-29.
+
+**The problem.** The lobby asks each friend's device every 20 s (`POLL_EVERY`). A shipped answerer allows one ask every 15 s, so asking cannot get faster. A room that opens shows up to 20 s late and a friend who quits lingers up to 46 s. The owner wants the rail to follow reality within a couple of seconds.
+
+**The idea.** A friend who asks stays connected. The answering app then tells it each change, and repeats what it last said every 3 s so silence means the friend is gone. This is the watch. It is a second protocol beside the ask, on its own ALPN, `audiomosh/34`.
+
+**Why an ALPN and not a new kind on `audiomosh/33`.** A shipped answerer refuses an unknown kind in silence and counts it against the asker's limiter. The asker could not tell an old build from a refusal, and each probe would cost one of its 4 asks. With an ALPN, QUIC settles it in the handshake: the watcher dials offering `audiomosh/34` first and `audiomosh/33` second, as a room dial offers every room version (`net::connect`), and reads which one the answerer picked. An old answerer picks `/33` and gets a plain ask, as today. An old asker offers only `/33` and gets a plain answer, as today. Neither side needs a retry.
+
+**Frames.** One bidirectional stream, frames as on the friend link (`u16` length, at most 256, a kind byte, one exact length per kind).
+
+| Frame | From | Bytes | Layout |
+|---|---|---|---|
+| Watch | watcher, once | 143 | `4`, the watcher's pass |
+| Answer | answerer, once, first | 144 or 179 | the friend link's Answer, unchanged |
+| Now | answerer, repeated | 2 or 37 | `5`, then the room part of an Answer: `0`, or `1`, tag, headcount, capacity, walk in |
+
+The watcher sends nothing after Watch. A second frame from it, or any other kind, closes the watch.
+
+**The answerer.** Everything an ask must pass, a watch must pass, in the same order and with the same silence on failure: a pending slot, a per-device limiter, an answer slot, then `hear_ask`'s rule on the Watch frame (the pass verified against the connection's device key, the Discord id on the local friends list). Watches have a limiter of their own, with the ask's numbers (4, then one every 15 s), so a watcher that redials cannot spend the tokens its asks and invites need. Only then does it send the Answer. The answer slot and the 4 s deadline end there, as for an ask, so watches never hold the slots that asks from other friends need. The watch then lives in a table of its own:
+
+- One watch per device, 4 per Discord id, 64 in all. A new watch from a device ends that device's old one. Past a cap the watcher still gets its Answer, and then the end of the stream, as after an ask: it has been answered as an ask is, and polls. The end of the stream right after the Answer is how the watcher tells this from a lost watch.
+- Once a second the answerer works out what it would answer this watcher now (`room_now`, with the tag made for this watcher). If that differs from what it last sent, it sends a Now. A change reaches the watcher in at most 1 s, and a watcher gets at most one frame a second.
+- If it has sent nothing for 3 s, it sends the same Now again. That is the heartbeat.
+- Before every frame it checks again that the link lives and is not revoked, and that the watcher's Discord id is still on the friends list. If not, it closes with code 0 and no reason. Sign-out and unfriending end a watch within 1 s. Between frames the watch holds the link weakly, so dropping the link still stops it.
+- Each write has 2 s. A watcher that stops reading cannot stall the checks: its watch ends.
+- A watch ends after 10 minutes, or when the watcher's pass runs out if that is sooner. The watcher dials again and proves its pass again.
+
+Every endpoint that lists `audiomosh/33` lists `audiomosh/34` ahead of it, since the accepting side's order picks. A member in a room serves watches on the room's endpoint, through `friend::sort`, as it answers asks. When the app moves from the lobby to a room, its lobby endpoint closes, so every watch closes and the watchers dial again.
+
+**The watcher.** The lobby's round stays, every 20 s. For each device with no live watch it dials once per round, offering both ALPNs. The watches live outside the round: a new round or a new book ends only the watches of devices the book dropped.
+
+- `/33` picked: ask, as today. The friend shows by the 20 s rules.
+- `/34` picked: send Watch, check the Answer with `hear_answer`, then read Now frames. Each one replaces that friend's room at once, and withdraws an invite as an answer does.
+- A watch is lost when no frame comes for 8 s (two heartbeats and a margin), on a bad frame, or when the connection closes. QUIC's own idle timeout is 8 s too, but it can stretch, so the rule is the app's.
+- After a loss the watcher keeps the friend's last status for 5 s and dials again after 0.3, 1, 2 and 4 s. This covers the move from the lobby to a room, where the old endpoint refuses dials for a moment while it closes. The first dial that gets an answer replaces the status. If none does, the friend drops and the device goes back to one dial per round.
+- Those quick dials are limited per device with the numbers the answerer counts watches by: 4 losses, then one every 15 s. Past that a loss gets no quick dial, and a device whose watches keep ending is dialed once per round, so a peer cannot make this app dial fast. An earlier draft asked for a watch that had lived 30 s. A friend who opened AudioMosh and hosted a room within 30 s would then have left the rail for up to 20 s.
+- The four dials overlap, but only one connection at a time sends its Watch. Two Watches from one device would end each other.
+- The watcher reads at most 4 frames a second from one friend.
+- At most 64 watches at once. Devices past that are asked each round, as today.
+- A revoked link ends every watch it made.
+
+So a room opening, closing, a head count or a walk-in change shows in about 1 s. A friend who moves from the lobby into a room shows the room about 1 s after the room's endpoint is up. A friend who quits drops in about 5 s. A friend whose machine vanishes drops in at most 13 s (8 s of silence, 5 s of grace). A friend who is knocking on a room is between endpoints and may drop until they are in.
+
+**What does not change.** Nothing is answered or pushed without a pass verified against the connection's real device key and membership in the local friends list. A Now carries exactly what an Answer carries, to exactly the peers an Answer goes to. No frame names a host by anything but the per-asker tag. Nothing logs a pass, a Discord id, a tag or an address. No file format changes.
+
+**What is new for an attacker.** A friend can hold one stream open per device, 4 per account and 64 in all, each costing the answerer one comparison a second and at most 37 bytes a second. A stranger gets what it gets today: a handshake, then silence. An unfriended or signed-out watcher keeps the stream for at most 1 s. A watcher learns of a change sooner than by asking, which is the point; it learns nothing an ask every 15 s would not show it.
+
+**Cost.** For 20 friends with AudioMosh open: 20 idle QUIC connections out and up to 20 in, each with QUIC's own keep-alive every second and a 2-byte frame every 3 s. The 20 s round then dials only devices that are not watched, so asks drop to the devices that are away.
+
+**Tests.** Two-peer engine tests on loopback: a room opening, closing, a guest joining and walk-in turning on each reach the watcher's `Seen` within 2 s; a closed lobby drops within 6 s; a friend who moves from a lobby to a room on a new endpoint shows the room within 3 s; unfriending and `revoke` end a watch; a stranger and a replayed pass get silence on `/34`; a second watch from one device ends the first; an answerer bound with `/33` alone (an old build) still shows by polling, and an asker that offers `/33` alone still gets its answer from a new build. Parsers for Watch and Now in `mosh_core::friend` with every wrong length refused.
 
 ## Sign in on the invite page
 
