@@ -149,6 +149,10 @@ class RoomStore {
   presenceAvailable = $state(false);
   /** The Discord sign-in, as Rust last said. */
   discordAccount = $state.raw<DiscordAccount>({ kind: "signedOut" });
+  /** Discord refused the Join button on my profile, as Rust last said. */
+  discordJoinRefused = $state(false);
+  /** Counts news of the refusal, so a slower reply never overwrites it. */
+  #refusedNews = 0;
   /** Why the last sign-in or sign-out did not finish, or "". */
   discordError = $state("");
   /** Counts news of the account, so a slower reply never overwrites it. */
@@ -434,11 +438,19 @@ class RoomStore {
         else if (this.lobbyError === INVALID_LINK) this.lobbyError = "";
       },
       discordAccount: (a) => this.#setAccount(a),
+      discordJoinRefused: (on) => {
+        this.#refusedNews++;
+        this.discordJoinRefused = on;
+      },
     });
     // Not news: the lobby's refresh may be on its way, and its answer is the newer one.
     const atAccount = this.#accountNews;
     api.discordAccount().then((a) => {
       if (atAccount === this.#accountNews) this.discordAccount = a;
+    }, this.#fail);
+    const atRefused = this.#refusedNews;
+    api.discordJoinRefused().then((on) => {
+      if (atRefused === this.#refusedNews) this.discordJoinRefused = on;
     }, this.#fail);
     // Like the songs, a room may send its board before the join returns. Leaving clears it.
     const offBusy = await api.onBusy((raw) => (this.busy = parseBusy(raw)));

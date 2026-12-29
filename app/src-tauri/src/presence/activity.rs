@@ -44,7 +44,7 @@ pub struct InRoom {
 /// A join code. It carries an invite token, so `Debug` never prints it.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
-struct JoinCode(String);
+pub struct JoinCode(String);
 
 impl fmt::Debug for JoinCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -123,8 +123,17 @@ pub struct Activity {
 
 impl Activity {
     /// The join code it carries, so friends may ask to join.
-    pub fn join(&self) -> Option<&str> {
-        self.secrets.as_ref().map(|s| s.join.0.as_str())
+    pub fn join(&self) -> Option<&JoinCode> {
+        self.secrets.as_ref().map(|s| &s.join)
+    }
+
+    /// The same activity with no join code, so it has the Get AudioMosh button.
+    pub fn without_join(&self) -> Self {
+        Self {
+            secrets: None,
+            buttons: Some(GET_BUTTON),
+            ..self.clone()
+        }
     }
 }
 
@@ -159,6 +168,11 @@ struct Button {
     url: &'static str,
 }
 
+const GET_BUTTON: [Button; 1] = [Button {
+    label: BUTTON_LABEL,
+    url: BUTTON_URL,
+}];
+
 fn state_text(hosting: bool, plays: Plays) -> &'static str {
     match (hosting, plays) {
         (true, Plays::Live) => "Hosting · Live",
@@ -177,10 +191,7 @@ pub fn activity(enabled: bool, ask: bool, room: Option<&InRoom>) -> Option<Activ
         .clone()
         .filter(|_| ask && room.hosting)
         .map(|join| Secrets { join });
-    let buttons = secrets.is_none().then_some([Button {
-        label: BUTTON_LABEL,
-        url: BUTTON_URL,
-    }]);
+    let buttons = secrets.is_none().then_some(GET_BUTTON);
     Some(Activity {
         details: DETAILS,
         state: state_text(room.hosting, room.plays),
@@ -462,6 +473,8 @@ mod tests {
             assert_eq!(asks[k], plain[k], "{k}");
         }
         assert!(plain.get("secrets").is_none(), "the setting is off");
+        let refused = activity(true, true, Some(&r)).unwrap().without_join();
+        assert_eq!(json(&refused), plain, "a refused code leaves the button");
         assert_eq!(plain["buttons"][0]["label"], BUTTON_LABEL);
         assert_eq!(activity(false, true, Some(&r)), None);
         // A guest never offers one, even with a code left from when it hosted.

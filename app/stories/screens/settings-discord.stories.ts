@@ -25,3 +25,11 @@ export const SignedInNoPicture = story(signedIn({ name: "Bix", handle: "bix.wav"
 /** Discord gave the profile and no friends list. */
 export const ProfileOnly = story(signedIn({ friends: null }));
 export const PassNotice = story(signedIn({ pass: false, notice: "AudioMosh's sign-in service is not reachable right now. AudioMosh will try again." }));
+/** Both boxes are on, and Discord refused the Join button. */
+export const JoinRefused = screen(
+  () => {
+    const w = defaultWorld();
+    return { ...w, discord: signedIn(), joinRefused: true, settings: { ...w.settings, discordPresence: true } };
+  },
+  click("settings-button", "settings-tab-discord"),
+);

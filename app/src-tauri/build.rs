@@ -93,6 +93,7 @@ const COMMANDS: &[&str] = &[
     "discord_cancel_sign_in",
     "discord_sign_out",
     "discord_refresh",
+    "discord_join_refused",
     // Only debug builds register it, but `capabilities/default.json` grants it in every build, and
     // Tauri rejects a capability that names an unknown permission.
     "e2e_report",

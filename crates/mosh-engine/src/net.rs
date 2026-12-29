@@ -12,6 +12,7 @@ use iroh::endpoint::{
     ConnectError, ConnectOptions, Connection, IdleTimeout, QuicTransportConfig, presets,
 };
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
+use mosh_core::friend;
 use mosh_core::wire::{ALPN, ALPNS, MAX_CONTROL_FRAME, Version};
 
 /// Receive window of the control stream, and of the whole connection, since that stream is the
@@ -37,6 +38,10 @@ pub(crate) const SILENT_MS: u64 = (IDLE_TIMEOUT.as_millis() + KEEP_ALIVE.as_mill
 
 /// The identity key's name in the app's config folder. Older builds read it only under this name.
 pub const IDENTITY_FILE: &str = "identity.key";
+
+/// What every endpoint lists for friends. The accepting side's order picks, so a peer that offers
+/// both gets the watch.
+const FRIEND_ALPNS: [&[u8]; 2] = [friend::WATCH_ALPN, friend::ALPN];
 
 /// Loads the endpoint secret key from `path`, or creates it (mode 0600 on unix) when missing.
 pub fn load_or_create_identity(path: &Path) -> Result<SecretKey> {
@@ -88,7 +93,7 @@ fn builder(relays: Relays) -> Result<iroh::endpoint::Builder> {
 pub async fn bind(secret: SecretKey, relays: Relays) -> Result<Endpoint> {
     let builder = builder(relays)?;
     // A room's endpoint takes the friend link too, so a member answers friends from inside it.
-    let alpns = ALPNS.iter().copied().chain([mosh_core::friend::ALPN]);
+    let alpns = ALPNS.iter().copied().chain(FRIEND_ALPNS);
     Ok(builder
         .secret_key(secret)
         .alpns(alpns.map(<[u8]>::to_vec).collect())
@@ -101,7 +106,7 @@ pub async fn bind(secret: SecretKey, relays: Relays) -> Result<Endpoint> {
 pub(crate) async fn bind_friend_link(secret: SecretKey, relays: Relays) -> Result<Endpoint> {
     Ok(builder(relays)?
         .secret_key(secret)
-        .alpns(vec![mosh_core::friend::ALPN.to_vec()])
+        .alpns(FRIEND_ALPNS.map(<[u8]>::to_vec).to_vec())
         .transport_config(transport())
         .bind()
         .await?)
@@ -116,6 +121,21 @@ pub(crate) async fn connect(
     let older = ALPNS.iter().filter(|a| **a != ALPN).map(|a| a.to_vec());
     let opts = ConnectOptions::new().with_additional_alpns(older.collect());
     Ok(endpoint.connect_with_opts(addr, ALPN, opts).await?.await?)
+}
+
+/// Dials a friend's device on the friend link, offering the watch ahead of it when `watch` says
+/// so. The connection's ALPN says which one the friend's app picked.
+pub(crate) async fn dial_friend(
+    endpoint: &Endpoint,
+    addr: EndpointAddr,
+    watch: bool,
+) -> Result<Connection, ConnectError> {
+    if !watch {
+        return endpoint.connect(addr, friend::ALPN).await;
+    }
+    let opts = ConnectOptions::new().with_additional_alpns(vec![friend::ALPN.to_vec()]);
+    let dialing = endpoint.connect_with_opts(addr, friend::WATCH_ALPN, opts);
+    Ok(dialing.await?.await?)
 }
 
 /// The protocol version a connection negotiated. Both sides offer only [`ALPNS`], so it is one

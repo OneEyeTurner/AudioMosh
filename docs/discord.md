@@ -60,7 +60,7 @@ Only while **Show my room on my Discord profile** is on. The button shows only w
 3. The friend's join form fills, as with a link, with the host device's fingerprint, and joins only on their click.
 4. The friend knocks. The host sees a card that says the knock came through `Discord`, and picks **Admit** or **Deny**.
 
-What Discord gets: the join code alone, which is a `mosh2` ticket with the host's id and the invite's token and no IP address or relay (at most 128 characters, Discord's limit). The friend's app finds the host by its id through iroh's address lookup, which returns the host's relay and may return its addresses. The code is no room secret: every friend who uses it knocks, even from a device the host let in before in another room. Only someone already admitted in this room gets back in on their key. Discord may offer Ask to Join to anyone who can see your activity, such as people in a server you share, not only friends; each of them knocks too. It admits new people for 15 minutes, and a fresh one replaces it every 10. Once the host's gate lists the fresh one, the old one expires at once, so only one code lets anyone new in. A friend the old code let in still gets back in on their key, and a knock still waiting on it still waits for the host. If the fresh code comes inside the 15 s rate limit, or Discord refuses it, the app hangs up rather than leave the old code on the profile. Every knock through Discord counts against one link's share of the room's waiting list, 4 of its 8 places, so people who ask through Discord can never fill the places the host's own links need. Turning the setting off, turning presence off, the room ending or this member no longer hosting takes the code off the profile at once and turns every Discord invite off, and the knocks waiting on any of them go too. If the 15 s rate limit blocks the update, the app hangs up instead, which makes Discord clear the profile, and shows the room again once the gap has passed. **Turn off all links** turns the Discord invite off too, and the app makes no new one until the setting goes off and on. The invite panel never lists the Discord invite, refuses the label `Discord` for other links, and refuses to copy it or to make it skip approval.
+What Discord gets: the join code alone, which is a `mosh2` ticket with the host's id and the invite's token and no IP address or relay (at most 128 characters, Discord's limit). The friend's app finds the host by its id through iroh's address lookup, which returns the host's relay and may return its addresses. The code is no room secret: every friend who uses it knocks, even from a device the host let in before in another room. Only someone already admitted in this room gets back in on their key. Discord may offer Ask to Join to anyone who can see your activity, such as people in a server you share, not only friends; each of them knocks too. It admits new people for 15 minutes, and a fresh one replaces it every 10. Once the host's gate lists the fresh one, the old one expires at once, so only one code lets anyone new in. A friend the old code let in still gets back in on their key, and a knock still waiting on it still waits for the host. If the fresh code comes inside the 15 s rate limit, or Discord refuses it, the app hangs up rather than leave the old code on the profile. After a refusal the profile shows **Get AudioMosh** until Discord takes a fresh code, and Settings says so under the box. Every knock through Discord counts against one link's share of the room's waiting list, 4 of its 8 places, so people who ask through Discord can never fill the places the host's own links need. Turning the setting off, turning presence off, the room ending or this member no longer hosting takes the code off the profile at once and turns every Discord invite off, and the knocks waiting on any of them go too. If the 15 s rate limit blocks the update, the app hangs up instead, which makes Discord clear the profile, and shows the room again once the gap has passed. **Turn off all links** turns the Discord invite off too, and the app makes no new one until the setting goes off and on. The invite panel never lists the Discord invite, refuses the label `Discord` for other links, and refuses to copy it or to make it skip approval.
 
 **What the join code gives away.** The join code carries the host's device id: the public key of the long-lived `identity.key` in the app config folder, which is the same in every room this computer hosts. The app's endpoint uses that key whenever it is in a room, as host or as guest, and publishes it to iroh's address lookup. So anyone who asks to join, admitted or denied, keeps a stable handle on the host's computer across rooms: they can recognize the same host in a later room, and whenever that computer is in any room they can look it up by that id, find its relay server, and may learn its public IP address from the lookup or from a direct connection. Keep the setting on only for an audience you accept that from, such as people who could see your activity anyway. A signed-in host has it on without ticking it. The setting's help text says this too. Per-room keys would end it, and are left for later.
 
@@ -99,6 +99,15 @@ You need two Discord accounts that are friends, both in the **desktop** Discord 
 - In Discord, **User Settings**, **Activity Privacy**: "Share my activity" must be on.
 - A debug build (`npm --prefix app run tauri dev`) prints `discord presence: ...` lines to the terminal when Discord refuses or drops an update. A release build stays silent.
 - Discord takes at most 5 activity updates per 20 s, so AudioMosh sends at most one every 15 s. A change can take that long to show.
+
+A host with both boxes ticked can still show **Get AudioMosh** instead of the Join button:
+
+- **The first 15 s of a room.** The profile can show the room before its first join code is made. The code then waits for the next update.
+- **Discord refused the join code.** Settings, **Discord** says so under **Put a Join button on my profile**. AudioMosh tries each code once, and makes a fresh one every 10 minutes. To try at once, untick the box and tick it again.
+- **The host turned off all links.** That turns the Discord invite off too, and AudioMosh makes no new one in that room until the box is unticked and ticked again.
+- **Four live Discord invites.** A room holds at most 4 at a time. AudioMosh asks again every 30 s, and gets a code once one of them expires or is turned off.
+
+A guest's profile always shows **Get AudioMosh**. Only the host's profile gets the Join button.
 
 ## Sign in with Discord
 
@@ -225,7 +234,8 @@ While you are signed in and your pass is in date, the lobby shows a slim rail of
 
 ### Who shows
 
-- Only friends who answered in the last minute. A friend whose app is closed does not show. Discord gives no online status, and no server holds one: your app asks each friend's app directly, every 20 seconds, while your lobby is open.
+- Only friends whose app is answering. A friend whose app is closed does not show. Discord gives no online status, and no server holds one: your app connects to each friend's app directly while your lobby is open, and that app tells it each change. A room that opens or closes, its headcount and **Friends can walk in** show within a couple of seconds. A friend who quits goes within about 5 seconds, and one whose computer drops off the network within about 13.
+- A friend on an AudioMosh from before this is asked every 20 seconds instead, so their changes take up to 20 seconds to show, and they go within a minute of quitting.
 - Only friends whose AudioMosh your app knows where to find. Your app gets a friend's device from the sign-in service while they are listed, so two friends who never shared a room see each other. It also learns a device when that friend walks into a room you host, or when their app asks yours.
 - The rail is off while you are signed out, while your pass is out of date, and while you are in a room. In a room your app still answers friends who ask, so they see your room.
 
@@ -243,7 +253,7 @@ AudioMosh answers friends and gives everyone else the same silence. Someone who 
 
 While your lobby is open, your app also publishes its home relay under that key, as a room does. Before friends in the lobby, an app that sat in the lobby could not be reached at all, so for the lobby all of this is new.
 
-While your lobby is open, your app also sends your pass, and so your Discord id, every 20 seconds to each device it has for a friend on your list, whether or not that device's owner lists you back.
+While your lobby is open, your app also sends your pass, and so your Discord id, to each device it has for a friend on your list, whether or not that device's owner lists you back. It sends the pass every 20 seconds until that device's app keeps the connection open to tell yours each change. An app from before this never does. Neither does a friend's app that already tells as many devices as it can, or yours past the 64 it listens to. Those devices get your pass every 20 seconds for as long as your lobby is open.
 
 ### Check friends by hand
 
@@ -251,11 +261,12 @@ Nobody has run this with two real accounts. The automated tests use stand-ins fo
 
 1. **Sign in.** Both sign in. **Settings**, **Discord**, **Account** shows **List this device for Discord friends** ticked, with its text, and a friends count that includes the other person.
 2. **First contact.** Both sit in the lobby. Within two minutes each rail shows the other with **Has AudioMosh open**. If only one side shows, wait one more minute: the other side learns the device from the first ask.
-3. **Walk in.** A hosts a room. Within 20 seconds B's rail shows **A's room** with **Join**. B presses it and is in, with no link and no knock. A sees that B joined from a new device.
-4. **Walk in off.** B leaves. A turns **Friends can walk in** off. Within 20 seconds B's rail shows A's room with **Ask for an invite link to join.** and no Join. A turns it on again.
+3. **Walk in.** A hosts a room. Within a couple of seconds B's rail shows **A's room** with **Join**. B presses it and is in, with no link and no knock. A sees that B joined from a new device.
+4. **Walk in off.** B leaves. A turns **Friends can walk in** off. Within a couple of seconds B's rail shows A's room with **Ask for an invite link to join.** and no Join. A turns it on again.
 5. **Switch off.** B unticks **List this device for Discord friends**. A still sees B, because A's app already met B's device. That is expected.
 6. **A friend who signs in later.** C, a friend of B on Discord who has never shared a room with B, signs in with a fresh config folder. C does not see B. B ticks the switch. With both in the lobby, C sees B within two minutes.
 7. **Sign out.** B signs out. C signs out and in again with a fresh config folder. C does not see B.
 8. **Not a friend.** D is no friend of A on Discord: D never shows for A, and A never for D.
+9. **Quit.** With A and B in the lobby and each in the other's rail, A quits AudioMosh. B's rail drops A within about 5 seconds.
 
 If a step fails, note the step and the time, and send both computers' logs. The logs hold no pass, token, key or Discord id.

@@ -270,6 +270,8 @@ async function callJoin(cmd: string, args: Record<string, unknown>): Promise<Joi
 export const appInfo = () => call<AppInfo>("app_info");
 export const discordShare = () => call<boolean>("discord_share");
 export const discordAccount = () => call<DiscordAccount>("discord_account");
+/** Whether Discord refused the Join button on my profile, so it shows Get AudioMosh instead. */
+export const discordJoinRefused = () => call<boolean>("discord_join_refused");
 /** Rust opens the browser, and this resolves once sign-in ends there. It rejects when sign-in is
  * cancelled or fails, and while another sign-in runs. */
 export const discordSignIn = () => call<DiscordAccount>("discord_sign_in");
@@ -499,6 +501,8 @@ export interface RoomEvents {
   bubble(v: BubbleView): void;
   /** The Discord account changed in the background. */
   discordAccount(a: DiscordAccount): void;
+  /** Discord refused the Join button on my profile, or no longer does. */
+  discordJoinRefused(on: boolean): void;
 }
 
 export async function subscribe(h: RoomEvents): Promise<() => void> {
@@ -523,6 +527,7 @@ export async function subscribe(h: RoomEvents): Promise<() => void> {
     listen<PressedEvent>("room://pressed", (e) => h.pressed(e.payload)),
     listen<BubbleView>("room://bubble", (e) => h.bubble(e.payload)),
     listen<DiscordAccount>("discord-account", (e) => h.discordAccount(e.payload)),
+    listen<boolean>("discord-join-refused", (e) => h.discordJoinRefused(e.payload)),
   ]);
   return () => offs.forEach((off) => off());
 }
