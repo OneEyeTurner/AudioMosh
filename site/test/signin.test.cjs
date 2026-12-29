@@ -1154,6 +1154,20 @@ test("where sign-in is not offered, the player says nothing about it", async () 
 
 // The listener is fetched at the press, so a tab open across a deploy, or a cache, can give a new
 // listen.js an older page or an older signin.js.
+test("a browser without BroadcastChannel or Web Locks still listens", async () => {
+  const before = globalThis.BroadcastChannel;
+  globalThis.BroadcastChannel = undefined;
+  const world = await listener(null);
+  try {
+    const join = await world.press();
+    join.event(room(false));
+    assert.equal(world.shown().status, "You are in the room.");
+  } finally {
+    world.close();
+    globalThis.BroadcastChannel = before;
+  }
+});
+
 test("with an older page or an older signin.js, there is no offer, and listening works as before", async () => {
   for (const older of [{ oldPage: true, oldScript: true }, { oldPage: true }, { oldScript: true }]) {
     const world = await listener({ name: null, busy: null }, older);
@@ -1311,11 +1325,14 @@ test("another account's friends go at once, the same account's stay until a new 
     "audiomosh.web.friends": list,
   });
   const failing = (account) => ({ ...discord(7 * DAY, { account }), [DIRECTORY_URL]: undefined });
+  const notRead = "Your friends list could not be read. Press Find new friends to try again.";
   for (const [account, stays] of [["42", true], ["43", false]]) {
     const world = page({ answers: failing(account), kept: kept() });
     await world.ready();
     await signsIn(world, "find-friends");
     assert.equal(world.kept["audiomosh.web.friends"], stays ? list : undefined, account);
+    // Said too where the old list still shows, or the press would seem to have found nobody new.
+    assert.equal(world.note(), notRead, account);
   }
   // And one that Discord no longer grants the list goes too.
   const world = page({ answers: discord(7 * DAY, { scope: "identify" }), kept: kept() });

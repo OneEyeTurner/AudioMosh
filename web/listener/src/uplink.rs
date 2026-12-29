@@ -4,7 +4,6 @@
 //! with the page's key would cut the first one off, so a room would fall silent for as long as the
 //! second one lived.
 
-use std::cell::RefCell;
 use std::ops::Deref;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
@@ -22,7 +21,7 @@ struct Open {
 
 thread_local! {
     /// Held across a bind, so that two callers at once get one endpoint.
-    static OPEN: Rc<tokio::sync::Mutex<RefCell<Option<Open>>>> = Rc::default();
+    static OPEN: Rc<tokio::sync::Mutex<Option<Open>>> = Rc::default();
 }
 
 /// A hold on an endpoint. The last one to close it closes the endpoint.
@@ -33,10 +32,9 @@ impl Uplink {
     /// bind.
     pub(crate) async fn open(secret: SecretKey, relays: &[RelayUrl]) -> Option<Uplink> {
         let slot = OPEN.with(Rc::clone);
-        let open = slot.lock().await;
+        let mut open = slot.lock().await;
         let id = secret.public();
         let shared = open
-            .borrow()
             .as_ref()
             .filter(|o| o.id == id && o.relays == relays)
             .and_then(|o| o.endpoint.upgrade());
@@ -54,11 +52,11 @@ impl Uplink {
             .await
             .ok()?;
         let endpoint = Rc::new(endpoint);
-        open.replace(Some(Open {
+        *open = Some(Open {
             id,
             relays: relays.to_vec(),
             endpoint: Rc::downgrade(&endpoint),
-        }));
+        });
         Some(Uplink(endpoint))
     }
 

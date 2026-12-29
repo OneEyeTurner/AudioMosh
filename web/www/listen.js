@@ -128,9 +128,11 @@ export class Visit {
     });
   }
 
-  /** Tells the browser's other tabs that this one listens, until the visit is over. */
+  /** Tells the browser's other tabs that this one listens, until the visit is over. A browser
+   * too old for either cannot sign in, so it has no list to ask from another tab. */
   hold() {
     globalThis.navigator?.locks?.request(LISTENING, { mode: 'shared' }, () => this.finished);
+    if (typeof BroadcastChannel !== 'function') return;
     const channel = new BroadcastChannel(LISTENING);
     channel.postMessage(TAB);
     channel.close();
@@ -365,7 +367,7 @@ function start(context, name, after) {
 }
 
 /** Leaves the visit under way for another room, without a word of its own. */
-function close() {
+function moveOn() {
   if (!visit) return;
   closing = visit.done;
   visit.drop();
@@ -437,7 +439,7 @@ export async function open(ticket) {
   $('player').hidden = false;
   setUp();
   const press = ++presses;
-  close();
+  moveOn();
   target = { ticket };
   changed();
   if (!(await canDecode())) {
@@ -470,7 +472,7 @@ export async function openFriend({ host, name, context }) {
     $('listen').disabled = false;
   }
   const press = ++presses;
-  close();
+  moveOn();
   context ??= new AudioContext({ sampleRate: 48000 });
   context.resume();
   $('player').hidden = false;

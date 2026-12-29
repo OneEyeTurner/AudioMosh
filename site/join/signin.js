@@ -588,8 +588,9 @@
     var failure = "";
     // Set once Discord refuses the friends list, for as long as the page is open.
     var narrow = false;
-    // The pass whose friends list is being read now, else "".
+    // The pass whose friends list is being read now, else "", and whether the last read failed.
     var getting = "";
+    var unread = false;
     // The friends list's rounds of asks. `view` is what the last one heard, `asked` the sign-in
     // and devices it was for, and `askFailure` why it did not run.
     var view = null;
@@ -683,13 +684,18 @@
         };
         var kept = current();
         getting = kept && signedIn.friendsScope ? signedIn.pass : "";
+        unread = false;
         show(resting(), kept ? "" : NOT_KEPT);
         if (!kept) return null;
         return {
           current: current,
           done: function (friends) {
             if (getting === signedIn.pass) getting = "";
-            if (friends && current()) store.set(FRIENDS, friendsRecordOf(friends));
+            if (current()) {
+              // A list from before stays, and the line says this one did not come.
+              unread = !friends;
+              if (friends) store.set(FRIENDS, friendsRecordOf(friends));
+            }
             openList();
           },
         };
@@ -705,6 +711,7 @@
       store.remove(FRIENDS);
       view = null;
       asked = askFailure = getting = "";
+      unread = false;
       show({ kind: "signed-out" });
       removeFromDirectory();
     }
@@ -809,7 +816,7 @@
       open.sort();
       var note = askFailure;
       if (getting === signedIn.pass) note = GETTING;
-      else if (!friends) note = NOT_READ;
+      else if (!friends || unread) note = NOT_READ;
       else if (!friends.length) note = NONE_LISTED;
       else if (!note && !rooms.length && !open.length) note = asking ? LOOKING : NONE_OPEN;
       return { see: false, note: note, rooms: rooms, open: open, look: Boolean(friends && friends.length), off: asking || cooling };
