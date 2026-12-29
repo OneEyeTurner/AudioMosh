@@ -526,15 +526,20 @@ impl<A: Fn() -> Vec<PathBuf>> Discord<A> {
             return Some(self.next_try);
         }
         if sent.is_err() {
-            if let Some(code) = want.join() {
+            let old = self.shown.as_ref().and_then(|s| s.join());
+            match want.join() {
+                // Discord took this code before and still shows it: the refusal is not the
+                // code's doing, so the Join button stays.
+                Some(code) if old == Some(code) => {}
                 // Discord still shows what it did before. The next step goes without the code.
-                self.refused = Some(code.clone());
-                return Some(now);
-            }
-            if self.shown.as_ref().is_some_and(|s| s.join().is_some()) {
+                Some(code) => {
+                    self.refused = Some(code.clone());
+                    return Some(now);
+                }
                 // Discord still shows the old code, which admits no one new. Keep it as shown, so
                 // the next step hangs up to take it away, as for a change inside the gap.
-                return Some(now);
+                None if old.is_some() => return Some(now),
+                None => {}
             }
         }
         // Without a code, sending a refused activity again would be refused again. The next
@@ -1047,6 +1052,28 @@ mod tests {
         assert_eq!(size(&next), serde_json::json!([3, 16]));
         drop(guard);
         until("the room ended", || !*p.join_refused.borrow()).await;
+        p.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_update_keeps_a_code_discord_already_took() {
+        let mut server = Server::bind(addr("refused-same"));
+        let p = start(server.addr(), FAST);
+        p.set_ask(true);
+        let guard = p.enter(HOST, &room(2));
+        let (taken, _) = code(14);
+        guard.set_join(Some(taken.clone()));
+        p.set_enabled(true);
+        let mut peer = connected(&mut server).await;
+        assert_eq!(peer.activity().await["secrets"]["join"], taken.as_str());
+        assert_eq!(peer.command().await["evt"], ipc::ACTIVITY_JOIN_REQUEST);
+        // A third member joins, and Discord refuses the new head count.
+        guard.follow(HOST, &room(3));
+        peer.refuse().await;
+        // No hang-up and nothing sent in its place: the code Discord shows still works.
+        assert!(peer.try_read(FAST.gap * 2).await.is_none());
+        assert!(!*p.join_refused.borrow());
+        drop(guard);
         p.close().await;
     }
 

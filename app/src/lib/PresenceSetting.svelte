@@ -40,7 +40,7 @@
       <span class="help">On because you are signed in with Discord. Untick it to show Get AudioMosh instead.</span>
     {/if}
     {#if joinOn && store.discordJoinRefused}
-      <span class="help" data-testid="presence-join-refused">Discord refused the Join button, so your profile shows Get AudioMosh. AudioMosh tries again with the next join code, in about 10 minutes.</span>
+      <span class="help" data-testid="presence-join-refused">Discord refused the Join button, so your profile does not show it. AudioMosh tries again with the next join code, in about 10 minutes.</span>
     {/if}
   </span>
 </label>
