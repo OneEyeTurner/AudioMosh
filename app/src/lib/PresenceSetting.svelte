@@ -3,6 +3,7 @@
   import { store } from "./store.svelte";
 
   const signedIn = $derived(store.discordAccount.kind === "signedIn");
+  const joinOn = $derived(joinButton(store.settings, signedIn));
 </script>
 
 <!-- The body of the Discord category in Settings.svelte. -->
@@ -23,7 +24,7 @@
     type="checkbox"
     data-testid="presence-join-toggle"
     disabled={!store.settings.discordPresence}
-    checked={joinButton(store.settings, signedIn)}
+    checked={joinOn}
     onchange={(e) => void store.saveSettings({ discordJoin: e.currentTarget.checked, discordJoinSet: true })}
   />
   <span>
@@ -37,6 +38,9 @@
     <span class="help">The Join button gives this computer's AudioMosh ID to whoever presses it, which can reveal its network address.</span>
     {#if store.settings.discordPresence && !store.settings.discordJoinSet && signedIn}
       <span class="help">On because you are signed in with Discord. Untick it to show Get AudioMosh instead.</span>
+    {/if}
+    {#if joinOn && store.discordJoinRefused}
+      <span class="help" data-testid="presence-join-refused">Discord refused the Join button, so your profile does not show it. AudioMosh tries again with the next join code, in about 10 minutes.</span>
     {/if}
   </span>
 </label>

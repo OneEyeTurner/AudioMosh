@@ -102,6 +102,7 @@
     "allow-discord-cancel-sign-in",
     "allow-discord-sign-out",
     "allow-discord-refresh",
+    "allow-discord-join-refused",
     "dialog:allow-open",
     "updater:allow-download",
     "updater:allow-install",

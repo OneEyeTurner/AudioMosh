@@ -37,6 +37,8 @@ export interface World {
   tools: ToolsView;
   hits: SearchHit[];
   discord: DiscordAccount;
+  /** Discord refused the Join button on the profile. */
+  joinRefused: boolean;
   /** The version an update check finds, or null. */
   update: string | null;
   /** The last thing Rust said on an event, told to each new listener. */
@@ -77,6 +79,7 @@ export function defaultWorld(): World {
     tools: { ytdlp: true, system: false, supported: true, managed: { ytdlp: "2026.01.01", deno: "2.0.0" }, checkedAt: Date.now() - 2 * HOUR },
     hits: [],
     discord: { kind: "signedOut" },
+    joinRefused: false,
     update: null,
     events: {},
   };

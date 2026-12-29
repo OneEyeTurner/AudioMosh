@@ -129,6 +129,7 @@ macro_rules! handler {
             discord::commands::discord_cancel_sign_in,
             discord::commands::discord_sign_out,
             discord::commands::discord_refresh,
+            presence::discord_join_refused,
             chatter::say,
             chatter::react,
             chatter::temper_preview,
@@ -186,6 +187,7 @@ fn main() {
             app.manage(store);
             // The account is not loaded yet; `discord::commands::setup` syncs again once it is.
             presence::sync(app.handle());
+            presence::setup(app.handle());
             app.manage(favorites::Favorites::load(
                 favorites::path(app.handle()),
                 favorites::covers_path(app.handle()),
