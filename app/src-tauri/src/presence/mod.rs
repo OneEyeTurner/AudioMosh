@@ -20,11 +20,11 @@ use mosh_core::ids::MemberIdx;
 use mosh_core::room::RoomState;
 use mosh_engine::{Room, RoomTicket, Session};
 use tauri::async_runtime::JoinHandle;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, sleep_until, timeout};
 
-use activity::{Activity, InRoom};
+use activity::{Activity, InRoom, JoinCode};
 use ipc::{Conn, Event, Failure};
 use offer::{Offers, Step};
 
@@ -115,6 +115,7 @@ pub struct Presence {
     task: Mutex<Option<JoinHandle<()>>>,
     /// Join codes from Discord, each a friend's room the user chose to join.
     joins: Mutex<Option<mpsc::Receiver<RoomTicket>>>,
+    join_refused: watch::Receiver<bool>,
     /// Held by [`sync`], so an older read never lands after a newer one.
     syncing: Mutex<()>,
 }
@@ -133,12 +134,14 @@ impl Presence {
     ) -> Self {
         let (tx, rx) = watch::channel(Inputs::default());
         let (join_tx, joins) = mpsc::channel(MAX_JOINS);
-        let task =
-            app_id.map(|id| tauri::async_runtime::spawn(run(id, addrs, rx, timing, join_tx)));
+        let (refused_tx, join_refused) = watch::channel(false);
+        let task = app_id
+            .map(|id| tauri::async_runtime::spawn(run(id, addrs, rx, timing, join_tx, refused_tx)));
         Self {
             tx,
             task: Mutex::new(task),
             joins: Mutex::new(Some(joins)),
+            join_refused,
             syncing: Mutex::new(()),
         }
     }
@@ -164,6 +167,12 @@ impl Presence {
     /// The join codes Discord hands over, once: the app forwards them to its invite inbox.
     pub fn joins(&self) -> Option<mpsc::Receiver<RoomTicket>> {
         self.joins.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// Whether Discord refused the Join button: true from the refusal until Discord takes a join
+    /// code, the offer stops or the room ends.
+    pub fn join_refused(&self) -> watch::Receiver<bool> {
+        self.join_refused.clone()
     }
 
     /// This member entered a room. The presence follows it until the guard drops.
@@ -361,6 +370,23 @@ pub fn sync(app: &AppHandle) {
     p.set_ask(s.join_button(signed_in));
 }
 
+/// Tells the page each time [`Presence::join_refused`] changes.
+pub fn setup(app: &AppHandle) {
+    let mut refused = app.state::<Presence>().join_refused();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        while refused.changed().await.is_ok() {
+            let now = *refused.borrow_and_update();
+            let _ = app.emit("discord-join-refused", now);
+        }
+    });
+}
+
+#[tauri::command]
+pub fn discord_join_refused(presence: State<'_, Presence>) -> bool {
+    *presence.join_refused.borrow()
+}
+
 /// Prints why Discord did not take an update, in debug builds only. Nothing printed here comes
 /// from the room.
 macro_rules! debug_note {
@@ -379,6 +405,8 @@ struct Discord<A> {
     conn: Option<Conn>,
     /// What Discord shows from the current connection, as far as this side knows.
     shown: Option<Activity>,
+    /// The join code Discord last refused, until it takes another or there is none to offer.
+    refused: Option<JoinCode>,
     /// Whether the current connection asked for friends' join requests.
     requests: bool,
     /// When the last activity went out, for Discord's rate limit.
@@ -422,9 +450,18 @@ impl<A: Fn() -> Vec<PathBuf>> Discord<A> {
     }
 
     /// Moves Discord one step toward `want`: at most one connection attempt and one update.
-    /// `listen` keeps a connection up even with nothing to show, to hear a join code. Returns
-    /// when to take the next step, if one is waiting for time to pass.
+    /// A join code Discord refused is left out. `listen` keeps a connection up even with nothing
+    /// to show, to hear a join code. Returns when to take the next step, if one is waiting for
+    /// time to pass.
     async fn step(&mut self, want: Option<&Activity>, listen: bool) -> Option<Instant> {
+        let code = want.and_then(Activity::join);
+        if code.is_none() {
+            self.refused = None;
+        }
+        let plain = want
+            .filter(|_| code.is_some() && code == self.refused.as_ref())
+            .map(Activity::without_join);
+        let want = plain.as_ref().or(want);
         if want.is_none() && !listen {
             self.clear().await;
             return None;
@@ -488,21 +525,31 @@ impl<A: Fn() -> Vec<PathBuf>> Discord<A> {
         if self.conn.is_none() {
             return Some(self.next_try);
         }
-        let old = self.shown.as_ref().and_then(|s| s.join());
-        if sent.is_err() && old.is_some() && want.join() != old {
-            // Discord still shows the old code, which admits no one new. Keep it as shown, so
-            // the next step hangs up to take it away, as for a change inside the gap.
-            return Some(now);
+        if sent.is_err() {
+            if let Some(code) = want.join() {
+                // Discord still shows what it did before. The next step goes without the code.
+                self.refused = Some(code.clone());
+                return Some(now);
+            }
+            if self.shown.as_ref().is_some_and(|s| s.join().is_some()) {
+                // Discord still shows the old code, which admits no one new. Keep it as shown, so
+                // the next step hangs up to take it away, as for a change inside the gap.
+                return Some(now);
+            }
         }
-        // Sending a refused activity again would be refused again. The next change tries anew.
+        // Without a code, sending a refused activity again would be refused again. The next
+        // change tries anew.
         self.shown = Some(want.clone());
-        if sent.is_ok() && want.join().is_some() && !self.requests {
-            self.requests = self
-                .call("the join request subscription", async |c: &mut Conn| {
-                    c.subscribe(ipc::ACTIVITY_JOIN_REQUEST).await
-                })
-                .await
-                .is_ok();
+        if sent.is_ok() && want.join().is_some() {
+            self.refused = None;
+            if !self.requests {
+                self.requests = self
+                    .call("the join request subscription", async |c: &mut Conn| {
+                        c.subscribe(ipc::ACTIVITY_JOIN_REQUEST).await
+                    })
+                    .await
+                    .is_ok();
+            }
         }
         self.conn.is_none().then_some(self.next_try)
     }
@@ -578,6 +625,7 @@ async fn run(
     mut rx: watch::Receiver<Inputs>,
     t: Timing,
     joins: mpsc::Sender<RoomTicket>,
+    join_refused: watch::Sender<bool>,
 ) {
     let mut d = Discord {
         app_id,
@@ -585,6 +633,7 @@ async fn run(
         t,
         conn: None,
         shown: None,
+        refused: None,
         requests: false,
         last_set: None,
         next_try: Instant::now(),
@@ -605,6 +654,10 @@ async fn run(
             .map(|at| at + t.listen)
             .filter(|end| Instant::now() < *end);
         let mut wake = d.step(want.as_ref(), until.is_some()).await;
+        join_refused.send_if_modified(|was| {
+            let now = d.refused.is_some();
+            std::mem::replace(was, now) != now
+        });
         if d.on_events(&joins).await {
             heard = asked;
             wake = Some(Instant::now());
@@ -951,12 +1004,16 @@ mod tests {
         // The old code would stay on the profile, so the app hangs up to clear it.
         tokio::time::sleep(FAST.gap).await;
         let (fresh, _) = code(8);
-        guard.set_join(Some(fresh.clone()));
+        guard.set_join(Some(fresh));
         peer.refuse().await;
         assert_eq!(peer.read().await, None);
-        // The next connection tries the fresh code once the gap has passed.
+        // The next connection shows the room without a code, and does not hang up again.
         let mut again = connected(&mut server).await;
-        assert_eq!(again.activity().await["secrets"]["join"], fresh.as_str());
+        let plain = again.activity().await;
+        assert!(plain.get("secrets").is_none(), "{plain}");
+        assert_eq!(plain["buttons"][0]["label"], activity::BUTTON_LABEL);
+        assert!(*p.join_refused.borrow());
+        assert!(again.try_read(FAST.gap * 2).await.is_none());
         drop(guard);
         p.close().await;
     }
@@ -972,6 +1029,7 @@ mod tests {
         let mut peer = connected(&mut server).await;
         peer.refuse().await;
         let refused_at = Instant::now();
+        until("the page hears of it", || *p.join_refused.borrow()).await;
         let plain = peer.activity().await;
         assert!(
             refused_at.elapsed() >= FAST.gap / 2,
@@ -981,6 +1039,66 @@ mod tests {
         assert!(plain.get("secrets").is_none(), "{plain}");
         assert_eq!(plain["buttons"][0]["label"], activity::BUTTON_LABEL);
         assert_eq!(size(&plain), serde_json::json!([2, 16]));
+        assert!(*p.join_refused.borrow(), "the button is still missing");
+        // The room goes on changing, and the refused code never goes out again.
+        guard.follow(HOST, &room(3));
+        let next = peer.activity().await;
+        assert!(next.get("secrets").is_none(), "{next}");
+        assert_eq!(size(&next), serde_json::json!([3, 16]));
+        drop(guard);
+        until("the room ended", || !*p.join_refused.borrow()).await;
+        p.close().await;
+    }
+
+    #[tokio::test]
+    async fn each_fresh_code_is_tried_once_until_discord_takes_one() {
+        let mut server = Server::bind(addr("refused-rotate"));
+        let p = start(server.addr(), FAST);
+        p.set_ask(true);
+        let guard = p.enter(HOST, &room(2));
+        p.set_enabled(true);
+        let mut peer = connected(&mut server).await;
+        // The room shows before its first code is made.
+        assert!(peer.activity().await.get("secrets").is_none());
+        guard.set_join(Some(code(10).0));
+        peer.refuse().await;
+        until("the page hears of it", || *p.join_refused.borrow()).await;
+        // Discord still shows the room without a code, so there is nothing to send, and a friend
+        // who asks is turned away.
+        assert!(peer.try_read(FAST.gap * 2).await.is_none());
+        peer.dispatch(
+            ipc::ACTIVITY_JOIN_REQUEST,
+            serde_json::json!({ "user": { "id": "5" } }),
+        )
+        .await;
+        assert_eq!(peer.command().await["cmd"], "CLOSE_ACTIVITY_JOIN_REQUEST");
+        guard.set_join(Some(code(11).0));
+        peer.refuse().await;
+        assert!(peer.try_read(FAST.gap * 2).await.is_none());
+        assert!(*p.join_refused.borrow());
+        let (taken, _) = code(12);
+        guard.set_join(Some(taken.clone()));
+        assert_eq!(peer.activity().await["secrets"]["join"], taken.as_str());
+        assert_eq!(peer.command().await["evt"], ipc::ACTIVITY_JOIN_REQUEST);
+        until("the button is back", || !*p.join_refused.borrow()).await;
+        drop(guard);
+        p.close().await;
+    }
+
+    #[tokio::test]
+    async fn turning_the_offer_off_forgets_the_refusal() {
+        let mut server = Server::bind(addr("refused-off"));
+        let p = start(server.addr(), FAST);
+        p.set_ask(true);
+        let guard = p.enter(HOST, &room(2));
+        guard.set_join(Some(code(13).0));
+        p.set_enabled(true);
+        let mut peer = connected(&mut server).await;
+        peer.refuse().await;
+        until("the page hears of it", || *p.join_refused.borrow()).await;
+        p.set_ask(false);
+        until("the offer stopped", || !*p.join_refused.borrow()).await;
+        assert!(peer.activity().await.get("secrets").is_none());
         drop(guard);
         p.close().await;
     }

@@ -134,6 +134,7 @@ const commands: Record<string, (args: Args) => unknown> = {
   discord_cancel_sign_in: cancel,
   discord_sign_out: () => (world.discord = { kind: "signedOut" }),
   discord_refresh: () => world.discord,
+  discord_join_refused: () => world.joinRefused,
   list_apps: () => world.apps,
   list_input_devices: () => world.inputs,
   list_output_devices: () => world.outputs,
