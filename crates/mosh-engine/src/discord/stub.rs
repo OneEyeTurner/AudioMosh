@@ -1,6 +1,7 @@
 //! A stand-in for Discord and the pass service on 127.0.0.1, and for the browser between them
 //! and the app. It checks what the real ones check: the PKCE verifier against the challenge the
-//! browser saw, the redirect URI, the bearer token, and the pass request's signature and clock.
+//! browser saw, the redirect URI, the bearer token, and the signature and clock of a request to
+//! the pass service, its friend directory's among them.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -8,6 +9,7 @@ use std::time::Duration;
 
 use data_encoding::{BASE64URL_NOPAD, HEXLOWER};
 use iroh::{PublicKey, SecretKey, Signature};
+use mosh_core::directory::{check_in_message, remove_message};
 use mosh_core::ids::PeerId;
 use mosh_core::pass::{CLOCK_SKEW_MS, PASS_LIFETIME_MS, request_message};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -21,6 +23,8 @@ pub const CLIENT_ID: &str = "1234";
 pub const CODE: &str = "code-1";
 pub const USER_ID: u64 = 80_351_110_224_678_912;
 pub const AVATAR: &str = "0123456789abcdef0123456789abcdef";
+/// The one device the stub's directory lists, for friend 11.
+pub const LISTED: PeerId = PeerId([0xab; 32]);
 /// One blurple pixel.
 pub const PNG: &[u8] = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0d\x49\x44\x41\x54\x78\x9c\x63\x88\x48\xfd\xf4\x1f\x00\x05\x77\x02\xaf\x86\x9b\xcb\x5e\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
 
@@ -29,6 +33,8 @@ pub const PNG: &[u8] = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x4
 pub struct Record {
     /// Each `METHOD /path` asked for, in order.
     pub requests: Vec<String>,
+    /// The body of the last request of each `METHOD /path`.
+    pub bodies: HashMap<String, Vec<u8>>,
     /// The scopes of each address the browser was sent to.
     pub asked: Vec<String>,
     challenge: String,
@@ -73,6 +79,7 @@ pub fn unix_ms() -> u64 {
 struct Request {
     line: String,
     bearer: Option<String>,
+    content_type: Option<String>,
     body: Vec<u8>,
 }
 
@@ -104,6 +111,7 @@ async fn read_request(stream: &mut TcpStream) -> Option<Request> {
     Some(Request {
         line: format!("{method} {path}"),
         bearer: header("authorization").and_then(|v| Some(v.strip_prefix("Bearer ")?.to_owned())),
+        content_type: header("content-type"),
         body: data[end..].to_vec(),
     })
 }
@@ -112,6 +120,47 @@ type Answer = (u16, String, Vec<u8>);
 
 fn json(status: u16, body: serde_json::Value) -> Answer {
     (status, String::new(), body.to_string().into_bytes())
+}
+
+fn refuse(status: u16, error: &str) -> Answer {
+    json(status, serde_json::json!({ "error": error }))
+}
+
+/// A request a device signed for the pass service.
+struct Signed {
+    device: [u8; 32],
+    token: Option<String>,
+}
+
+/// The service's checks of a signed request, in its order. `message` is what its route has the
+/// device sign.
+fn signed(
+    request: &Request,
+    message: impl FnOnce(&PeerId, u64, Option<&str>) -> Vec<u8>,
+) -> Result<Signed, Answer> {
+    if request.content_type.as_deref() != Some("application/json") {
+        return Err(refuse(415, "unsupported_media_type"));
+    }
+    let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+    let hex = |k: &str| {
+        HEXLOWER
+            .decode(body[k].as_str().unwrap().as_bytes())
+            .unwrap()
+    };
+    let device: [u8; 32] = hex("device_key").try_into().unwrap();
+    let signature = Signature::from_bytes(&hex("signature").try_into().unwrap());
+    let timestamp = body["timestamp_ms"].as_u64().unwrap();
+    let token = body["token"].as_str().map(str::to_owned);
+    if unix_ms().abs_diff(timestamp) > CLOCK_SKEW_MS {
+        return Err(refuse(400, "stale_timestamp"));
+    }
+    let message = message(&PeerId(device), timestamp, token.as_deref());
+    let verified =
+        PublicKey::from_bytes(&device).is_ok_and(|k| k.verify(&message, &signature).is_ok());
+    if !verified {
+        return Err(refuse(401, "bad_signature"));
+    }
+    Ok(Signed { device, token })
 }
 
 impl Record {
@@ -165,28 +214,19 @@ impl Record {
         }
     }
 
+    /// Whether `token` is the access token that works now.
+    fn takes(&self, token: Option<&str>) -> bool {
+        token == Some(&format!("access-{}", self.issued))
+    }
+
     /// The pass service's checks, then a pass it signs.
-    fn pass(&self, body: &[u8]) -> Answer {
-        let refuse = |status, error: &str| json(status, serde_json::json!({ "error": error }));
-        let body: serde_json::Value = serde_json::from_slice(body).unwrap();
-        let hex = |k: &str| {
-            HEXLOWER
-                .decode(body[k].as_str().unwrap().as_bytes())
-                .unwrap()
+    fn pass(&self, request: &Request) -> Answer {
+        let message = |device: &PeerId, at, _: Option<&str>| request_message(device, at).to_vec();
+        let asked = match signed(request, message) {
+            Ok(asked) => asked,
+            Err(refused) => return refused,
         };
-        let device: [u8; 32] = hex("device_key").try_into().unwrap();
-        let signature = Signature::from_bytes(&hex("signature").try_into().unwrap());
-        let timestamp = body["timestamp_ms"].as_u64().unwrap();
-        if unix_ms().abs_diff(timestamp) > CLOCK_SKEW_MS {
-            return refuse(400, "stale_timestamp");
-        }
-        let message = request_message(&PeerId(device), timestamp);
-        let signed =
-            PublicKey::from_bytes(&device).is_ok_and(|k| k.verify(&message, &signature).is_ok());
-        if !signed {
-            return refuse(401, "bad_signature");
-        }
-        if body["token"].as_str() != Some(&format!("access-{}", self.issued)) {
+        if !self.takes(asked.token.as_deref()) {
             return refuse(401, "discord_refused_token");
         }
         let issued = unix_ms();
@@ -195,7 +235,7 @@ impl Record {
         pass.push(1);
         pass.extend(1u32.to_be_bytes());
         pass.extend(USER_ID.to_be_bytes());
-        pass.extend(device);
+        pass.extend(asked.device);
         pass.extend(issued.to_be_bytes());
         pass.extend(expires.to_be_bytes());
         let signature = service_key().sign(&pass);
@@ -204,6 +244,39 @@ impl Record {
             200,
             serde_json::json!({ "pass": HEXLOWER.encode(&pass), "expires_at_ms": expires }),
         )
+    }
+
+    /// The directory's check-in. It lists [`LISTED`] for friend 11 and keeps no row.
+    fn check_in(&self, request: &Request) -> Answer {
+        let message =
+            |device: &PeerId, at, token: Option<&str>| check_in_message(device, at, token.unwrap());
+        let asked = match signed(request, message) {
+            Ok(asked) => asked,
+            Err(refused) => return refused,
+        };
+        if !self.takes(asked.token.as_deref()) {
+            return refuse(401, "discord_refused_token");
+        }
+        let listed = HEXLOWER.encode(&LISTED.0);
+        json(
+            200,
+            serde_json::json!({
+                "expires_at_ms": unix_ms() + PASS_LIFETIME_MS,
+                "friends": [{ "id": "11", "devices": [listed] }],
+            }),
+        )
+    }
+
+    /// The directory's removal, of one device or with a token of the account.
+    fn remove(&self, request: &Request) -> Answer {
+        let asked = match signed(request, remove_message) {
+            Ok(asked) => asked,
+            Err(refused) => return refused,
+        };
+        if asked.token.is_some() && !self.takes(asked.token.as_deref()) {
+            return refuse(401, "discord_refused_token");
+        }
+        json(200, serde_json::json!({ "ok": true }))
     }
 
     fn answer(&mut self, request: &Request) -> Answer {
@@ -244,7 +317,9 @@ impl Record {
             line if line == format!("GET /cdn/avatars/{USER_ID}/{AVATAR}.png") => {
                 (200, "Content-Type: image/png\r\n".into(), PNG.to_vec())
             }
-            "POST /v1/pass" => self.pass(&request.body),
+            "POST /v1/pass" => self.pass(request),
+            "POST /v1/directory" => self.check_in(request),
+            "POST /v1/directory/remove" => self.remove(request),
             _ => json(404, serde_json::json!({})),
         }
     }
@@ -266,6 +341,9 @@ impl Stub {
                     let slow = {
                         let mut record = record.lock().unwrap();
                         record.requests.push(request.line.clone());
+                        record
+                            .bodies
+                            .insert(request.line.clone(), request.body.clone());
                         record.slow.contains(&request.line)
                     };
                     if slow {
