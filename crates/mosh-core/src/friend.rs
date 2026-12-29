@@ -36,6 +36,25 @@
 //! A host sends an invite as the one frame of a connection and gets no frame back. The receiver
 //! dials the connection's device key, so the frame names no host.
 //!
+//! The watch is a second protocol on [`WATCH_ALPN`], with the same frames, for a friend who stays
+//! connected. The watcher sends one Watch, the answerer sends its Answer, and then a Now for each
+//! change and as a heartbeat:
+//!
+//! ```text
+//! Watch, 143 bytes
+//!   0        4
+//!   1..143   the watcher's pass
+//!
+//! Now with no room, 2 bytes
+//!   0        5
+//!   1        0
+//!
+//! Now in a room, 37 bytes
+//!   0        5
+//!   1        1
+//!   2..37    the tag, headcount, capacity and walk in, as in an Answer
+//! ```
+//!
 //! Both sides present a pass. Each checks the other's against the device key the connection
 //! proved ([`crate::pass::Pass::verify`]), and then looks the Discord id up in its own friends
 //! list. The answerer sends no frame at all to anyone else ([`hear_ask`]), so a stranger gets no
@@ -65,16 +84,26 @@ use crate::wire::MAX_MEMBERS;
 /// never collide, but it is no version of the room protocol: [`crate::wire::ALPNS`] leaves it out.
 pub const ALPN: &[u8] = b"audiomosh/33";
 
+/// The watch's protocol name. An endpoint that lists [`ALPN`] lists this ahead of it, so a peer
+/// that offers both gets the watch and a peer that offers one gets what it speaks.
+pub const WATCH_ALPN: &[u8] = b"audiomosh/34";
+
 /// The longest frame either side reads. The longest kind today is 179 bytes.
 pub const MAX_FRAME: usize = 256;
 
 const KIND_ASK: u8 = 1;
 const KIND_ANSWER: u8 = 2;
 const KIND_INVITE: u8 = 3;
+const KIND_WATCH: u8 = 4;
+const KIND_NOW: u8 = 5;
 const ASK_LEN: usize = 1 + PASS_LEN;
 const ANSWER_IDLE_LEN: usize = 1 + PASS_LEN + 1;
-const ANSWER_ROOM_LEN: usize = ANSWER_IDLE_LEN + 32 + 3;
+const ANSWER_ROOM_LEN: usize = ANSWER_IDLE_LEN + ROOM_LEN;
 const INVITE_LEN: usize = 1 + PASS_LEN + 2;
+const WATCH_LEN: usize = 1 + PASS_LEN;
+const ROOM_LEN: usize = 32 + 3;
+const NOW_IDLE_LEN: usize = 2;
+const NOW_ROOM_LEN: usize = NOW_IDLE_LEN + ROOM_LEN;
 
 /// May the asker enter the room without a link?
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,17 +257,7 @@ impl Msg {
             Self::Answer { pass, room } => {
                 out.push(KIND_ANSWER);
                 out.extend_from_slice(&pass.to_bytes());
-                out.push(u8::from(room.is_some()));
-                if let Some(room) = room {
-                    out.extend_from_slice(&room.host.0);
-                    out.push(room.headcount);
-                    out.push(room.capacity);
-                    out.push(match room.walk_in {
-                        WalkIn::No => 0,
-                        WalkIn::Yes => 1,
-                        WalkIn::AskHost => 2,
-                    });
-                }
+                push_room(&mut out, room);
             }
             Self::Invite { pass, invite } => {
                 out.push(KIND_INVITE);
@@ -248,6 +267,73 @@ impl Msg {
             }
         }
         out
+    }
+}
+
+/// One frame that only the watch carries, parsed. The Answer between them is a [`Msg`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchMsg {
+    Watch { pass: Pass },
+    Now { room: Option<RoomNow> },
+}
+
+impl WatchMsg {
+    /// Reads one frame's bytes, as [`Msg::parse`] does for the friend link's. Neither knows the
+    /// other's kinds.
+    pub fn parse(frame: &[u8]) -> Result<Self, FrameError> {
+        let (&kind, rest) = frame.split_first().ok_or(FrameError::Empty)?;
+        let wrong_len = FrameError::Length {
+            kind,
+            len: frame.len(),
+        };
+        match (kind, frame.len()) {
+            (KIND_WATCH, WATCH_LEN) => {
+                let pass = Pass::parse(rest).map_err(FrameError::Pass)?;
+                Ok(Self::Watch { pass })
+            }
+            (KIND_NOW, NOW_IDLE_LEN | NOW_ROOM_LEN) => {
+                let room = match (rest[0], frame.len()) {
+                    (0, NOW_IDLE_LEN) => None,
+                    (1, NOW_ROOM_LEN) => Some(parse_room(&rest[1..])?),
+                    (0 | 1, _) => return Err(wrong_len),
+                    (other, _) => return Err(FrameError::RoomByte(other)),
+                };
+                Ok(Self::Now { room })
+            }
+            (KIND_WATCH | KIND_NOW, _) => Err(wrong_len),
+            (other, _) => Err(FrameError::Kind(other)),
+        }
+    }
+
+    /// The bytes [`WatchMsg::parse`] reads back.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(WATCH_LEN);
+        match self {
+            Self::Watch { pass } => {
+                out.push(KIND_WATCH);
+                out.extend_from_slice(&pass.to_bytes());
+            }
+            Self::Now { room } => {
+                out.push(KIND_NOW);
+                push_room(&mut out, room);
+            }
+        }
+        out
+    }
+}
+
+/// The room part of an Answer or a Now: a byte that says whether there is one, then the room.
+fn push_room(out: &mut Vec<u8>, room: &Option<RoomNow>) {
+    out.push(u8::from(room.is_some()));
+    if let Some(room) = room {
+        out.extend_from_slice(&room.host.0);
+        out.push(room.headcount);
+        out.push(room.capacity);
+        out.push(match room.walk_in {
+            WalkIn::No => 0,
+            WalkIn::Yes => 1,
+            WalkIn::AskHost => 2,
+        });
     }
 }
 
@@ -333,6 +419,28 @@ pub fn hear_answer(
     Ok(Heard { who, room })
 }
 
+/// The answerer's whole decision about one watch: [`hear_ask`]'s rule on a Watch frame.
+pub fn hear_watch(
+    frame: &[u8],
+    from: &PeerId,
+    keys: &[ServiceKey],
+    is_friend: impl FnOnce(DiscordId) -> bool,
+    now_ms: u64,
+) -> Result<VerifiedPass, Refusal> {
+    let WatchMsg::Watch { pass } = WatchMsg::parse(frame)? else {
+        return Err(Refusal::WrongKind);
+    };
+    befriend(pass, from, keys, is_friend, now_ms)
+}
+
+/// What a Now says of `who`, the answerer [`hear_answer`] checked at the start of this watch.
+pub fn hear_now(frame: &[u8], who: VerifiedPass) -> Result<Heard, Refusal> {
+    let WatchMsg::Now { room } = WatchMsg::parse(frame)? else {
+        return Err(Refusal::WrongKind);
+    };
+    Ok(Heard { who, room })
+}
+
 /// The lobby's whole decision about one invite: `Ok` only when the frame is an invite, its pass
 /// verifies for `from`, the device key the connection proved, and `is_friend` knows its Discord
 /// id.
@@ -363,7 +471,7 @@ fn befriend(
     Ok(verified)
 }
 
-/// One friend's answer, checked by [`hear_answer`].
+/// One friend's answer, checked by [`hear_answer`], or what its watch said since ([`hear_now`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Heard {
     pub who: VerifiedPass,
@@ -787,6 +895,129 @@ mod tests {
             let heard = hear_invite(&frame, &device(1), &pinned(), only(ADA), NOW);
             assert_eq!(heard, Err(Refusal::WrongKind));
         }
+    }
+
+    fn watch(discord: u64, device: PeerId) -> Vec<u8> {
+        WatchMsg::Watch {
+            pass: pass(discord, device),
+        }
+        .to_bytes()
+    }
+
+    #[test]
+    fn a_watch_and_a_now_read_back_as_written() {
+        let pass = pass(ADA, device(1));
+        let mut msgs = vec![
+            (WatchMsg::Watch { pass }, 143, 4),
+            (WatchMsg::Now { room: None }, 2, 5),
+        ];
+        for walk_in in [WalkIn::No, WalkIn::Yes, WalkIn::AskHost] {
+            let room = Some(RoomNow { walk_in, ..room() });
+            msgs.push((WatchMsg::Now { room }, 37, 5));
+        }
+        for (msg, len, kind) in msgs {
+            let bytes = msg.to_bytes();
+            assert_eq!((bytes.len(), bytes[0]), (len, kind));
+            assert_eq!(WatchMsg::parse(&bytes), Ok(msg));
+        }
+    }
+
+    #[test]
+    fn a_watch_frame_of_any_other_shape_is_refused() {
+        assert_eq!(WatchMsg::parse(&[]), Err(FrameError::Empty));
+        for (kind, right) in [(4, &[143][..]), (5, &[2, 37])] {
+            for len in (1..=MAX_FRAME).filter(|len| !right.contains(len)) {
+                assert_eq!(
+                    WatchMsg::parse(&vec![kind; len]),
+                    Err(FrameError::Length { kind, len })
+                );
+            }
+        }
+        // A Now that claims a room it does not carry, and one that carries a room it denies.
+        assert_eq!(
+            WatchMsg::parse(&[5, 1]),
+            Err(FrameError::Length { kind: 5, len: 2 })
+        );
+        let good = WatchMsg::Now { room: Some(room()) }.to_bytes();
+        let with = |at: usize, byte: u8| {
+            let mut bytes = good.clone();
+            bytes[at] = byte;
+            WatchMsg::parse(&bytes)
+        };
+        assert_eq!(with(1, 0), Err(FrameError::Length { kind: 5, len: 37 }));
+        assert_eq!(with(1, 2), Err(FrameError::RoomByte(2)));
+        assert_eq!(WatchMsg::parse(&[5, 9]), Err(FrameError::RoomByte(9)));
+        for headcount in [0, 17] {
+            let capacity = 16;
+            assert_eq!(
+                with(34, headcount),
+                Err(FrameError::Headcount {
+                    headcount,
+                    capacity
+                })
+            );
+        }
+        assert_eq!(with(36, 3), Err(FrameError::WalkIn(3)));
+        let mut bad_pass = watch(ADA, device(1));
+        bad_pass[1] ^= 1;
+        assert_eq!(
+            WatchMsg::parse(&bad_pass),
+            Err(FrameError::Pass(PassError::Domain))
+        );
+    }
+
+    #[test]
+    fn the_friend_link_and_the_watch_refuse_each_others_kinds() {
+        let now = WatchMsg::Now { room: Some(room()) }.to_bytes();
+        for frame in [watch(ADA, device(1)), now] {
+            assert_eq!(Msg::parse(&frame), Err(FrameError::Kind(frame[0])));
+        }
+        let answer = Msg::Answer {
+            pass: pass(ADA, device(1)),
+            room: None,
+        };
+        for frame in [
+            ask(ADA, device(1)),
+            answer.to_bytes(),
+            invite(ADA, device(1)),
+        ] {
+            assert_eq!(WatchMsg::parse(&frame), Err(FrameError::Kind(frame[0])));
+        }
+    }
+
+    #[test]
+    fn a_watch_counts_only_from_a_friend_with_a_good_pass() {
+        let hear = |frame: &[u8], from: PeerId, now: u64| {
+            hear_watch(frame, &from, &pinned(), only(ADA), now).map(|who| who.discord().get())
+        };
+        let good = watch(ADA, device(1));
+        assert_eq!(hear(&good, device(1), NOW), Ok(ADA));
+        assert_eq!(
+            hear(&good, device(2), NOW),
+            Err(Refusal::Pass(PassError::WrongDevice))
+        );
+        assert_eq!(
+            hear(&good, device(1), NOW + 2 * PASS_LIFETIME_MS),
+            Err(Refusal::Pass(PassError::Expired))
+        );
+        assert_eq!(
+            hear(&watch(BIX, device(2)), device(2), NOW),
+            Err(Refusal::NotAFriend)
+        );
+        let now = WatchMsg::Now { room: None }.to_bytes();
+        assert_eq!(hear(&now, device(1), NOW), Err(Refusal::WrongKind));
+    }
+
+    #[test]
+    fn a_now_replaces_the_room_of_the_friend_who_answered() {
+        let who = heard(ADA, 1, None).who;
+        let now = WatchMsg::Now { room: Some(room()) }.to_bytes();
+        let room = Some(room());
+        assert_eq!(hear_now(&now, who), Ok(Heard { who, room }));
+        assert_eq!(
+            hear_now(&watch(ADA, device(1)), who),
+            Err(Refusal::WrongKind)
+        );
     }
 
     #[test]
