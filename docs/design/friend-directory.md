@@ -1,6 +1,6 @@
 # The friend directory
 
-Status: draft, 2026-12-28, revised after an adversarial review ("What the review changed"). Nothing is built. The owner approved the idea: a small directory on the pass service that maps a signed-in Discord account to its current device keys. This document says what it stores, who reads it and what it costs. "Decisions for the owner" lists what is still open. Facts about Cloudflare were read from its docs on 2026-12-28.
+Status: built through step 4 of the implementation plan on 2026-12-29. The web page's friends list (step 5) is not built, and no two real accounts have run it. Written 2026-12-28 and revised after an adversarial review ("What the review changed"). The owner approved the idea: a small directory on the pass service that maps a signed-in Discord account to its current device keys. This document says what it stores, who reads it and what it costs. "Decisions for the owner" lists what is still open. Facts about Cloudflare were read from its docs on 2026-12-28.
 
 ## The problem
 
@@ -156,7 +156,7 @@ Free-plan ceilings, with the limits above. A lookup reads 2 rows per friend aske
 ## The app's side
 
 - **When.** While signed in with a pass in date and the switch on: at sign-in, and when the lobby opens, at most once in 5 minutes. A failed check-in keeps what the app has and tries again on the same clock. `429` and `5xx` wait at least 5 minutes.
-- **Where the keys go.** `friends.json` gains a third list per friend, `listed`, beside `devices` and `heard`: at most 4 keys, replaced whole by each answer, emptied for a friend the answer leaves out. No key is in two lists: a key in `devices` or `heard` is left out of `listed`. A build without the field ignores it and drops it when it saves, which costs only the next check-in. This adds a field and changes none. The last stable release, v0.4.0, has no `friends.json` at all, so the downgrade check has nothing to load here yet.
+- **Where the keys go.** `friends.json` gains a third list per friend, `listed`, beside `devices` and `heard`: at most 4 keys, replaced whole by each answer, emptied for a friend the answer leaves out, unless the answer holds 128 devices and so may have been cut for room. No key is in two lists: a key in `devices` or `heard` is left out of `listed`. A build without the field ignores it and drops it when it saves, which costs only the next check-in. This adds a field and changes none. The last stable release, v0.4.0, has no `friends.json` at all, so the downgrade check has nothing to load here yet.
 - **The book.** A friend keeps 8 devices in the link's book: vouched first, then listed, then heard. Listed keys rank above heard ones because the service saw them within 8 days and a heard key can be old. The book drops its oldest entry (`note_device` evicts index 0), so `book_of` must insert in the reverse order: heard, then listed, then vouched. Inserted the other way, a probe kept 0 of 8 vouched keys.
 - **The round.** The lobby asks at most 512 devices a round, and today `FriendBook::devices()` takes the first 512 of a hash map, so with more keys than that it cuts whole friends at random (a probe asked 64 of 1,000 friends). Each dead key also holds one of 32 ask slots for 6 s: with 8 dead keys for each of 64 friends a round took 96 s, and a live friend showed after 12 to 84 s. So the app PR ranks the round: every friend's best key before any friend's second, vouched before listed before heard, and a key that answered in the last round first. The directory's cap of 4 and its latest-first cut keep the dead keys few. A test with 64 friends of 4 dead keys each must show a live friend inside one 60 s round.
 - **A listed key that asks is kept.** Today `learn` fires only for a key the book lacks, so a listed key that proves itself by asking would be forgotten when the directory next leaves it out. The app PR saves it as heard, and takes it out of `listed`.
@@ -212,7 +212,7 @@ A page files a new row per key, and its old rows expire in 7 to 8 days. An accou
 Settings, **Discord**, **Account**, signed in:
 
 > **List this device for Discord friends** (switch, on)
-> While this is on, AudioMosh keeps this device's AudioMosh key with its sign-in service, filed under a scrambled form of your Discord account, for about a week at a time. Your Discord friends who use AudioMosh can get it, so their app can find yours. Nothing else is kept: no name, no friends list, no rooms. Turn this off or sign out to remove it. Friends whose app already met this device can still find it. Backups at our host can hold the scrambled entry for 30 more days.
+> While this is on, AudioMosh keeps this device's AudioMosh key with its sign-in service, filed under a scrambled form of your Discord account, for about a week at a time. Your Discord friends who use AudioMosh can get it, so their app can find yours and show you in their lobby. With it they can also learn your IP address while AudioMosh is open, as anyone in a room with you can. Nothing else is kept: no name, no friends list, no rooms. Turn this off or sign out to remove it. Friends whose app already met this device can still find it. Backups at our host can hold the scrambled entry for 30 more days.
 
 Signed out, under what signing in shares, one more line: "AudioMosh's sign-in service keeps this device's key for about a week so your friends can find you. You can turn that off."
 
@@ -255,7 +255,7 @@ Nobody can run this with test accounts. It takes two people, A and B, friends on
 
 ## Decisions for the owner
 
-1. **On by default.** Recommended: the switch is on for every sign-in, old and new. Signing in is already the act of wanting friends to find you, and only testers have signed in so far. The other choice is off until the user turns it on, which keeps the first-contact problem for everyone who does not find the switch.
+1. **On by default.** Decided 2026-12-29: on. Recommended: the switch is on for every sign-in, old and new. Signing in is already the act of wanting friends to find you, and only testers have signed in so far. The other choice is off until the user turns it on, which keeps the first-contact problem for everyone who does not find the switch.
 2. **Any Discord friend can get your device key** while you are listed, and with it your address while your app is open. Recommended: accept, say it in the copy, and build the relay-only lobby endpoint later.
 3. **The switch does not hide a device from friends who already met it.** Recommended: accept and say it in the copy. Hiding from them is a different feature: the friend link would have to stop answering.
 4. **30 days of recoverable history** at Cloudflare for a scrambled row. Recommended: accept and say it. KV would avoid it and costs the limits in "Where".

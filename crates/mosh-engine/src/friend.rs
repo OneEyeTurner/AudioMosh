@@ -18,6 +18,7 @@ use mosh_core::friend::{
     ALPN, ASK_EVERY_MS, AskLimiter, Heard, MAX_FRAME, Msg, Seen, hear_answer, hear_ask, room_now,
     settle,
 };
+use mosh_core::friends::Friend;
 use mosh_core::ids::{PeerAddr, PeerId};
 use mosh_core::pass::{DiscordId, Pass, PassError, ServiceKey};
 use mosh_core::room::RoomState;
@@ -56,14 +57,30 @@ const MAX_SERVING_UNKNOWN: usize = 8;
 const MAX_ASKING: usize = 32;
 /// Devices the lobby asks in one round.
 pub const MAX_DEVICES: usize = 512;
-/// Device keys the link keeps for one friend, newest last.
+/// Device keys the link keeps for one friend. A new one past this drops the first noted.
 pub const MAX_DEVICES_PER_FRIEND: usize = 8;
 
 /// The friends this app knows and the devices seen for each. The app fills it from
 /// `friends.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FriendBook {
-    friends: HashMap<u64, Vec<(PeerId, PeerAddr)>>,
+    /// Each friend's devices, lowest rank first: the order they were noted in.
+    friends: HashMap<u64, Vec<Device>>,
+}
+
+/// One device of a friend, as the book holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Device {
+    key: PeerId,
+    hint: PeerAddr,
+    /// Only the friend directory gave it, so its first ask is news to the app.
+    listed: bool,
+}
+
+impl Device {
+    fn to_dial(&self) -> (PeerId, PeerAddr) {
+        (self.key, self.hint.clone())
+    }
 }
 
 impl FriendBook {
@@ -72,18 +89,55 @@ impl FriendBook {
         self.friends.entry(discord).or_default();
     }
 
-    /// Notes a device of a friend. `hint` says where to dial it: empty outside tests, where the
-    /// device key alone finds it. `false` when the book knew it already.
+    /// Counts `friend` as a friend, with the devices `friends.json` keeps for them: the heard,
+    /// then the listed, then the vouched. So a full book drops them in that order. `hint` is as
+    /// in [`FriendBook::note_device`].
+    pub fn note_friend(&mut self, friend: &Friend, hint: impl Fn(PeerId) -> PeerAddr) {
+        self.befriend(friend.id.get());
+        let listed = friend.listed();
+        let keys = friend.heard().iter().chain(listed);
+        for &key in keys.chain(friend.devices()) {
+            let device = Device {
+                key,
+                hint: hint(key),
+                listed: listed.contains(&key),
+            };
+            self.push(friend.id.get(), device);
+        }
+    }
+
+    /// Notes a device of a friend, ranked above those noted before it. `hint` says where to dial
+    /// it: empty outside tests, where the device key alone finds it. `false` when the book knew
+    /// it already.
     pub fn note_device(&mut self, discord: u64, device: PeerId, hint: PeerAddr) -> bool {
+        let device = Device {
+            key: device,
+            hint,
+            listed: false,
+        };
+        self.push(discord, device)
+    }
+
+    fn push(&mut self, discord: u64, device: Device) -> bool {
         let devices = self.friends.entry(discord).or_default();
-        if devices.iter().any(|(known, _)| *known == device) {
+        if devices.iter().any(|known| known.key == device.key) {
             return false;
         }
         if devices.len() >= MAX_DEVICES_PER_FRIEND {
             devices.remove(0);
         }
-        devices.push((device, hint));
+        devices.push(device);
         true
+    }
+
+    /// Notes a device a friend asked from. `true` when that is news to keep: the book did not
+    /// hold it, or held it only as listed.
+    fn hear(&mut self, discord: u64, device: PeerId, hint: PeerAddr) -> bool {
+        let devices = self.friends.get_mut(&discord);
+        match devices.and_then(|d| d.iter_mut().find(|d| d.key == device)) {
+            Some(held) => std::mem::take(&mut held.listed),
+            None => self.note_device(discord, device, hint),
+        }
     }
 
     fn knows(&self, discord: DiscordId) -> bool {
@@ -92,12 +146,28 @@ impl FriendBook {
 
     fn holds(&self, device: PeerId) -> bool {
         let mut all = self.friends.values().flatten();
-        all.any(|(known, _)| *known == device)
+        all.any(|known| known.key == device)
     }
 
-    fn devices(&self) -> Vec<(PeerId, PeerAddr)> {
-        let all = self.friends.values().flatten().cloned();
-        all.take(MAX_DEVICES).collect()
+    /// The devices one round asks, in the order it asks them, at most [`MAX_DEVICES`]: every
+    /// friend's best before any friend's second. A friend's best is one that `answered`, then
+    /// the one of highest rank. Among friends, those whose device answered go first.
+    fn round(&self, answered: impl Fn(&PeerId) -> bool) -> Vec<(PeerId, PeerAddr)> {
+        let mut all = Vec::new();
+        for devices in self.friends.values() {
+            let mut best_first: Vec<_> = devices
+                .iter()
+                .rev()
+                .map(|device| (!answered(&device.key), device))
+                .collect();
+            // Stable: rank still orders the devices that answered, and those that did not.
+            best_first.sort_by_key(|(silent, _)| *silent);
+            let placed = best_first.into_iter().enumerate();
+            all.extend(placed.map(|(place, (silent, device))| (place, silent, device)));
+        }
+        all.sort_by_key(|(place, silent, _)| (*place, *silent));
+        let asked = all.into_iter().take(MAX_DEVICES);
+        asked.map(|(_, _, device)| device.to_dial()).collect()
     }
 }
 
@@ -194,7 +264,7 @@ impl FriendLink {
     pub fn keep(&self, discord: DiscordId, device: PeerId, hint: PeerAddr) {
         self.0
             .book
-            .send_if_modified(|b| b.knows(discord) && b.note_device(discord.get(), device, hint));
+            .send_if_modified(|b| b.knows(discord) && b.hear(discord.get(), device, hint));
     }
 
     /// Replaces the friends this link answers and asks.
@@ -209,8 +279,8 @@ impl FriendLink {
         self.0.walk_in_open.store(open, Relaxed);
     }
 
-    /// Each device key a friend proved with a pass and the book did not hold, for the app to
-    /// keep. The link has added it to its own book already.
+    /// Each device key a friend proved with a pass that the book did not hold, or held only as
+    /// listed, for the app to keep. The link's own book holds it as heard already.
     pub fn learned(&self) -> broadcast::Receiver<(DiscordId, PeerId)> {
         self.0.learned.subscribe()
     }
@@ -295,7 +365,7 @@ impl FriendLink {
         let new = self
             .0
             .book
-            .send_if_modified(|b| b.note_device(discord.get(), device, PeerAddr::default()));
+            .send_if_modified(|b| b.hear(discord.get(), device, PeerAddr::default()));
         if new {
             let _ = self.0.learned.send((discord, device));
         }
@@ -483,23 +553,16 @@ async fn poll(endpoint: Endpoint, link: Weak<Inner>, seen: watch::Sender<Vec<See
     let mut last: HashMap<PeerId, (Heard, u32)> = HashMap::new();
     loop {
         book_set.borrow_and_update();
-        let Some(devices) = unrevoked(&link).map(|l| l.0.book.borrow().devices()) else {
+        let round = |l: FriendLink| l.0.book.borrow().round(|d| last.contains_key(d));
+        let Some(devices) = unrevoked(&link).map(round) else {
             return;
         };
         last.retain(|device, _| devices.iter().any(|(known, _)| known == device));
-        let asking = Arc::new(Semaphore::new(MAX_ASKING));
+        let mut waiting = devices.iter().filter_map(|(device, hint)| {
+            crate::addr::dial_addr(&endpoint, *device, hint).map(|addr| (*device, addr))
+        });
         let mut asks = JoinSet::new();
-        for (device, hint) in &devices {
-            let Some(addr) = crate::addr::dial_addr(&endpoint, *device, hint) else {
-                continue;
-            };
-            let (endpoint, link, asking) = (endpoint.clone(), link.clone(), asking.clone());
-            let device = *device;
-            asks.spawn(async move {
-                let _slot = asking.acquire_owned().await;
-                (device, FriendLink::ask(&link, &endpoint, addr).await)
-            });
-        }
+        ask_more(&mut asks, &mut waiting, &endpoint, &link);
         // Each answer shows at once, so a friend who is here never waits on one who is not.
         let show = |last: &HashMap<PeerId, (Heard, u32)>| {
             let heard: Vec<Heard> = last.values().map(|(heard, _)| *heard).collect();
@@ -531,6 +594,7 @@ async fn poll(endpoint: Endpoint, link: Weak<Inner>, seen: watch::Sender<Vec<See
                         }
                         Err(_) => {}
                     }
+                    ask_more(&mut asks, &mut waiting, &endpoint, &link);
                     show(&last);
                 }
                 // A new book starts a new round. Dropping `asks` ends the old one's.
@@ -541,6 +605,23 @@ async fn poll(endpoint: Endpoint, link: Weak<Inner>, seen: watch::Sender<Vec<See
                 _ = &mut next_round, if asks.is_empty() => break,
             }
         }
+    }
+}
+
+/// Asks the next of a round's `waiting` devices until [`MAX_ASKING`] asks are out, so they go
+/// out in the round's order.
+fn ask_more(
+    asks: &mut JoinSet<(PeerId, Option<Heard>)>,
+    waiting: &mut impl Iterator<Item = (PeerId, EndpointAddr)>,
+    endpoint: &Endpoint,
+    link: &Weak<Inner>,
+) {
+    while asks.len() < MAX_ASKING {
+        let Some((device, addr)) = waiting.next() else {
+            return;
+        };
+        let (endpoint, link) = (endpoint.clone(), link.clone());
+        asks.spawn(async move { (device, FriendLink::ask(&link, &endpoint, addr).await) });
     }
 }
 
@@ -595,3 +676,6 @@ pub fn test_pass(
         Err(e) => bail!("the test pass does not parse: {e}"),
     }
 }
+
+#[cfg(test)]
+mod tests;

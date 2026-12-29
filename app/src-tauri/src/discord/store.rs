@@ -2,9 +2,11 @@
 
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use mosh_core::directory::MAX_ANSWERED;
 use mosh_core::discord::{
     AccessToken, Account, PassRefusal, Profile, RefreshToken, Tokens, friends_due, pass_due,
     pass_in_date, retry_after_ms, token_due, wait_over,
@@ -13,18 +15,21 @@ use mosh_core::friends::{FriendId, Friends};
 use mosh_core::ids::PeerId;
 use mosh_core::pass::{DiscordId, Pass};
 use mosh_engine::discord::{
-    ApiError, Config, Discord, Relationships, SignInError, SignedIn as Granted,
+    ApiError, Config, DirectoryError, Discord, Relationships, SignInError, SignedIn as Granted,
 };
 use mosh_engine::discord_picture::PictureKey;
-use mosh_engine::load_or_create_identity;
+use mosh_engine::{SecretKey, load_or_create_identity};
 use tauri::async_runtime::spawn_blocking;
 use tokio::sync::oneshot;
+use tokio::time::timeout;
 
 use super::view::{DiscordAccount, notice};
 use super::{Files, Pictures};
 
 /// The least time between two renewals that worked, whatever life the servers give.
 const RENEWAL_GAP_MS: u64 = 60 * 60 * 1000;
+/// How long sign-out waits for each removal from the friend directory.
+const LEAVE_WAIT: Duration = Duration::from_secs(3);
 
 pub fn unix_ms() -> u64 {
     SystemTime::now()
@@ -55,6 +60,19 @@ impl Retry {
     }
 }
 
+/// What this run has told the friend directory for a signed-in account.
+#[derive(Debug, Default)]
+struct Listing {
+    /// When the directory was last asked, to file this device or to remove it. None: due at once.
+    asked_ms: Option<u64>,
+    /// The removal the switch asks for while off has worked.
+    removed: bool,
+    /// The last check-in was refused for this computer's clock.
+    clock_wrong: bool,
+    /// Sign-out has begun. A check-in behind its removal would file the device again.
+    leaving: bool,
+}
+
 /// A signed-in account and what is known about it beyond its file.
 struct SignedIn {
     account: Account,
@@ -69,6 +87,7 @@ struct SignedIn {
     picture_fetch: Retry,
     /// When the name, the picture and the friends list were last read.
     read_at_ms: Option<u64>,
+    listing: Listing,
 }
 
 impl SignedIn {
@@ -82,6 +101,7 @@ impl SignedIn {
             pass: Retry::default(),
             picture_fetch: Retry::default(),
             read_at_ms,
+            listing: Listing::default(),
         })
     }
 
@@ -185,7 +205,11 @@ impl Inner {
                     picture: s.picture.clone(),
                     friends: s.friends_listed.then(|| self.friends.len()),
                     pass,
-                    notice: s.pass_refused.filter(|_| !pass).map(notice),
+                    notice: {
+                        let refused = s.pass_refused.filter(|_| !pass);
+                        let clock = s.listing.clock_wrong.then_some(PassRefusal::ClockWrong);
+                        refused.or(clock).map(notice)
+                    },
                 }
             }
         }
@@ -209,10 +233,13 @@ pub struct DiscordStore {
     client: Option<Discord>,
     files: Files,
     pictures: Pictures,
-    /// The device key, which signs the ask for a pass.
+    /// The device key, which signs the ask for a pass and what the friend directory is told.
     identity: Option<PathBuf>,
+    /// The setting "List this device for Discord friends".
+    find_me: AtomicBool,
     inner: Mutex<Inner>,
-    /// One upkeep at a time, so a refresh token is never spent twice.
+    /// One upkeep at a time, so a refresh token is never spent twice and a removal from the
+    /// friend directory never passes a check-in on its way.
     work: tokio::sync::Mutex<()>,
     emit: Tell,
 }
@@ -223,6 +250,7 @@ impl DiscordStore {
         files: Files,
         pictures: Pictures,
         identity: Option<PathBuf>,
+        find_me: bool,
         emit: impl Fn(&DiscordAccount) + Send + Sync + 'static,
     ) -> Self {
         let (state, friends) = match files.load() {
@@ -234,6 +262,7 @@ impl DiscordStore {
             files,
             pictures,
             identity,
+            find_me: AtomicBool::new(find_me),
             inner: Mutex::new(Inner {
                 state,
                 friends,
@@ -407,6 +436,10 @@ impl DiscordStore {
                     let user = before.account.profile.id;
                     self.discard(&before.account.tokens, Some(user)).await;
                 }
+                {
+                    let _work = self.work.lock().await;
+                    self.keep_listed(unix_ms()).await;
+                }
                 Ok(self.show(unix_ms()))
             }
             Err(why) => {
@@ -514,9 +547,11 @@ impl DiscordStore {
         self.tell();
     }
 
-    /// Signs out: both files go, whatever happens, and then Discord is asked to forget the
-    /// tokens.
+    /// Signs out: the account leaves the friend directory if it can, both files go, whatever
+    /// happens, and then Discord is asked to forget the tokens.
     pub async fn sign_out(&self) -> DiscordAccount {
+        // First: a token Discord has revoked removes nothing.
+        self.leave_directory().await;
         let tokens = self.forget(None);
         self.tell();
         if let Some(tokens) = tokens
@@ -525,6 +560,37 @@ impl DiscordStore {
             client.revoke(&tokens).await;
         }
         self.show(unix_ms())
+    }
+
+    /// Takes every device of the account out of the friend directory, or this one alone where
+    /// that fails. Best effort: an entry that stays runs out within 8 days.
+    async fn leave_directory(&self) {
+        let token = {
+            let mut inner = self.lock();
+            // A sign-in on its way is given up now, not after the removal, so it files nothing.
+            if matches!(inner.state, State::SigningIn { .. }) {
+                inner.state.give_up();
+                inner.epoch += 1;
+            }
+            inner.state.held_mut().map(|s| {
+                s.listing.leaving = true;
+                s.account.tokens.access.clone()
+            })
+        };
+        let Some((token, client)) = token.zip(self.client.as_ref()) else {
+            return;
+        };
+        let Some(key) = self.device_key().await else {
+            return;
+        };
+        let all = client.remove_account(&token, &key, unix_ms());
+        if matches!(timeout(LEAVE_WAIT, all).await, Ok(Ok(()))) {
+            return;
+        }
+        let one = client.remove_device(&key, unix_ms());
+        if !matches!(timeout(LEAVE_WAIT, one).await, Ok(Ok(()))) {
+            eprintln!("discord: the friend directory did not remove this device");
+        }
     }
 
     /// Signs out on this computer and gives back the tokens there were. With `epoch`, only if
@@ -552,6 +618,13 @@ impl DiscordStore {
         self.keep_token(now_ms).await;
         self.keep_pass(now_ms).await;
         self.keep_picture(now_ms).await;
+        // The check-in owed since the sign-in or the start, once the pass is there and the
+        // friends list has been read.
+        let owed =
+            |s: &SignedIn| (s.listing.asked_ms.is_none() && s.read_at_ms.is_some()).then_some(());
+        if self.read(owed).is_some() {
+            self.keep_listed(now_ms).await;
+        }
     }
 
     /// The lobby opened: reads the name, the picture and the friends list again, at most once
@@ -568,8 +641,90 @@ impl DiscordStore {
             }
             self.keep_pass(now_ms).await;
             self.keep_picture(now_ms).await;
+            self.keep_listed(now_ms).await;
         }
         self.show(now_ms)
+    }
+
+    /// Takes the setting "List this device for Discord friends", at once: no check-in starts
+    /// after an off. True when that changed it, and [`Self::apply_find_me`] then tells the
+    /// friend directory.
+    pub fn set_find_me(&self, on: bool) -> bool {
+        self.find_me.swap(on, SeqCst) != on
+    }
+
+    /// Tells the friend directory what the setting says now, without the five-minute wait. A
+    /// check-in on its way ends first, so no removal is followed by it.
+    pub async fn apply_find_me(&self, now_ms: u64) {
+        let _work = self.work.lock().await;
+        if let Some(s) = self.lock().state.held_mut() {
+            s.listing = Listing {
+                leaving: s.listing.leaving,
+                ..Listing::default()
+            };
+        }
+        self.keep_listed(now_ms).await;
+    }
+
+    /// Tells the friend directory what the setting says, at most once in five minutes, as the
+    /// friends list is read. On, with a pass in date, it checks in and keeps the devices listed
+    /// for each friend. Off, it removes this device, until that has worked once. Only under
+    /// [`Self::work`].
+    async fn keep_listed(&self, now_ms: u64) {
+        let on = self.find_me.load(SeqCst);
+        let due = |s: &SignedIn| {
+            let wanted = match on {
+                true => pass_in_date(s.account.pass.as_ref(), now_ms),
+                false => !s.listing.removed,
+            };
+            (wanted && !s.listing.leaving && friends_due(s.listing.asked_ms, now_ms))
+                .then(|| s.account.tokens.access.clone())
+        };
+        let Some((epoch, token)) = self.read(due) else {
+            return;
+        };
+        self.apply(epoch, |s, _| s.listing.asked_ms = Some(now_ms));
+        let (Some(client), Some(key)) = (&self.client, self.device_key().await) else {
+            return;
+        };
+        if on {
+            self.check_in(client, epoch, token, &key, now_ms).await;
+        } else if client.remove_device(&key, now_ms).await.is_ok() {
+            self.apply(epoch, |s, _| s.listing.removed = true);
+        }
+    }
+
+    /// One check-in, and what its answer says of each friend's listed devices, saved. A failed
+    /// one keeps what there was.
+    async fn check_in(
+        &self,
+        client: &Discord,
+        mut epoch: u64,
+        token: AccessToken,
+        key: &SecretKey,
+        now_ms: u64,
+    ) {
+        let mut got = client.check_in(&token, key, now_ms).await;
+        // A refused token, as everywhere: a renewal tells whether Discord still takes it.
+        if got == Err(DirectoryError::SignInAgain) && self.renew_token(now_ms).await {
+            let access = |s: &SignedIn| Some(s.account.tokens.access.clone());
+            let Some((renewed, token)) = self.read(access) else {
+                return;
+            };
+            epoch = renewed;
+            got = client.check_in(&token, key, now_ms).await;
+        }
+        self.apply(epoch, |s, friends| {
+            s.listing.clock_wrong = got == Err(DirectoryError::ClockWrong);
+            match got {
+                Ok(answer) => {
+                    if take_listed(friends, answer.friends) {
+                        self.files.save_friends(friends);
+                    }
+                }
+                Err(why) => eprintln!("discord: the friend directory check-in failed ({why:?})"),
+            }
+        });
     }
 
     async fn keep_token(&self, now_ms: u64) {
@@ -650,19 +805,24 @@ impl DiscordStore {
 
     async fn ask_pass(&self, token: &AccessToken, now_ms: u64) -> Result<Pass, PassRefusal> {
         let client = self.client.as_ref().ok_or(PassRefusal::Local)?;
-        let path = self.identity.clone().ok_or(PassRefusal::Local)?;
-        let key = spawn_blocking(move || load_or_create_identity(&path))
-            .await
-            .map_err(|_| PassRefusal::Local)?
+        let key = self.device_key().await.ok_or(PassRefusal::Local)?;
+        client.request_pass(token, &key, now_ms).await
+    }
+
+    /// This device's key. None, with a line in the log, when it does not load.
+    async fn device_key(&self) -> Option<SecretKey> {
+        let path = self.identity.clone()?;
+        let loaded = spawn_blocking(move || load_or_create_identity(&path)).await;
+        loaded
+            .ok()?
             .map_err(|e| {
                 // The kind alone: the whole error names a path. A file that is no key holds no
                 // I/O error.
                 let io = e.downcast_ref::<std::io::Error>();
                 let kind = io.map_or(ErrorKind::InvalidData, std::io::Error::kind);
-                eprintln!("discord: no pass, the device key did not load ({kind:?})");
-                PassRefusal::Local
-            })?;
-        client.request_pass(token, &key, now_ms).await
+                eprintln!("discord: the device key did not load ({kind:?})");
+            })
+            .ok()
     }
 
     /// Asks for a pass when there is none, or the one held is in its last day.
@@ -776,4 +936,19 @@ impl DiscordStore {
             }
         });
     }
+}
+
+/// [`Friends::set_listed`] for the friend directory's `answer`. The service cuts an answer at
+/// [`MAX_ANSWERED`] devices, so a full one says nothing of the friends it leaves out, and theirs
+/// stay. True when any friend's list changed.
+fn take_listed(friends: &mut Friends, mut answer: Vec<(FriendId, Vec<PeerId>)>) -> bool {
+    if answer.iter().map(|(_, keys)| keys.len()).sum::<usize>() >= MAX_ANSWERED {
+        // Of two entries for one id the first stands, so an answered friend's own comes first.
+        let kept: Vec<_> = friends
+            .iter()
+            .map(|f| (f.id, f.listed().to_vec()))
+            .collect();
+        answer.extend(kept);
+    }
+    friends.set_listed(&answer)
 }

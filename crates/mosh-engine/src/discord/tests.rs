@@ -2,16 +2,20 @@
 
 use std::time::Duration;
 
-use iroh::SecretKey;
-use mosh_core::discord::{Account, PassRefusal, Scopes};
+use data_encoding::HEXLOWER;
+use iroh::{PublicKey, SecretKey, Signature};
+use mosh_core::directory::MAX_ANSWER_BYTES;
+use mosh_core::discord::{AccessToken, Account, PassRefusal, Scopes};
 use mosh_core::friends::{AvatarHash, FriendId};
 use mosh_core::ids::PeerId;
 use mosh_core::pass::{KeyId, ServiceKey};
 use tokio::net::TcpStream;
 use url::Url;
 
-use super::stub::{AVATAR, CODE, PNG, Stub, USER_ID, service_public, unix_ms};
-use super::{ApiError, Discord, MAX_AVATAR_BYTES, Relationships, SignInError, SignedIn};
+use super::stub::{AVATAR, CODE, LISTED, PNG, Stub, USER_ID, service_public, unix_ms};
+use super::{
+    ApiError, DirectoryError, Discord, MAX_AVATAR_BYTES, Relationships, SignInError, SignedIn,
+};
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 const APPROVE: &str = "code=code-1";
@@ -361,4 +365,216 @@ async fn a_sign_in_that_fails_after_the_exchange_hands_back_the_tokens() {
         .await;
     assert!(failed.is_err(), "{failed:?}");
     assert_eq!(issued.unwrap().access.expose(), "access-1");
+}
+
+const CHECK_IN: &str = "POST /v1/directory";
+const REMOVE: &str = "POST /v1/directory/remove";
+
+/// `check_in`, `remove_device` and `remove_account`, each as far as whether it worked.
+async fn directory_calls(
+    discord: &Discord,
+    token: &AccessToken,
+    key: &SecretKey,
+    now_ms: u64,
+) -> [Result<(), DirectoryError>; 3] {
+    [
+        discord.check_in(token, key, now_ms).await.map(drop),
+        discord.remove_device(key, now_ms).await,
+        discord.remove_account(token, key, now_ms).await,
+    ]
+}
+
+#[tokio::test]
+async fn a_check_in_lists_friends_devices_and_both_removals_are_taken() {
+    let stub = Stub::start().await;
+    let signed = sign_in(&stub, &[APPROVE]).await.unwrap();
+    let token = &signed.tokens.access;
+    let (key, _) = device();
+    let discord = client(&stub);
+
+    let answer = discord.check_in(token, &key, unix_ms()).await.unwrap();
+    assert!(answer.expires_at_ms > unix_ms() + 6 * DAY_MS);
+    let listed: Vec<_> = answer
+        .friends
+        .iter()
+        .map(|(id, keys)| (id.get(), keys.clone()))
+        .collect();
+    assert_eq!(listed, [(11, vec![LISTED])]);
+    assert_eq!(discord.remove_device(&key, unix_ms()).await, Ok(()));
+    assert_eq!(discord.remove_account(token, &key, unix_ms()).await, Ok(()));
+
+    let slow_clock = unix_ms() - 10 * 60 * 1000;
+    assert_eq!(
+        directory_calls(&discord, token, &key, slow_clock).await,
+        [Err(DirectoryError::ClockWrong); 3]
+    );
+    // A token Discord no longer takes still lets this device leave.
+    let old = AccessToken::parse("access-0").unwrap();
+    assert_eq!(
+        directory_calls(&discord, &old, &key, unix_ms()).await,
+        [
+            Err(DirectoryError::SignInAgain),
+            Ok(()),
+            Err(DirectoryError::SignInAgain),
+        ]
+    );
+}
+
+/// The bytes on the wire against the vectors the service's own tests read. Their device key is
+/// the public half of the seed `22…`, and Ed25519 signs one message one way.
+#[tokio::test]
+async fn a_directory_request_is_the_body_and_the_signature_the_service_reads() {
+    let vectors = include_str!("../../../../services/api/test/vectors/directory.json");
+    let vectors: serde_json::Value = serde_json::from_str(vectors).unwrap();
+    let text = |k: &str| vectors[k].as_str().unwrap();
+    let key = SecretKey::from_bytes(&[0x22; 32]);
+    let public = HEXLOWER.encode(key.public().as_bytes());
+    assert_eq!(public, text("device_key"));
+    let token = AccessToken::parse(text("token")).unwrap();
+    let now = vectors["timestamp_ms"].as_u64().unwrap();
+
+    let stub = Stub::start().await;
+    let discord = client(&stub);
+    // The body is what was signed for: the message of `vector`, and these fields in this order.
+    let check = |line: &str, vector: &str, with_token: bool| {
+        let body = stub.record().bodies[line].clone();
+        let body = String::from_utf8(body).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let signature = json["signature"].as_str().unwrap();
+        let token = match with_token {
+            true => format!(r#""token":"{}","#, token.expose()),
+            false => String::new(),
+        };
+        let want = format!(
+            r#"{{{token}"device_key":"{public}","timestamp_ms":{now},"signature":"{signature}"}}"#
+        );
+        assert_eq!(body, want);
+        let signature = HEXLOWER.decode(signature.as_bytes()).unwrap();
+        let signature = Signature::from_bytes(&signature.try_into().unwrap());
+        let message = HEXLOWER.decode(text(vector).as_bytes()).unwrap();
+        let signer = PublicKey::from_bytes(key.public().as_bytes()).unwrap();
+        assert!(signer.verify(&message, &signature).is_ok(), "{vector}");
+    };
+
+    let answer = vectors["answer"]["body"].as_str().unwrap();
+    stub.record().instead.insert(
+        CHECK_IN.into(),
+        (200, String::new(), answer.as_bytes().to_vec()),
+    );
+    let got = discord.check_in(&token, &key, now).await;
+    assert_eq!(got.ok(), mosh_core::directory::parse_answer(answer));
+    check(CHECK_IN, "check_in_message", true);
+
+    stub.record().instead.insert(
+        REMOVE.into(),
+        (200, String::new(), br#"{"ok":true}"#.into()),
+    );
+    assert_eq!(discord.remove_device(&key, now).await, Ok(()));
+    check(REMOVE, "remove_device_message", false);
+    assert_eq!(discord.remove_account(&token, &key, now).await, Ok(()));
+    check(REMOVE, "remove_account_message", true);
+}
+
+#[tokio::test]
+async fn each_directory_refusal_says_what_to_do() {
+    use DirectoryError::*;
+    let stub = Stub::start().await;
+    let discord = client(&stub);
+    let token = AccessToken::parse("access-1").unwrap();
+    let (key, _) = device();
+    let coded = [
+        (400, "bad_request", Bug),
+        (400, "stale_timestamp", ClockWrong),
+        (401, "bad_signature", Bug),
+        (401, "discord_refused_token", SignInAgain),
+        (403, "origin_not_allowed", Bug),
+        (403, "wrong_application", SignInAgain),
+        (403, "missing_scope", SignInAgain),
+        (405, "method_not_allowed", Bug),
+        (409, "removed", TryLater),
+        (413, "body_too_large", Bug),
+        (415, "unsupported_media_type", Bug),
+        (429, "slow_down", TryLater),
+        (500, "misconfigured", TryLater),
+        (502, "discord_unavailable", TryLater),
+        (503, "directory_unavailable", TryLater),
+    ]
+    .map(|(status, code, want)| (denied(status, code), want));
+    // What something in the way of the service answers: the rate limit, a portal, nothing.
+    let uncoded = [
+        (429, "<html>"),
+        (403, "<html>blocked</html>"),
+        (200, "<html>sign in to this network</html>"),
+        (200, r#"{"error":"slow_down"}"#),
+    ]
+    .map(|(status, body)| ((status, String::new(), body.into()), TryLater));
+    for (answer, want) in coded.into_iter().chain(uncoded) {
+        for line in [CHECK_IN, REMOVE] {
+            stub.record().instead.insert(line.into(), answer.clone());
+        }
+        assert_eq!(
+            directory_calls(&discord, &token, &key, unix_ms()).await,
+            [Err(want); 3],
+            "{} {}",
+            answer.0,
+            String::from_utf8_lossy(&answer.2)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_directory_answer_is_read_under_its_cap_and_no_redirect_is_followed() {
+    let stub = Stub::start().await;
+    let discord = client(&stub);
+    let token = AccessToken::parse("access-1").unwrap();
+    let (key, _) = device();
+    // Good answers but for their length.
+    let pad = " ".repeat(MAX_ANSWER_BYTES);
+    for (line, body) in [
+        (
+            CHECK_IN,
+            format!(r#"{{"expires_at_ms":1,"friends":[]{pad}}}"#),
+        ),
+        (REMOVE, format!(r#"{{"ok":true{pad}}}"#)),
+    ] {
+        stub.record()
+            .instead
+            .insert(line.into(), (200, String::new(), body.into_bytes()));
+    }
+    assert_eq!(
+        directory_calls(&discord, &token, &key, unix_ms()).await,
+        [Err(DirectoryError::TryLater); 3]
+    );
+
+    let elsewhere = Stub::start().await;
+    let pass_url = elsewhere.config().pass_url;
+    let to = (307, format!("Location: {pass_url}\r\n"), Vec::new());
+    for line in [CHECK_IN, REMOVE] {
+        stub.record().instead.insert(line.into(), to.clone());
+    }
+    assert_eq!(
+        directory_calls(&discord, &token, &key, unix_ms()).await,
+        [Err(DirectoryError::TryLater); 3]
+    );
+    assert!(elsewhere.record().requests.is_empty());
+}
+
+/// Sign-out waits on a removal, so it gives up as fast as a revoke does.
+#[tokio::test(start_paused = true)]
+async fn a_directory_that_never_answers_is_given_up_on() {
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut config = Stub::start().await.config();
+    config.pass_url = format!("http://{}/v1/pass", silent.local_addr().unwrap());
+    let discord = Discord::new(config).unwrap();
+    let token = AccessToken::parse("access-1").unwrap();
+    let (key, _) = device();
+
+    let started = tokio::time::Instant::now();
+    let got = discord.check_in(&token, &key, unix_ms()).await;
+    assert_eq!(got.err(), Some(DirectoryError::TryLater));
+    assert_eq!(started.elapsed().as_secs(), 20);
+    let started = tokio::time::Instant::now();
+    let got = discord.remove_account(&token, &key, unix_ms()).await;
+    assert_eq!(got, Err(DirectoryError::TryLater));
+    assert_eq!(started.elapsed().as_secs(), 5);
 }

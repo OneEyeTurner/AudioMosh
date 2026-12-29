@@ -409,15 +409,12 @@ fn replace<T: PartialEq>(held: &mut T, new: T) -> bool {
     changed
 }
 
-/// The book for `friends`: every friend, at each device seen for them. The book keeps the last
-/// noted of each friend's, so the heard go first and a flood of them pushes out no vouched one.
+/// The book for `friends`: every friend, at each device kept for them, in the order of
+/// [`FriendBook::note_friend`], so a full book keeps the vouched over the listed and the heard.
 fn book_of(friends: &Friends, world: &dyn World) -> FriendBook {
     let mut book = FriendBook::default();
     for friend in friends.iter() {
-        book.befriend(friend.id.get());
-        for &device in friend.heard().iter().chain(friend.devices()) {
-            book.note_device(friend.id.get(), device, world.hint(device));
-        }
+        book.note_friend(friend, |device| world.hint(device));
     }
     book
 }

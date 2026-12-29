@@ -1,6 +1,6 @@
 # AudioMosh
 
-Share live audio from your computer with friends while you hang out in Discord. No bot and no server: one friend hosts a room, the others paste a ticket, and audio flows peer to peer over encrypted QUIC.
+Share live audio from your computer with friends while you hang out in Discord. No bot, and no server carries your audio: one friend hosts a room, the others paste a ticket, and audio flows peer to peer over encrypted QUIC. If you sign in with Discord, AudioMosh's sign-in service keeps your device's key for about a week so your friends can find you, and you can turn that off.
 
 What it does:
 

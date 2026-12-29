@@ -26,6 +26,7 @@
   "discordJoin": true,
   "discordJoinSet": true,
   "friendsWalkIn": false,
+  "friendsFindMe": false,
   "avatar": {
     "head": "bulb",
     "eyes": "two",

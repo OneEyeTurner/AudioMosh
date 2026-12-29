@@ -31,7 +31,7 @@ pub enum Relationships {
 }
 
 /// The body, at most `max` bytes of it.
-async fn read(mut response: reqwest::Response, max: usize) -> Result<Vec<u8>, ApiError> {
+pub(super) async fn read(mut response: reqwest::Response, max: usize) -> Result<Vec<u8>, ApiError> {
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(network)? {
         if body.len() + chunk.len() > max {

@@ -8,6 +8,7 @@ use common::*;
 use iroh::{EndpointAddr, EndpointId, SecretKey, TransportAddr};
 use mosh_core::friend::{ALPN, ASK_BURST, HostTag, Invite, MAX_ASKERS, Msg, RoomNow, Seen, WalkIn};
 use mosh_core::friend_invite::{INVITE_TTL_MS, Pending};
+use mosh_core::friends::Friends;
 use mosh_core::ids::{PeerAddr, PeerId};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::pass::{DiscordId, KeyId, Pass, ServiceKey};
@@ -202,6 +203,87 @@ async fn a_friend_who_asks_first_is_learned_by_its_pass() {
     seen_when(&mut bix_lobby.seen(), |s| !s.is_empty()).await;
     let (who, device) = learned.try_recv().unwrap();
     assert_eq!((who.get(), device), (BIX, bix.device));
+}
+
+/// Dead devices are asked at an address that takes each packet and answers none, so each holds
+/// one of the 32 slots for the whole 6 s of an ask.
+#[tokio::test]
+async fn a_live_friend_shows_in_the_first_round_past_many_dead_devices() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let bix_lobby = bix.lobby().await;
+    bix.knows(&[(&ada, PeerAddr::default())]);
+    let lobby = ada.lobby().await;
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let nowhere = PeerAddr {
+        relay: None,
+        direct: vec![silent.local_addr().unwrap()],
+    };
+    let mut book = FriendBook::default();
+    for friend in 0..64 {
+        for _ in 0..4 {
+            let device = PeerId(*SecretKey::generate().public().as_bytes());
+            book.note_device(1000 + friend, device, nowhere.clone());
+        }
+    }
+    book.note_device(BIX, bix.device, bix_lobby.hint());
+
+    let mut seen = lobby.seen();
+    ada.link.set_book(book);
+    // The live device is among the first 65 asked, so its slot comes after two rounds of 6 s at
+    // the latest. In no order it could wait for all 256 dead ones.
+    let found = tokio::time::timeout(Duration::from_secs(30), seen.wait_for(|s| !s.is_empty()));
+    let found = found.await.expect("in the first round").unwrap().clone();
+    assert_eq!((found.len(), found[0].device), (1, bix.device));
+}
+
+/// The directory's word alone does not make a device one the app has heard. Its first ask does.
+#[tokio::test]
+async fn a_listed_device_is_learned_the_first_time_it_asks() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let ada_lobby = ada.lobby().await;
+    let endpoint = bix.endpoint().await;
+    let ask = Msg::Ask { pass: bix.pass }.to_bytes();
+    let to = dial(ada.device, &ada_lobby.hint());
+    let mut learned = ada.link.learned();
+
+    let key = data_encoding::HEXLOWER.encode(&bix.device.0);
+    // `listed` last: the ask after the loop meets the book that case left.
+    for (list, news) in [("devices", false), ("heard", false), ("listed", true)] {
+        let file = format!(r#"{{"friends":[{{"id":"{BIX}","{list}":["{key}"]}}]}}"#);
+        let mut book = FriendBook::default();
+        for friend in Friends::parse(&file).unwrap().iter() {
+            book.note_friend(friend, |_| PeerAddr::default());
+        }
+        ada.link.set_book(book);
+        assert!(raw_ask(&endpoint, to.clone(), &ask).await.is_some());
+        let got = learned.try_recv().ok();
+        assert_eq!(got, news.then_some((id(&bix), bix.device)), "{list}");
+    }
+    // Once, and not at the next ask.
+    assert!(raw_ask(&endpoint, to, &ask).await.is_some());
+    assert!(learned.try_recv().is_err());
+}
+
+/// The app saves a learned device and then tells the link, which may hold a book read before the
+/// save.
+#[tokio::test]
+async fn a_kept_device_is_not_learned_again_from_a_book_that_lists_it() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let ada_lobby = ada.lobby().await;
+    let key = data_encoding::HEXLOWER.encode(&bix.device.0);
+    let file = format!(r#"{{"friends":[{{"id":"{BIX}","listed":["{key}"]}}]}}"#);
+    let mut book = FriendBook::default();
+    for friend in Friends::parse(&file).unwrap().iter() {
+        book.note_friend(friend, |_| PeerAddr::default());
+    }
+    ada.link.set_book(book);
+    ada.link.keep(id(&bix), bix.device, PeerAddr::default());
+
+    let mut learned = ada.link.learned();
+    let ask = Msg::Ask { pass: bix.pass }.to_bytes();
+    let to = dial(ada.device, &ada_lobby.hint());
+    assert!(raw_ask(&bix.endpoint().await, to, &ask).await.is_some());
+    assert!(learned.try_recv().is_err());
 }
 
 #[tokio::test]

@@ -1,10 +1,12 @@
 //! Sign in with Discord, the network half: the loopback listener, the calls to Discord's API and
-//! CDN, and the call to the pass service. `mosh_core::discord` reads what they answer.
+//! CDN, and the calls to the pass service, for a pass and for its friend directory.
+//! `mosh_core::discord` and `mosh_core::directory` read what they answer.
 //!
 //! A token goes to Discord and to the pass service only: no call follows a redirect. No error
 //! here holds a token, an id, a pass or a link.
 
 mod api;
+mod directory;
 mod loopback;
 mod sign_in;
 #[cfg(any(test, feature = "test-stub"))]
@@ -19,6 +21,7 @@ use thiserror::Error;
 use crate::fetch::http::{net_text, tls_client};
 
 pub use api::{MAX_AVATAR_BYTES, Relationships};
+pub use directory::DirectoryError;
 pub use sign_in::{SignInError, SignedIn};
 
 /// Where the app asks for a pass.
@@ -35,7 +38,7 @@ pub struct Config {
     pub api: String,
     /// Discord's CDN, without a trailing slash.
     pub cdn: String,
-    /// The pass service's endpoint.
+    /// The pass service's endpoint. The friend directory's routes are beside it.
     pub pass_url: String,
     /// The Discord application's id, a public value.
     pub client_id: String,

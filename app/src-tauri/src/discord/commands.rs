@@ -11,11 +11,12 @@ use super::{DiscordAccount, DiscordStore, Files, Pictures, unix_ms};
 use crate::commands::{Res, identity_path};
 use crate::friends::Rail;
 use crate::presence::DISCORD_APP_ID;
+use crate::settings::SettingsStore;
 
 /// How often the task looks for something due.
 const TICK: Duration = Duration::from_secs(60);
 
-/// Loads the account and starts its upkeep.
+/// Loads the account and starts its upkeep. The settings are managed by now.
 pub fn setup(app: &AppHandle) {
     let page = app.clone();
     app.manage(DiscordStore::load(
@@ -23,6 +24,7 @@ pub fn setup(app: &AppHandle) {
         Files::of(app),
         Pictures::open(app),
         identity_path(app).ok(),
+        app.state::<SettingsStore>().get().friends_find_me,
         move |account| {
             let _ = page.emit("discord-account", account);
             friends_changed(&page);
@@ -39,6 +41,24 @@ pub fn setup(app: &AppHandle) {
             friends_changed(&app);
             tokio::time::sleep(TICK).await;
         }
+    });
+}
+
+/// The setting "List this device for Discord friends" was saved. The friend directory hears of a
+/// change in the background.
+pub fn find_me(app: &AppHandle, on: bool) {
+    let Some(store) = app.try_state::<DiscordStore>() else {
+        return;
+    };
+    if !store.set_find_me(on) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let store = app.state::<DiscordStore>();
+        store.apply_find_me(unix_ms()).await;
+        store.tell_changes(unix_ms());
+        friends_changed(&app);
     });
 }
 

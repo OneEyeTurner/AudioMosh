@@ -7,7 +7,7 @@ use mosh_core::discord::{Account, FRIENDS_GAP_MS, PassRefusal};
 use mosh_core::friends::Friends;
 use mosh_core::ids::PeerId;
 use mosh_core::pass::{KeyId, ServiceKey};
-use mosh_engine::discord::stub::{CODE, SLOW, Stub, USER_ID, service_public, unix_ms};
+use mosh_engine::discord::stub::{CODE, LISTED, SLOW, Stub, USER_ID, service_public, unix_ms};
 use mosh_engine::load_or_create_identity;
 
 use super::view::notice;
@@ -19,6 +19,9 @@ const TOKEN: &str = "POST /api/oauth2/token";
 const PASS: &str = "POST /v1/pass";
 const FRIENDS: &str = "GET /api/users/@me/relationships";
 const ME: &str = "GET /api/users/@me";
+const REVOKE: &str = "POST /api/oauth2/token/revoke";
+const CHECK_IN: &str = "POST /v1/directory";
+const REMOVE: &str = "POST /v1/directory/remove";
 
 type Heard = Arc<Mutex<Vec<DiscordAccount>>>;
 
@@ -49,6 +52,15 @@ impl Folder {
 
     /// A store and every account it tells the page.
     fn heard_store(&self, stub: &Stub) -> (DiscordStore, Heard) {
+        self.load(stub, true)
+    }
+
+    /// A store with "List this device for Discord friends" off.
+    fn unlisted_store(&self, stub: &Stub) -> DiscordStore {
+        self.load(stub, false).0
+    }
+
+    fn load(&self, stub: &Stub, find_me: bool) -> (DiscordStore, Heard) {
         let heard = Heard::default();
         let page = heard.clone();
         let store = DiscordStore::load(
@@ -56,6 +68,7 @@ impl Folder {
             self.files(),
             Pictures::over(Some(self.0.join("pictures"))),
             Some(self.0.join("identity.key")),
+            find_me,
             move |account| page.lock().unwrap().push(account.clone()),
         );
         (store, heard)
@@ -77,6 +90,14 @@ impl Folder {
             })
             .count()
         })
+    }
+
+    /// The devices `friends.json` keeps as listed for the friend with `id`.
+    fn listed(&self, id: u64) -> Vec<PeerId> {
+        let text = std::fs::read_to_string(self.0.join("friends.json")).unwrap();
+        let friends = Friends::parse(&text).unwrap();
+        let friend = friends.iter().find(|f| f.id.get() == id).unwrap();
+        friend.listed().to_vec()
     }
 
     fn has(&self, name: &str) -> bool {
@@ -118,6 +139,26 @@ async fn sign_in_without_friends(store: &DiscordStore, stub: &Stub) -> DiscordAc
     assert_eq!(signed_in(account.clone()).0, None);
     stub.record().instead.clear();
     account
+}
+
+/// The body of the last `line` the stub was sent, as text.
+fn body(stub: &Stub, line: &str) -> String {
+    String::from_utf8(stub.record().bodies[line].clone()).unwrap()
+}
+
+fn hex(key: &PeerId) -> String {
+    key.0.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Waits until the stub has been sent `line`.
+async fn sent(stub: &Stub, line: &str) {
+    let arrived = async {
+        while asked(stub, line) == 0 {
+            tokio::time::sleep(SLOW / 30).await;
+        }
+    };
+    let waited = tokio::time::timeout(SLOW * 30, arrived).await;
+    waited.unwrap_or_else(|_| panic!("{line} never came"));
 }
 
 /// The fields of a signed-in account: friends, pass and notice.
@@ -923,4 +964,241 @@ async fn a_picture_that_arrives_after_a_sign_out_is_not_kept() {
     upkeep.await.unwrap();
     assert_eq!(store.show(unix_ms()), DiscordAccount::SignedOut);
     assert_eq!(folder.pictures(), 0);
+}
+
+#[tokio::test]
+async fn a_sign_in_checks_in_and_keeps_the_devices_listed_for_friends() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    let now = unix_ms();
+    let account = sign_in(&store, &stub).await;
+    assert_eq!(asked(&stub, CHECK_IN), 1);
+    assert_eq!(folder.listed(11), [LISTED]);
+    assert_eq!(folder.listed(12), []);
+    let shown = serde_json::to_string(&account).unwrap();
+    for secret in [hex(&LISTED).as_str(), "access-1", "80351110224678912"] {
+        assert!(!shown.contains(secret), "{shown}");
+    }
+
+    // As the friends list is read: at most once in five minutes.
+    store.refresh(now + 1000).await;
+    store.upkeep(now + 1000).await;
+    assert_eq!(asked(&stub, CHECK_IN), 1);
+    store.refresh(now + FRIENDS_GAP_MS + 1000).await;
+    assert_eq!(asked(&stub, CHECK_IN), 2);
+
+    // The next start checks in once the lobby has read the friends list, not before.
+    let again = folder.store(&stub);
+    again.upkeep(unix_ms()).await;
+    assert_eq!(asked(&stub, CHECK_IN), 2);
+    again.refresh(unix_ms()).await;
+    assert_eq!(asked(&stub, CHECK_IN), 3);
+    assert_eq!(asked(&stub, REMOVE), 0);
+}
+
+#[tokio::test]
+async fn a_check_in_waits_for_the_pass() {
+    let stub = Stub::start().await;
+    stub.record()
+        .instead
+        .insert(PASS.into(), down(502, "discord_unavailable"));
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    sign_in(&store, &stub).await;
+    assert_eq!(asked(&stub, CHECK_IN), 0);
+
+    stub.record().instead.clear();
+    store.upkeep(unix_ms() + 2 * 60 * 1000).await;
+    assert_eq!(asked(&stub, CHECK_IN), 1);
+    assert_eq!(folder.listed(11), [LISTED]);
+}
+
+#[tokio::test]
+async fn with_the_setting_off_nothing_checks_in_and_this_device_is_removed() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    let store = folder.unlisted_store(&stub);
+    let now = unix_ms();
+    sign_in(&store, &stub).await;
+    assert_eq!((asked(&stub, CHECK_IN), asked(&stub, REMOVE)), (0, 1));
+    assert!(!body(&stub, REMOVE).contains("token"), "this device alone");
+    // Done once, it is not asked again.
+    store.refresh(now + FRIENDS_GAP_MS + 1000).await;
+    store.upkeep(now + FRIENDS_GAP_MS + 1000).await;
+    assert_eq!((asked(&stub, CHECK_IN), asked(&stub, REMOVE)), (0, 1));
+}
+
+#[tokio::test]
+async fn a_removal_that_failed_is_tried_again_on_the_same_clock() {
+    let stub = Stub::start().await;
+    stub.record()
+        .instead
+        .insert(REMOVE.into(), down(502, "discord_unavailable"));
+    let folder = Folder::new();
+    let store = folder.unlisted_store(&stub);
+    let now = unix_ms();
+    sign_in(&store, &stub).await;
+    store.refresh(now + 1000).await;
+    assert_eq!(asked(&stub, REMOVE), 1);
+    stub.record().instead.clear();
+    store.refresh(now + FRIENDS_GAP_MS + 1000).await;
+    assert_eq!(asked(&stub, REMOVE), 2);
+}
+
+#[tokio::test]
+async fn turning_the_setting_off_removes_this_device_after_the_check_in_on_its_way() {
+    let stub = Stub::start().await;
+    stub.record().slow.insert(CHECK_IN.into());
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    let off = async {
+        sent(&stub, CHECK_IN).await;
+        assert!(store.set_find_me(false));
+        let removing = store.apply_find_me(unix_ms());
+        let meanwhile = async {
+            tokio::time::sleep(SLOW / 3).await;
+            assert_eq!(asked(&stub, REMOVE), 0, "the check-in is still on its way");
+        };
+        tokio::join!(removing, meanwhile);
+    };
+    tokio::join!(sign_in(&store, &stub), off);
+    assert_eq!((asked(&stub, CHECK_IN), asked(&stub, REMOVE)), (1, 1));
+    // Friends who already met this device still see it, and this app keeps what it knows.
+    assert_eq!(folder.listed(11), [LISTED]);
+
+    // On again, it checks in at once.
+    assert!(store.set_find_me(true));
+    assert!(!store.set_find_me(true), "no change");
+    store.apply_find_me(unix_ms()).await;
+    assert_eq!(asked(&stub, CHECK_IN), 2);
+}
+
+#[tokio::test]
+async fn a_failed_check_in_keeps_the_listed_devices_and_waits_five_minutes() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    let now = unix_ms();
+    sign_in(&store, &stub).await;
+
+    stub.record()
+        .instead
+        .insert(CHECK_IN.into(), down(429, "slow_down"));
+    let later = now + FRIENDS_GAP_MS + 1000;
+    store.refresh(later).await;
+    assert_eq!(asked(&stub, CHECK_IN), 2);
+    assert_eq!(folder.listed(11), [LISTED]);
+    stub.record().instead.clear();
+    store.refresh(later + FRIENDS_GAP_MS - 2000).await;
+    assert_eq!(asked(&stub, CHECK_IN), 2);
+}
+
+#[tokio::test]
+async fn a_full_answer_keeps_the_devices_of_the_friends_it_leaves_out() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    sign_in(&store, &stub).await;
+    // `count` devices, four to a friend, none of them a friend of the lists above.
+    let answer = |count: usize| {
+        let keys: Vec<String> = (0..count).map(|n| hex(&PeerId([n as u8; 32]))).collect();
+        let friends: Vec<_> = keys
+            .chunks(4)
+            .enumerate()
+            .map(|(n, keys)| serde_json::json!({ "id": (1000 + n).to_string(), "devices": keys }))
+            .collect();
+        ok(serde_json::json!({ "expires_at_ms": unix_ms() + DAY_MS, "friends": friends }))
+    };
+
+    // The service sends 128 devices at most, so it may have left friend 11 out for room.
+    stub.record().instead.insert(CHECK_IN.into(), answer(128));
+    store.apply_find_me(unix_ms()).await;
+    assert_eq!(folder.listed(11), [LISTED]);
+    // One fewer, and leaving them out says they have no listed device.
+    stub.record().instead.insert(CHECK_IN.into(), answer(127));
+    store.apply_find_me(unix_ms()).await;
+    assert_eq!(folder.listed(11), []);
+}
+
+#[tokio::test]
+async fn a_wrong_clock_at_a_check_in_says_to_set_the_clock() {
+    let stub = Stub::start().await;
+    stub.record()
+        .instead
+        .insert(CHECK_IN.into(), down(400, "stale_timestamp"));
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    let account = sign_in(&store, &stub).await;
+    let wrong = Some(notice(PassRefusal::ClockWrong));
+    assert_eq!(signed_in(account), (Some(2), true, wrong));
+
+    stub.record().instead.clear();
+    store.apply_find_me(unix_ms()).await;
+    assert_eq!(signed_in(store.show(unix_ms())), (Some(2), true, None));
+}
+
+#[tokio::test]
+async fn a_token_the_directory_will_not_take_is_renewed_once() {
+    let stub = Stub::start().await;
+    stub.record()
+        .instead
+        .insert(CHECK_IN.into(), down(401, "discord_refused_token"));
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    sign_in(&store, &stub).await;
+    // The code's exchange, then one refresh, and one more try with the new token.
+    assert_eq!((asked(&stub, TOKEN), asked(&stub, CHECK_IN)), (2, 2));
+    assert!(body(&stub, CHECK_IN).contains("access-2"));
+    assert_ne!(store.show(unix_ms()), DiscordAccount::SignedOut);
+}
+
+#[tokio::test]
+async fn sign_out_removes_the_account_from_the_directory_before_it_revokes() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    sign_in(&store, &stub).await;
+    assert_eq!(store.sign_out().await, DiscordAccount::SignedOut);
+
+    let requests = stub.record().requests.clone();
+    let at = |line: &str| requests.iter().position(|r| r == line).unwrap();
+    assert!(at(REMOVE) < at(REVOKE), "{requests:?}");
+    assert_eq!(asked(&stub, REMOVE), 1);
+    assert!(body(&stub, REMOVE).contains("access-1"), "every device");
+}
+
+#[tokio::test]
+async fn a_directory_that_is_down_does_not_stop_sign_out() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    sign_in(&store, &stub).await;
+    stub.record()
+        .instead
+        .insert(REMOVE.into(), down(502, "discord_unavailable"));
+
+    assert_eq!(store.sign_out().await, DiscordAccount::SignedOut);
+    assert!(!folder.has("discord.json") && !folder.has("friends.json"));
+    assert_eq!(stub.record().revoked.len(), 2);
+    // The whole account, then this device alone.
+    assert_eq!(asked(&stub, REMOVE), 2);
+    assert!(!body(&stub, REMOVE).contains("token"));
+}
+
+#[tokio::test]
+async fn no_check_in_follows_the_removal_of_a_sign_out() {
+    let stub = Stub::start().await;
+    let folder = Folder::new();
+    let store = folder.store(&stub);
+    let now = unix_ms();
+    sign_in(&store, &stub).await;
+    stub.record().slow.insert(REMOVE.into());
+
+    let opening = async {
+        sent(&stub, REMOVE).await;
+        store.refresh(now + FRIENDS_GAP_MS + 1000).await;
+    };
+    tokio::join!(store.sign_out(), opening);
+    assert_eq!(asked(&stub, CHECK_IN), 1);
 }

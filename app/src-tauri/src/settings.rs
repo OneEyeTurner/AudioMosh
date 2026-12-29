@@ -219,6 +219,9 @@ pub struct Settings {
     /// "Friends can walk in": a Discord friend of the host joins without a knock while the room has
     /// space. On by default. Whether the host is signed in is not part of this setting.
     pub friends_walk_in: bool,
+    /// "List this device for Discord friends": while signed in, the app files this device's key
+    /// in the friend directory (`docs/design/friend-directory.md`). On by default.
+    pub friends_find_me: bool,
     /// The alien the room shows beside your name. A first run draws one at random.
     pub avatar: Avatar,
     /// The alien's full look, 19 bytes. `avatar` holds the nearest old alien, for builds that
@@ -322,6 +325,7 @@ impl Default for Settings {
             discord_join: false,
             discord_join_set: false,
             friends_walk_in: true,
+            friends_find_me: true,
             avatar: Avatar::default(),
             look: Look::from_old(Avatar::default()),
             saved_looks: [None, None, None],
@@ -702,6 +706,7 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         discord_join,
         discord_join_set,
         friends_walk_in: field(&obj, "friendsWalkIn", |_: &bool| true).unwrap_or(d.friends_walk_in),
+        friends_find_me: field(&obj, "friendsFindMe", |_: &bool| true).unwrap_or(d.friends_find_me),
         update_channel: field(&obj, "updateChannel", |_: &Channel| true)
             .unwrap_or(d.update_channel),
         keep_downloads: field(&obj, "keepDownloads", |_: &bool| true).unwrap_or(d.keep_downloads),
@@ -940,6 +945,7 @@ pub async fn set_settings(
     crate::presence::sync(&app);
     app.state::<crate::friends_door::FriendsDoor>()
         .set_walk_in(saved.friends_walk_in);
+    crate::discord::commands::find_me(&app, saved.friends_find_me);
     Ok(saved)
 }
 
@@ -956,6 +962,7 @@ pub async fn reset_settings(app: AppHandle, store: State<'_, SettingsStore>) -> 
     crate::presence::sync(&app);
     app.state::<crate::friends_door::FriendsDoor>()
         .set_walk_in(saved.friends_walk_in);
+    crate::discord::commands::find_me(&app, saved.friends_find_me);
     Ok(saved)
 }
 
@@ -1021,6 +1028,7 @@ mod tests {
             discord_join: true,
             discord_join_set: true,
             friends_walk_in: false,
+            friends_find_me: false,
             avatar: Avatar::random([9, 9, 9, 9, 9, 9, 9, 9]),
             look: Look::strict(&[
                 13, 5, 11, 13, 13, 9, 7, 11, 8, 5, 4, 191, 0, 192, 199, 104, 57, 3, 200,
@@ -2072,6 +2080,7 @@ mod tests {
             "discordPresence": "on",
             "discordJoin": 1,
             "friendsWalkIn": "no",
+            "friendsFindMe": "no",
             "updateChannel": "nightly",
             "keepDownloads": null,
             "libraryCapGb": 4,
@@ -2124,6 +2133,14 @@ mod tests {
         // Every file an older build wrote lacks the field.
         assert!(parse(r#"{"volume":50}"#).unwrap().friends_walk_in);
         assert!(!parse(r#"{"friendsWalkIn":false}"#).unwrap().friends_walk_in);
+    }
+
+    #[test]
+    fn this_device_is_listed_for_friends_unless_the_file_says_no() {
+        assert!(Settings::fresh(DRAWN).friends_find_me);
+        // Every file an older build wrote lacks the field.
+        assert!(parse(r#"{"volume":50}"#).unwrap().friends_find_me);
+        assert!(!parse(r#"{"friendsFindMe":false}"#).unwrap().friends_find_me);
     }
 
     #[test]
