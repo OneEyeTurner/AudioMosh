@@ -3,7 +3,7 @@
 // parses the file and has the last word on every field: `app/src-tauri/src/settings.rs`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_SETTINGS, MAX_TURN_SEC, MIN_TURN_SEC, accentChoice, accentPatch, hostIntent, hostRule, joinButton, migrate, plausibleName, turnSec } from "./settings.ts";
+import { DEFAULT_SETTINGS, MAX_TURN_SEC, MIN_TURN_SEC, accentChoice, accentPatch, hostIntent, hostRule, joinButton, joinMembers, migrate, plausibleName, turnSec } from "./settings.ts";
 import { DEFAULT_AVATAR } from "./avatar.ts";
 import { encode, fromOld } from "./look.ts";
 
@@ -101,6 +101,7 @@ test("the defaults match the Rust defaults", () => {
     discordPresence: false,
     discordJoin: false,
     discordJoinSet: false,
+    discordJoinMembers: true,
     friendsWalkIn: true,
     friendsFindMe: true,
     // `Settings::default()`. A first run and a reset draw a random alien instead.
@@ -139,6 +140,16 @@ test("the Join button is on by default only when signed in, and a choice wins", 
   assert.equal(on(false, false, false), false, "never chose, signed out");
   assert.equal(on(false, true, true), false, "chose off");
   assert.equal(on(true, true, false), true, "chose on");
+});
+
+test("members get the join code from a signed-in host with Join on", () => {
+  const s = { discordPresence: true, discordJoin: false, discordJoinSet: false, discordJoinMembers: true };
+  assert.equal(joinMembers(s, true), true);
+  assert.equal(joinMembers(s, false), false, "signed out");
+  assert.equal(joinMembers({ ...s, discordJoin: true, discordJoinSet: true }, false), false, "a signed-out tick covers its own alone");
+  assert.equal(joinMembers({ ...s, discordJoinSet: true }, true), false, "Join off");
+  assert.equal(joinMembers({ ...s, discordPresence: false }, true), false, "presence off");
+  assert.equal(joinMembers({ ...s, discordJoinMembers: false }, true), false, "unticked");
 });
 
 test("with presence off there is no Join button", () => {

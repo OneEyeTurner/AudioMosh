@@ -78,6 +78,9 @@ export interface Settings {
   discordJoin: boolean;
   /** You ticked or unticked the Join button box yourself. */
   discordJoinSet: boolean;
+  /** Members can put Join on their profiles too, while I host. On by default. `joinMembers` says
+   * when it applies. */
+  discordJoinMembers: boolean;
   /** A Discord friend joins the room without a knock while it has space. On by default. */
   friendsWalkIn: boolean;
   /** "List this device for Discord friends": while signed in, AudioMosh's sign-in service keeps this
@@ -169,6 +172,7 @@ export const DEFAULT_SETTINGS: Settings = {
   discordPresence: false,
   discordJoin: false,
   discordJoinSet: false,
+  discordJoinMembers: true,
   friendsWalkIn: true,
   friendsFindMe: true,
   // The Rust side always sends a saved avatar; this stands in only until settings load. It is
@@ -209,6 +213,15 @@ export function joinButton(
   signedIn: boolean,
 ): boolean {
   return s.discordPresence && (s.discordJoinSet ? s.discordJoin : signedIn);
+}
+
+/** Whether a host shares its join code with its members: while signed in with Discord, with its
+ * own Join on. `Settings::join_members` in `settings.rs` is the same rule. */
+export function joinMembers(
+  s: Pick<Settings, "discordPresence" | "discordJoin" | "discordJoinSet" | "discordJoinMembers">,
+  signedIn: boolean,
+): boolean {
+  return s.discordJoinMembers && signedIn && joinButton(s, signedIn);
 }
 
 export const MAX_VOLUME = 200;

@@ -216,6 +216,9 @@ pub struct Settings {
     /// The user ticked or unticked "Put a Join button on my profile" themselves. A field of its
     /// own, since older builds read `discord_join` and drop this one.
     pub discord_join_set: bool,
+    /// "Members can put Join on their profiles too": a host sends its members its join code. On by
+    /// default. `join_members` says when it applies.
+    pub discord_join_members: bool,
     /// "Friends can walk in": a Discord friend of the host joins without a knock while the room has
     /// space. On by default. Whether the host is signed in is not part of this setting.
     pub friends_walk_in: bool,
@@ -324,6 +327,7 @@ impl Default for Settings {
             discord_presence: false,
             discord_join: false,
             discord_join_set: false,
+            discord_join_members: true,
             friends_walk_in: true,
             friends_find_me: true,
             avatar: Avatar::default(),
@@ -430,6 +434,13 @@ impl Settings {
             } else {
                 signed_in
             }
+    }
+
+    /// Whether this host shares its join code with its members. Only while it is signed in with
+    /// Discord and its own profile gets the Join button, so a signed-out host who ticked Join for
+    /// its own profile shares nothing more.
+    pub fn join_members(&self, signed_in: bool) -> bool {
+        self.discord_join_members && signed_in && self.join_button(signed_in)
     }
 
     /// With presence off a chosen "on" goes back to "never chose", so a signed-out host needs
@@ -705,6 +716,8 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         discord_presence,
         discord_join,
         discord_join_set,
+        discord_join_members: field(&obj, "discordJoinMembers", |_: &bool| true)
+            .unwrap_or(d.discord_join_members),
         friends_walk_in: field(&obj, "friendsWalkIn", |_: &bool| true).unwrap_or(d.friends_walk_in),
         friends_find_me: field(&obj, "friendsFindMe", |_: &bool| true).unwrap_or(d.friends_find_me),
         update_channel: field(&obj, "updateChannel", |_: &Channel| true)
@@ -1027,6 +1040,7 @@ mod tests {
             discord_presence: true,
             discord_join: true,
             discord_join_set: true,
+            discord_join_members: false,
             friends_walk_in: false,
             friends_find_me: false,
             avatar: Avatar::random([9, 9, 9, 9, 9, 9, 9, 9]),
@@ -2019,6 +2033,24 @@ mod tests {
     }
 
     #[test]
+    fn members_get_the_join_code_from_a_signed_in_host_with_join_on() {
+        let at = |json: &str, signed_in| parse(json).unwrap().join_members(signed_in);
+        let presence = r#"{"discordPresence":true}"#;
+        assert!(at(presence, true), "on in a file without it");
+        assert!(!at(presence, false), "signed out");
+        let ticked = r#"{"discordPresence":true,"discordJoin":true}"#;
+        assert!(at(ticked, true));
+        assert!(!at(ticked, false), "a signed-out tick covers its own alone");
+        let join_off = r#"{"discordPresence":true,"discordJoin":false,"discordJoinSet":true}"#;
+        assert!(!at(join_off, true));
+        assert!(!at(r#"{"discordPresence":false}"#, true));
+        let unticked = r#"{"discordPresence":true,"discordJoinMembers":false}"#;
+        assert!(!at(unticked, true));
+        assert!(parse(unticked).unwrap().join_button(true), "its own stays");
+        assert!(Settings::fresh(DRAWN).discord_join_members);
+    }
+
+    #[test]
     fn the_update_channel_is_stable_until_dev_builds_are_turned_on() {
         assert_eq!(Settings::default().update_channel, Channel::Stable);
         assert_eq!(parse("{}").unwrap().update_channel, Channel::Stable);
@@ -2079,6 +2111,7 @@ mod tests {
             "stageVisual": "confetti",
             "discordPresence": "on",
             "discordJoin": 1,
+            "discordJoinMembers": "no",
             "friendsWalkIn": "no",
             "friendsFindMe": "no",
             "updateChannel": "nightly",
