@@ -101,6 +101,7 @@ test("the defaults match the Rust defaults", () => {
     discordPresence: false,
     discordJoin: false,
     friendsWalkIn: true,
+    friendsFindMe: true,
     // `Settings::default()`. A first run and a reset draw a random alien instead.
     avatar: DEFAULT_AVATAR,
     saucer: null,

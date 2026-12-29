@@ -77,6 +77,9 @@ export interface Settings {
   discordJoin: boolean;
   /** A Discord friend joins the room without a knock while it has space. On by default. */
   friendsWalkIn: boolean;
+  /** "List this device for Discord friends": while signed in, AudioMosh's sign-in service keeps this
+   * device's key so Discord friends can find it. On by default. */
+  friendsFindMe: boolean;
   /** The alien the room shows beside your name. A first run draws one at random. */
   avatar: Avatar;
   /** The saucer your alien flies. Null flies the one drawn from your alien (`fromAlien`), the same on every screen. */
@@ -163,6 +166,7 @@ export const DEFAULT_SETTINGS: Settings = {
   discordPresence: false,
   discordJoin: false,
   friendsWalkIn: true,
+  friendsFindMe: true,
   // The Rust side always sends a saved avatar; this stands in only until settings load. It is
   // `DEFAULT_AVATAR`, which `settings.test.ts` checks.
   avatar: { head: "round", eyes: "two", look: "googly", mouth: "smile", top: "antennae", extra: "plain", skin: "lime", backdrop: "night" },
