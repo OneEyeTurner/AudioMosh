@@ -13,6 +13,7 @@ use tokio::sync::Semaphore;
 use super::*;
 use crate::friends::view::FriendSeen;
 
+mod directory;
 mod invites;
 
 const WAIT: Duration = Duration::from_secs(10);
