@@ -184,7 +184,7 @@ So a room opening, closing, a head count or a walk-in change shows in about 1 s.
 
 ## Sign in on the invite page
 
-Status: design, 2026-12-28. Built in two PRs: the pass service answers the page (this section's "The service"), then the page signs in. It builds on the listen-only page of `web-listener.md`.
+Status: design, 2026-12-28. Built in two PRs: the pass service answers the page (this section's "The service"), then the page signs in. It builds on the listen-only page of `web-listener.md`. On 2026-12-29 the page gained a friends list, which changed two choices made here: it now asks Discord for the list, and it offers sign-in with no invite in the link (`friend-directory.md`, "The web page").
 
 The owner asked that a friend who only uses the invite page can still join friends easily. With this, a friend signs in with Discord once on the page. From then on the page sends a pass in its `Hello`, so a host who is their Discord friend lets them walk in with no knock, and the room shows the verified mark. The host's side does not change: it already checks a pass from any guest.
 
@@ -196,14 +196,17 @@ sequenceDiagram
   participant A as api.audiomosh.party
   participant H as Host's app
   P->>W: open, with state and PKCE challenge
-  W->>D: authorize (identify)
+  W->>D: authorize (identify relationships.read)
   D-->>W: redirect to /join/discord/ with code and state
   W-->>P: code and state, same origin only
   P->>D: code and PKCE verifier
   D-->>P: access token
   P->>A: token + the page key's signature
   A-->>P: pass, 7 days
-  P->>P: keep the pass, forget the token
+  P->>P: keep the pass
+  P->>D: friends list
+  P->>A: check in (friend-directory.md)
+  P->>P: keep the listed friends, forget the token
   P->>H: Hello with the pass (audiomosh/32)
 ```
 
@@ -216,7 +219,7 @@ Discord's token endpoint answers a page. On 2026-12-28, from a page at the origi
 - **A window of its own.** **Sign in with Discord** opens Discord's consent page in a new window. The invite page stays open, so the invite, the PKCE verifier and the `state` stay in its memory and nothing is written to storage for the round trip.
 - **One redirect address.** Discord sends the window back to `https://audiomosh.party/join/discord/`, which the owner adds to the application's redirects. That page has one script. It takes `code` and `state` out of its address, removes them from the address bar, hands them to the invite page over a `BroadcastChannel`, and says the window can be closed. The invite page cuts the window's opener before Discord loads, so Discord's page has no handle on it, and a browser then refuses to close the window by script. A `BroadcastChannel` reaches only pages of the same origin.
 - **Checks.** The invite page acts on a message only while it waits for one, and only if its `state` equals the one it made (32 random bytes). It sends Discord the verifier (32 random bytes, S256 challenge). A code is single use and is worth nothing without the verifier, which never leaves the invite page's memory.
-- **Scope.** `identify` only. The page reads no friends list: the host decides who is a friend.
+- **Scope.** `identify relationships.read`, for the friends list of `friend-directory.md`. Discord may give `identify` alone, and then the page signs in with no list. The host still decides who is a friend.
 - **The pass.** The page signs the pass request with its key (`audiomosh.web.identity`) using WebCrypto Ed25519, and posts it to `POST /v1/pass`. A browser without WebCrypto Ed25519 or `BroadcastChannel` cannot sign in, and the page says which it lacks.
 - **The sign-in address is fixed.** The page offers sign-in only at `https://audiomosh.party`. The old GitHub Pages address shares its origin with the owner's other Pages sites, so it gets no redirect address and shows no button. The app still writes its links to that address, so the page there links the same invite to `https://audiomosh.party/join/?signin#<ticket>` (`?dev&signin#<ticket>` for AudioMosh Dev), with the ticket in the fragment.
 
@@ -228,14 +231,15 @@ A visitor who knocks signed out is offered the sign-in on the waiting screen, wi
 
 | What | Where | For how long |
 |---|---|---|
-| Discord access token | A variable, while it fetches the profile and the pass | Seconds. Never stored. |
+| Discord access token | A variable, while it fetches the profile, the pass and the friends list | Seconds. Never stored. |
 | `state`, PKCE verifier | Memory | Until the window answers or is closed |
-| Pass, its expiry, Discord display name, avatar id | `localStorage` (`audiomosh.web.discord`) | Until sign out or the pass expires, 7 days at most |
+| Pass, its expiry, Discord display name, avatar id, whether Discord gave the list | `localStorage` (`audiomosh.web.discord`) | Until sign out or the pass expires, 7 days at most |
+| Names, Discord ids and device keys of friends the directory listed | `localStorage` (`audiomosh.web.friends`) | No longer than the record above |
 | Page key | `localStorage`, as before | As before |
 
 The pass is stored because it is useless without the page key, which is already there, and because the owner wants one sign-in to last. The token is not stored. A stored refresh token would renew the pass quietly, but it would turn one read of the page's storage into a way to mint passes for as long as Discord honors it. So the page renews by signing in again: when the pass has less than a day left, the signed-in line offers **Sign in again**, which runs the same flow. Discord's documentation says `prompt=none` would skip its consent screen for an account that already agreed. The page does not use it, because nobody has tried it there and a refusal would leave the friend with a button that never works.
 
-**Sign out** deletes the pass and the profile from storage. The page does not revoke the token at Discord: Discord revokes an application's access for the whole account, which would sign the friend's desktop app out too. The token is in nobody's hands by then and ends by itself in 7 days.
+**Sign out** deletes the pass, the profile and the friends from storage, and takes this browser's key out of the friend directory. The page does not revoke the token at Discord: Discord revokes an application's access for the whole account, which would sign the friend's desktop app out too. The token is in nobody's hands by then and ends by itself in 7 days.
 
 ### The service
 

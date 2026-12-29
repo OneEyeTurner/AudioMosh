@@ -1,6 +1,6 @@
 # The friend directory
 
-Status: built through step 4 of the implementation plan on 2026-12-29. The web page's friends list (step 5) is not built, and no two real accounts have run it. Written 2026-12-28 and revised after an adversarial review ("What the review changed"). The owner approved the idea: a small directory on the pass service that maps a signed-in Discord account to its current device keys. This document says what it stores, who reads it and what it costs. "Decisions for the owner" lists what is still open. Facts about Cloudflare were read from its docs on 2026-12-28.
+Status: built through step 5 of the implementation plan on 2026-12-29, the web page's friends list included. No two real accounts have run it. Written 2026-12-28 and revised after an adversarial review ("What the review changed"). The owner approved the idea: a small directory on the pass service that maps a signed-in Discord account to its current device keys. This document says what it stores, who reads it and what it costs. "Decisions for the owner" lists what is still open. Facts about Cloudflare were read from its docs on 2026-12-28.
 
 ## The problem
 
@@ -19,7 +19,7 @@ Goals:
 3. The directory admits nobody. A host still checks a pass against the connection's real device key and its own friends list.
 4. Everything works as today for a build that never calls it, and while it is down.
 
-Non-goals: presence on a server (who is online, who is in which room), a friends graph on a server, names or pictures on a server, a lookup by Discord id, and the web page's friends list itself, which is a later PR.
+Non-goals: presence on a server (who is online, who is in which room), a friends graph on a server, names or pictures on a server, a lookup by Discord id, and the web page's friends list itself, which was a later PR ("The web page").
 
 ## The design in one picture
 
@@ -168,7 +168,7 @@ Free-plan ceilings, with the limits above. A lookup reads 2 rows per friend aske
 
 ## The web page
 
-Status: design, 2026-12-29, for review before any code. The owner asked for it on 2026-12-28: "can we make it so that the webclient can use discord auth and have a friends list? I'd like to be able to have people who want to use the webclient exclusively can still join easily with friends". It builds on the page's sign-in (`discord-friends.md`, Sign in on the invite page) and reverses two of its choices: the page now asks Discord for the friends list, and it offers sign-in with no invite in the link.
+Status: built on 2026-12-29 as designed here. "As built" says what the design left open. The owner asked for it on 2026-12-28: "can we make it so that the webclient can use discord auth and have a friends list? I'd like to be able to have people who want to use the webclient exclusively can still join easily with friends". It builds on the page's sign-in (`discord-friends.md`, Sign in on the invite page) and reverses two of its choices: the page now asks Discord for the friends list, and it offers sign-in with no invite in the link.
 
 ### What the visitor sees
 
@@ -296,9 +296,19 @@ The copy says nothing of an IP address, unlike the app's. The browser build has 
 
 ### Proof
 
-Chromium e2e in `web/test/`, on the rig of `signin-e2e.cjs`: a stand-in Discord that serves relationships, the Worker's real code in workerd with its Durable Object and the vectors' test key, a local relay, and a patched `mosh host` whose account lists the page's account as a friend and lets friends walk in. The patch must also call `FriendLink::set_walk_in_open`: today's `mosh` answers "walk in: no" even when its gate walks friends in, so **Listen** would never show. The test files the host's key in the directory with the host's own key and a stand-in token, as the app would. Then the page signs in, shows the host's room, and **Listen** joins it and plays its tone. A second case: a host with walk-in off shows no **Listen**. A third: Discord withholds the friends list and the page still signs in.
+Chromium e2e in `web/test/friends-e2e.cjs`, on the rig of `signin-e2e.cjs`: a stand-in Discord that serves relationships, the Worker's real code in workerd with its Durable Object and the vectors' test key, a local relay, and a patched `mosh host` whose account lists the page's account as a friend and lets friends walk in. The patch also calls `FriendLink::set_walk_in_open`: `mosh` itself answers "walk in: no" even when its gate walks friends in. The test files each peer's key in the directory with the peer's own key and a stand-in token, as the app would. Four cases: the page signs in with no invite, shows the host's room, and **Listen** joins it and plays its tone, and the sound goes on while the page asks again; a host with walk-in off shows no **Listen**, and a host whose gate takes nobody refuses the join in words; Discord withholds or refuses the friends list and the page still signs in; and **Sign out** takes the page's key out of the directory.
 
 Not provable here: a real Discord account on the page, Firefox, Safari, and n0's relays.
+
+### As built
+
+- **One endpoint.** A relay hands a key's packets to the newest connection of that key alone (`iroh-relay`, `Clients::register`). An ask round from a second endpoint would cut off a room the page is listening to, so a visit and a round share one (`web/listener/src/uplink.rs`). A test build with two endpoints got 2 audio frames in half a second while it asked. A browser's other tab cannot share it, so a tab does not ask while another listens (Web Locks), says so, and ends its round when another tab starts to listen.
+- **Who is asked first.** An answering key moves to the front of its friend's list, and that friend to the front of the record. A round takes every friend's first key before any friend's second.
+- **A new sign-in.** Another account's friends are deleted at once, and so is the list of a token without `relationships.read`. The same account's list stays until a new one comes, so that a rate-limited **Find new friends** does not empty it.
+- **A token without the list** checks in with nothing: the answer would name nobody, and the page is asked by no one.
+- **The name.** **Listen** joins under the name last typed in this browser, else the Discord name, cut to what a room takes.
+- **A full room** reads **Ask for an invite link to join.**, as any room the visitor cannot walk into. The app says **Room is full**.
+- **The copy of a join on a key** names no link: "That friend is not hosting a room now.", "The host changed. Look again.", "Your friend's room could not be reached. Look again." and "The host needs a newer version of AudioMosh. Ask your friend to update it."
 
 ## Threat model
 
