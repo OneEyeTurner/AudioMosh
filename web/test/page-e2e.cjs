@@ -66,7 +66,7 @@ function start(cmd, args, env, stdin = '') {
 
 function mosh(args, stdin, { bin = MOSH, env = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mosh-e2e-'));
-  return start(bin, args, {
+  const p = start(bin, args, {
     PATH: process.env.PATH,
     HOME: dir,
     XDG_CONFIG_HOME: dir,
@@ -76,6 +76,9 @@ function mosh(args, stdin, { bin = MOSH, env = {} } = {}) {
     MOSH_SPIKE_RELAY_CA: CA,
     ...env,
   }, stdin);
+  // Where it keeps its identity.
+  p.home = dir;
+  return p;
 }
 
 async function host(how) {

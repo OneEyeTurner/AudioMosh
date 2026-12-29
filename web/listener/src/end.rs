@@ -1,14 +1,16 @@
 use iroh::endpoint::{ConnectionError, TransportErrorCode};
 use mosh_core::ids::MemberIdx;
+use mosh_core::invite::InviteToken;
 use mosh_core::migrate::Answer;
 use mosh_core::room::{Reject, RoomState};
 use mosh_core::wire::{
     CLOSE_KICKED, CLOSE_MOVED, CLOSE_PROTOCOL, CLOSE_REPLACED, CLOSE_ROOM_ENDED,
-    CLOSE_UNKNOWN_INVITE, NO_ALPN,
+    CLOSE_UNKNOWN_INVITE, NO_ALPN, ON_KEY,
 };
 
 const CLOSED: &str = "The host closed the connection.";
 const REPLACED: &str = "Another join from this device took over.";
+const NO_WALK_IN: &str = "This room is not letting friends walk in.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Reason {
@@ -89,6 +91,43 @@ impl Reason {
                 ),
             ),
         }
+    }
+}
+
+/// The way into a room that a join takes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Door {
+    /// The invite of a link.
+    Link(InviteToken),
+    /// The host's device key alone, as a friend with no link dials it. Its refusals name no link.
+    Key,
+}
+
+impl Door {
+    pub(crate) fn invite(self) -> InviteToken {
+        match self {
+            Door::Link(invite) => invite,
+            Door::Key => ON_KEY,
+        }
+    }
+
+    /// Why a dial through this door failed, in the page's words.
+    pub(crate) fn reason(self, error: &DialError) -> Reason {
+        if let Door::Link(_) = self {
+            return error.reason();
+        }
+        let sentence = match error {
+            // A host that will not take the page closes as for an invite it does not know.
+            DialError::Closed(c) if *c == u64::from(CLOSE_UNKNOWN_INVITE) => NO_WALK_IN,
+            DialError::Closed(c) if *c == u64::from(CLOSE_MOVED) => "The host changed. Look again.",
+            DialError::Refused => "That friend is not hosting a room now.",
+            DialError::OtherVersion => {
+                "The host needs a newer version of AudioMosh. Ask your friend to update it."
+            }
+            DialError::Failed => "Your friend's room could not be reached. Look again.",
+            other => return other.reason(),
+        };
+        Reason::refused(sentence, false)
     }
 }
 
@@ -294,6 +333,37 @@ mod tests {
         let unknown = DialError::of_connection(&closed(CLOSE_UNKNOWN_INVITE, b""));
         assert_eq!(unknown.reason(), Reason::InviteUnknown);
         assert_eq!(DialError::Failed.reason(), Reason::Lost);
+    }
+
+    #[test]
+    fn a_join_on_a_key_says_no_word_of_a_link() {
+        let closed = |code: u32| DialError::Closed(u64::from(code));
+        let said = |e: &DialError| match Door::Key.reason(e) {
+            Reason::Refused { sentence, again } => (sentence, again),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            said(&closed(CLOSE_UNKNOWN_INVITE)),
+            (NO_WALK_IN.into(), false)
+        );
+        for e in [
+            closed(CLOSE_MOVED),
+            DialError::Refused,
+            DialError::OtherVersion,
+            DialError::Failed,
+        ] {
+            let (sentence, again) = said(&e);
+            assert!(!sentence.contains("link") && !again, "{e:?}: {sentence}");
+        }
+        // The rest read as they do through a link, and a link's refusals are unchanged.
+        let full = DialError::Rejected(Reject::RoomFull);
+        assert_eq!(Door::Key.reason(&full), full.reason());
+        let link = Door::Link(ON_KEY);
+        assert_eq!(
+            link.reason(&closed(CLOSE_UNKNOWN_INVITE)),
+            Reason::InviteUnknown
+        );
+        assert_eq!(Door::Key.invite(), ON_KEY);
     }
 
     #[test]

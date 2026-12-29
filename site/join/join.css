@@ -56,4 +56,11 @@ body:has(#knock-signin:not([hidden])) :is(#discord-out, #discord-wait) { display
 #discord-user span { overflow-wrap: anywhere; min-width: 0; }
 #discord-user .plain:last-child { margin-left: auto; }
 #discord-avatar { border-radius: 50%; }
+#friends-list { padding: 0; list-style: none; line-height: 1.5; }
+#friends-list li { padding: 10px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+#friends-list p { margin: 0; }
+#friends-list .btn { margin: 8px 0 0; }
+.friend-title { font-weight: 600; }
+.friends-actions { display: flex; flex-wrap: wrap; gap: 16px; font-size: 14px; }
+.plain:disabled { color: var(--muted); cursor: default; }
 [hidden] { display: none !important; }

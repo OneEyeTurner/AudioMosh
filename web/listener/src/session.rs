@@ -6,10 +6,9 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use iroh::endpoint::{
-    ConnectOptions, Connection, ConnectionError, IdleTimeout, Incoming, QuicTransportConfig,
-    RecvStream, SendStream, presets,
+    ConnectOptions, Connection, ConnectionError, Incoming, RecvStream, SendStream,
 };
-use iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, SecretKey};
+use iroh::{Endpoint, EndpointAddr, RelayUrl, SecretKey};
 use mosh_core::avatar::Avatar;
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, StreamKey};
 use mosh_core::invite::{InviteToken, KNOCK_TIMEOUT_MS};
@@ -24,8 +23,9 @@ use mosh_core::wire::{
 use n0_future::time::{Instant, interval, sleep_until, timeout};
 use tokio::sync::watch;
 
-use crate::end::{DialError, Loss, Reason, loss};
+use crate::end::{DialError, Door, Loss, Reason, loss};
 use crate::event::{Event, stream_id};
+use crate::uplink::Uplink;
 use crate::{relay, ticket};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -96,7 +96,7 @@ struct Link {
 }
 
 pub(crate) struct Session<P> {
-    endpoint: Endpoint,
+    endpoint: Uplink,
     me_as: Profile,
     relays: Vec<RelayUrl>,
     page: P,
@@ -130,61 +130,105 @@ pub(crate) async fn join<P: Page>(
     page: P,
     cancel: impl Future<Output = ()>,
 ) -> Result<Welcomed<P>, Reason> {
-    let fail = |page: &P, reason: Reason| {
-        page.event(Event::Ended(&reason));
-        Err(reason)
-    };
     let ticket = match ticket::parse_invite(invite) {
         Ok(ticket) => ticket,
         Err(e) => return fail(&page, Reason::refused(e.to_string(), false)),
     };
-    let secret = match <[u8; 32]>::try_from(key) {
-        Ok(bytes) => SecretKey::from_bytes(&bytes),
-        Err(_) if key.is_empty() => SecretKey::generate(),
-        Err(_) => {
-            return fail(
-                &page,
-                Reason::refused("The identity must be 32 bytes.", false),
-            );
-        }
+    let secret = match secret_of(key) {
+        Ok(secret) => secret,
+        Err(reason) => return fail(&page, reason),
     };
     let relays = relay::parse(relays);
     let Some(addr) = relay::ticket_addr(&ticket.addr, &relays) else {
         return fail(&page, Reason::Relay { again: false });
     };
-    let bound = Endpoint::builder(presets::Minimal)
-        .relay_mode(RelayMode::Custom(
-            relays.iter().cloned().collect::<RelayMap>(),
-        ))
-        .secret_key(secret)
-        .alpns(ALPNS.iter().map(|a| a.to_vec()).collect())
-        .transport_config(transport())
-        .bind()
-        .await;
-    let Ok(endpoint) = bound else {
+    let me_as = page_profile(name, pass);
+    let door = Door::Link(ticket.invite);
+    connect(secret, relays, addr, door, me_as, page, cancel).await
+}
+
+/// Joins the room that the friend's device `host`, 64 hex characters, is hosting, with no invite:
+/// the host's gate lets the page in on its pass, or closes. The rest is as [`join`].
+pub(crate) async fn join_friend<P: Page>(
+    host: &str,
+    name: String,
+    key: &[u8],
+    pass: &[u8],
+    relays: &[String],
+    page: P,
+    cancel: impl Future<Output = ()>,
+) -> Result<Welcomed<P>, Reason> {
+    let secret = match secret_of(key) {
+        Ok(secret) => secret,
+        Err(reason) => return fail(&page, reason),
+    };
+    let relays = relay::parse(relays);
+    let Some(host) = device_key(host) else {
+        return fail(&page, Reason::refused("That is not a device key.", false));
+    };
+    // A device is reached through the relay it is homed on, which the directory does not say.
+    let addr = relay::member_addr(host, &PeerAddr::default(), &relays)
+        .filter(|addr| addr.relay_urls().next().is_some());
+    let Some(addr) = addr else {
+        return fail(&page, Reason::Relay { again: false });
+    };
+    let me_as = page_profile(name, pass);
+    connect(secret, relays, addr, Door::Key, me_as, page, cancel).await
+}
+
+/// A device key from 64 hex characters.
+pub(crate) fn device_key(hex: &str) -> Option<PeerId> {
+    let bytes = data_encoding::HEXLOWER.decode(hex.as_bytes()).ok()?;
+    Some(PeerId(bytes.try_into().ok()?))
+}
+
+/// The page's identity from its 32 bytes, or a new one when there are none.
+pub(crate) fn secret_of(key: &[u8]) -> Result<SecretKey, Reason> {
+    match <[u8; 32]>::try_from(key) {
+        Ok(bytes) => Ok(SecretKey::from_bytes(&bytes)),
+        Err(_) if key.is_empty() => Ok(SecretKey::generate()),
+        Err(_) => Err(Reason::refused("The identity must be 32 bytes.", false)),
+    }
+}
+
+fn fail<T>(page: &impl Page, reason: Reason) -> Result<T, Reason> {
+    page.event(Event::Ended(&reason));
+    Err(reason)
+}
+
+async fn connect<P: Page>(
+    secret: SecretKey,
+    relays: Vec<RelayUrl>,
+    addr: EndpointAddr,
+    door: Door,
+    me_as: Profile,
+    page: P,
+    cancel: impl Future<Output = ()>,
+) -> Result<Welcomed<P>, Reason> {
+    let Some(endpoint) = Uplink::open(secret, &relays).await else {
         return fail(&page, Reason::Relay { again: true });
     };
     let session = Session {
         endpoint,
-        me_as: page_profile(name, pass),
+        me_as,
         relays,
         page,
         control: Arc::new(Control::new()),
     };
-    enter(session, addr, ticket.invite, cancel).await
+    enter(session, addr, door, cancel).await
 }
 
 async fn enter<P: Page>(
     session: Session<P>,
     addr: EndpointAddr,
-    invite: InviteToken,
+    door: Door,
     cancel: impl Future<Output = ()>,
 ) -> Result<Welcomed<P>, Reason> {
     let knocking = || session.page.event(Event::Knocking);
     let dialing = dial(
         &session.endpoint,
         addr,
-        invite,
+        door.invite(),
         session.me_as.clone(),
         FIRST_JOIN,
         CONNECT_TIMEOUT,
@@ -210,7 +254,7 @@ async fn enter<P: Page>(
                 .is_some();
             match e {
                 DialError::Failed if !online => Reason::Relay { again: true },
-                e => e.reason(),
+                e => door.reason(&e),
             }
         }
         None => Reason::Left,
@@ -631,25 +675,12 @@ async fn read(
     }
 }
 
-fn transport() -> QuicTransportConfig {
-    const WINDOW: u32 = 320 * 1024;
-    QuicTransportConfig::builder()
-        .max_concurrent_uni_streams(0u32.into())
-        .max_concurrent_bidi_streams(1u32.into())
-        .stream_receive_window(WINDOW.into())
-        .receive_window(WINDOW.into())
-        .datagram_receive_buffer_size(Some(128 * 1024))
-        .max_idle_timeout(Some(
-            IdleTimeout::try_from(Duration::from_secs(8)).expect("8 s fits a QUIC idle timeout"),
-        ))
-        .keep_alive_interval(Duration::from_secs(1))
-        .build()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ticket::RoomTicket;
+    use iroh::RelayMode;
+    use iroh::endpoint::presets;
     use mosh_core::pass::KeyId;
     use mosh_core::room::join as add_member;
     use mosh_core::wire::{ALPN_30, ALPN_31, CLOSE_MOVED, CLOSE_ROOM_ENDED};
@@ -702,7 +733,7 @@ mod tests {
     /// The page's session over loopback, and what it heard.
     async fn dialing(heard: &Heard) -> Session<&Heard> {
         Session {
-            endpoint: endpoint(&ALPNS).await,
+            endpoint: endpoint(&ALPNS).await.into(),
             me_as: Profile::listener("web", Avatar::default()),
             relays: Vec::new(),
             page: heard,
@@ -762,7 +793,7 @@ mod tests {
         let heard = Heard::default();
         let mut session = dialing(&heard).await;
         session.me_as = page_profile("web".into(), pass);
-        let entering = enter(session, local_addr(&host), ON_KEY, pending());
+        let entering = enter(session, local_addr(&host), Door::Link(ON_KEY), pending());
         let hosting = async {
             let (conn, mut send, _recv, version, said) = hello_message(&host).await;
             let rejected = HostMsg::Rejected(Reject::NotHosting);
@@ -803,6 +834,62 @@ mod tests {
         }
     }
 
+    /// A join on a key sends no invite, and reads the host's silent close as a no.
+    #[tokio::test]
+    async fn a_join_on_a_key_reads_a_silent_close_as_no_walk_in() {
+        let host = endpoint(&[ALPN]).await;
+        let heard = Heard::default();
+        let session = dialing(&heard).await;
+        let entering = enter(session, local_addr(&host), Door::Key, pending());
+        let hosting = async {
+            let (conn, _send, _recv, _, said) = hello_message(&host).await;
+            conn.close(CLOSE_UNKNOWN_INVITE.into(), b"");
+            said
+        };
+        let (entered, said) = within(async { tokio::join!(entering, hosting) }).await;
+        let GuestMsg::Hello {
+            invite,
+            listen_only,
+            ..
+        } = said
+        else {
+            panic!("not a Hello");
+        };
+        assert_eq!((invite, listen_only), (ON_KEY, true));
+        let Err(Reason::Refused { sentence, .. }) = entered else {
+            panic!("not refused");
+        };
+        assert_eq!(sentence, "This room is not letting friends walk in.");
+        assert_eq!(names(&heard), ["ended"]);
+    }
+
+    #[test]
+    fn a_join_on_a_key_needs_a_device_key_and_a_relay() {
+        let refused = |host: &str, relays: &[String]| {
+            let heard = Heard::default();
+            let joined = n0_future::future::block_on(join_friend(
+                host,
+                "web".into(),
+                &[],
+                &[],
+                relays,
+                &heard,
+                pending(),
+            ));
+            joined.err().expect("joined")
+        };
+        let relay = ["https://relay.example.net/".to_owned()];
+        for bad in ["", "ab", "zz", &"0A".repeat(32)] {
+            let Reason::Refused { again: false, .. } = refused(bad, &relay) else {
+                panic!("{bad}");
+            };
+        }
+        assert_eq!(
+            refused(&"05".repeat(32), &[]),
+            Reason::Relay { again: false }
+        );
+    }
+
     async fn say(send: &mut SendStream, msg: &HostMsg, version: Version) {
         let frame = encode_frame_for(msg, version).unwrap();
         send.write_all(&frame).await.unwrap();
@@ -824,7 +911,7 @@ mod tests {
         let host = endpoint(&[ALPN_30]).await;
         let heard = Heard::default();
         let session = dialing(&heard).await;
-        let entering = enter(session, local_addr(&host), ON_KEY, pending());
+        let entering = enter(session, local_addr(&host), Door::Link(ON_KEY), pending());
         let accepting = async { host.accept().await.unwrap().await };
         let (entered, accepted) = within(async { tokio::join!(entering, accepting) }).await;
         assert!(accepted.is_err(), "the handshake fails");
@@ -844,7 +931,7 @@ mod tests {
         let heard = Heard::default();
         let session = dialing(&heard).await;
         let entering = async {
-            let welcomed = enter(session, local_addr(&host), ON_KEY, pending()).await;
+            let welcomed = enter(session, local_addr(&host), Door::Link(ON_KEY), pending()).await;
             welcomed.unwrap().run().await;
         };
         let hosting = async {
@@ -869,7 +956,7 @@ mod tests {
         let heard = Heard::default();
         let session = dialing(&heard).await;
         let entering = async {
-            match enter(session, local_addr(&host), ON_KEY, pending()).await {
+            match enter(session, local_addr(&host), Door::Link(ON_KEY), pending()).await {
                 Ok(welcomed) => {
                     welcomed.run().await;
                     None
@@ -898,7 +985,7 @@ mod tests {
         let heard = Heard::default();
         let session = dialing(&heard).await;
         let entering = async {
-            let welcomed = enter(session, local_addr(&host), ON_KEY, pending()).await;
+            let welcomed = enter(session, local_addr(&host), Door::Link(ON_KEY), pending()).await;
             welcomed.unwrap().run().await;
         };
         let hosting = async {
@@ -928,7 +1015,7 @@ mod tests {
         let cancelled = async {
             let _ = cancelled.await;
         };
-        let entering = enter(session, local_addr(&host), ON_KEY, cancelled);
+        let entering = enter(session, local_addr(&host), Door::Link(ON_KEY), cancelled);
         let hosting = async {
             let (conn, mut send, _recv, version) = hello(&host).await;
             say(&mut send, &HostMsg::Knocking, version).await;

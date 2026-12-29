@@ -2,9 +2,22 @@ const NAME = 'audiomosh.web.name';
 const OPUS = { codec: 'opus', sampleRate: 48000, numberOfChannels: 2 };
 const FRAME_US = 20000;
 const LOCAL = ['localhost', '127.0.0.1'];
+// MAX_NAME_CHARS in crates/mosh-core/src/wire.rs, and what valid_name there refuses: controls,
+// direction marks and the characters breaks_text lists. It also refuses a name of nothing but
+// white space and characters that render as nothing.
+const MAX_NAME_CHARS = 32;
+const REFUSED = /[\p{Cc}\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufff9-\ufffb]/gu;
+const UNSEEN = /[\p{White_Space}\p{Default_Ignorable_Code_Point}]/gu;
+// A relay hands the page key's packets to its newest connection alone, so a tab that asks while
+// another listens would cut the room off. A tab holds this lock and speaks on a channel of the
+// same name while it listens, and ASKING while it asks.
+const LISTENING = 'audiomosh.web.listening';
+const ASKING = 'audiomosh.web.asking';
+const TAB = Math.random().toString(36).slice(2);
 
 const NO_OPUS = "This browser cannot play the room's audio, because it cannot decode Opus. Use a current Chrome, Edge, Firefox or Safari, or get AudioMosh.";
 const NOT_LOADED = 'The listener could not load. Open the invite link again.';
+const FRIEND_NOT_LOADED = 'The listener could not load. Reload this page.';
 const ENDED = {
   left: 'You left the room.',
   kicked: 'The host removed you from the room.',
@@ -81,6 +94,22 @@ function accountLine(name, verified, sentPass) {
   return verified ? 'Signed out of Discord. This host shows you as signed in until you leave.' : 'Not signed in with Discord.';
 }
 
+let built = null;
+
+/** The built listener, set up once: a second set-up beside the first would take its memory. */
+function load() {
+  if (!built) {
+    built = import('./mosh_listener.js').then(async (module) => {
+      await module.default();
+      return module;
+    });
+    built.catch(() => {
+      built = null;
+    });
+  }
+  return built;
+}
+
 export class Visit {
   constructor(context, onEnd, onChange = () => {}) {
     this.context = context;
@@ -98,6 +127,19 @@ export class Visit {
     this.stage = new Set();
     this.decoders = new Map();
     this.lastSeq = new Map();
+    this.finished = new Promise((resolve) => {
+      this.finish = resolve;
+    });
+  }
+
+  /** Tells the browser's other tabs that this one listens, until the visit is over. A browser
+   * too old for either cannot sign in, so it has no list to ask from another tab. */
+  hold() {
+    globalThis.navigator?.locks?.request(LISTENING, { mode: 'shared' }, () => this.finished);
+    if (typeof BroadcastChannel !== 'function') return;
+    const channel = new BroadcastChannel(LISTENING);
+    channel.postMessage(TAB);
+    channel.close();
   }
 
   /** Waiting to be let in: the host asked, and neither Leave nor the end of the visit has come.
@@ -106,17 +148,17 @@ export class Visit {
     return this.knocking && !this.over && !this.abort.signal.aborted;
   }
 
-  /** `after` settles once the visit before this one has closed its connection. */
-  async join(ticket, name, after) {
+  /** `where` is the invite's `ticket`, or a friend's `host` key. `after` settles once the visit
+   * before this one has closed its connection. */
+  async join(where, name, after) {
     $('leave').hidden = false;
     await after;
-    const [{ default: init, Listener }] = await Promise.all([import('./mosh_listener.js'), this.startPlayer()]);
-    await init();
+    const [{ Listener }] = await Promise.all([load(), this.startPlayer()]);
     this.sentPass = passBytes().length > 0;
     let listener;
     try {
-      listener = await Listener.join(
-        ticket,
+      listener = await Listener[where.ticket ? 'join' : 'join_friend'](
+        where.ticket ?? where.host,
         name,
         identity(),
         passBytes(),
@@ -285,6 +327,7 @@ export class Visit {
   /** Leaves without a word, so that another visit can go on in the same AudioContext. */
   drop() {
     this.over = true;
+    this.finish();
     this.leave();
     this.closeDecoders();
     if (this.node) this.node.port.onmessage = null;
@@ -294,6 +337,7 @@ export class Visit {
   end(sentence, again) {
     if (this.over) return;
     this.over = true;
+    this.finish();
     this.listener = null;
     this.closeDecoders();
     this.node = null;
@@ -307,20 +351,44 @@ export class Visit {
   }
 }
 
-export async function open(ticket) {
-  $('listen').hidden = true;
-  $('player').hidden = false;
-  let visit = null;
-  const start = (context, name, after) => {
-    restart();
-    const mine = new Visit(context, (again) => { $('join').hidden = !again; }, changed);
-    visit = mine;
-    mine.name = name;
-    mine.done = mine.join(ticket, name, after).catch(() => mine.end(NOT_LOADED, false));
-  };
+let visit = null;
+// What Join joins: the invite's ticket, or a friend's host key.
+let target = null;
+// The visit left for another one, while it closes.
+let closing;
+let presses = 0;
+let changed = null;
+let lobby = null;
+
+function start(context, name, after) {
+  restart();
+  const mine = new Visit(context, (again) => { $('join').hidden = !again; }, changed);
+  visit = mine;
+  mine.name = name;
+  mine.hold();
+  const failed = target.ticket ? NOT_LOADED : FRIEND_NOT_LOADED;
+  mine.done = mine.join(target, name, after).catch(() => mine.end(failed, false));
+}
+
+/** Leaves the visit under way for another room, without a word of its own. */
+function moveOn() {
+  if (!visit) return;
+  closing = visit.done;
+  visit.drop();
+  // One that had ended has closed it.
+  visit.context.close()?.catch(() => {});
+  visit = null;
+  $('room').hidden = true;
+  $('leave').hidden = true;
+  changed();
+}
+
+/** Wires the player's part of the page, once. */
+function setUp() {
+  if (changed) return;
   const offered = offersSignIn();
   // The sign-in line and the waiting screen's offer, after every change of the visit or the sign-in.
-  const changed = () => {
+  changed = () => {
     if (!offered) return;
     const account = page.account();
     // A knock that showed no pass is made again once the page has one. The AudioContext from the
@@ -328,7 +396,7 @@ export async function open(ticket) {
     if (account?.name && visit?.waiting && !visit.sentPass) {
       const old = visit;
       old.drop();
-      say('Signed in. Joining again…');
+      say('Signed in. Joining again\u2026');
       start(old.context, old.name, old.done);
     }
     $('account').hidden = !account;
@@ -345,11 +413,6 @@ export async function open(ticket) {
     page.onChange = changed;
     $('knock-signin-button').addEventListener('click', () => page.signIn());
     $('knock-cancel').addEventListener('click', () => page.cancel());
-  }
-  changed();
-  if (!(await canDecode())) {
-    say(NO_OPUS);
-    return;
   }
   const join = () => {
     const name = $('name').value.trim();
@@ -372,7 +435,103 @@ export async function open(ticket) {
   $('volume').addEventListener('input', () => visit?.setVolume());
   $('leave').addEventListener('click', () => visit?.leave());
   window.addEventListener('pagehide', () => visit?.leave());
+}
+
+/** Listen in the browser, on an invite: asks for a name, then joins the room in `ticket`. */
+export async function open(ticket) {
+  $('listen').hidden = true;
+  $('player').hidden = false;
+  setUp();
+  const press = ++presses;
+  moveOn();
+  target = { ticket };
+  changed();
+  if (!(await canDecode())) {
+    say(NO_OPUS);
+    return;
+  }
+  // A friend's Listen came while this one waited.
+  if (press !== presses) return;
+  say('');
   $('name').value = store.get(NAME) ?? '';
   $('join').hidden = false;
   $('name').focus();
+}
+
+/** `name` as a room takes it, or "Listener" when nothing of it can be seen. */
+function roomName(name) {
+  const plain = name.replace(REFUSED, '').trim();
+  const cut = [...plain].slice(0, MAX_NAME_CHARS).join('').trim();
+  return cut.replace(UNSEEN, '') ? cut : 'Listener';
+}
+
+/** Listen, on the friends list: joins the room that the friend's device `host` is hosting, under
+ * the name of the last visit or else `name`, the Discord name. signin.js makes `context` in the
+ * press that called, since a browser starts audio only there. */
+export async function openFriend({ host, name, context }) {
+  setUp();
+  const invite = $('invite');
+  // The invite's own room stays one press away.
+  if (invite && !invite.hidden) {
+    $('listen').hidden = false;
+    $('listen').disabled = false;
+  }
+  const press = ++presses;
+  moveOn();
+  context ??= new AudioContext({ sampleRate: 48000 });
+  context.resume();
+  $('player').hidden = false;
+  $('join').hidden = true;
+  say('Connecting…');
+  $('player').scrollIntoView?.({ block: 'nearest' });
+  if (!(await canDecode())) {
+    context.close();
+    say(NO_OPUS);
+    return;
+  }
+  // Another press came while this one waited.
+  if (press !== presses) {
+    context.close();
+    return;
+  }
+  target = { host };
+  const chosen = roomName(store.get(NAME) || name);
+  $('name').value = chosen;
+  start(context, chosen, closing);
+}
+
+/** One round of the friends list's asks: whether the owner of each of `devices` is in a room.
+ * `onView` gets what has been heard after each one. Resolves `{ busy: true }` when another tab
+ * listens, which asking would cut off. */
+export async function askFriends(devices, friends, onView) {
+  const locks = globalThis.navigator?.locks;
+  const round = async () => {
+    // Open before the first await, so that a tab which starts to listen during one is heard. The
+    // lock query below tells of one that started before.
+    let busy = false;
+    const channel = new BroadcastChannel(LISTENING);
+    // A tab that starts to listen now takes the round's place.
+    const cancelled = new Promise((resolve) => {
+      channel.onmessage = ({ data }) => {
+        if (data === TAB) return;
+        busy = true;
+        resolve();
+      };
+    });
+    try {
+      // This tab's own visit shares its connection with the asks.
+      const here = visit && !visit.over;
+      if (!here && locks && (await locks.query()).held.some((lock) => lock.name === LISTENING)) return { busy: true };
+      const { Listener, Lobby } = await load();
+      // lobby.ask connects before it looks at `cancelled`.
+      if (!busy) {
+        lobby ??= new Lobby();
+        await lobby.ask(identity(), passBytes(), devices, friends, relays(Listener.default_relays()), onView, cancelled);
+      }
+    } finally {
+      channel.close();
+    }
+    return { busy };
+  };
+  return locks ? locks.request(ASKING, round) : round();
 }

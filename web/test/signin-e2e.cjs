@@ -1,7 +1,9 @@
 // "Sign in with Discord" on the invite page, end to end: the built page, the pass service's own
 // code in workerd and `mosh` as the host. Discord is stood in for, and no production key is used.
+// friends-e2e.cjs beside this one checks the friends list on the same rig.
 //
-//   SITE=<site/stage.sh's folder with listen/ from ../build.sh in join/listen> \
+//   SITE=<site/stage.sh's folder with listen/ from ../build.sh in join/listen, built with
+//         signin-mosh.patch applied, so that the page believes the test service> \
 //   API=<services/api with `npm ci` run> WRANGLER=<site/deploy's wrangler binary> \
 //   MOSH=<mosh built with signin-mosh.patch> CA=<ca.der> \
 //   RELAY_BIN=<iroh-relay> RELAY_CONFIG=<relay.toml> [SHOTS=<folder for screenshots>] \
@@ -48,10 +50,30 @@ const STRANGER = { id: IDS.stranger, username: 'sam', global_name: 'Sam', avatar
 const USED_UP = /^This invite has been used up/;
 const random = () => crypto.randomBytes(12).toString('hex');
 
-/** Discord as the page and the pass service see it, and what each asked it. */
-const discord = { user: FRIEND, hold: false, codes: new Map(), tokens: new Map(), authorizations: [], exchanges: [] };
+/** Discord as the page and the pass service see it, and what each asked it. `friends` holds each
+ * account's friends by id. With `withhold`, a token is granted `identify` alone. With
+ * `refuseScope`, a request for more is refused as a whole. */
+const discord = { user: FRIEND, hold: false, withhold: false, refuseScope: false, friends: new Map(), codes: new Map(), tokens: new Map(), scopes: new Map(), authorizations: [], exchanges: [] };
 /** Every request the local HTTPS server answered. */
 const heard = [];
+
+const bearer = (header) => (header ?? '').replace(/^Bearer /, '');
+
+/** A token of `user` for `scope`, which the stand-in then honors. */
+function issue(user, scope) {
+  const token = `token-${random()}`;
+  discord.tokens.set(token, user);
+  discord.scopes.set(token, scope.split(' '));
+  return token;
+}
+
+/** Discord's answer to the friends request made with `token`. */
+function relationships(token) {
+  const user = discord.tokens.get(token);
+  if (!user) return { status: 401, body: {} };
+  if (!discord.scopes.get(token).includes('relationships.read')) return { status: 403, body: {} };
+  return { status: 200, body: (discord.friends.get(user.id) ?? []).map((u) => ({ type: 1, user: u })) };
+}
 
 function toDiscord(req, url, body, res) {
   const cors = req.headers.origin ? { 'access-control-allow-origin': req.headers.origin } : {};
@@ -67,9 +89,11 @@ function toDiscord(req, url, body, res) {
       return res.end('<!doctype html><title>Discord stand-in</title><p>Discord stand-in</p>');
     }
     const code = `code-${random()}`;
-    discord.codes.set(code, { challenge: q.get('code_challenge'), redirect: q.get('redirect_uri'), user: discord.user });
+    const scope = discord.withhold ? 'identify' : q.get('scope');
+    discord.codes.set(code, { challenge: q.get('code_challenge'), redirect: q.get('redirect_uri'), user: discord.user, scope });
     const to = new URL(q.get('redirect_uri'));
-    to.search = new URLSearchParams({ code, state: q.get('state') });
+    const refused = discord.refuseScope && q.get('scope') !== 'identify';
+    to.search = new URLSearchParams({ ...(refused ? { error: 'invalid_scope' } : { code }), state: q.get('state') });
     res.writeHead(302, { location: to.href });
     return res.end();
   }
@@ -90,37 +114,47 @@ function toDiscord(req, url, body, res) {
     discord.exchanges.push({ ok: Boolean(ok), code: form.get('code'), verifier, cookie: req.headers.cookie });
     if (!ok) return json(400, { error: 'invalid_grant' });
     discord.codes.delete(form.get('code'));
-    const token = `token-${random()}`;
-    discord.tokens.set(token, grant.user);
-    return json(200, { access_token: token, token_type: 'Bearer', scope: 'identify', expires_in: 604800 });
+    const token = issue(grant.user, grant.scope);
+    return json(200, { access_token: token, token_type: 'Bearer', scope: grant.scope, expires_in: 604800 });
   }
   if (url.pathname === '/api/v10/users/@me') {
-    const user = discord.tokens.get((req.headers.authorization ?? '').replace(/^Bearer /, ''));
+    const user = discord.tokens.get(bearer(req.headers.authorization));
     return user ? json(200, user) : json(401, { code: 0 });
+  }
+  if (url.pathname === '/api/v10/users/@me/relationships') {
+    const answer = relationships(bearer(req.headers.authorization));
+    return json(answer.status, answer.body);
   }
   res.writeHead(404, cors).end();
 }
 
-/** The pass service, as services/api has it, in workerd. Its one way out is Discord's `@me`. */
+/** The pass service and its directory, as services/api has them, in workerd. Its one way out is
+ * Discord: `@me` and the friends list. */
 async function passService() {
   const { build } = require(path.join(API, 'node_modules/esbuild'));
   const { Miniflare, Response, convertV4MiniflareOptions } = require(path.join(API, 'node_modules/miniflare'));
-  const bundle = await build({ entryPoints: [path.join(API, 'src/index.ts')], bundle: true, format: 'esm', write: false });
+  const bundle = await build({ entryPoints: [path.join(API, 'src/index.ts')], bundle: true, format: 'esm', write: false, external: ['cloudflare:workers'] });
   const config = JSON.parse(fs.readFileSync(path.join(API, 'wrangler.jsonc'), 'utf8').replace(/^\s*\/\/.*$/gm, ''));
   return new Miniflare(convertV4MiniflareOptions({
     modules: true,
     script: bundle.outputFiles[0].text,
     compatibilityDate: config.compatibility_date,
     bindings: { ...config.vars, PASS_SIGNING_KEY: SERVICE_SEED },
+    durableObjects: { DIRECTORY: { className: 'Directory', useSQLite: true } },
     outboundService: (request) => {
-      const user = discord.tokens.get((request.headers.get('authorization') ?? '').replace(/^Bearer /, ''));
+      const token = bearer(request.headers.get('authorization'));
+      if (request.url === 'https://discord.com/api/v10/users/@me/relationships') {
+        const answer = relationships(token);
+        return Response.json(answer.body, { status: answer.status });
+      }
+      const user = discord.tokens.get(token);
       if (request.url !== 'https://discord.com/api/v10/oauth2/@me' || !user) return Response.json({}, { status: 401 });
-      return Response.json({ application: { id: APP_ID }, scopes: ['identify'], user: { id: user.id } });
+      return Response.json({ application: { id: APP_ID }, scopes: discord.scopes.get(token), user: { id: user.id } });
     },
   }));
 }
 
-async function toPassService(mf, req, body, res) {
+async function toPassService(mf, req, body, res, entry) {
   const headers = {};
   for (const k of ['origin', 'content-type', 'access-control-request-method', 'access-control-request-headers']) {
     if (req.headers[k]) headers[k] = req.headers[k];
@@ -133,7 +167,7 @@ async function toPassService(mf, req, body, res) {
   const answer = await mf.dispatchFetch(`https://api.audiomosh.party${req.url}`, { method: req.method, headers, body: body.length ? body : undefined });
   const out = Object.fromEntries(answer.headers);
   if (local && out['access-control-allow-origin'] === PARTY) out['access-control-allow-origin'] = LOCAL;
-  heard.at(-1).status = answer.status;
+  entry.status = answer.status;
   res.writeHead(answer.status, out);
   res.end(Buffer.from(await answer.arrayBuffer()));
 }
@@ -146,13 +180,14 @@ function front(mf) {
       const host = req.headers.host.split(':')[0];
       const url = new URL(req.url, `https://${host}`);
       const body = Buffer.concat(chunks);
-      heard.push({ host, method: req.method, path: url.pathname, origin: req.headers.origin, body: body.toString() });
+      const entry = { host, method: req.method, path: url.pathname, origin: req.headers.origin, body: body.toString() };
+      heard.push(entry);
       if (host === 'discord.com') return toDiscord(req, url, body, res);
       if (host === 'cdn.discordapp.com') {
         res.writeHead(200, { 'content-type': 'image/png' });
         return res.end(fs.readFileSync(path.join(SITE, 'join/icon.png')));
       }
-      if (host === 'api.audiomosh.party') return toPassService(mf, req, body, res).catch(() => res.destroy());
+      if (host === 'api.audiomosh.party') return toPassService(mf, req, body, res, entry).catch(() => res.destroy());
       // audiomosh.party and the old address: the site as Cloudflare Pages serves it, headers and all.
       http.get({ host: '127.0.0.1', port: PAGES, path: req.url }, (from) => {
         res.writeHead(from.statusCode, from.headers);
@@ -176,11 +211,19 @@ async function cloudflarePages() {
   assert.match(source, live);
   fs.writeFileSync(script, source.replace(live, '  var LIVE = true;'));
   const child = spawn(WRANGLER, ['pages', 'dev', 'site', '--ip', '127.0.0.1', '--port', String(PAGES)], { cwd: dir, detached: true, stdio: 'ignore' });
-  await until('wrangler pages dev', () => fetch(`http://127.0.0.1:${PAGES}/join/`).then((r) => r.ok, () => false), 60000);
-  return { stop: () => process.kill(-child.pid, 'SIGKILL') };
+  const stop = () => process.kill(-child.pid, 'SIGKILL');
+  await until('wrangler pages dev', () => fetch(`http://127.0.0.1:${PAGES}/join/`).then((r) => r.ok, () => false), 60000).catch((e) => {
+    stop();
+    throw e;
+  });
+  return { stop };
 }
 
-(async () => {
+/** Starts the services and the browser, and gives what a check does with them. */
+async function rig() {
+  // The run calls no real service: wrangler sends no telemetry, and neither it nor Miniflare asks
+  // Cloudflare what a request looks like there.
+  Object.assign(process.env, { WRANGLER_SEND_METRICS: 'false', WRANGLER_SEND_ERROR_REPORTS: 'false', CLOUDFLARE_CF_FETCH_ENABLED: 'false' });
   const serviceKey = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mosh-service-')), 'service.key');
   fs.writeFileSync(serviceKey, Buffer.from(SERVICE_SEED, 'hex'), { mode: 0o600 });
   const mf = await passService();
@@ -291,6 +334,8 @@ async function cloudflarePages() {
     say(`== ${name}`);
     discord.user = FRIEND;
     discord.hold = false;
+    discord.withhold = false;
+    discord.refuseScope = false;
     try {
       await run();
       say(`PASS ${name}`);
@@ -302,6 +347,29 @@ async function cloudflarePages() {
     for (const context of browser.contexts()) await context.close();
     for (const p of running) if (p !== relay) await p.stop('SIGKILL');
   };
+
+  /** Says what the page's console held, closes everything and exits. */
+  async function finish() {
+    const tokens = [...discord.tokens.keys()];
+    const spoken = consoleLines.filter((l) => tokens.some((t) => l.includes(t)));
+    assert.strictEqual(spoken.length, 0, 'a token in the console');
+    say(`page console: ${consoleLines.length} lines`);
+    consoleLines.slice(0, 20).forEach((l) => say(' ', redact(l)));
+    await browser.close();
+    await mf.dispose();
+    pages.stop();
+    if (running.has(relay)) await relay.stop('SIGKILL');
+    for (const server of servers) server.close();
+    process.exit(failed ? 1 : 0);
+  }
+
+  return { browser, mf, serviceKey, requested, consoleLines, profile, visit, shot, saying, status, stored, storage, join, pressSignIn, signIn, host, usedUp, asking, knocks, text, top, background, hears, roomLine, walkedIn, check, finish };
+}
+
+module.exports = { rig, discord, heard, issue, IDS, FRIEND, STRANGER, SERVICE_SEED, LOCAL, PARTY, OLD, APP_ID };
+
+if (require.main === module) (async () => {
+  const { browser, requested, profile, visit, shot, saying, status, stored, storage, join, pressSignIn, signIn, host, usedUp, asking, knocks, text, top, background, hears, roomLine, walkedIn, check, finish } = await rig();
 
   await check('signed out', async () => {
     const { h } = await usedUp();
@@ -343,14 +411,14 @@ async function cloudflarePages() {
 
     const { query, referer } = discord.authorizations.at(-1);
     assert.strictEqual(query.get('redirect_uri'), `${LOCAL}/join/discord/`);
-    assert.strictEqual(query.get('scope'), 'identify');
+    assert.strictEqual(query.get('scope'), 'identify relationships.read');
     assert.strictEqual(query.get('prompt'), null);
     assert.strictEqual(referer, undefined, 'Discord is told no referrer');
     const exchange = discord.exchanges.at(-1);
     assert(exchange.ok && !exchange.cookie);
 
     const record = JSON.parse(await stored(page));
-    assert.deepStrictEqual(Object.keys(record), ['v', 'pass', 'expires_at_ms', 'name', 'avatar_id', 'avatar_hash']);
+    assert.deepStrictEqual(Object.keys(record), ['v', 'pass', 'expires_at_ms', 'name', 'avatar_id', 'avatar_hash', 'friends_scope']);
     assert(/^[0-9a-f]{284}$/.test(record.pass) && record.avatar_id === IDS.friend);
     say('  stored:', JSON.stringify({ ...record, pass: `${record.pass.length} hex` }));
     const token = [...discord.tokens.keys()].at(-1);
@@ -492,15 +560,17 @@ async function cloudflarePages() {
     const context = await profile();
     const from = heard.length;
     const page = await visit(context, 'mosh2' + 'a'.repeat(80), PARTY);
-    const popup = await signIn(page);
+    // An account of its own: the directory takes 4 check-ins of one account and then slows it.
+    const popup = await signIn(page, { ...FRIEND, id: '700000000000000009' });
     assert.strictEqual(await page.textContent('#discord-name'), 'Webby');
     assert.strictEqual(discord.authorizations.at(-1).query.get('redirect_uri'), `${PARTY}/join/discord/`);
     assert.strictEqual(popup.url(), `${PARTY}/join/discord/`);
     assert(await stored(page));
     assert.deepStrictEqual(await page.evaluate(() => window.violations), []);
-    const api = heard.slice(from).filter((r) => r.host === 'api.audiomosh.party').map((r) => `${r.method} ${r.origin} ${r.status}`);
+    await until('the check-in', () => heard.slice(from).some((r) => r.method === 'POST' && r.path === '/v1/directory' && r.status));
+    const api = heard.slice(from).filter((r) => r.host === 'api.audiomosh.party').map((r) => `${r.method} ${r.path} ${r.origin} ${r.status}`);
     say('  the pass service heard:', api.join(', '));
-    assert.deepStrictEqual(api, [`OPTIONS ${PARTY} 204`, `POST ${PARTY} 200`]);
+    assert.deepStrictEqual(api.sort(), [`OPTIONS /v1/directory ${PARTY} 204`, `OPTIONS /v1/pass ${PARTY} 204`, `POST /v1/directory ${PARTY} 200`, `POST /v1/pass ${PARTY} 200`]);
   });
 
   await check('old address to sign in', async () => {
@@ -653,15 +723,5 @@ async function cloudflarePages() {
     }
   });
 
-  const tokens = [...discord.tokens.keys()];
-  const spoken = consoleLines.filter((l) => tokens.some((t) => l.includes(t)));
-  assert.strictEqual(spoken.length, 0, 'a token in the console');
-  say(`page console: ${consoleLines.length} lines`);
-  consoleLines.slice(0, 20).forEach((l) => say(' ', redact(l)));
-  await browser.close();
-  await mf.dispose();
-  pages.stop();
-  if (running.has(relay)) await relay.stop('SIGKILL');
-  for (const server of servers) server.close();
-  process.exit(failed ? 1 : 0);
+  await finish();
 })();

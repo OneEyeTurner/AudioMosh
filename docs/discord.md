@@ -165,7 +165,7 @@ The pass service is live at `api.audiomosh.party` (`services/api/README.md`). If
 
 ## Sign in on the invite page
 
-A friend who only uses the invite page can sign in with Discord there. From then on the page shows its pass when it joins, so a host who is their Discord friend, with **Friends can walk in** on, lets them in with no knock. The room shows them the verified mark. The host's app needs no change. `docs/design/discord-friends.md`, "Sign in on the invite page", has the design.
+A friend who only uses the invite page can sign in with Discord there. From then on the page shows its pass when it joins, so a host who is their Discord friend, with **Friends can walk in** on, lets them in with no knock. The room shows them the verified mark. A signed-in visitor also sees which Discord friends have AudioMosh open, with or without an invite in the link, and listens to their rooms from there. The host's app needs no change. `docs/design/discord-friends.md`, "Sign in on the invite page", has the design of the sign-in, and `docs/design/friend-directory.md`, "The web page", that of the list.
 
 `LIVE` in `site/join/signin.js` switches sign-in on. It was off until the owner had done the Developer Portal step and the pass service answered the page. Off, no page shows the button or the line below.
 
@@ -176,6 +176,7 @@ Nobody has signed in a real Discord account on the page. The automated tests sta
 ### What the friend sees
 
 - Signed out: above **Listen in the browser**, the line **Discord friends walk in without waiting.**, **Sign in with Discord**, and what signing in shares.
+- Signed out on the page with no invite, `https://audiomosh.party/join/`: the downloads as before, and **Sign in with Discord to see friends' rooms** with what signing in shares.
 - Signed out, having followed the old address's link: **Sign in with Discord first**, the button in the page's purple, and **Your Discord friends' rooms let you in without waiting.** **Listen in the browser** stays below. After signing in the page adds **Now press Listen in the browser.** until they press it.
 - Waiting to be let in, signed out: under **Waiting for the host to let you in…**, the line **Sign in with Discord to skip this wait in your Discord friends' rooms.**, **Sign in with Discord** and what signing in shares. While a sign-in is under way, **Waiting for Discord in the other window…** and **Cancel**, or **Signing in…**, take the button's place. Signing in there leaves the wait and joins again at once, so a Discord friend of the host is let in with nothing else pressed. Anyone else waits again. A sign-in that is cancelled or fails leaves the wait as it was. A visitor who knocked signed in sees no such offer.
 - In the player, **Signed in as** and their name, or **Not signed in with Discord.** Signed in after joining, the line adds **This host has not checked it. Discord friends can leave and join again to use it.** A host that left a shown pass unchecked gets the first sentence alone. Signed out in the room, it reads **Signed out of Discord. This host shows you as signed in until you leave.**
@@ -184,15 +185,34 @@ Nobody has signed in a real Discord account on the page. The automated tests sta
 - Signed in: their Discord picture, **Signed in as** and their name, and **Sign out**. In the room, the host line adds **Signed in with Discord.** once the host has checked the pass.
 - In the last day of the pass, **Sign in again**, which runs the same sign-in.
 - A Discord error that is not the friend's own refusal reads **Discord sign-in did not work. Try again.**
+- If Discord refuses the whole sign-in over the friends list, the page says **Discord did not share your friends list. Sign in again to go on without it.** The next press signs in without it.
 - The host's app drops a knock after 120 s, and a first Discord sign-in with two-factor authentication can take longer. The page then says **The host did not answer. Try again.**, **Signed in as** and their name once they have finished, and **Join**. One more press joins with the pass.
+
+### The friends list
+
+Signed in, the page shows **Friends** below the sign-in, or below the invite's buttons.
+
+- A friend in a room shows as that room with its headcount. **Listen** shows where the host is your friend, has **Friends can walk in** on and counts you as a friend. It joins in the browser, listen only, with no link, no name to type and no knock. A room you cannot walk into says **Ask for an invite link to join.** A friend with AudioMosh open and no room shows **Has AudioMosh open**. A friend whose app did not answer is not shown.
+- **Look again** asks the same devices again. It is off for 20 s after each time. A friend keeps showing through three times without an answer.
+- **Find new friends** runs the Discord sign-in again. That is the only way the page learns of a friend who signed in after you did.
+- If you signed in before the page had the list, or Discord gave no list, **See friends' rooms** takes its place.
+- While another tab of the browser is listening, the list says so and does not ask. Asking would cut that tab's room off.
+- A friend who only uses the page shows in nobody's list: the page asks, and answers no one.
 
 ### What is shared, and where it is kept
 
-The page asks Discord for `identify` alone: the account's id, username, display name and picture. It reads no friends list and no email. The host decides who is a friend, and learns the Discord id from the pass.
+The page asks Discord for `identify` and `relationships.read`: the account's id, username, display name and picture, and the friends list with each friend's id and name. It reads no email. Discord may give the first alone, and then there is sign-in and no list. The host decides who is a friend, and learns the Discord id from the pass.
 
-The browser keeps the pass, its expiry, the display name and the picture's id in `localStorage` (`audiomosh.web.discord`), beside the page's key. It keeps them until sign out or until the pass expires, 7 days at most. It never keeps Discord's token. The token goes only to Discord and to `api.audiomosh.party`.
+To get the list, the page sends Discord's token and this browser's public AudioMosh key to `api.audiomosh.party`, which files the key for 7 to 8 days so that friends' apps and pages can find it, and answers with the keys of your Discord friends who are filed (`services/api/README.md`, The friend directory). The page then asks those devices directly, through n0's relays.
 
-**Sign out** removes the page's own copy of the pass, the name and the picture. It cannot end a copy that someone already took. Only the pass's expiry does that. The page does not revoke the token at Discord, because Discord would then sign the friend's desktop app out too.
+The browser keeps two records in `localStorage`, beside the page's key:
+
+- `audiomosh.web.discord`: the pass, its expiry, the display name, the picture's id and whether Discord gave the list.
+- `audiomosh.web.friends`: the name, Discord id and device keys of each friend the service listed. The rest of the friends list is not kept.
+
+It keeps them until sign out or until the pass expires, 7 days at most. It never keeps Discord's token, so the page cannot read the list again by itself. The token goes only to Discord and to `api.audiomosh.party`.
+
+**Sign out** removes both records from the browser at once, and then takes the browser's key out of the sign-in service. If the service cannot be reached, the page says so, and the key runs out within 8 days. Once that request has started, the page asks the browser to finish it even if you close or reload the tab. A tab closed or reloaded before it could start, right after the press, leaves the key there until it expires, 7 to 8 days after the last sign-in. Sign out cannot end a copy of the pass that someone already took. Only the pass's expiry does that. The page does not revoke the token at Discord, because Discord would then sign the friend's desktop app out too.
 
 ### Developer Portal step
 
@@ -211,7 +231,7 @@ Before you start: the redirect above is added, `LIVE` is `true` in the published
 1. **The host.** A opens **Settings**, **Discord** and checks that **Account** is signed in and counts B, and that **Friends can walk in** is on. A hosts a room and plays something. In **Invite links**, A ticks **Ask me before letting people in** and presses **Copy link**.
 2. **The link.** A sends B the link. B opens it. At the old `github.io` address the page says **Want to skip waiting in your Discord friends' rooms? Sign in with Discord at audiomosh.party.** above **Listen in the browser**, and B follows that link. The page there shows **Open AudioMosh**, then **Sign in with Discord first** with a purple **Sign in with Discord**, then **Listen in the browser**. The address bar shows nothing after `/join/`.
 3. **Signed out.** B presses **Listen in the browser**, types a name and presses **Join**. The page says **Waiting for the host to let you in…** and offers **Sign in with Discord** under that line, with **Not signed in with Discord.** below the button. B presses **Leave**. A must not press **Deny**: a denial keeps B out for 10 minutes.
-4. **Sign in.** B presses **Sign in with Discord**. A window opens on Discord's page, which asks to see B's profile and nothing about friends or email. B authorizes. The window then says **Done. You can close this window.** (some browsers close it by themselves). The invite page shows B's picture and **Signed in as** with B's name, and **Now press Listen in the browser.** if B has not pressed it yet. If the window says something else, write down what it says.
+4. **Sign in.** B presses **Sign in with Discord**. A window opens on Discord's page, which asks to see B's profile and friends list and nothing about email. B authorizes. The window then says **Done. You can close this window.** (some browsers close it by themselves). The invite page shows B's picture and **Signed in as** with B's name, and **Now press Listen in the browser.** if B has not pressed it yet. If the window says something else, write down what it says.
 5. **Walk in.** B presses **Join**. B is in the room with no knock and hears the music. The page says **A is hosting. Signed in with Discord.** with A's name. A sees no knock card, sees B with the verified mark, and sees a notice that B joined from a new device.
 6. **Sign out.** B presses **Leave**, then **Sign out**. The button comes back. B presses **Join**. The page says **Waiting for the host to let you in…** again. B presses **Leave**.
 7. **Sign in while waiting.** B presses **Join** again. While the page waits, B presses **Sign in with Discord** under the waiting line and authorizes. With nothing else pressed, the page says **Signed in. Joining again…**, and B is in the room and hears the music. A's knock card goes away by itself. B presses **Leave**, then **Sign out**.
@@ -227,6 +247,25 @@ Before you start: the redirect above is added, `LIVE` is `true` in the published
 12. **The desktop app.** If B also has AudioMosh signed in with the same account, it is still signed in after step 6, also after a restart.
 
 Try steps 4, 5 and 7 in Chrome, Firefox and Safari. Only Chromium has run them, against the stand-in. Firefox and Safari have their own rules for audio after a pop-up, which step 7 checks.
+
+### Check the web friends list by hand
+
+Nobody has run this with real accounts. It takes two people, A and B, friends on Discord. A hosts in AudioMosh, signed in, with **List this device for Discord friends** and **Friends can walk in** on. B uses a browser on another computer and needs no app. The page at `https://audiomosh.party/join/` must be one that has the list.
+
+1. **The host.** A hosts a room and plays something. Wait until A's app has checked in: it does at sign-in and when the lobby opens.
+2. **No invite.** B opens `https://audiomosh.party/join/` with nothing after it. The page shows **Sign in with Discord to see friends' rooms** and what signing in shares.
+3. **Sign in.** B presses it. Discord's page asks to see B's profile and friends list. If it shows an error instead, write it down: it says which way Discord refuses the list. B authorizes.
+4. **The list.** Under **Friends**, within about 20 seconds, B sees **A's room**, its headcount and **Listen**. If it does not show, press **Look again** once it is on.
+5. **Listen.** B presses **Listen**. B is in the room and hears the music, with no link, no name and no knock. A sees that B joined from a new device, with the verified mark.
+6. **Look again while listening.** B presses **Look again**. The music goes on without a break, and the headcount reads 2.
+7. **Another tab.** With B still listening, B opens the page in a second tab. It says **You are listening in another tab.** The first tab's music goes on.
+8. **Walk in off.** B presses **Leave**. A turns **Friends can walk in** off. B presses **Look again**. The room says **Ask for an invite link to join.** A turns it on again.
+9. **With an invite.** A sends B an invite link. B opens it. The page shows the invite's buttons and the **Friends** list under them.
+10. **Find new friends.** C, a friend of B on Discord, signs in to AudioMosh now and opens the lobby. B presses **Find new friends** and authorizes. C shows in the list.
+11. **Sign out.** B presses **Sign out**. The list goes, and the page offers sign-in again. Nothing changes for A, because the page shows in nobody's lobby.
+12. **Firefox and Safari.** Try steps 3, 5 and 7 in both.
+
+If a step fails, note the step and the time, and what the page said. The page logs no pass, token, key or Discord id.
 
 ## Friends in the lobby
 

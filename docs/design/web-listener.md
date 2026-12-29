@@ -109,7 +109,7 @@ The page's time to first sound runs from page load. The app's runs from process 
 
 ## What the page shows and does
 
-The invite page gains a second button under **Open AudioMosh**: **Listen in the browser**. Nothing heavier loads until the friend presses it.
+The invite page gains a second button under **Open AudioMosh**: **Listen in the browser**. Nothing heavier loads until the friend presses it, unless the visitor is signed in and the page keeps friends to ask: then the listener loads with the page (`friend-directory.md`, "The web page").
 
 <img src="web-listener/listen-button.png" width="260">
 
@@ -154,7 +154,7 @@ So a reload, a dropped Wi-Fi or a closed tab comes back on the same key, with th
 
 WebCrypto cannot keep the key non-extractable, because iroh needs the raw bytes for its TLS handshake.
 
-**Sign in with Discord.** A friend can also sign in on the page at `https://audiomosh.party`. The page then keeps a pass for this key, with the Discord name and picture, in `localStorage` (`audiomosh.web.discord`) until sign out or until the pass expires. It never keeps a Discord token. A host that counts the account as a friend lets the page in with no knock. `discord-friends.md`, "Sign in on the invite page", has the design.
+**Sign in with Discord.** A friend can also sign in on the page at `https://audiomosh.party`. The page then keeps a pass for this key, with the Discord name and picture, in `localStorage` (`audiomosh.web.discord`) until sign out or until the pass expires. It never keeps a Discord token. A host that counts the account as a friend lets the page in with no knock. `discord-friends.md`, "Sign in on the invite page", has the design. A signed-in visitor also sees Discord friends' rooms and joins them with no invite at all (`friend-directory.md`, "The web page").
 
 ## What the host must change
 
@@ -217,7 +217,7 @@ The page would be a separate Vite entry beside the app, importing the shared com
 
 ## Bundle size
 
-Nothing loads until **Listen in the browser** is pressed. Then:
+Nothing loads until **Listen in the browser** is pressed, or until a signed-in visitor's friends list asks. Then:
 
 | Part | Raw | gzip -9 | Brotli |
 |---|---|---|---|
