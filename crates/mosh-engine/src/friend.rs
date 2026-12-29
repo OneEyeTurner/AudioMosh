@@ -17,6 +17,7 @@ use iroh::{Endpoint, EndpointAddr, SecretKey};
 use mosh_core::friend::{
     ALPN, AskLimiter, Heard, MAX_FRAME, Msg, Seen, hear_answer, hear_ask, room_now, settle,
 };
+use mosh_core::friends::Friend;
 use mosh_core::ids::{PeerAddr, PeerId};
 use mosh_core::pass::{DiscordId, Pass, PassError, ServiceKey};
 use mosh_core::room::RoomState;
@@ -52,13 +53,14 @@ const MAX_SERVING_UNKNOWN: usize = 8;
 const MAX_ASKING: usize = 32;
 /// Devices the lobby asks in one round.
 pub const MAX_DEVICES: usize = 512;
-/// Device keys the link keeps for one friend, newest last.
+/// Device keys the link keeps for one friend. A new one past this drops the first noted.
 pub const MAX_DEVICES_PER_FRIEND: usize = 8;
 
 /// The friends this app knows and the devices seen for each. The app fills it from
 /// `friends.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FriendBook {
+    /// Each friend's devices, lowest rank first: the order they were noted in.
     friends: HashMap<u64, Vec<(PeerId, PeerAddr)>>,
 }
 
@@ -68,8 +70,20 @@ impl FriendBook {
         self.friends.entry(discord).or_default();
     }
 
-    /// Notes a device of a friend. `hint` says where to dial it: empty outside tests, where the
-    /// device key alone finds it. `false` when the book knew it already.
+    /// Counts `friend` as a friend, with the devices `friends.json` keeps for them: the heard,
+    /// then the listed, then the vouched. So a full book drops them in that order. `hint` is as
+    /// in [`FriendBook::note_device`].
+    pub fn note_friend(&mut self, friend: &Friend, hint: impl Fn(PeerId) -> PeerAddr) {
+        self.befriend(friend.id.get());
+        let keys = friend.heard().iter().chain(friend.listed());
+        for &device in keys.chain(friend.devices()) {
+            self.note_device(friend.id.get(), device, hint(device));
+        }
+    }
+
+    /// Notes a device of a friend, ranked above those noted before it. `hint` says where to dial
+    /// it: empty outside tests, where the device key alone finds it. `false` when the book knew
+    /// it already.
     pub fn note_device(&mut self, discord: u64, device: PeerId, hint: PeerAddr) -> bool {
         let devices = self.friends.entry(discord).or_default();
         if devices.iter().any(|(known, _)| *known == device) {
@@ -577,3 +591,6 @@ pub fn test_pass(
         Err(e) => bail!("the test pass does not parse: {e}"),
     }
 }
+
+#[cfg(test)]
+mod tests;
