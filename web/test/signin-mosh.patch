@@ -1,8 +1,8 @@
 diff --git a/crates/mosh-cli/src/friends.rs b/crates/mosh-cli/src/friends.rs
-index e11663a..5273bc4 100644
+index e11663a..9cb7ade 100644
 --- a/crates/mosh-cli/src/friends.rs
 +++ b/crates/mosh-cli/src/friends.rs
-@@ -109,6 +109,14 @@ impl FriendArgs {
+@@ -109,6 +109,22 @@ impl FriendArgs {
  static IN_ROOMS: std::sync::OnceLock<FriendLink> = std::sync::OnceLock::new();
  
  impl FriendArgs {
@@ -14,19 +14,34 @@ index e11663a..5273bc4 100644
 +            .map(|_| self.friend.iter().map(|f| f.discord).collect())
 +    }
 +
++    /// Test builds only (web/test): the friend link answers "walk in: yes", as the app's does while
++    /// its gate walks friends in.
++    pub fn open_walk_ins(&self) {
++        if let Some(link) = IN_ROOMS.get() {
++            link.set_walk_in_open(true);
++        }
++    }
++
      pub fn answer_from_rooms(&self, secret: &SecretKey) -> Result<()> {
          if let Some(link) = self.link(secret)? {
              IN_ROOMS.get_or_init(|| link);
 diff --git a/crates/mosh-cli/src/main.rs b/crates/mosh-cli/src/main.rs
-index 0618e1d..ebd90c1 100644
+index 0618e1d..3e16044 100644
 --- a/crates/mosh-cli/src/main.rs
 +++ b/crates/mosh-cli/src/main.rs
-@@ -111,13 +111,34 @@ async fn cli() -> Result<()> {
+@@ -111,13 +111,41 @@ async fn cli() -> Result<()> {
              args::parse_feel(common.feel.as_deref())?;
              let endpoint = open_endpoint(&common, "identity.key").await?;
              let room = Room::host(endpoint, me(&common)).await?;
-+            if let Some(friends) = common.friends.walk_ins() {
-+                room.set_friends(Some(friends)).await?;
++            // Test builds only (web/test): with MOSH_E2E_NO_WALKIN the room walks nobody in, and
++            // with MOSH_E2E_DOOR_SHUT the friend link says it does while its gate takes nobody.
++            if let Some(friends) = common.friends.walk_ins()
++                && std::env::var_os("MOSH_E2E_NO_WALKIN").is_none()
++            {
++                if std::env::var_os("MOSH_E2E_DOOR_SHUT").is_none() {
++                    room.set_friends(Some(friends)).await?;
++                }
++                common.friends.open_walk_ins();
 +            }
              let policy = InvitePolicy {
                  ttl_ms: invite_expires.map(|m| m * 60_000),
@@ -57,7 +72,7 @@ index 0618e1d..ebd90c1 100644
              let (_, ticket) = room.invite(policy, None).await?;
              println!("ticket: {ticket}");
              if mode != mosh_core::room::ModeKind::Open {
-@@ -280,8 +301,14 @@ fn describe(s: &RoomState) -> String {
+@@ -280,8 +308,14 @@ fn describe(s: &RoomState) -> String {
          seats.join(",")
      };
      let host = host_name(s);
@@ -74,7 +89,7 @@ index 0618e1d..ebd90c1 100644
      )
  }
 diff --git a/crates/mosh-core/src/pass.rs b/crates/mosh-core/src/pass.rs
-index df65ee1..94f0620 100644
+index 2838dbd..2c3678f 100644
 --- a/crates/mosh-core/src/pass.rs
 +++ b/crates/mosh-core/src/pass.rs
 @@ -65,10 +65,11 @@ pub struct ServiceKey {
@@ -93,10 +108,10 @@ index df65ee1..94f0620 100644
  }];
  
 diff --git a/crates/mosh-engine/src/net.rs b/crates/mosh-engine/src/net.rs
-index 19cf618..6d65bba 100644
+index 7d43149..fa2f179 100644
 --- a/crates/mosh-engine/src/net.rs
 +++ b/crates/mosh-engine/src/net.rs
-@@ -77,6 +77,18 @@ pub enum Relays {
+@@ -82,6 +82,18 @@ pub enum Relays {
  
  fn builder(relays: Relays) -> Result<iroh::endpoint::Builder> {
      Ok(match relays {
