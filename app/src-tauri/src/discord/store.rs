@@ -277,6 +277,11 @@ impl DiscordStore {
         (self.emit)(&account);
     }
 
+    /// Whether an account is held. A pass that lapses does not sign it out.
+    pub fn signed_in(&self) -> bool {
+        self.lock().state.held().is_some()
+    }
+
     /// The pass held, in date or not. None when signed out or none was had.
     pub fn pass(&self) -> Option<Pass> {
         self.lock().state.held()?.account.pass
