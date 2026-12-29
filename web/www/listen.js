@@ -40,8 +40,20 @@ const say = (text) => {
   $('status').textContent = text;
 };
 
-// signin.js, which the invite page loads first, keeps the page's key and its Discord pass.
-const { store, identity, passBytes } = window.moshPage;
+// signin.js, which the invite page loads first, keeps the page's key and its Discord pass, and
+// offers the sign-in.
+const page = window.moshPage;
+const { store, identity, passBytes } = page;
+
+// This file is fetched at the press, so it can be newer than the page's HTML and signin.js. Unless
+// both have their half of the sign-in, there is no offer, and listening works as it always has.
+function offersSignIn() {
+  return (
+    ['account', 'signIn', 'cancel'].every((name) => typeof page[name] === 'function') &&
+    'onChange' in page &&
+    ['account', 'knock-signin', 'knock-signin-button', 'knock-wait', 'knock-wait-text', 'knock-cancel'].every($)
+  );
+}
 
 function relays(defaults) {
   const local = LOCAL.includes(location.hostname) && new URLSearchParams(location.search).get('relay');
@@ -56,10 +68,27 @@ async function canDecode() {
   }
 }
 
+/** The player's one line about the sign-in. `verified` is the host's word that it checked the pass
+ * this visit showed, and null outside a room. */
+function accountLine(name, verified, sentPass) {
+  if (name && verified === false) {
+    // A visit that showed no pass can be made again with one. A pass the host left unchecked would
+    // be no different the next time.
+    const next = sentPass ? '' : ' Discord friends can leave and join again to use it.';
+    return `Signed in as ${name}. This host has not checked it.${next}`;
+  }
+  if (name) return `Signed in as ${name}.`;
+  return verified ? 'Signed out of Discord. This host shows you as signed in until you leave.' : 'Not signed in with Discord.';
+}
+
 export class Visit {
-  constructor(context, onEnd) {
+  constructor(context, onEnd, onChange = () => {}) {
     this.context = context;
     this.onEnd = onEnd;
+    this.onChange = onChange;
+    this.knocking = false;
+    this.sentPass = false;
+    this.verified = null;
     this.node = null;
     this.listener = null;
     this.over = false;
@@ -71,10 +100,19 @@ export class Visit {
     this.lastSeq = new Map();
   }
 
-  async join(ticket, name) {
+  /** Waiting to be let in: the host asked, and neither Leave nor the end of the visit has come.
+   * The connection takes seconds to close, so Leave counts from the press. */
+  get waiting() {
+    return this.knocking && !this.over && !this.abort.signal.aborted;
+  }
+
+  /** `after` settles once the visit before this one has closed its connection. */
+  async join(ticket, name, after) {
     $('leave').hidden = false;
+    await after;
     const [{ default: init, Listener }] = await Promise.all([import('./mosh_listener.js'), this.startPlayer()]);
     await init();
+    this.sentPass = passBytes().length > 0;
     let listener;
     try {
       listener = await Listener.join(
@@ -142,9 +180,12 @@ export class Visit {
   }
 
   event(event) {
+    if (this.over) return;
     switch (event.type) {
       case 'knocking':
+        this.knocking = true;
         say('Waiting for the host to let you in…');
+        this.onChange();
         break;
       case 'joined':
         mark('welcome');
@@ -175,9 +216,13 @@ export class Visit {
     $('host').textContent = `${hosting} is hosting.${verified ? ' Signed in with Discord.' : ''}`;
     $('stage').textContent = playing.length ? `On stage: ${playing.join(', ')}.` : 'Nobody is on stage.';
     $('room').hidden = false;
+    this.knocking = false;
+    this.verified = verified === true;
+    this.onChange();
   }
 
   audio(key, seq, payload) {
+    if (this.over) return;
     mark('firstPacket');
     counters.frames++;
     const last = this.lastSeq.get(key);
@@ -234,6 +279,16 @@ export class Visit {
   leave() {
     this.abort.abort();
     this.listener?.leave();
+    if (!this.over) this.onChange();
+  }
+
+  /** Leaves without a word, so that another visit can go on in the same AudioContext. */
+  drop() {
+    this.over = true;
+    this.leave();
+    this.closeDecoders();
+    if (this.node) this.node.port.onmessage = null;
+    this.node?.disconnect();
   }
 
   end(sentence, again) {
@@ -246,18 +301,56 @@ export class Visit {
     $('room').hidden = true;
     $('leave').hidden = true;
     say(sentence);
+    this.verified = null;
     this.onEnd(again);
+    this.onChange();
   }
 }
 
 export async function open(ticket) {
   $('listen').hidden = true;
   $('player').hidden = false;
+  let visit = null;
+  const start = (context, name, after) => {
+    restart();
+    const mine = new Visit(context, (again) => { $('join').hidden = !again; }, changed);
+    visit = mine;
+    mine.name = name;
+    mine.done = mine.join(ticket, name, after).catch(() => mine.end(NOT_LOADED, false));
+  };
+  const offered = offersSignIn();
+  // The sign-in line and the waiting screen's offer, after every change of the visit or the sign-in.
+  const changed = () => {
+    if (!offered) return;
+    const account = page.account();
+    // A knock that showed no pass is made again once the page has one. The AudioContext from the
+    // first press still runs, so the second visit needs no press of its own.
+    if (account?.name && visit?.waiting && !visit.sentPass) {
+      const old = visit;
+      old.drop();
+      say('Signed in. Joining again…');
+      start(old.context, old.name, old.done);
+    }
+    $('account').hidden = !account;
+    if (account) $('account').textContent = accountLine(account.name, visit?.verified, visit?.sentPass);
+    $('knock-signin').hidden = !(account && !account.name && visit?.waiting && !visit.sentPass);
+    // While a sign-in is under way the waiting screen shows it, as the row above does.
+    const busy = account?.busy;
+    $('knock-signin-button').hidden = Boolean(busy);
+    $('knock-wait').hidden = !busy;
+    $('knock-wait-text').textContent = busy?.line ?? '';
+    $('knock-cancel').hidden = busy?.kind !== 'waiting';
+  };
+  if (offered) {
+    page.onChange = changed;
+    $('knock-signin-button').addEventListener('click', () => page.signIn());
+    $('knock-cancel').addEventListener('click', () => page.cancel());
+  }
+  changed();
   if (!(await canDecode())) {
     say(NO_OPUS);
     return;
   }
-  let visit = null;
   const join = () => {
     const name = $('name').value.trim();
     if (!name) {
@@ -267,15 +360,10 @@ export async function open(ticket) {
     // Inside the press: a browser starts audio only within a user activation.
     const context = new AudioContext({ sampleRate: 48000 });
     context.resume();
-    restart();
     store.set(NAME, name);
     $('join').hidden = true;
     say('Connecting…');
-    visit = new Visit(context, (again) => {
-      $('join').hidden = !again;
-    });
-    const mine = visit;
-    mine.join(ticket, name).catch(() => mine.end(NOT_LOADED, false));
+    start(context, name);
   };
   $('join-button').addEventListener('click', join);
   $('name').addEventListener('keydown', (e) => {

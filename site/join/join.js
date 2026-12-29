@@ -21,6 +21,12 @@ function appLink(ticket, dev) {
   return (dev ? "audiomosh-dev" : "audiomosh") + "://join/" + ticket;
 }
 
+/** A query string without `signin`, for the address bar. */
+function unmarked(search) {
+  var rest = search.slice(1).split("&").filter(function (part) { return part.split("=")[0] !== "signin"; }).join("&");
+  return rest && "?" + rest;
+}
+
 /** "windows", "macos", "linux" or null, from navigator.userAgentData.platform when the browser
  * has it, else from the user agent. Phones and tablets get null: AudioMosh is a desktop app. */
 function osOf(platform, ua) {
@@ -37,13 +43,18 @@ function osOf(platform, ua) {
 function main() {
   // A meta CSP cannot forbid framing, so a framed copy does nothing and offers only downloads.
   if (window.top !== window.self) return;
-  var dev = new URLSearchParams(location.search).has("dev");
+  var query = new URLSearchParams(location.search);
+  var dev = query.has("dev");
+  // The old address's link says "?signin": its visitor came to sign in. The mark is in the query,
+  // because an older copy of this page and the app's join box take nothing but a ticket after "#".
+  var toSignIn = query.has("signin");
   var ticket = ticketFrom(location.hash);
   var lost = !ticket && location.hash.length > 1;
-  if (location.hash) {
-    // The token leaves the address bar. The browser may have recorded the link already.
+  if (location.hash || toSignIn) {
+    // The token leaves the address bar. The browser may have recorded the link already. "signin"
+    // leaves too, so a reload or a copied address is a plain link.
     try {
-      history.replaceState(null, "", location.pathname + location.search);
+      history.replaceState(null, "", location.pathname + unmarked(location.search));
     } catch (e) {
       // A page opened from a file cannot rewrite its address. Nothing else depends on it.
     }
@@ -64,6 +75,8 @@ function main() {
     none.parentNode.insertBefore(none, document.querySelector(".no-invite"));
   }
   if (!ticket) return;
+  // signin.js, which runs after this script, reads it once.
+  if (toSignIn) document.getElementById("invite").setAttribute("data-arrival", "sign-in");
   document.getElementById("open").href = appLink(ticket, dev);
   var listen = document.getElementById("listen");
   listen.addEventListener("click", function () {
@@ -78,8 +91,9 @@ function main() {
       });
   });
   // Sign-in works only at audiomosh.party, so at the old address signin.js shows this link to the
-  // same invite there. The ticket stays in the fragment, which no server sees.
-  if (location.origin === OLD_ORIGIN) document.getElementById("moved").href = PAGE + (dev ? "?dev" : "") + "#" + ticket;
+  // same invite there. The ticket stays in the fragment, which no server sees, and "?signin" says
+  // the visitor came to sign in.
+  if (location.origin === OLD_ORIGIN) document.getElementById("moved").href = PAGE + (dev ? "?dev&signin" : "?signin") + "#" + ticket;
   var noInvite = document.querySelectorAll(".no-invite");
   for (var j = 0; j < noInvite.length; j++) noInvite[j].hidden = true;
   document.title = document.getElementById("title").textContent = "Join an AudioMosh room";

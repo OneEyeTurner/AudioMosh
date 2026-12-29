@@ -29,12 +29,13 @@
       <p>A friend invited you to their room.</p>
       <a id="open" class="btn" href="#">Open AudioMosh</a>
       <p class="muted">Needs AudioMosh 0.3 or newer. It opens with the room filled in, and joins when you press Join.</p>
-      <button id="listen" class="btn quiet" type="button">Listen in the browser</button>
-      <p id="moved-row" class="muted" hidden>To sign in with Discord, <a id="moved" href="#">open this invite at audiomosh.party</a>.</p>
       <div id="discord" hidden>
         <div id="discord-out">
-          <button id="discord-in" class="btn quiet small" type="button">Sign in with Discord</button>
-          <p class="muted">Sign in to walk into your Discord friends' rooms without waiting to be let in. AudioMosh sees your Discord account, name and picture, and no friends list. The host of a room you join sees your Discord account.</p>
+          <h2 id="discord-first" hidden>Sign in with Discord first</h2>
+          <p id="discord-lead">Discord friends walk in without waiting.</p>
+          <button id="discord-in" class="btn quiet" type="button">Sign in with Discord</button>
+          <p id="discord-why" hidden>Your Discord friends' rooms let you in without waiting.</p>
+          <p class="muted">AudioMosh sees your Discord account, name and picture, and no friends list. The host of a room you join sees your Discord account.</p>
         </div>
         <p id="discord-wait" class="muted" hidden><span id="discord-wait-text" role="status"></span> <button id="discord-cancel" class="plain" type="button">Cancel</button></p>
         <p id="discord-user" hidden>
@@ -44,7 +45,11 @@
           <button id="discord-signout" class="plain" type="button">Sign out</button>
         </p>
         <p id="discord-failure" class="muted" role="status" hidden></p>
+        <p id="discord-next" class="muted" hidden>Now press Listen in the browser.</p>
       </div>
+      <p id="discord-unable" class="muted" hidden></p>
+      <p id="moved-row" hidden>Want to skip waiting in your Discord friends' rooms? <a id="moved" href="#">Sign in with Discord at audiomosh.party</a>.</p>
+      <button id="listen" class="btn quiet" type="button">Listen in the browser</button>
     </section>
 
     <section id="player" aria-label="Listen in the browser" hidden>
@@ -54,12 +59,19 @@
         <button id="join-button" class="btn" type="button">Join</button>
       </div>
       <p id="status" role="status"></p>
+      <div id="knock-signin" hidden>
+        <p>Sign in with Discord to skip this wait in your Discord friends' rooms.</p>
+        <button id="knock-signin-button" class="btn" type="button">Sign in with Discord</button>
+        <p id="knock-wait" class="muted" hidden><span id="knock-wait-text" role="status"></span> <button id="knock-cancel" class="plain" type="button">Cancel</button></p>
+        <p class="muted">AudioMosh sees your Discord account, name and picture, and no friends list. The host of a room you join sees your Discord account.</p>
+      </div>
       <div id="room" hidden>
         <p id="host"></p>
         <p id="stage"></p>
         <label class="volume">Volume <input id="volume" type="range" min="0" max="100" value="80"></label>
         <div class="meter" aria-hidden="true"><div id="level"></div></div>
       </div>
+      <p id="account" class="muted" hidden></p>
       <button id="leave" class="btn quiet" type="button" hidden>Leave</button>
       <p class="muted">Listen only. To share music, <a href="#get">get AudioMosh</a>.</p>
     </section>

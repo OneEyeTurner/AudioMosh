@@ -45,7 +45,12 @@ code { font-size: 13px; }
 .volume input { flex: 1; accent-color: var(--accent); }
 .meter { height: 8px; margin: 12px 0; border-radius: 4px; background: var(--border); overflow: hidden; }
 #level { width: 0; height: 100%; background: var(--accent); transition: width 0.2s linear; }
-.btn.small { margin-top: 8px; padding: 8px 12px; font-size: 14px; }
+/* While the waiting screen offers the sign-in, the row above does not offer it, or follow it, a
+   second time. The waiting screen repeats what signing in shares, under its own button. */
+body:has(#knock-signin:not([hidden])) :is(#discord-out, #discord-wait) { display: none; }
+#discord-first { margin-bottom: 0; }
+#discord-out .btn { margin-top: 8px; }
+#account { overflow-wrap: anywhere; }
 .plain { padding: 0; border: 0; background: none; color: var(--accent-text); font: inherit; text-decoration: underline; cursor: pointer; }
 #discord-user { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; }
 #discord-user span { overflow-wrap: anywhere; min-width: 0; }

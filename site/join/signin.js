@@ -3,7 +3,11 @@
 // of its own and discord/callback.js sends the answer back here. The page keeps the pass the
 // service signs for its key, with the Discord name and picture. It never keeps the token.
 //
-// listen.js reads window.moshPage for the page's key and pass.
+// listen.js reads window.moshPage for the page's key and pass, and for the sign-in. account() is
+// null where it is not offered, else { name, busy }: name is null when signed out, and busy is null
+// unless a sign-in is under way, then { kind: "waiting" | "finishing", line }. signIn() opens
+// Discord, inside a click, and cancel() forgets a waiting one. onChange is called whenever the row
+// changes.
 (function () {
   "use strict";
 
@@ -44,6 +48,15 @@
   var UNREACHABLE = "AudioMosh's sign-in service could not be reached. Try again in a minute.";
   var NOT_KEPT = "This browser would not keep the sign-in. Allow this site to store data, then try again.";
   var FAILED = "Discord sign-in did not work. Try again.";
+
+  // The one line about a sign-in under way, for the row and for the listener's waiting screen.
+  var UNDER_WAY = { waiting: "Waiting for Discord in the other window\u2026", finishing: "Signing in\u2026" };
+
+  /** A sign-in under way in `state`, else null. */
+  function busyOf(state) {
+    var line = UNDER_WAY[state.kind];
+    return line ? { kind: state.kind, line: line } : null;
+  }
 
   function toHex(bytes) {
     return Array.from(bytes, function (b) { return b.toString(16).padStart(2, "0"); }).join("");
@@ -312,23 +325,42 @@
     }
   }
 
+  // window.moshPage. run() gives account, signIn and cancel their work where sign-in is offered.
+  var page = {
+    store: store,
+    identity: identity,
+    passBytes: passBytes,
+    account: function () { return null; },
+    signIn: function () {},
+    cancel: function () {},
+    onChange: null,
+  };
+
   // SignIn, the whole of what the row shows:
   //   { kind: "signed-out" }
   //   { kind: "waiting", state, verifier }          Discord's window is open
   //   { kind: "finishing" }                         trading the code for a pass
   //   { kind: "signed-in", pass, expiresAtMs, name, avatar }
   // and `failure`, one line about the last attempt.
-  function run(redirect) {
+  // `arrival` is "sign-in" for a visitor the old address sent here to sign in, else "plain".
+  function run(redirect, arrival) {
     var $ = function (id) { return document.getElementById(id); };
     var state;
     var failure = "";
 
     function render() {
+      // join.js disables Listen as it is pressed, and from then on sign-in is not the first step.
+      var first = arrival === "sign-in" && !$("listen").disabled;
       $("discord-out").hidden = state.kind !== "signed-out";
-      $("discord-wait").hidden = state.kind !== "waiting" && state.kind !== "finishing";
+      $("discord-first").hidden = !first;
+      $("discord-lead").hidden = first;
+      $("discord-why").hidden = !first;
+      $("discord-in").className = first ? "btn" : "btn quiet";
+      $("discord-next").hidden = !(first && state.kind === "signed-in");
+      var busy = busyOf(state);
+      $("discord-wait").hidden = !busy;
       $("discord-cancel").hidden = state.kind !== "waiting";
-      $("discord-wait-text").textContent =
-        state.kind === "finishing" ? "Signing in\u2026" : "Waiting for Discord in the other window\u2026";
+      $("discord-wait-text").textContent = busy ? busy.line : "";
       $("discord-user").hidden = state.kind !== "signed-in";
       $("discord-failure").hidden = !failure;
       $("discord-failure").textContent = failure;
@@ -344,6 +376,7 @@
       state = next;
       failure = sentence || "";
       render();
+      if (page.onChange) page.onChange();
     }
 
     /** Where the row rests: signed in while storage holds a good pass. */
@@ -353,6 +386,9 @@
     }
 
     function signIn() {
+      // One at a time: a second window would drop the first one's answer, and a press while the
+      // code is traded would drop the exchange.
+      if (busyOf(state)) return;
       // Opened now, inside the press, or the browser blocks it. Its opener is cut before it
       // leaves this origin, so Discord's page gets no handle on this one. The browser then lets
       // this page neither see the window close nor close it, so Cancel only forgets the attempt.
@@ -364,6 +400,10 @@
       challengeOf(waiting.verifier).then(function (challenge) {
         if (state === waiting) popup.location.replace(authorizeUrl(redirect, waiting.state, challenge));
       });
+    }
+
+    function cancel() {
+      if (state.kind === "waiting") show(resting());
     }
 
     function finish(code, verifier) {
@@ -394,29 +434,49 @@
     }
     // Another tab signed in or out.
     window.addEventListener("storage", rest);
+    // The page came back from the back/forward cache, where no storage event reaches it.
+    window.addEventListener("pageshow", rest);
     // The pass may have run out, or come into its last day, while the tab sat open.
     window.addEventListener("focus", rest);
+    $("listen").addEventListener("click", render);
     $("discord-in").addEventListener("click", signIn);
     $("discord-renew").addEventListener("click", signIn);
-    $("discord-cancel").addEventListener("click", function () { show(resting()); });
+    $("discord-cancel").addEventListener("click", cancel);
     $("discord-signout").addEventListener("click", function () {
       store.remove(SIGN_IN);
       show({ kind: "signed-out" });
     });
+    page.account = function () {
+      var signedIn = stored();
+      return { name: signedIn ? signedIn.name : null, busy: busyOf(state) };
+    };
+    page.signIn = signIn;
+    page.cancel = cancel;
     show(resting());
     $("discord").hidden = false;
   }
 
+  /** Where the row would be: what this browser lacks, so that sign-in never goes missing unsaid. */
+  function unable(missing) {
+    var line = document.getElementById("discord-unable");
+    line.textContent = "Update your browser to sign in with Discord. This one lacks " + missing + ".";
+    line.hidden = false;
+  }
+
   function main() {
-    window.moshPage = { store: store, identity: identity, passBytes: passBytes };
+    window.moshPage = page;
+    var invite = document.getElementById("invite");
     // As join.js: a framed copy does nothing, and without an invite there is nothing to join.
-    if (window.top !== window.self || document.getElementById("invite").hidden) return;
+    if (window.top !== window.self || invite.hidden) return;
     // join.js put the same invite at audiomosh.party into this link.
     if (LIVE && location.origin === OLD_ORIGIN) document.getElementById("moved-row").hidden = false;
     var redirect = redirectFor(location.origin, location.hostname, LIVE);
-    if (!redirect || typeof BroadcastChannel !== "function") return;
+    if (!redirect) return;
+    if (typeof BroadcastChannel !== "function") return unable("BroadcastChannel");
+    var arrival = invite.getAttribute("data-arrival") === "sign-in" ? "sign-in" : "plain";
     signsWithEd25519().then(function (works) {
-      if (works) run(redirect);
+      if (works) run(redirect, arrival);
+      else unable("Ed25519 in Web Crypto");
     });
   }
 

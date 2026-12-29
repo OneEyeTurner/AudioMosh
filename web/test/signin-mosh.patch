@@ -18,10 +18,10 @@ index e11663a..5273bc4 100644
          if let Some(link) = self.link(secret)? {
              IN_ROOMS.get_or_init(|| link);
 diff --git a/crates/mosh-cli/src/main.rs b/crates/mosh-cli/src/main.rs
-index 0618e1d..6a743e2 100644
+index 0618e1d..ebd90c1 100644
 --- a/crates/mosh-cli/src/main.rs
 +++ b/crates/mosh-cli/src/main.rs
-@@ -111,6 +111,9 @@ async fn cli() -> Result<()> {
+@@ -111,13 +111,34 @@ async fn cli() -> Result<()> {
              args::parse_feel(common.feel.as_deref())?;
              let endpoint = open_endpoint(&common, "identity.key").await?;
              let room = Room::host(endpoint, me(&common)).await?;
@@ -31,7 +31,33 @@ index 0618e1d..6a743e2 100644
              let policy = InvitePolicy {
                  ttl_ms: invite_expires.map(|m| m * 60_000),
                  max_uses: invite_uses,
-@@ -280,8 +283,14 @@ fn describe(s: &RoomState) -> String {
+-                approval: false,
++                // Test builds only (web/test): with MOSH_E2E_ASK the invite asks first.
++                approval: std::env::var_os("MOSH_E2E_ASK").is_some(),
+                 always_ask: false,
+                 shared_knocks: false,
+             };
++            // Test builds only (web/test): who waits to be let in, on each change.
++            let mut gate = room.gate_watch();
++            tokio::spawn(async move {
++                let mut waiting = Vec::new();
++                while gate.changed().await.is_ok() {
++                    let knocks: Vec<_> = gate
++                        .borrow_and_update()
++                        .knocks
++                        .iter()
++                        .map(|k| (k.id.0, k.name.clone()))
++                        .collect();
++                    if knocks != waiting {
++                        eprintln!("knocks {knocks:?}");
++                        waiting = knocks;
++                    }
++                }
++            });
+             let (_, ticket) = room.invite(policy, None).await?;
+             println!("ticket: {ticket}");
+             if mode != mosh_core::room::ModeKind::Open {
+@@ -280,8 +301,14 @@ fn describe(s: &RoomState) -> String {
          seats.join(",")
      };
      let host = host_name(s);

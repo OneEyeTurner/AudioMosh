@@ -7,6 +7,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { revalidates } = require("./cache.cjs");
 
 const base = (process.argv[2] || "").replace(/\/$/, "");
 const github = process.argv.includes("--github");
@@ -46,6 +47,9 @@ async function serves(p, file, type, dir = JOIN) {
   assert.equal(r.headers.get("content-security-policy"), csp, `${p}: content-security-policy`);
   for (const [k, v] of Object.entries(HEADERS)) assert.equal(r.headers.get(k), v, `${p}: ${k}`);
   assert.equal(r.headers.get("x-robots-tag"), "noindex", `${p}: x-robots-tag`);
+  // GitHub Pages sends max-age=600 and takes no headers file. Cloudflare must not let a browser
+  // keep one file of the page past a deploy.
+  assert.ok(revalidates(r.headers.get("cache-control")), `${p}: cache-control ${r.headers.get("cache-control")} allows reuse without revalidation`);
 }
 
 /** A 200, or a redirect a browser follows to `to` on the same origin. A Location with no

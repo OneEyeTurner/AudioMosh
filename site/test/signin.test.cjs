@@ -3,8 +3,10 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const vm = require("node:vm");
+const { pathToFileURL } = require("node:url");
 const { createHash, webcrypto } = require("node:crypto");
 
 const ROOT = path.join(__dirname, "..", "..");
@@ -242,18 +244,27 @@ async function until(test) {
 /** An invite page at `origin`. `answers` stands in for the network, by URL. */
 // The page with sign-in on, or with `live: false` switched off, whichever way the file ships.
 const LIVE = /^  var LIVE = (?:true|false);$/m;
-function page({ origin = "https://audiomosh.party", kept = {}, answers = {}, popups = true, framed = false, keeps = true, live = true } = {}) {
+// With `hash`, join.js runs first on an invite page that has that fragment and `search`, as
+// index.html loads the two scripts. Without it, the invite is taken as shown already.
+function page({ origin = "https://audiomosh.party", kept = {}, answers = {}, popups = true, framed = false, keeps = true, live = true, hash, search = "", channels = true, subtle } = {}) {
   const elements = new Map();
   const element = () => {
     const listeners = {};
     const attributes = {};
     return {
       hidden: true,
+      disabled: false,
       textContent: "",
+      // join.js moves the "no invite" line for a broken link.
+      parentNode: { insertBefore() {} },
       set src(value) { attributes.src = value; },
       getAttribute: (name) => attributes[name] ?? null,
-      addEventListener: (type, run) => { listeners[type] = run; },
-      click: () => listeners.click(),
+      setAttribute: (name, value) => { attributes[name] = String(value); },
+      addEventListener: (type, run) => { (listeners[type] ??= []).push(run); },
+      // As a browser: a disabled button takes no press.
+      click() { if (!this.disabled) for (const run of listeners.click ?? []) run(); },
+      querySelector: () => null,
+      querySelectorAll: () => [],
       attributes,
     };
   };
@@ -261,7 +272,7 @@ function page({ origin = "https://audiomosh.party", kept = {}, answers = {}, pop
     if (!elements.has(id)) elements.set(id, element());
     return elements.get(id);
   };
-  $("invite").hidden = false;
+  $("invite").hidden = hash !== undefined;
   const world = { $, kept: { ...kept }, requests: [], popups: [], channel: null, listeners: {} };
   const url = new URL(origin);
   const window = {
@@ -277,21 +288,28 @@ function page({ origin = "https://audiomosh.party", kept = {}, answers = {}, pop
   };
   window.self = window;
   window.top = framed ? {} : window;
+  window.location.hash = hash ?? "";
+  window.location.search = search;
+  window.location.pathname = "/join/";
+  // The address bar, as far as the page has rewritten it.
+  world.address = "/join/" + search + (hash ?? "");
   const context = vm.createContext({
     window,
     location: window.location,
-    document: { getElementById: $ },
+    history: { replaceState: (state, title, to) => { world.address = to; window.location.hash = ""; } },
+    navigator: { userAgent: "" },
+    document: { getElementById: $, querySelector: () => null, querySelectorAll: () => [] },
     localStorage: {
       getItem: (k) => (k in world.kept ? world.kept[k] : null),
       setItem: (k, v) => { if (keeps) world.kept[k] = String(v); },
       removeItem: (k) => { delete world.kept[k]; },
     },
-    BroadcastChannel: class {
+    BroadcastChannel: channels ? class {
       constructor(name) {
         world.channel = this;
         this.name = name;
       }
-    },
+    } : undefined,
     fetch: async (to, init) => {
       world.requests.push({ url: to, init });
       const answer = answers[to];
@@ -299,7 +317,7 @@ function page({ origin = "https://audiomosh.party", kept = {}, answers = {}, pop
       const [status, body] = await answer(init);
       return { ok: status < 300, status, json: async () => world.parse(JSON.stringify(body)) };
     },
-    crypto: webcrypto,
+    crypto: subtle ? { subtle, getRandomValues: (a) => webcrypto.getRandomValues(a) } : webcrypto,
     URLSearchParams,
     TextEncoder,
     AbortSignal,
@@ -309,6 +327,8 @@ function page({ origin = "https://audiomosh.party", kept = {}, answers = {}, pop
   // Values made inside the page's realm, as a browser hands a page its JSON and messages.
   world.parse = vm.runInContext("JSON.parse", context);
   world.say = (data) => world.channel.onmessage({ data: world.parse(JSON.stringify(data)) });
+  if (hash !== undefined) vm.runInContext(read("site/join/join.js"), context);
+  world.invited = !$("invite").hidden;
   const source = read("site/join/signin.js");
   assert.match(source, LIVE);
   vm.runInContext(source.replace(LIVE, `  var LIVE = ${live};`), context);
@@ -435,6 +455,36 @@ test("a blocked window, a browser that keeps nothing, and Cancel", async () => {
   assert.equal(world.requests.length, 0);
 });
 
+test("one sign-in at a time, and the listener reads where it stands", async () => {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const answers = { ...discord(), [TOKEN_URL]: async () => { await held; return discord()[TOKEN_URL](); } };
+  const world = page({ answers });
+  await world.ready();
+  const account = () => JSON.parse(JSON.stringify(world.moshPage.account()));
+  const waiting = { kind: "waiting", line: "Waiting for Discord in the other window\u2026" };
+
+  world.moshPage.signIn();
+  assert.deepEqual(account(), { name: null, busy: waiting });
+  assert.equal(world.$("discord-wait-text").textContent, waiting.line, "the row's line is the same one");
+  world.moshPage.signIn();
+  world.$("discord-in").click();
+  assert.equal(world.popups.length, 1, "no second window while the first waits");
+
+  world.moshPage.cancel();
+  assert.deepEqual(account(), { name: null, busy: null });
+  const query = await world.press();
+  world.say({ state: query.get("state"), code: "c" });
+  assert.deepEqual(account(), { name: null, busy: { kind: "finishing", line: "Signing in\u2026" } });
+  assert.equal(world.$("discord-wait-text").textContent, "Signing in\u2026");
+  world.moshPage.signIn();
+  world.moshPage.cancel();
+  assert.equal(world.popups.length, 2, "a press during the exchange does not drop it");
+  release();
+  await until(() => world.shows() === "discord-user");
+  assert.deepEqual(account(), { name: "bix", busy: null });
+});
+
 test("with less than a day left, the row offers to sign in again, and keeps the pass meanwhile", async () => {
   const soon = Date.now() + DAY - 60000;
   const kept = { "audiomosh.web.identity": IDENTITY, "audiomosh.web.discord": JSON.stringify({ ...RECORD, expires_at_ms: soon }) };
@@ -506,4 +556,512 @@ test("a Discord error that is no refusal by the friend is not called a cancel", 
 
 test("the listener hands the page's key and pass to the join", () => {
   assert.match(read("web/www/listen.js"), /identity\(\),\s*passBytes\(\),/);
+});
+
+const TICKET = "mosh2" + "abcdefghijklmnopqrstuvwxyz234567".repeat(3);
+const signedIn = () => ({ "audiomosh.web.identity": IDENTITY, "audiomosh.web.discord": JSON.stringify({ ...RECORD, expires_at_ms: Date.now() + 2 * DAY }) });
+const settle = () => new Promise((r) => setTimeout(r, 50));
+
+/** Which of the row's parts for a signed-out visitor show, and the button's style. */
+function row(world) {
+  const shown = ["discord-first", "discord-lead", "discord-why", "discord-next"].filter((id) => !world.$(id).hidden);
+  return { shown: shown.join(), button: world.$("discord-in").className };
+}
+
+test("join.js shows the invite before signin.js reads it, and both are deferred in that order", async () => {
+  const scripts = [...read("site/join/index.html").matchAll(/<script [^>]*>/g)].map((m) => m[0]);
+  assert.deepEqual(scripts, ['<script src="join.js" defer>', '<script src="signin.js" defer>']);
+  for (const search of ["", "?signin"]) {
+    const world = page({ hash: "#" + TICKET, search });
+    assert.equal(world.invited, true, search);
+    await world.ready();
+    assert.equal(world.shows(), "discord-out", search);
+  }
+  for (const hash of ["", "#" + TICKET + "&signin", "#junk"]) {
+    const world = page({ hash });
+    assert.equal(world.invited, false, hash);
+    await settle();
+    assert.equal(world.$("discord").hidden, true, hash);
+    assert.equal(world.$("discord-unable").hidden, true, hash);
+  }
+});
+
+test("?signin in the query says the visitor came to sign in, and leaves the address bar", () => {
+  for (const [search, arrival, scheme, address] of [
+    ["", null, "audiomosh", "/join/"],
+    ["?signin", "sign-in", "audiomosh", "/join/"],
+    ["?signin=1", "sign-in", "audiomosh", "/join/"],
+    ["?dev", null, "audiomosh-dev", "/join/?dev"],
+    ["?dev&signin", "sign-in", "audiomosh-dev", "/join/?dev"],
+    ["?signin&dev", "sign-in", "audiomosh-dev", "/join/?dev"],
+    // The listener reads a local test relay from the query, so the rest of it stays.
+    ["?relay=https://localhost:3443/&signin", "sign-in", "audiomosh", "/join/?relay=https://localhost:3443/"],
+    ["?signing", null, "audiomosh", "/join/?signing"],
+  ]) {
+    const world = page({ hash: "#" + TICKET, search });
+    assert.equal(world.$("invite").getAttribute("data-arrival"), arrival, search);
+    assert.equal(world.$("open").href, scheme + "://join/" + TICKET, search);
+    assert.equal(world.address, address, search);
+  }
+});
+
+// The app writes its links to the old address. The link from there is one that an older copy of the
+// page and the app's join box take too: both want nothing but the ticket after "#".
+test("the old address links the same invite at audiomosh.party, marked in the query", () => {
+  for (const [search, mark] of [["", "?signin"], ["?dev", "?dev&signin"]]) {
+    const old = page({ origin: "https://oneeyeturner.github.io", hash: "#" + TICKET, search });
+    const link = old.$("moved").href;
+    assert.equal(link, "https://audiomosh.party/join/" + mark + "#" + TICKET);
+    const there = page({ hash: new URL(link).hash, search: new URL(link).search });
+    assert.equal(there.$("invite").getAttribute("data-arrival"), "sign-in");
+    assert.equal(there.$("open").href, old.$("open").href);
+  }
+});
+
+test("a plain arrival leads with what sign-in gets, on a button that is not the page's first", async () => {
+  const world = page({ hash: "#" + TICKET, answers: discord() });
+  await world.ready();
+  assert.equal(world.$("invite").getAttribute("data-arrival"), null);
+  assert.deepEqual(row(world), { shown: "discord-lead", button: "btn quiet" });
+  const query = await world.press();
+  world.say({ state: query.get("state"), code: "c" });
+  await until(() => world.shows() === "discord-user");
+  assert.equal(world.$("discord-next").hidden, true);
+});
+
+test("an arrival to sign in puts sign-in first, then points at Listen until it is pressed", async () => {
+  const world = page({ hash: "#" + TICKET, search: "?signin", answers: discord() });
+  assert.equal(world.$("invite").getAttribute("data-arrival"), "sign-in");
+  await world.ready();
+  assert.deepEqual(row(world), { shown: "discord-first,discord-why", button: "btn" });
+  const query = await world.press();
+  world.say({ state: query.get("state"), code: "c" });
+  await until(() => world.shows() === "discord-user");
+  assert.equal(world.$("discord-next").hidden, false);
+  world.$("listen").click();
+  assert.equal(world.$("discord-next").hidden, true);
+  // Signed out again after Listen, the row is as any visitor's.
+  world.$("discord-signout").click();
+  assert.deepEqual(row(world), { shown: "discord-lead", button: "btn quiet" });
+});
+
+test("arriving to sign in, already signed in, points at Listen", async () => {
+  const world = page({ hash: "#" + TICKET, search: "?signin", kept: signedIn() });
+  await world.ready();
+  assert.equal(world.shows(), "discord-user");
+  assert.equal(world.$("discord-next").hidden, false);
+});
+
+test("a browser that cannot sign in says what it lacks, where the row would be", async () => {
+  const noEd25519 = { importKey: async () => { throw new Error("NotSupportedError"); } };
+  const noChannel = "Update your browser to sign in with Discord. This one lacks BroadcastChannel.";
+  const noCurve = "Update your browser to sign in with Discord. This one lacks Ed25519 in Web Crypto.";
+  for (const [options, sentence] of [[{ channels: false }, noChannel], [{ subtle: noEd25519 }, noCurve]]) {
+    const world = page({ ...options, hash: "#" + TICKET });
+    await until(() => !world.$("discord-unable").hidden);
+    assert.equal(world.$("discord-unable").textContent, sentence);
+    assert.equal(world.$("discord").hidden, true);
+    assert.equal(world.moshPage.account(), null);
+    // Listening needs none of it.
+    assert.equal(world.moshPage.identity().length, 32);
+  }
+  // Where sign-in is not offered at all, there is nothing to say.
+  for (const options of [{ origin: "https://oneeyeturner.github.io" }, { framed: true }, { live: false }]) {
+    const world = page({ ...options, channels: false, hash: "#" + TICKET });
+    await settle();
+    assert.equal(world.$("discord-unable").hidden, true, JSON.stringify(options));
+  }
+  const able = page({ hash: "#" + TICKET });
+  await able.ready();
+  assert.equal(able.$("discord-unable").hidden, true);
+});
+
+test("a page back from the back/forward cache shows the sign-in as it is now", async () => {
+  const world = page({ kept: signedIn() });
+  await world.ready();
+  delete world.kept["audiomosh.web.discord"];
+  assert.equal(world.shows(), "discord-user");
+  world.listeners.pageshow({ persisted: true });
+  assert.equal(world.shows(), "discord-out");
+  Object.assign(world.kept, signedIn());
+  world.listeners.pageshow({ persisted: true });
+  assert.equal(world.shows(), "discord-user");
+});
+
+test("the listener reads the sign-in through window.moshPage: account, signIn and onChange", async () => {
+  const world = page({ answers: discord() });
+  assert.equal(world.moshPage.account(), null, "not offered until the row is");
+  await world.ready();
+  assert.deepEqual({ ...world.moshPage.account() }, { name: null, busy: null });
+  const seen = [];
+  world.moshPage.onChange = () => seen.push(world.moshPage.account().name);
+  world.moshPage.signIn();
+  assert.equal(world.popups.length, 1, "the window opens inside the call, so inside the click");
+  await until(() => world.popups[0].at);
+  world.say({ state: new URL(world.popups[0].at).searchParams.get("state"), code: "c" });
+  await until(() => world.shows() === "discord-user");
+  assert.equal(seen.at(-1), "bix");
+  assert.equal(seen[0], null);
+  world.$("discord-signout").click();
+  assert.equal(seen.at(-1), null);
+
+  const js = read("web/www/listen.js");
+  assert.doesNotMatch(js, /\$\('discord/, "the row is signin.js's alone");
+  assert.match(js, /addEventListener\('click', \(\) => page\.signIn\(\)\)/);
+});
+
+/** web/www/listen.js itself, beside a stand-in for the built listener, on a page of the few things
+ * it touches. `joins` holds one entry for each Listener.join, for the test to answer. */
+async function listener(account, { oldPage = false, oldScript = false } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mosh-listen-"));
+  fs.writeFileSync(path.join(dir, "package.json"), '{"type":"module"}');
+  fs.copyFileSync(path.join(ROOT, "web/www/listen.js"), path.join(dir, "listen.js"));
+  fs.writeFileSync(path.join(dir, "mosh_listener.js"), "export default async function init() {}\nexport const Listener = globalThis.FakeListener;\n");
+  const elements = new Map();
+  const $ = (id) => {
+    if (oldPage && !OLD_PAGE_IDS.includes(id)) return null;
+    if (!elements.has(id)) {
+      const listeners = {};
+      elements.set(id, {
+        hidden: true,
+        textContent: "",
+        value: "",
+        style: {},
+        focus() {},
+        addEventListener: (type, run) => { listeners[type] = run; },
+        click: () => listeners.click(),
+      });
+    }
+    return elements.get(id);
+  };
+  const world = { $, joins: [], players: [], contexts: 0, account, signIns: 0, cancels: 0 };
+  const moshPage = {
+    store: { get: () => "web tester", set: () => {} },
+    identity: () => new Uint8Array(32),
+    passBytes: () => new Uint8Array(world.account?.name ? 142 : 0),
+    account: () => world.account,
+    signIn: () => { world.signIns++; },
+    cancel: () => { world.cancels++; },
+    onChange: null,
+  };
+  if (oldScript) for (const name of ["account", "signIn", "cancel", "onChange"]) delete moshPage[name];
+  world.change = (next) => {
+    world.account = next;
+    moshPage.onChange();
+  };
+  const globals = {
+    window: { moshPage, addEventListener: () => {} },
+    document: { getElementById: $ },
+    location: { hostname: "audiomosh.party", search: "" },
+    AudioDecoder: { isConfigSupported: async () => ({ supported: true }) },
+    AudioContext: class {
+      constructor() {
+        world.contexts++;
+        this.audioWorklet = { addModule: async () => {} };
+        this.destination = {};
+      }
+      resume() {}
+      close() {}
+    },
+    AudioWorkletNode: class {
+      constructor() {
+        this.port = { postMessage: (m) => { if (m.type === "init") queueMicrotask(() => this.port.onmessage({ data: { type: "ready", bufferMs: 40 } })); } };
+      }
+      connect() {
+        world.players.push(this);
+      }
+      disconnect() {
+        this.disconnected = true;
+      }
+    },
+    fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(0) }),
+    FakeListener: {
+      default_relays: () => [],
+      join: (ticket, name, key, pass, relays, onEvent, onAudio, cancelled) => new Promise((resolve, reject) => {
+        const join = { ticket, name, passed: pass.length, event: onEvent, audio: onAudio, left: false };
+        world.joins.push(join);
+        cancelled.then(() => {
+          join.left = true;
+          // The built listener says "left" only once its connection has closed. With `slowClose`,
+          // the test says when that is.
+          join.close = () => {
+            onEvent({ type: "ended", reason: "left", again: true });
+            reject(new Error("left"));
+          };
+          if (!world.slowClose) join.close();
+        });
+      }),
+    },
+  };
+  const before = Object.fromEntries(Object.keys(globals).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  for (const [k, value] of Object.entries(globals)) Object.defineProperty(globalThis, k, { value, configurable: true, writable: true });
+  world.close = () => {
+    for (const [k, descriptor] of Object.entries(before)) {
+      if (descriptor) Object.defineProperty(globalThis, k, descriptor);
+      else delete globalThis[k];
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  };
+  const { open } = await import(pathToFileURL(path.join(dir, "listen.js")).href);
+  world.counters = globals.window.moshListen;
+  await open(TICKET);
+  world.press = async () => {
+    const at = world.joins.length;
+    $("join-button").click();
+    await until(() => world.joins.length > at);
+    return world.joins[at];
+  };
+  // What the waiting screen's offer holds: its button, or the sign-in under way.
+  world.offered = () => ({
+    button: !$("knock-signin-button").hidden,
+    line: $("knock-wait").hidden ? null : $("knock-wait-text").textContent,
+    cancel: !$("knock-wait").hidden && !$("knock-cancel").hidden,
+  });
+  world.shown = () => ({
+    status: $("status").textContent,
+    account: $("account").hidden ? null : $("account").textContent,
+    offer: !$("knock-signin").hidden,
+  });
+  return world;
+}
+
+// The ids of the invite page as it was deployed before this listen.js, where join.js and signin.js
+// gave window.moshPage no more than store, identity and passBytes.
+const OLD_PAGE_IDS = [
+  "invite", "open", "listen", "moved-row", "moved", "discord", "discord-out", "discord-in",
+  "discord-wait", "discord-wait-text", "discord-cancel", "discord-user", "discord-avatar",
+  "discord-name", "discord-renew", "discord-signout", "discord-failure", "player", "join", "name",
+  "join-button", "status", "room", "host", "stage", "volume", "level", "leave", "none", "get", "list",
+];
+
+const room = (verified) => ({ type: "room", host: 0, me: 1, members: [{ idx: 0, name: "host" }, { idx: 1, name: "web tester", verified }], stage: [] });
+const WAITING = "Waiting for the host to let you in\u2026";
+
+test("a signed-out knock offers sign-in, and signing in knocks again with the pass", async () => {
+  const world = await listener({ name: null });
+  try {
+    assert.deepEqual(world.shown(), { status: "", account: "Not signed in with Discord.", offer: false });
+    const first = await world.press();
+    assert.equal(first.passed, 0);
+    first.event({ type: "knocking" });
+    assert.deepEqual(world.shown(), { status: WAITING, account: "Not signed in with Discord.", offer: true });
+    world.$("knock-signin-button").click();
+    assert.equal(world.signIns, 1);
+    // Cancelled or failed: nothing changes.
+    world.change({ name: null });
+    assert.equal(first.left, false);
+    assert.equal(world.shown().offer, true);
+
+    world.change({ name: "Webby" });
+    assert.deepEqual(world.shown(), { status: "Signed in. Joining again\u2026", account: "Signed in as Webby.", offer: false });
+    await until(() => world.joins.length === 2);
+    const second = world.joins[1];
+    assert.equal(first.left, true, "the first knock was left before the second");
+    assert.equal(second.passed, 142);
+    assert.equal(second.name, "web tester");
+    assert.equal(world.contexts, 1, "the second join plays in the first press's AudioContext");
+    // Not this host's friend: it waits again, with nothing extra, and tries no third time.
+    second.event({ type: "knocking" });
+    world.change({ name: "Webby" });
+    assert.deepEqual(world.shown(), { status: WAITING, account: "Signed in as Webby.", offer: false });
+    assert.equal(world.joins.length, 2);
+  } finally {
+    world.close();
+  }
+});
+
+test("while a sign-in is under way, the waiting screen shows it in place of its button", async () => {
+  const world = await listener({ name: null, busy: null });
+  try {
+    const first = await world.press();
+    first.event({ type: "knocking" });
+    assert.deepEqual(world.offered(), { button: true, line: null, cancel: false });
+    world.change({ name: null, busy: { kind: "waiting", line: "the line while waiting" } });
+    assert.equal(world.shown().offer, true);
+    assert.deepEqual(world.offered(), { button: false, line: "the line while waiting", cancel: true });
+    world.$("knock-cancel").click();
+    assert.equal(world.cancels, 1);
+    world.change({ name: null, busy: { kind: "finishing", line: "the line while finishing" } });
+    assert.deepEqual(world.offered(), { button: false, line: "the line while finishing", cancel: false });
+    world.change({ name: null, busy: null });
+    assert.deepEqual(world.offered(), { button: true, line: null, cancel: false });
+  } finally {
+    world.close();
+  }
+});
+
+test("the second join waits for the first to close, and nothing of the first is heard after", async () => {
+  const world = await listener({ name: null, busy: null });
+  try {
+    world.slowClose = true;
+    const first = await world.press();
+    first.event({ type: "knocking" });
+    first.audio("a".repeat(64), 1, new Uint8Array(1));
+    assert.equal(world.counters.frames, 1);
+    world.change({ name: "Webby", busy: null });
+    await settle();
+    assert.equal(world.joins.length, 1, "the host still has the first knock");
+    assert.equal(world.players[0].disconnected, true, "the first player is off the speakers");
+    assert.equal(world.players[0].port.onmessage, null);
+    // What the first connection still says while it closes changes nothing.
+    first.event(room(true));
+    first.event({ type: "searching" });
+    first.audio("a".repeat(64), 2, new Uint8Array(1));
+    assert.equal(world.shown().status, "Signed in. Joining again\u2026");
+    assert.equal(world.$("room").hidden, true);
+    assert.equal(world.counters.frames, 0);
+    first.close();
+    await until(() => world.joins.length === 2);
+    assert.equal(world.players.length, 2);
+    assert.equal(world.players[1].disconnected, undefined);
+  } finally {
+    world.close();
+  }
+});
+
+test("only a knock that is still waiting is made again", async () => {
+  const signIn = async (world) => {
+    world.change({ name: "Webby", busy: null });
+    await settle();
+  };
+  for (const [when, before, status] of [
+    ["not yet asked to wait", async () => {}, "Connecting\u2026"],
+    ["walked in without a knock", async (world, join) => join.event(room(false)), "You are in the room."],
+    ["let in after the knock", async (world, join) => {
+      join.event({ type: "knocking" });
+      join.event(room(false));
+    }, "You are in the room."],
+    ["denied", async (world, join) => {
+      join.event({ type: "knocking" });
+      join.event({ type: "ended", reason: "not-admitted", again: true });
+    }, "The host did not let you in."],
+    ["left", async (world, join) => {
+      join.event({ type: "knocking" });
+      world.$("leave").click();
+      await until(() => world.shown().status === "You left the room.");
+    }, "You left the room."],
+  ]) {
+    const world = await listener({ name: null, busy: null });
+    try {
+      await before(world, await world.press());
+      await signIn(world);
+      assert.equal(world.joins.length, 1, when);
+      assert.equal(world.shown().status, status, when);
+      assert.equal(world.shown().offer, false, when);
+    } finally {
+      world.close();
+    }
+  }
+});
+
+test("Leave counts from the press: a sign-in finishing while the knock closes joins nothing", async () => {
+  const world = await listener({ name: null, busy: null });
+  try {
+    world.slowClose = true;
+    const first = await world.press();
+    first.event({ type: "knocking" });
+    world.change({ name: null, busy: { kind: "finishing", line: "Signing in\u2026" } });
+    world.$("leave").click();
+    assert.equal(world.shown().offer, false, "the offer goes with the press");
+    // The host's news can still arrive before the connection has closed.
+    first.event({ type: "knocking" });
+    world.change({ name: "Webby", busy: null });
+    await settle();
+    first.close();
+    await settle();
+    assert.equal(world.joins.length, 1);
+    assert.equal(world.shown().status, "You left the room.");
+    assert.equal(world.shown().account, "Signed in as Webby.");
+  } finally {
+    world.close();
+  }
+});
+
+test("a sign-in that lands before the knock does is used as soon as the host asks", async () => {
+  const world = await listener({ name: null });
+  try {
+    const first = await world.press();
+    world.change({ name: "Webby" });
+    assert.equal(world.joins.length, 1, "no knock yet, so nothing to make again");
+    first.event({ type: "knocking" });
+    await until(() => world.joins.length === 2);
+    assert.equal(world.joins[1].passed, 142);
+  } finally {
+    world.close();
+  }
+});
+
+test("a knock made signed in is left to wait, and a room's line never says more than the host did", async () => {
+  const world = await listener({ name: "Webby" });
+  try {
+    const join = await world.press();
+    join.event({ type: "knocking" });
+    assert.deepEqual(world.shown(), { status: WAITING, account: "Signed in as Webby.", offer: false });
+    world.change({ name: null });
+    assert.equal(world.shown().offer, false);
+    join.event(room(true));
+    assert.equal(world.shown().account, "Signed out of Discord. This host shows you as signed in until you leave.");
+    assert.equal(world.$("host").textContent, "host is hosting. Signed in with Discord.");
+    join.event(room(false));
+    assert.equal(world.shown().account, "Not signed in with Discord.");
+    world.change({ name: "Webby" });
+    // This visit showed a pass, so joining again would show the host nothing new.
+    assert.equal(world.shown().account, "Signed in as Webby. This host has not checked it.");
+    assert.equal(world.$("host").textContent, "host is hosting.");
+    join.event(room(true));
+    assert.equal(world.shown().account, "Signed in as Webby.");
+    assert.equal(world.joins.length, 1);
+    world.$("leave").click();
+    await until(() => world.shown().status === "You left the room.");
+    assert.equal(world.shown().account, "Signed in as Webby.");
+  } finally {
+    world.close();
+  }
+});
+
+test("signed in after walking in, the line says how to use the sign-in", async () => {
+  const world = await listener({ name: null, busy: null });
+  try {
+    const join = await world.press();
+    join.event(room(false));
+    world.change({ name: "Webby", busy: null });
+    assert.equal(world.shown().account, "Signed in as Webby. This host has not checked it. Discord friends can leave and join again to use it.");
+  } finally {
+    world.close();
+  }
+});
+
+test("where sign-in is not offered, the player says nothing about it", async () => {
+  const world = await listener(null);
+  try {
+    const join = await world.press();
+    join.event({ type: "knocking" });
+    assert.deepEqual(world.shown(), { status: WAITING, account: null, offer: false });
+    join.event(room(false));
+    assert.equal(world.shown().account, null);
+  } finally {
+    world.close();
+  }
+});
+
+// The listener is fetched at the press, so a tab open across a deploy, or a cache, can give a new
+// listen.js an older page or an older signin.js.
+test("with an older page or an older signin.js, there is no offer, and listening works as before", async () => {
+  for (const older of [{ oldPage: true, oldScript: true }, { oldPage: true }, { oldScript: true }]) {
+    const world = await listener({ name: null, busy: null }, older);
+    try {
+      const join = await world.press();
+      join.event({ type: "knocking" });
+      assert.equal(world.$("status").textContent, WAITING, JSON.stringify(older));
+      join.event(room(false));
+      assert.equal(world.$("status").textContent, "You are in the room.", JSON.stringify(older));
+      assert.equal(world.$("host").textContent, "host is hosting.");
+      world.$("leave").click();
+      await until(() => world.$("status").textContent === "You left the room.");
+      assert.equal(world.$("join").hidden, false);
+      assert.equal(world.joins.length, 1);
+    } finally {
+      world.close();
+    }
+  }
 });
