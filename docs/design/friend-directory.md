@@ -227,7 +227,7 @@ So the page cannot check in again by itself. What follows from that:
 - A new sign-in, **See friends' rooms** and **Find new friends** ask for `identify relationships.read`.
 - **Sign in again**, which renews a pass out of date, asks for the scope the record holds. It never widens.
 - Discord may grant `identify` alone. `tokenFrom` already takes that, and the page signs in with `friends_scope` false.
-- Discord may instead refuse the whole request with `invalid_scope`. A probe of the real script with the wider scope then showed "Discord sign-in did not work. Try again." and nobody signed in. So on `invalid_scope` the page remembers, for this page load, to ask for `identify` alone, and says "Discord did not share your friends list. Sign in again to go on without it." The next press signs in as today. The app does the same in one go, but the page's first window is gone by then, so it takes a second press. Which of the two Discord does is not known: nobody has tried a real account.
+- Discord may instead refuse the whole request with `invalid_scope`. A probe of the real script with the wider scope then showed "Discord sign-in did not work. Try again." and nobody signed in. So on `invalid_scope` the page remembers, for this page load, to ask for `identify` alone, and says "Discord did not share your friends list. Sign in again to go on without it." The next press signs in as today, and until the page is loaded again it does not offer **See friends' rooms**, which could only ask for `identify`: that line stands in its place. The app does the same in one go, but the page's first window is gone by then, so it takes a second press. Which of the two Discord does is not known: nobody has tried a real account.
 
 ### What the page keeps
 

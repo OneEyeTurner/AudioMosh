@@ -795,7 +795,8 @@
     function listNow() {
       var signedIn = stored();
       if (!signedIn) return null;
-      if (!signedIn.friendsScope) return { see: true, note: "", rooms: [], open: [] };
+      // Once Discord has refused the list, this page would ask for less: the offer would do nothing.
+      if (!signedIn.friendsScope) return { see: !narrow, more: false, note: narrow ? NO_FRIENDS_SCOPE : "", rooms: [], open: [] };
       var friends = storedFriends();
       var names = new Map((friends || []).map(function (f) { return [f.id, f.name || "A friend"]; }));
       var known = function (id) { return names.has(id); };
@@ -821,7 +822,7 @@
       else if (!friends || unread) note = NOT_READ;
       else if (!friends.length) note = NONE_LISTED;
       else if (!note && !rooms.length && !open.length) note = asking ? LOOKING : NONE_OPEN;
-      return { see: false, note: note, rooms: rooms, open: open, look: Boolean(friends && friends.length), off: asking || cooling };
+      return { see: false, more: true, note: note, rooms: rooms, open: open, look: Boolean(friends && friends.length), off: asking || cooling };
     }
 
     function element(tag, className, text) {
@@ -878,7 +879,7 @@
       $("friends-note").hidden = !now.note;
       $("friends-note").textContent = now.note;
       $("friends-see").hidden = !now.see;
-      $("friends-more").hidden = now.see;
+      $("friends-more").hidden = !now.more;
       $("look-again").hidden = !now.look;
       $("look-again").disabled = now.off;
       // The buttons stay the same nodes while nothing changes, so a press is not lost to a redraw.
@@ -914,7 +915,9 @@
       // Discord may refuse the whole sign-in over the friends list. The next press leaves it out.
       if (answer.error === "invalid_scope" && state.scope === FRIENDS_SCOPE) {
         narrow = true;
-        return show(resting(), NO_FRIENDS_SCOPE);
+        // Signed in without the list, the friends' part says it.
+        var signedIn = stored();
+        return show(resting(), signedIn && !signedIn.friendsScope ? "" : NO_FRIENDS_SCOPE);
       }
       if (answer.error) return show(resting(), answer.error === "access_denied" ? CANCELLED : FAILED);
       finish(answer.code, state.verifier);

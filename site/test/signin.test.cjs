@@ -1248,11 +1248,32 @@ test("Discord refusing the friends list is said, and the next press leaves it ou
   assert.equal(second.get("scope"), "identify");
   assert.equal(world.shows(), "discord-user");
   assert.equal(world.record("audiomosh.web.discord").friends_scope, false);
+  // Asking again in this page would ask for identify alone, so the friends' part says why in place
+  // of its buttons.
+  assert.equal(world.$("friends").hidden, false);
+  assert.equal(world.$("friends-see").hidden, true);
+  assert.equal(world.$("friends-more").hidden, true);
+  assert.equal(world.note(), "Discord did not share your friends list. Sign in again to go on without it.");
   // For as long as the page is open, and refused without the list it is an error like any other.
-  const third = await world.press("see-friends");
+  world.moshPage.signIn();
+  await until(() => world.popups[2]?.at);
+  const third = new URL(world.popups[2].at).searchParams;
   assert.equal(third.get("scope"), "identify");
   world.say({ state: third.get("state"), error: "invalid_scope" });
   assert.equal(world.failure(), "Discord sign-in did not work. Try again.");
+});
+
+test("signed in, a refusal of the friends list takes the offer's place, and says so once", async () => {
+  const world = page({ kept: signedIn() });
+  await world.ready();
+  assert.equal(world.$("friends-see").hidden, false);
+  const query = await world.press("see-friends");
+  world.say({ state: query.get("state"), error: "invalid_scope" });
+  assert.equal(world.shows(), "discord-user");
+  assert.equal(world.$("friends-see").hidden, true);
+  assert.equal(world.$("friends-more").hidden, true);
+  assert.equal(world.note(), "Discord did not share your friends list. Sign in again to go on without it.");
+  assert.equal(world.failure(), "", "not said a second time in the row");
 });
 
 test("granted identify alone, the page signs in, reads no list and offers it", async () => {

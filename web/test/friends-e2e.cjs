@@ -207,7 +207,8 @@ function befriend(one, ...others) {
     assert(await refused.isVisible('#discord-in'));
     await signIn(refused, webby);
     assert.strictEqual(discord.authorizations.at(-1).query.get('scope'), 'identify');
-    assert(await refused.isVisible('#see-friends'));
+    assert(!(await refused.isVisible('#see-friends')) && !(await refused.isVisible('#find-friends')));
+    assert.strictEqual(await note(refused), 'Discord did not share your friends list. Sign in again to go on without it.');
     say('  signed in without the list, both ways');
 
     // Asked again once Discord gives it.
