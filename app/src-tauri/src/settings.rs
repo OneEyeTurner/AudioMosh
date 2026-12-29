@@ -435,6 +435,10 @@ impl Settings {
             self.discord_join = false;
             self.discord_join_set = false;
         }
+        // Only a tick makes it true, so "on" is always a choice, in a file edited by hand too.
+        if self.discord_join {
+            self.discord_join_set = true;
+        }
     }
 
     /// The default gain for streams that hold no seat, as the mixer takes it.
@@ -1916,6 +1920,9 @@ mod tests {
         assert!(!fresh.discord_join && !fresh.discord_join_set);
         let on = parse(r#"{"discordPresence":true,"discordJoin":true}"#).unwrap();
         assert!(on.discord_join);
+        let edited =
+            parse(r#"{"discordPresence":true,"discordJoin":true,"discordJoinSet":false}"#).unwrap();
+        assert!(edited.discord_join_set, "on is always a choice");
         let bad = parse(r#"{"discordJoin":"yes","discordJoinSet":"yes"}"#).unwrap();
         assert!(!bad.discord_join && !bad.discord_join_set);
     }

@@ -39,6 +39,7 @@ function main() {
   if (window.top !== window.self) return;
   var dev = new URLSearchParams(location.search).has("dev");
   var ticket = ticketFrom(location.hash);
+  var lost = !ticket && location.hash.length > 1;
   if (location.hash) {
     // The token leaves the address bar. The browser may have recorded the link already.
     try {
@@ -55,6 +56,12 @@ function main() {
   if (mine) {
     list.insertBefore(mine, list.firstChild);
     mine.className = "mine";
+  }
+  if (lost) {
+    // The link held something that is no invite, as a cut-off link does: say so first.
+    var none = document.getElementById("none");
+    none.className = "no-invite";
+    none.parentNode.insertBefore(none, document.querySelector(".no-invite"));
   }
   if (!ticket) return;
   document.getElementById("open").href = appLink(ticket, dev);
