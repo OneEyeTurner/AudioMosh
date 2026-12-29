@@ -34,7 +34,7 @@ use mosh_core::turns::Turns;
 use mosh_core::wire::{
     CLOSE_KICKED, CLOSE_LEFT, CLOSE_MOVED, CLOSE_PROTOCOL, CLOSE_REPLACED, CLOSE_ROOM_ENDED,
     CLOSE_UNKNOWN_INVITE, FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE,
-    MAX_SOURCES_PER_MEMBER, ON_KEY, Peer, Version, WireError, parse_datagram,
+    MAX_SOURCES_PER_MEMBER, ON_KEY, Peer, ProfileJoinCode, Version, WireError, parse_datagram,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -117,6 +117,9 @@ pub struct GateView {
     /// Set in every view a live host publishes. The empty view left when hosting ends has it
     /// unset, so the app never saves that view's empty `known` as the host's list.
     pub hosting: bool,
+    /// How many members this host kicked, so a watcher that shares a code with the members knows
+    /// to replace it. A member that leaves by itself does not count.
+    pub kicks: u64,
 }
 
 /// A connection whose `Hello` passed the door list, handed to the actor.
@@ -308,6 +311,8 @@ pub(crate) enum HostCmd {
         devices: Vec<PeerId>,
         done: oneshot::Sender<()>,
     },
+    /// The join code to send the members for their Discord profiles, or `None` for none.
+    SetProfileJoin(Option<ProfileJoinCode>),
     /// `done` fires once the door list holds the friends.
     SetFriends {
         friends: Option<Vec<u64>>,
@@ -400,6 +405,8 @@ pub(crate) struct Actor {
     /// The gate changed, or its clock moved, since the door list and view were published. Each
     /// tick sets it, so expiry shows within a tick, and the publish skips unchanged values.
     pub gate_dirty: bool,
+    /// See [`GateView::kicks`].
+    pub kicks: u64,
     /// The members' keys in the last door list.
     pub door_members: Vec<PeerId>,
     /// Connections greeted before this host started: the dial that promoted it.
@@ -1106,6 +1113,7 @@ impl Actor {
             known: self.gate.known(),
             invited: self.gate.invited((self.clock)()),
             hosting: true,
+            kicks: self.kicks,
         };
         self.gate_view
             .send_if_modified(|v| replace_if_changed(v, view));
@@ -1250,6 +1258,11 @@ impl Actor {
                 self.gate_dirty = true;
                 self.publish_gate();
                 let _ = done.send(());
+            }
+            HostCmd::SetProfileJoin(code) => {
+                self.router
+                    .profile_join
+                    .send_if_modified(|shared| replace_if_changed(shared, code));
             }
             HostCmd::SetFriends { friends, done } => {
                 self.gate.set_friends(friends);
@@ -1488,6 +1501,7 @@ impl Actor {
                     return;
                 };
                 self.gate.kicked(peer);
+                self.kicks += 1;
                 forget_former(&mut self.state, |p| *p == peer);
                 self.lost.retain(|g| g.peer != peer);
                 self.gate_dirty = true;
@@ -1573,12 +1587,7 @@ impl Actor {
     }
 
     fn is_current(&self, who: MemberIdx, session: u64) -> bool {
-        self.router
-            .sinks
-            .read()
-            .unwrap()
-            .get(&who)
-            .is_some_and(|s| s.session == session)
+        self.router.holds(who, session)
     }
 
     /// Drops `who` from the room. A guest's connection closes after `CLOSE_GRACE` even when its
@@ -2122,8 +2131,13 @@ async fn enter(greeted: Greeted, ctx: Arc<Ctx>) {
         shots: ctx.router.shots.subscribe(),
         at_work: ctx.router.at_work.subscribe(),
         delays: ctx.router.delays.subscribe(),
+        // A member that only listens has no profile to put it on.
+        profile_join: (version >= Version::V35 && !listen_only)
+            .then(|| ctx.router.profile_join.subscribe()),
     };
-    control_writer(conn, &mut send, version, idx, watches, ctrl_rx).await;
+    let router = ctx.router.clone();
+    let seated = move || router.holds(idx, session);
+    control_writer(conn, &mut send, version, idx, seated, watches, ctrl_rx).await;
 }
 
 /// Tells the guest it is knocking, then waits for the host's answer while watching the guest:
@@ -2483,6 +2497,20 @@ struct Watches {
     shots: broadcast::Receiver<Shot>,
     at_work: watch::Receiver<AtWork>,
     delays: watch::Receiver<Delays>,
+    /// `None` for a guest that has no use for the join code.
+    profile_join: Option<watch::Receiver<Option<ProfileJoinCode>>>,
+}
+
+/// The next change to the join code, or never for a guest that has no use for it.
+async fn profile_join_changed(
+    rx: &mut Option<watch::Receiver<Option<ProfileJoinCode>>>,
+) -> Option<ProfileJoinCode> {
+    if let Some(rx) = rx
+        && rx.changed().await.is_ok()
+    {
+        return rx.borrow_and_update().clone();
+    }
+    std::future::pending().await
 }
 
 /// The board as a guest reads it: each menu as its byte.
@@ -2728,12 +2756,14 @@ enum Next {
 /// a guest that speaks [`Version::V25`] it also writes each shot and who works in which menu. A
 /// slow guest skips snapshots, songs, progress and shots instead of queueing them. A guest never
 /// hears of a song or a progress before the state that lists its share, nor of a shot or a menu
-/// before the state that shows what it hit or who works in it.
+/// before the state that shows what it hit or who works in it. A guest that `seated` says is no
+/// member any more, as one that was kicked and whose connection lingers, hears no join code.
 async fn control_writer(
     conn: Connection,
     send: &mut SendStream,
     version: Version,
     you: MemberIdx,
+    seated: impl Fn() -> bool,
     w: Watches,
     mut ctrl_rx: mpsc::Receiver<HostMsg>,
 ) {
@@ -2746,6 +2776,7 @@ async fn control_writer(
         shots: mut shots_rx,
         at_work: mut at_work_rx,
         delays: mut delays_rx,
+        profile_join: mut profile_join_rx,
     } = w;
     let peer = Peer::new(version).member(you);
     let welcome = HostMsg::Welcome {
@@ -2795,6 +2826,17 @@ async fn control_writer(
     {
         return;
     }
+    let code = profile_join_rx
+        .as_mut()
+        .and_then(|rx| rx.borrow_and_update().clone());
+    if code.is_some()
+        && seated()
+        && write_msg(send, &HostMsg::ProfileJoin(code), version)
+            .await
+            .is_err()
+    {
+        return;
+    }
     loop {
         let next = tokio::select! {
             changed = state_rx.changed() => {
@@ -2839,6 +2881,12 @@ async fn control_writer(
             changed = delays_rx.changed() => {
                 if changed.is_err() { break }
                 Next::AfterState(HostMsg::Delays(delays_rx.borrow_and_update().clone()))
+            }
+            // The code was read before `seated` is asked, and a kick takes the seat before the
+            // host makes the code that replaces the one the kicked member holds.
+            code = profile_join_changed(&mut profile_join_rx) => {
+                if !seated() { continue }
+                Next::Msg(HostMsg::ProfileJoin(code))
             }
             _ = conn.closed() => return,
         };
@@ -3446,6 +3494,7 @@ mod tests {
             waiting: Default::default(),
             door,
             gate_view,
+            kicks: 0,
             gate_dirty: true,
             door_members: Vec::new(),
             first: Vec::new(),

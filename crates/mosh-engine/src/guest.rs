@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream, TransportErrorCode};
-use iroh::{Endpoint, EndpointAddr};
+use iroh::{Endpoint, EndpointAddr, EndpointId};
 use mosh_core::busy::{Menu, RESTATE_MS};
 use mosh_core::chatter::{Feeling, Said, Say, feeling_of};
 use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
@@ -18,8 +18,8 @@ use mosh_core::shot::{Shot, Target};
 use mosh_core::turns::TurnsAt;
 use mosh_core::wire::{
     CLOSE_KICKED, CLOSE_LEFT, CLOSE_MOVED, CLOSE_PROTOCOL, CLOSE_REPLACED, CLOSE_ROOM_ENDED,
-    CLOSE_UNKNOWN_INVITE, DATAGRAM_HEADER_LEN, FrameDecoder, GuestMsg, HostMsg, NO_ALPN, Version,
-    parse_datagram,
+    CLOSE_UNKNOWN_INVITE, DATAGRAM_HEADER_LEN, FrameDecoder, GuestMsg, HostMsg, NO_ALPN,
+    ProfileJoinCode, Version, parse_datagram,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::Instant;
@@ -29,7 +29,7 @@ use crate::looks;
 use crate::room::{Press, Shared};
 use crate::{
     AtWork, AudioIn, Bubble, Delays, LooksTable, Progresses, RoomEvent, RoomTicket, Timed,
-    turns_clock_ms,
+    parse_join_code, turns_clock_ms,
 };
 
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -316,6 +316,7 @@ pub(crate) struct Task<'a> {
     pub shots_tx: &'a broadcast::Sender<Shot>,
     pub at_work_tx: &'a watch::Sender<AtWork>,
     pub delays_tx: &'a watch::Sender<Delays>,
+    pub profile_join_tx: &'a watch::Sender<Option<ProfileJoinCode>>,
     /// For the menu this member works in, which the task says again every `RESTATE_MS`.
     pub shared: &'a Shared,
     pub cmd_rx: mpsc::Receiver<GuestMsg>,
@@ -339,6 +340,7 @@ impl Task<'_> {
             shots_tx,
             at_work_tx,
             delays_tx,
+            profile_join_tx,
             shared,
             mut cmd_rx,
             events,
@@ -481,6 +483,14 @@ impl Task<'_> {
                             changed
                         });
                     }
+                    Ok(Some(HostMsg::ProfileJoin(code))) => {
+                        let code = code.and_then(|c| own_code(&c, conn.remote_id()));
+                        profile_join_tx.send_if_modified(|shown| {
+                            let changed = *shown != code;
+                            *shown = code;
+                            changed
+                        });
+                    }
                     Ok(Some(HostMsg::Progress(key, progress))) => {
                         show_progress(progress_tx, &state_tx.borrow(), key, progress);
                     }
@@ -529,6 +539,17 @@ impl Task<'_> {
             }
         }
     }
+}
+
+/// The join code a host sent, written again from what it parses to, or `None` unless it names
+/// `host`, the key the connection proved. The host writes the room state, so the state is no
+/// proof: a host could make its members' profiles send people to another computer.
+fn own_code(code: &ProfileJoinCode, host: EndpointId) -> Option<ProfileJoinCode> {
+    let ticket = parse_join_code(code.as_str()).ok()?;
+    if ticket.addr.id != host {
+        return None;
+    }
+    ProfileJoinCode::new(ticket.join_code()).ok()
 }
 
 /// Records what the host says `key` plays. The host sends a share's state before its song, so a

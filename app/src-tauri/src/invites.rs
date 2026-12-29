@@ -726,6 +726,7 @@ mod tests {
             known: vec![],
             invited: vec![],
             hosting: true,
+            kicks: 0,
         };
         let ui = gate_ui(&view, &[]);
         let ids: Vec<_> = ui.invites.iter().map(|i| i.id).collect();
@@ -805,6 +806,7 @@ mod tests {
             known: vec![peer(1), peer(2)],
             invited: vec![],
             hosting: true,
+            kicks: 0,
         };
         let ui = gate_ui(&view, &["Host", "Bo"]);
         let ids: Vec<_> = ui.invites.iter().map(|i| i.id).collect();

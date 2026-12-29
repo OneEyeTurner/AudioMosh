@@ -12,7 +12,9 @@ use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::playing::Shown;
 use mosh_core::room::RoomState;
 use mosh_core::shot::Shot;
-use mosh_core::wire::{AudioHeader, DATAGRAM_HEADER_LEN, HostMsg, encode_datagram};
+use mosh_core::wire::{
+    AudioHeader, DATAGRAM_HEADER_LEN, HostMsg, ProfileJoinCode, encode_datagram,
+};
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::{AtWork, AudioIn, Bubble, Delays, LooksTable, Progresses};
@@ -105,14 +107,17 @@ pub(crate) struct Router {
     /// Who works in which menu, as the host's board shows it.
     pub at_work: watch::Sender<AtWork>,
     pub delays: watch::Sender<Delays>,
+    /// The join code this host shares with its members. This host's own channel: the room handle
+    /// shows a guest the code another host sent, never its own.
+    pub profile_join: watch::Sender<Option<ProfileJoinCode>>,
     pub sinks: RwLock<HashMap<MemberIdx, Sink>>,
     buckets: Mutex<HashMap<StreamKey, Bucket>>,
     drops: Counters,
 }
 
 impl Router {
-    /// Every channel is the room handle's own, so every host the handle runs publishes to the
-    /// same receivers.
+    /// Every channel passed in is the room handle's own, so every host the handle runs publishes
+    /// to the same receivers.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         state: watch::Sender<RoomState>,
@@ -133,6 +138,7 @@ impl Router {
             shots,
             at_work,
             delays,
+            profile_join: watch::channel(None).0,
             sinks: RwLock::default(),
             buckets: Mutex::default(),
             drops: Counters::default(),
@@ -162,6 +168,13 @@ impl Router {
 
     pub fn count_hushed(&self) {
         self.drops.bubbles_hushed.fetch_add(1, Relaxed);
+    }
+
+    /// Whether `who` is a member now through `session`, and not one removed or replaced whose
+    /// connection lingers.
+    pub fn holds(&self, who: MemberIdx, session: u64) -> bool {
+        let sinks = self.sinks.read().unwrap();
+        sinks.get(&who).is_some_and(|s| s.session == session)
     }
 
     pub fn forget_member(&self, who: MemberIdx) {

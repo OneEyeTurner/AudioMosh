@@ -1173,7 +1173,7 @@ async fn the_room_marks_a_guest_whose_pass_checks_out_and_lets_every_other_guest
     let ann_room = Room::join(endpoint(&ann).await, &ticket, good)
         .await
         .unwrap();
-    assert_eq!(ann_room.host_speaks(), Version::V32);
+    assert_eq!(ann_room.host_speaks(), Version::NEWEST);
     // A pass for another device, one from a service the host does not pin, and no pass.
     let stolen = signed_in("bo", service.pass(peer(&ann), week));
     let bo_room = Room::join(endpoint(&bo).await, &ticket, stolen)
