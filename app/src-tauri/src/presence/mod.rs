@@ -1691,14 +1691,25 @@ mod tests {
         let test = async {
             until("the guest's profile", || shown_code(&gp).is_some()).await;
             let first = shown_code(&gp).unwrap();
-            let reading = songs.borrow();
-            let given = async {
-                until("the state names it", || g.is_host()).await;
-                tokio::time::sleep(Duration::from_millis(300)).await;
-                assert!(!g.gate_watch().borrow().hosting, "not hosting yet");
+            // On a thread of its own, with no tokio timer: the worker the engine waits on may
+            // be the one that runs the runtime's timers, and then none would ever fire.
+            let (held, holding) = tokio::sync::oneshot::channel();
+            let (state, gate, me) = (g.state(), g.gate_watch(), g.me());
+            let reader = std::thread::spawn(move || {
+                let reading = songs.borrow();
+                held.send(()).unwrap();
+                let start = std::time::Instant::now();
+                while state.borrow().host != me {
+                    assert!(start.elapsed() < Duration::from_secs(20), "never named");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                std::thread::sleep(Duration::from_millis(300));
+                assert!(!gate.borrow().hosting, "not hosting yet");
                 drop(reading);
-            };
-            let (moved, ()) = tokio::join!(h.transfer(g.me()), given);
+            });
+            holding.await.unwrap();
+            let moved = h.transfer(g.me()).await;
+            reader.join().unwrap();
             moved.unwrap();
             // Far inside the 30 s wait after a room that would not make an invite.
             let second = timeout(Duration::from_secs(5), async {
