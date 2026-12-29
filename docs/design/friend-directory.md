@@ -135,7 +135,7 @@ What a reader learns that it could not before: which of its Discord friends sign
 
 Both remember the removal for 10 minutes, twice the 5-minute window of a signed request: in the `removed` table, or in the object's memory when a device's removal found no row, so that removals signed by minted keys write nothing. An account's removals have a limit of their own, 4 and then one every 30 s, because a new key passes the device's limit. A check-in for that device, or for that account, signed at or before the removal, or received before it was applied, is refused with `409 removed`. So a removal wins over a check-in that was already waiting on Discord, and over a replay of an older one.
 
-- **Sign out** in the app or on the page removes the whole account before it revokes at Discord. The app deletes the local files and shows signed out before either call. Discord's revoke already ends the account's sign-ins on its other devices, so removing their rows matches it. If the service cannot be reached or refuses the token, the app removes this device alone, and expiry covers the rest. A sign-out that Discord forces (`invalid_grant`) removes this device alone.
+- **Sign out** in the app removes the whole account before it revokes at Discord. The page holds no token at sign-out, so it removes its own device (The web page). The app deletes the local files and shows signed out before either call. Discord's revoke already ends the account's sign-ins on its other devices, so removing their rows matches it. If the service cannot be reached or refuses the token, the app removes this device alone, and expiry covers the rest. A sign-out that Discord forces (`invalid_grant`) removes this device alone.
 - **The switch** "List this device for Discord friends" in Settings, turned off, removes this device and stops checking in. The app waits for a check-in in flight before it sends the removal.
 - **Expiry does the rest.** A device that is lost, a browser whose storage was cleared, an app that could not reach the service at sign-out: each row goes within 8 days of its last check-in.
 - **What removal does not do.** It takes the key out of the directory. A friend who already holds the key, from an earlier answer or a shared room, keeps it, and their lobby still asks this device, which still answers a friend. The switch stops new friends from finding the device. It does not hide it from friends who met it. The copy says so.
@@ -168,15 +168,137 @@ Free-plan ceilings, with the limits above. A lookup reads 2 rows per friend aske
 
 ## The web page
 
-A later PR, after the web sign-in session's work lands. The plan it must fit:
+Status: design, 2026-12-29, for review before any code. The owner asked for it on 2026-12-28: "can we make it so that the webclient can use discord auth and have a friends list? I'd like to be able to have people who want to use the webclient exclusively can still join easily with friends". It builds on the page's sign-in (`discord-friends.md`, Sign in on the invite page) and reverses two of its choices: the page now asks Discord for the friends list, and it offers sign-in with no invite in the link.
 
-1. The page signs in with Discord and holds a token and its `localStorage` key (`web-listener.md`, Identity). It asks `POST /v1/pass` for a pass and `POST /v1/directory` for its friends' keys. Both need CORS for the page's origin only, which the sign-in work adds.
-2. For each key, the page dials the friend link on `audiomosh/33` through a relay, as it dials a room, sends its ask, and checks the answer against the key it dialed (`hear_answer`, which `mosh-core` already compiles to WebAssembly).
-3. It lists the rooms that answered. **Join** dials the host's key with the pass (`RoomTicket::on_key`), and the host's gate decides.
+### What the visitor sees
 
-A browser that lost its key checks in again with the new one. The friend's app answers the ask on first contact, so the page sees rooms at once. The host sees "joined from a new device" each time the key is new. For a web-only friend that is often. The notice is still true, and a later change can word it for a listen-only page.
+The page at `https://audiomosh.party/join/` has these states. Today sign-in exists only with an invite in the link (`main()` in `signin.js` returns when `#invite` is hidden), so the first two are new.
 
-A page files a new row per key, and its old rows expire in 7 to 8 days. An account's 4 slots hold the newest, so a desktop app's row returns with its next check-in if browser keys push it out. The page removes its row when the friend signs out or leaves, so that a closed tab's key does not cost every friend's lobby a 6 s ask each round for a week.
+| Link | Signed in | What shows |
+|---|---|---|
+| No invite | No | **Get AudioMosh**, as today, and **Sign in with Discord to see friends' rooms** with what signing in shares. |
+| No invite | Yes | The **Friends** list, and Sign out. |
+| Invite | No | As today: the invite's row with its sign-in offer. The sharing sentence is the new one. |
+| Invite | Yes | As today, and the **Friends** list under it. |
+
+The **Friends** list holds the Discord friends whose AudioMosh answered. A friend in a room shows as that room with its headcount, and **Listen** where the host lets friends walk in. A room the visitor cannot walk into says **Ask for an invite link to join.** A friend with AudioMosh open and no room shows as open. A friend who did not answer is not shown, as in the app.
+
+- **Listen** loads the listener and joins that room in the browser, listen only, with no link and no knock.
+- **Look again** asks the same devices again. It is off for 20 s after each round, the app's own gap between rounds, and a friend who answered keeps showing for three rounds without an answer. A friend's app answers a device 4 times and then once in 15 s, so presses closer together would make live rooms vanish (a probe pressed every 5 s and lost the room on the sixth).
+- **Find new friends** runs the sign-in window again, which is the only way the page learns of a friend who listed after the last sign-in (see The token). Expect Discord's Authorize screen each time.
+- **Sign out** removes this browser from the directory and forgets everything the page kept.
+
+Every control that asks Discord for the friends list shows the sharing sentence beside it: the sign-in offer, **See friends' rooms** and **Find new friends**. One source holds the sentence for the row, the waiting screen's offer and these.
+
+### The flow
+
+```mermaid
+sequenceDiagram
+  participant P as Page
+  participant D as Discord
+  participant A as api.audiomosh.party
+  participant H as Ada's app
+  P->>D: sign in (identify relationships.read), code for token
+  P->>D: who am I, and my friends (names)
+  P->>A: POST /v1/pass
+  P->>A: POST /v1/directory (files this browser's key)
+  A-->>P: Ada: [device keys]
+  P->>P: drop the token, keep Ada's name, id and keys
+  P->>H: friend link ask over a relay, with the page's pass
+  H-->>P: in a room, 3 of 16, walk in: yes
+  P->>H: Hello with the pass, no invite, listen only
+  H-->>P: Welcome
+```
+
+### The token
+
+The Discord token lives only inside `exchange` in `site/join/signin.js`, as today. The pass comes first, as today, and the sign-in result does not wait for what is new. With the token still in that one closure, and only once the sign-in record has been stored and read back, two more calls run: `GET /users/@me/relationships` for the friends' names, and `POST /v1/directory`. Each has the 10 s limit of every request there. A failure of either leaves the visitor signed in with no friends list. Then the token is dropped. No refresh token is kept, for the reasons `discord-friends.md` gives.
+
+The check-in waits for the stored record because a browser that refuses storage shows no Sign out: checking in first would file a key nobody could remove (a probe with storage refused showed the page signed out after the service calls).
+
+So the page cannot check in again by itself. What follows from that:
+
+- The friends the page knows are those listed when it last signed in. **Look again** needs no token: it asks the device keys the page kept. **Find new friends** runs the sign-in window again. The page sends no `prompt` parameter, so Discord shows its Authorize screen each time, and the window ends on "Done. You can close this window." `prompt=none` stays unused: it is untried, and a refusal would need its own path.
+- This browser's row in the directory lasts 7 to 8 days from the last sign-in. The page's pass lasts 7 days, and a pass out of date already asks the visitor to sign in again.
+- Reading is still listing. The page has no way to read the directory without filing its key, as the app has none.
+
+**The scope.** Every entry goes through the one `window.moshPage.signIn()`, which takes one press at a time.
+
+- A new sign-in, **See friends' rooms** and **Find new friends** ask for `identify relationships.read`.
+- **Sign in again**, which renews a pass out of date, asks for the scope the record holds. It never widens.
+- Discord may grant `identify` alone. `tokenFrom` already takes that, and the page signs in with `friends_scope` false.
+- Discord may instead refuse the whole request with `invalid_scope`. A probe of the real script with the wider scope then showed "Discord sign-in did not work. Try again." and nobody signed in. So on `invalid_scope` the page remembers, for this page load, to ask for `identify` alone, and says "Discord did not share your friends list. Sign in again to go on without it." The next press signs in as today. The app does the same in one go, but the page's first window is gone by then, so it takes a second press. Which of the two Discord does is not known: nobody has tried a real account.
+
+### What the page keeps
+
+`localStorage`, origin `https://audiomosh.party`:
+
+- `audiomosh.web.discord` gains `friends_scope`, true when the token answer's `scope` names `relationships.read`, whether or not the friends read then worked. The record keeps `v: 1`. `readRecord` checks the fields it knows and ignores others, so an older cached script still reads the record and nobody is signed out. A record without the field reads as false. An older script that renews writes the record without the field, so that visitor is offered **See friends' rooms** once more. A signed-in visitor without the scope sees **See friends' rooms**, which runs the sign-in window with the wider scope.
+- `audiomosh.web.friends`, new: `{ v: 1, friends: [ { id, name, devices: [hex] } ] }`, only for friends the directory listed, at most 128 devices in all and 4 a friend, each field checked on every read as `mosh_core::directory::parse_answer` checks it. The friend's Discord id is there because an answer is believed only when its pass names that id.
+
+The friends record lives only beside a sign-in. Every read of it first reads the sign-in record, and deletes the friends record when there is none or its pass is out of date. A probe showed why: with a pass out of date the page shows signed out with no Sign out button, and a tab still running an older script signs out without knowing the new record.
+
+Not kept: the token, the whole friends list, pictures, and what any friend answered.
+
+### Reaching a device from a browser
+
+A browser has no UDP and no address lookup. It reaches a device only through a relay URL it is given, and the page's CSP allows exactly n0's four relays. The directory gives keys and no relay.
+
+The page dials a listed key with all four allowed relays as its address (`member_addr` in `web/listener/src/relay.rs`, which a room's search for a new host already does). A device homed on one of the four answers. One homed elsewhere cannot be reached, as a ticket naming another relay is refused today. The app uses iroh's default relays, which are those four.
+
+Not chosen: storing a relay beside the key in the directory (one more stored fact, stale when the device moves), and iroh's DNS lookup from the page (a new host in `connect-src`, and n0 would see which keys each visitor looks up).
+
+**Proven by a probe** on 2026-12-29: headless Chromium, the wasm listener with a throwaway export, three local relays and a patched `mosh`.
+
+| Case, with two relays allowed | Runs | Answered | Median ask |
+|---|---|---|---|
+| Device homed on the second relay, new endpoint | 9 | 9 | 55 ms |
+| Device homed on the first relay, new endpoint | 9 | 9 | 57 ms |
+| One allowed URL dead, device on the other | 10 | 10 | 48 to 56 ms |
+| Unknown key, a key homed on a third relay, a device that quit | 3 each | 0 | never fails early: waits the whole limit (iroh's own is 30 s) |
+
+The ask passed `hear_answer`, a stranger's pass was closed in 46 ms, and a join on the host's key got `Welcome` in about 50 ms and played audio. These are localhost relays, so real ones add network time. What it changed: a device that is not there costs the whole wait, so the round below asks many at once with a short limit, and shows each answer as it comes.
+
+### Asking and joining, in the listener
+
+`web/listener` gains what the page needs. All of the rules are `mosh-core`'s, which the crate already compiles:
+
+- **Ask.** On `audiomosh/33`: one bidirectional stream, the ask frame with the page's pass, one frame back. The answer goes through `friend::hear_answer` with the key that was dialed, `pass::SERVICE_KEYS` and "is this id in `audiomosh.web.friends`". A wrong pass, a pass for another device, a stranger's id, or a bad frame is no answer. At most 128 devices a round, 32 at once, 4 s each, and each answer shows as it arrives. Devices that answered last time are asked first: the page moves an answering key to the front of its friend's list in `audiomosh.web.friends`. So a round with every key dead takes 16 s, and a live friend who answered before shows in the first batch. (The probe's 8 at once and 6 s made a live friend behind 16 dead keys wait 12 s.) The page asks when the list opens and on **Look again**, not on a timer. It holds no watch (`audiomosh/34`).
+- **Settle.** `friend::settle` turns the answers into rooms, as in the app: a room shows **Listen** only when its host is a friend who answered, hosts that room and says yes. A guest's answer names its host by tag only.
+- **Join.** A second entry beside `join(ticket, …)`: `join_friend(host key, …)`. It dials the host's key on the relays allowed, sends `Hello` with the pass, `listen_only` and no invite (`RoomTicket::on_key`). The host's gate decides again. A host that will not take it closes at once with close code 1 and no frame (25 to 67 ms in the probe), the same close an unknown invite gets, so a join on a key reads that close as "This room is not letting friends walk in."
+
+The app's side needs no change. It answers a friend's ask from any device, saves the page's key as heard, and its gate walks a friend in on a pass for the connection's own key.
+
+### What changes on the page
+
+- `site/join/signin.js`: scope `identify relationships.read`. Discord may refuse `relationships.read` and still grant `identify`, as the app's sign-in allows for: the page then signs in as today with `friends_scope` false. The two calls in `exchange`. Sign-in offered with no invite. `Sign out` forgets locally at once, whatever the network does, and sends the removal of this device (`POST /v1/directory/remove`, signed with the page's key, which sign-out keeps, and no token). If that call fails, the row runs out in 7 to 8 days, and the page says so. Unlike the app's sign-out it removes this one device, not the account: the page holds no token by then.
+- `site/join/index.html`: the list, and the copy. `site/stage.sh` lists any new file.
+- `web/www/listen.js`: a second entry for a join with no ticket. It can be newer or older than a cached `index.html` or `signin.js`, so each side treats what the other offers as optional.
+- No change to the CSP: `discord.com`, `api.audiomosh.party` and the four relays are already in `connect-src`.
+- No change to the Worker: `/v1/directory` and `/v1/directory/remove` already answer `https://audiomosh.party` as `/v1/pass` does, and the zone's rate limit covers `/v1/`. A rate-limited answer has no CORS header, so the page sees a failed fetch and treats it as "try later".
+
+The copy, signed out, replacing "AudioMosh sees your Discord account, name and picture, and no friends list":
+
+> AudioMosh sees your Discord account, name, picture and friends list. It uses the list to find friends who use AudioMosh, and keeps their names in this browser, not on a server. Its sign-in service keeps this browser's AudioMosh key for about a week so those friends can find you. The host of a room you join sees your Discord account. Sign out to remove it.
+
+The copy says nothing of an IP address, unlike the app's. The browser build has no IP transport (`web/listener/src/relay.rs`): everything goes through a relay, and the page's own hint carries no direct address. A friend who dials the page's key reaches it through the relay and learns no address. The relay sees the visitor's address and which keys the page dials, as it already does when the page listens.
+
+### What is new to weigh
+
+| What | Before | Now |
+|---|---|---|
+| A script at the origin (a bad deploy of any page there) | Could take a visitor's pass, name and id with no click (`discord-friends.md`, What this costs). | It can also read the names, ids and device keys the page kept. To read a visitor's whole friends list it must run the sign-in window, which takes the visitor's click on Discord's Authorize screen, or none if Discord honors a `prompt=none` the script adds for an account that already agreed. That is untried. Only the owner publishes to the origin, and the CSP allows scripts from `'self'` alone. |
+| `localStorage` | The page's key, pass, name and picture ids. | Also the names, Discord ids and device keys of friends who listed. Anyone with the browser profile reads them. |
+| The directory | App devices. | Browser keys too. A browser that clears its storage leaves a dead key for 7 to 8 days, which costs each friend's lobby one 6 s ask a round. The cap of 4 an account bounds it. Sign out removes it. |
+| A friend's app | Asked by apps. | Asked by pages, through a relay for the whole ask. The limits on asks are per key and unchanged. A page's new key starts in the strangers' limiter class, as any new device. |
+| The host | Sees "joined from a new device" for a new app install. | Sees it each time a browser has a new key. The notice is still true. |
+| Discord | `identify`. | `relationships.read`, which Discord documents as needing approval and which has been tried on the app with the owner's account only (`discord-friends.md`, Open risks). If Discord refuses it to the page, the page works as today. |
+
+### Proof
+
+Chromium e2e in `web/test/`, on the rig of `signin-e2e.cjs`: a stand-in Discord that serves relationships, the Worker's real code in workerd with its Durable Object and the vectors' test key, a local relay, and a patched `mosh host` whose account lists the page's account as a friend and lets friends walk in. The patch must also call `FriendLink::set_walk_in_open`: today's `mosh` answers "walk in: no" even when its gate walks friends in, so **Listen** would never show. The test files the host's key in the directory with the host's own key and a stand-in token, as the app would. Then the page signs in, shows the host's room, and **Listen** joins it and plays its tone. A second case: a host with walk-in off shows no **Listen**. A third: Discord withholds the friends list and the page still signs in.
+
+Not provable here: a real Discord account on the page, Firefox, Safari, and n0's relays.
 
 ## Threat model
 
@@ -237,7 +359,7 @@ Each step is one PR.
 2. **The Worker.** The `Directory` object and its migration in `wrangler.jsonc`, `POST /v1/directory`, `POST /v1/directory/remove`, tests under workerd with Discord as a stand-in, the probe's new questions, `services/api/README.md`. The CPU time of a check-in is measured again here, on the real code, before the route ships (Open risks). Rebased on the web sign-in session's CORS change, whichever lands first.
 3. **`mosh-core`.** `listed` in `friends.json` with its fixture, the request message and the answer's parser with their limits.
 4. **The app.** The check-in on the friends-list clock, the remove at sign-out, the book's order and the ranked round with their tests, the switch and its copy, and the README, `ARCHITECTURE.md` and `docs/discord.md` changes above.
-5. **The web page's friends list.** Later, with the web session.
+5. **The web page's friends list.** "The web page" above: first the relay probe, then the listener's ask and join, then the page.
 
 By hand, for the coordinator before step 2 deploys: change the WAF rate limiting rule `8d384db226d4436594588940f257bef2` to match `starts_with(http.request.uri.path, "/v1/")` on `api.audiomosh.party`.
 
