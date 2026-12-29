@@ -912,6 +912,7 @@ pub async fn set_settings(
     crate::presence::show(&app, saved.discord_presence, saved.discord_join);
     app.state::<crate::friends_door::FriendsDoor>()
         .set_walk_in(saved.friends_walk_in);
+    crate::discord::commands::find_me(&app, saved.friends_find_me);
     Ok(saved)
 }
 
@@ -928,6 +929,7 @@ pub async fn reset_settings(app: AppHandle, store: State<'_, SettingsStore>) -> 
     crate::presence::show(&app, saved.discord_presence, saved.discord_join);
     app.state::<crate::friends_door::FriendsDoor>()
         .set_walk_in(saved.friends_walk_in);
+    crate::discord::commands::find_me(&app, saved.friends_find_me);
     Ok(saved)
 }
 
