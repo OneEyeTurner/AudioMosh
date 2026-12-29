@@ -105,9 +105,25 @@ impl FriendBook {
         all.any(|(known, _)| *known == device)
     }
 
-    fn devices(&self) -> Vec<(PeerId, PeerAddr)> {
-        let all = self.friends.values().flatten().cloned();
-        all.take(MAX_DEVICES).collect()
+    /// The devices one round asks, in the order it asks them, at most [`MAX_DEVICES`]: every
+    /// friend's best before any friend's second. A friend's best is one that `answered`, then
+    /// the one of highest rank. Among friends, those whose device answered go first.
+    fn round(&self, answered: impl Fn(&PeerId) -> bool) -> Vec<(PeerId, PeerAddr)> {
+        let mut all = Vec::new();
+        for devices in self.friends.values() {
+            let mut best_first: Vec<_> = devices
+                .iter()
+                .rev()
+                .map(|device| (!answered(&device.0), device))
+                .collect();
+            // Stable: rank still orders the devices that answered, and those that did not.
+            best_first.sort_by_key(|(silent, _)| *silent);
+            let placed = best_first.into_iter().enumerate();
+            all.extend(placed.map(|(place, (silent, device))| (place, silent, device)));
+        }
+        all.sort_by_key(|(place, silent, _)| (*place, *silent));
+        let asked = all.into_iter().take(MAX_DEVICES);
+        asked.map(|(_, _, device)| device.clone()).collect()
     }
 }
 
@@ -491,22 +507,16 @@ async fn poll(endpoint: Endpoint, link: Weak<Inner>, seen: watch::Sender<Vec<See
     let mut last: HashMap<PeerId, (Heard, Instant)> = HashMap::new();
     loop {
         book_set.borrow_and_update();
-        let Some(devices) = unrevoked(&link).map(|l| l.0.book.borrow().devices()) else {
+        let round = |l: FriendLink| l.0.book.borrow().round(|d| last.contains_key(d));
+        let Some(devices) = unrevoked(&link).map(round) else {
             return;
         };
         last.retain(|device, _| devices.iter().any(|(known, _)| known == device));
-        let asking = Arc::new(Semaphore::new(MAX_ASKING));
+        let mut waiting = devices
+            .iter()
+            .filter_map(|(device, hint)| crate::addr::dial_addr(&endpoint, *device, hint));
         let mut asks = JoinSet::new();
-        for (device, hint) in &devices {
-            let Some(addr) = crate::addr::dial_addr(&endpoint, *device, hint) else {
-                continue;
-            };
-            let (endpoint, link, asking) = (endpoint.clone(), link.clone(), asking.clone());
-            asks.spawn(async move {
-                let _slot = asking.acquire_owned().await.ok()?;
-                FriendLink::ask(&link, &endpoint, addr).await
-            });
-        }
+        ask_more(&mut asks, &mut waiting, &endpoint, &link);
         // Each answer shows at once, so a friend who is here never waits on one who is not.
         let show = |last: &mut HashMap<PeerId, (Heard, Instant)>| {
             last.retain(|_, (_, at)| at.elapsed() < KEEP_FOR);
@@ -527,6 +537,7 @@ async fn poll(endpoint: Endpoint, link: Weak<Inner>, seen: watch::Sender<Vec<See
                         link.withdraw_closed(&heard);
                         last.insert(heard.who.device(), (heard, Instant::now()));
                     }
+                    ask_more(&mut asks, &mut waiting, &endpoint, &link);
                     show(&mut last);
                 }
                 // A new book starts a new round. Dropping `asks` ends the old one's.
@@ -537,6 +548,21 @@ async fn poll(endpoint: Endpoint, link: Weak<Inner>, seen: watch::Sender<Vec<See
                 _ = &mut next_round, if asks.is_empty() => break,
             }
         }
+    }
+}
+
+/// Asks the next of a round's `waiting` devices until [`MAX_ASKING`] asks are out, so they go
+/// out in the round's order.
+fn ask_more(
+    asks: &mut JoinSet<Option<Heard>>,
+    waiting: &mut impl Iterator<Item = EndpointAddr>,
+    endpoint: &Endpoint,
+    link: &Weak<Inner>,
+) {
+    while asks.len() < MAX_ASKING {
+        let Some(addr) = waiting.next() else { return };
+        let (endpoint, link) = (endpoint.clone(), link.clone());
+        asks.spawn(async move { FriendLink::ask(&link, &endpoint, addr).await });
     }
 }
 

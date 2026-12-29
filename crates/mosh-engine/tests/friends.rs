@@ -204,6 +204,37 @@ async fn a_friend_who_asks_first_is_learned_by_its_pass() {
     assert_eq!((who.get(), device), (BIX, bix.device));
 }
 
+/// Dead devices are asked at an address that takes each packet and answers none, so each holds
+/// one of the 32 slots for the whole 6 s of an ask.
+#[tokio::test]
+async fn a_live_friend_shows_in_the_first_round_past_many_dead_devices() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let bix_lobby = bix.lobby().await;
+    bix.knows(&[(&ada, PeerAddr::default())]);
+    let lobby = ada.lobby().await;
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let nowhere = PeerAddr {
+        relay: None,
+        direct: vec![silent.local_addr().unwrap()],
+    };
+    let mut book = FriendBook::default();
+    for friend in 0..64 {
+        for _ in 0..4 {
+            let device = PeerId(*SecretKey::generate().public().as_bytes());
+            book.note_device(1000 + friend, device, nowhere.clone());
+        }
+    }
+    book.note_device(BIX, bix.device, bix_lobby.hint());
+
+    let mut seen = lobby.seen();
+    ada.link.set_book(book);
+    // The live device is among the first 65 asked, so its slot comes after two rounds of 6 s at
+    // the latest. In no order it could wait for all 256 dead ones.
+    let found = tokio::time::timeout(Duration::from_secs(30), seen.wait_for(|s| !s.is_empty()));
+    let found = found.await.expect("in the first round").unwrap().clone();
+    assert_eq!((found.len(), found[0].device), (1, bix.device));
+}
+
 #[tokio::test]
 async fn a_device_that_asks_too_often_stops_being_answered() {
     let (ada, bix) = (person(ADA), person(BIX));
