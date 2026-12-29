@@ -127,7 +127,7 @@ The lobby lists only the friends who answered: those in a room, with Join when t
 
 The same link carries an invite. A host picks a friend who has AudioMosh open in the room's invite panel; the friend's lobby shows "Bix invited you to their room" with Join. An invited friend does not knock.
 
-Cost: one short hello per friend each minute or so while the lobby is open. For 20 friends that is small. It goes through the relays only for the hello, as every connection does.
+Cost: one short hello per friend every 20 seconds while the lobby is open. For 20 friends that is small. It goes through the relays only for the hello, as every connection does.
 
 ## Sign in on the invite page
 

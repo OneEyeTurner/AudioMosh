@@ -89,7 +89,7 @@ pub enum Cmd {
         #[command(flatten)]
         common: Common,
     },
-    /// Sit in the lobby: answer friends over the friend link, ask each `--friend` once a minute
+    /// Sit in the lobby: answer friends over the friend link, ask each `--friend` every 20 s
     /// and print who answered. A test lever, with a pass this peer signs itself.
     Friends {
         #[command(flatten)]
