@@ -212,6 +212,14 @@ fn list(friends: &[(u64, &str, &[PeerId])]) -> Friends {
     Friends::parse(&serde_json::json!({ "friends": friends }).to_string()).unwrap()
 }
 
+/// Bix alone, with these devices as the friend directory gave them.
+fn bix_listed_at(listed: &[PeerId]) -> Friends {
+    let mut friends = list(&[(BIX, "Bix", &[])]);
+    let bix = FriendId::parse(&BIX.to_string()).unwrap();
+    friends.set_listed(&[(bix, listed.to_vec())]);
+    friends
+}
+
 fn dial(device: PeerId, at: &PeerAddr) -> EndpointAddr {
     let id = EndpointId::from_bytes(&device.0).unwrap();
     EndpointAddr::from_parts(id, at.direct.iter().copied().map(TransportAddr::Ip))
@@ -536,6 +544,48 @@ async fn a_device_a_friend_proves_is_kept_without_starting_a_round_of_asks() {
         .await;
     assert_eq!(me.books_handed().await, handed + 1);
     assert!(next_ask(&bix_at, WAIT).await.is_some());
+}
+
+#[tokio::test]
+async fn a_listed_device_is_asked_and_one_that_asks_is_kept_as_heard() {
+    let me = Me::new();
+    let bix = SecretKey::generate();
+    let bix_at = endpoint(&bix).await;
+    me.told
+        .hints
+        .lock()
+        .unwrap()
+        .insert(device_of(&bix), hint(&bix_at));
+    *me.told.friends.lock().unwrap() = Some(bix_listed_at(&[device_of(&bix)]));
+    me.sign_in().await;
+    // No shared room: the directory's word alone makes the lobby ask it.
+    let asked = next_ask(&bix_at, WAIT)
+        .await
+        .expect("the listed device is asked");
+    asked.close(0u32.into(), b"");
+
+    let handed = me.books_handed().await;
+    let at = me.opens().await;
+    ask(
+        &bix_at,
+        dial(me.device(), &at),
+        pass_for(BIX, device_of(&bix)),
+    )
+    .await
+    .expect("an answer");
+    let kept = async {
+        while me.told.noted.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, kept).await.unwrap();
+    let friends = me.told.friends.lock().unwrap().clone().unwrap();
+    let entry = friends.iter().next().unwrap();
+    assert_eq!(entry.heard(), [device_of(&bix)]);
+    assert_eq!((entry.listed(), entry.devices()), (&[][..], &[][..]));
+    // The next tick reads the same devices, so it starts no round of asks.
+    me.rail.reconcile().await;
+    assert_eq!(me.books_handed().await, handed);
 }
 
 #[tokio::test]
