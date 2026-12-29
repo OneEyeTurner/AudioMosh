@@ -8,6 +8,7 @@ use common::*;
 use iroh::{EndpointAddr, EndpointId, SecretKey, TransportAddr};
 use mosh_core::friend::{ALPN, ASK_BURST, HostTag, Invite, MAX_ASKERS, Msg, RoomNow, Seen, WalkIn};
 use mosh_core::friend_invite::{INVITE_TTL_MS, Pending};
+use mosh_core::friends::Friends;
 use mosh_core::ids::{PeerAddr, PeerId};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::pass::{DiscordId, KeyId, Pass, ServiceKey};
@@ -233,6 +234,56 @@ async fn a_live_friend_shows_in_the_first_round_past_many_dead_devices() {
     let found = tokio::time::timeout(Duration::from_secs(30), seen.wait_for(|s| !s.is_empty()));
     let found = found.await.expect("in the first round").unwrap().clone();
     assert_eq!((found.len(), found[0].device), (1, bix.device));
+}
+
+/// The directory's word alone does not make a device one the app has heard. Its first ask does.
+#[tokio::test]
+async fn a_listed_device_is_learned_the_first_time_it_asks() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let ada_lobby = ada.lobby().await;
+    let endpoint = bix.endpoint().await;
+    let ask = Msg::Ask { pass: bix.pass }.to_bytes();
+    let to = dial(ada.device, &ada_lobby.hint());
+    let mut learned = ada.link.learned();
+
+    let key = data_encoding::HEXLOWER.encode(&bix.device.0);
+    // `listed` last: the ask after the loop meets the book that case left.
+    for (list, news) in [("devices", false), ("heard", false), ("listed", true)] {
+        let file = format!(r#"{{"friends":[{{"id":"{BIX}","{list}":["{key}"]}}]}}"#);
+        let mut book = FriendBook::default();
+        for friend in Friends::parse(&file).unwrap().iter() {
+            book.note_friend(friend, |_| PeerAddr::default());
+        }
+        ada.link.set_book(book);
+        assert!(raw_ask(&endpoint, to.clone(), &ask).await.is_some());
+        let got = learned.try_recv().ok();
+        assert_eq!(got, news.then_some((id(&bix), bix.device)), "{list}");
+    }
+    // Once, and not at the next ask.
+    assert!(raw_ask(&endpoint, to, &ask).await.is_some());
+    assert!(learned.try_recv().is_err());
+}
+
+/// The app saves a learned device and then tells the link, which may hold a book read before the
+/// save.
+#[tokio::test]
+async fn a_kept_device_is_not_learned_again_from_a_book_that_lists_it() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let ada_lobby = ada.lobby().await;
+    let key = data_encoding::HEXLOWER.encode(&bix.device.0);
+    let file = format!(r#"{{"friends":[{{"id":"{BIX}","listed":["{key}"]}}]}}"#);
+    let mut book = FriendBook::default();
+    for friend in Friends::parse(&file).unwrap().iter() {
+        book.note_friend(friend, |_| PeerAddr::default());
+    }
+    ada.link.set_book(book);
+    ada.link.keep(id(&bix), bix.device, PeerAddr::default());
+
+    let mut learned = ada.link.learned();
+    let ask = Msg::Ask { pass: bix.pass }.to_bytes();
+    let to = dial(ada.device, &ada_lobby.hint());
+    assert!(raw_ask(&bix.endpoint().await, to, &ask).await.is_some());
+    assert!(learned.try_recv().is_err());
 }
 
 #[tokio::test]

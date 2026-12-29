@@ -13,7 +13,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use super::{
-    ASK_DEADLINE, CLOSE_WAIT, FriendLink, Inner, local, mono_ms, poll, unix_ms, write_frame,
+    ASK_DEADLINE, CLOSE_WAIT, Device, FriendLink, Inner, local, mono_ms, poll, unix_ms, write_frame,
 };
 
 /// The lobby's asking, run on a room's endpoint. Dropping it stops it. It does not keep its link
@@ -127,7 +127,8 @@ impl FriendLink {
     /// The devices the book holds for `friend`.
     pub(crate) fn devices_of(&self, friend: DiscordId) -> Vec<(PeerId, PeerAddr)> {
         let book = self.0.book.borrow();
-        book.friends.get(&friend.get()).cloned().unwrap_or_default()
+        let devices = book.friends.get(&friend.get()).into_iter().flatten();
+        devices.map(Device::to_dial).collect()
     }
 
     /// Runs the lobby's asking on a room's `endpoint`.

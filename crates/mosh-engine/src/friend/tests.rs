@@ -35,7 +35,7 @@ fn book(friends: &Friends) -> FriendBook {
 
 /// The keys the book holds for Ada, by their first byte, in order of the byte.
 fn kept(book: &FriendBook) -> Vec<u8> {
-    let mut kept: Vec<u8> = book.friends[&ADA].iter().map(|(key, _)| key.0[0]).collect();
+    let mut kept: Vec<u8> = book.friends[&ADA].iter().map(|d| d.key.0[0]).collect();
     kept.sort();
     kept
 }

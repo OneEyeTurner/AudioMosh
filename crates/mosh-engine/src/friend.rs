@@ -61,7 +61,22 @@ pub const MAX_DEVICES_PER_FRIEND: usize = 8;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FriendBook {
     /// Each friend's devices, lowest rank first: the order they were noted in.
-    friends: HashMap<u64, Vec<(PeerId, PeerAddr)>>,
+    friends: HashMap<u64, Vec<Device>>,
+}
+
+/// One device of a friend, as the book holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Device {
+    key: PeerId,
+    hint: PeerAddr,
+    /// Only the friend directory gave it, so its first ask is news to the app.
+    listed: bool,
+}
+
+impl Device {
+    fn to_dial(&self) -> (PeerId, PeerAddr) {
+        (self.key, self.hint.clone())
+    }
 }
 
 impl FriendBook {
@@ -75,9 +90,15 @@ impl FriendBook {
     /// in [`FriendBook::note_device`].
     pub fn note_friend(&mut self, friend: &Friend, hint: impl Fn(PeerId) -> PeerAddr) {
         self.befriend(friend.id.get());
-        let keys = friend.heard().iter().chain(friend.listed());
-        for &device in keys.chain(friend.devices()) {
-            self.note_device(friend.id.get(), device, hint(device));
+        let listed = friend.listed();
+        let keys = friend.heard().iter().chain(listed);
+        for &key in keys.chain(friend.devices()) {
+            let device = Device {
+                key,
+                hint: hint(key),
+                listed: listed.contains(&key),
+            };
+            self.push(friend.id.get(), device);
         }
     }
 
@@ -85,15 +106,34 @@ impl FriendBook {
     /// it: empty outside tests, where the device key alone finds it. `false` when the book knew
     /// it already.
     pub fn note_device(&mut self, discord: u64, device: PeerId, hint: PeerAddr) -> bool {
+        let device = Device {
+            key: device,
+            hint,
+            listed: false,
+        };
+        self.push(discord, device)
+    }
+
+    fn push(&mut self, discord: u64, device: Device) -> bool {
         let devices = self.friends.entry(discord).or_default();
-        if devices.iter().any(|(known, _)| *known == device) {
+        if devices.iter().any(|known| known.key == device.key) {
             return false;
         }
         if devices.len() >= MAX_DEVICES_PER_FRIEND {
             devices.remove(0);
         }
-        devices.push((device, hint));
+        devices.push(device);
         true
+    }
+
+    /// Notes a device a friend asked from. `true` when that is news to keep: the book did not
+    /// hold it, or held it only as listed.
+    fn hear(&mut self, discord: u64, device: PeerId, hint: PeerAddr) -> bool {
+        let devices = self.friends.get_mut(&discord);
+        match devices.and_then(|d| d.iter_mut().find(|d| d.key == device)) {
+            Some(held) => std::mem::take(&mut held.listed),
+            None => self.note_device(discord, device, hint),
+        }
     }
 
     fn knows(&self, discord: DiscordId) -> bool {
@@ -102,7 +142,7 @@ impl FriendBook {
 
     fn holds(&self, device: PeerId) -> bool {
         let mut all = self.friends.values().flatten();
-        all.any(|(known, _)| *known == device)
+        all.any(|known| known.key == device)
     }
 
     /// The devices one round asks, in the order it asks them, at most [`MAX_DEVICES`]: every
@@ -114,7 +154,7 @@ impl FriendBook {
             let mut best_first: Vec<_> = devices
                 .iter()
                 .rev()
-                .map(|device| (!answered(&device.0), device))
+                .map(|device| (!answered(&device.key), device))
                 .collect();
             // Stable: rank still orders the devices that answered, and those that did not.
             best_first.sort_by_key(|(silent, _)| *silent);
@@ -123,7 +163,7 @@ impl FriendBook {
         }
         all.sort_by_key(|(place, silent, _)| (*place, *silent));
         let asked = all.into_iter().take(MAX_DEVICES);
-        asked.map(|(_, _, device)| device.clone()).collect()
+        asked.map(|(_, _, device)| device.to_dial()).collect()
     }
 }
 
@@ -220,7 +260,7 @@ impl FriendLink {
     pub fn keep(&self, discord: DiscordId, device: PeerId, hint: PeerAddr) {
         self.0
             .book
-            .send_if_modified(|b| b.knows(discord) && b.note_device(discord.get(), device, hint));
+            .send_if_modified(|b| b.knows(discord) && b.hear(discord.get(), device, hint));
     }
 
     /// Replaces the friends this link answers and asks.
@@ -235,8 +275,8 @@ impl FriendLink {
         self.0.walk_in_open.store(open, Relaxed);
     }
 
-    /// Each device key a friend proved with a pass and the book did not hold, for the app to
-    /// keep. The link has added it to its own book already.
+    /// Each device key a friend proved with a pass that the book did not hold, or held only as
+    /// listed, for the app to keep. The link's own book holds it as heard already.
     pub fn learned(&self) -> broadcast::Receiver<(DiscordId, PeerId)> {
         self.0.learned.subscribe()
     }
@@ -321,7 +361,7 @@ impl FriendLink {
         let new = self
             .0
             .book
-            .send_if_modified(|b| b.note_device(discord.get(), device, PeerAddr::default()));
+            .send_if_modified(|b| b.hear(discord.get(), device, PeerAddr::default()));
         if new {
             let _ = self.0.learned.send((discord, device));
         }
