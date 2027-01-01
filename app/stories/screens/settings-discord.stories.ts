@@ -3,6 +3,7 @@ import type { Meta } from "@storybook/svelte-vite";
 import type { DiscordAccount } from "../../src/lib/account";
 import type { Settings } from "../../src/lib/settings";
 import { signedIn } from "../fixtures/discord";
+import { bix, juno } from "../fixtures/friendInvites";
 import { defaultWorld } from "../fixtures/world";
 import Screen from "./Screen.svelte";
 import { click, drive, press, screen, screenMeta } from "./screen";
@@ -24,6 +25,14 @@ export const SignedInNotListed = story(signedIn(), { friendsFindMe: false });
 export const SignedInNoPicture = story(signedIn({ name: "Bix", handle: "bix.wav", picture: null, friends: 1 }));
 /** Discord gave the profile and no friends list. */
 export const ProfileOnly = story(signedIn({ friends: null }));
+/** Two friends' invites muted, each with Unmute. */
+export const MutedInvites = screen(
+  () => ({ ...defaultWorld(), discord: signedIn(), muted: [bix, juno] }),
+  drive(async (page, user) => {
+    await press(page, user, ["settings-button", "settings-tab-discord"]);
+    (await page.findByTestId("unmute-juno")).scrollIntoView();
+  }),
+);
 export const PassNotice = story(signedIn({ pass: false, notice: "AudioMosh's sign-in service is not reachable right now. AudioMosh will try again." }));
 /** The members' box in view, which is the last of the category. */
 const membersBox = (settings: Partial<Settings>) =>

@@ -352,6 +352,15 @@ impl DiscordStore {
         }
     }
 
+    /// Shows no more invites from `friend`, or shows them again, and saves the list.
+    pub fn mute_invites(&self, friend: FriendId, muted: bool) {
+        let mut inner = self.lock();
+        let listed = inner.state.held().is_some_and(|s| s.friends_listed);
+        if listed && inner.friends.mute_invites(friend, muted) {
+            self.files.save_friends(&inner.friends);
+        }
+    }
+
     /// What a call to a server needs of the signed-in account, with the epoch it was read in.
     fn read<T>(&self, read: impl FnOnce(&SignedIn) -> Option<T>) -> Option<(u64, T)> {
         let inner = self.lock();
@@ -887,13 +896,13 @@ impl DiscordStore {
     }
 
     /// A friend's picture as a `data:` URL, for a view that shows friends. The caller names the
-    /// friend by the id of a checked pass, and the hash is the one Discord's own list gave, so
+    /// friend by their id on the list, and the hash is the one Discord's own list gave, so
     /// nothing a peer sends chooses what is fetched. None for someone who is not on the list,
     /// has no picture, or whose picture did not load.
-    pub async fn friend_picture(&self, friend: DiscordId) -> Option<String> {
+    pub async fn friend_picture(&self, friend: FriendId) -> Option<String> {
         let (key, epoch) = {
             let inner = self.lock();
-            let friend = inner.friends.get(friend)?;
+            let friend = inner.friends.iter().find(|f| f.id == friend)?;
             let key = PictureKey::new(friend.id, friend.avatar.clone()?);
             (key, self.pictures.epoch())
         };

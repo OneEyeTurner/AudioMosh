@@ -90,12 +90,18 @@ impl World for Fake {
         }
     }
 
+    fn mute_invites(&self, friend: FriendId, muted: bool) {
+        if let Some(friends) = &mut *self.told.friends.lock().unwrap() {
+            friends.mute_invites(friend, muted);
+        }
+    }
+
     fn hint(&self, device: PeerId) -> PeerAddr {
         let hints = self.told.hints.lock().unwrap();
         hints.get(&device).cloned().unwrap_or_default()
     }
 
-    fn picture(&self, friend: DiscordId) -> BoxFuture<Option<String>> {
+    fn picture(&self, friend: FriendId) -> BoxFuture<Option<String>> {
         let told = self.told.clone();
         Box::pin(async move {
             told.pictures_asked.lock().unwrap().push(friend.get());
@@ -697,6 +703,7 @@ async fn pictures_load_one_at_a_time_and_a_failed_one_is_not_asked_again() {
             discord: verified.discord(),
             device: device_of(&key),
             room: None,
+            member_invites: false,
         }
     });
     seen.send_replace(answered.to_vec());

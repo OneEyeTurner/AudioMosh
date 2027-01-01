@@ -55,6 +55,7 @@
   {#if discordWords}<span class="sr-only" role="status" id="discord-said" data-testid="discord-said">{discordWords.lead} {discordWords.rest}</span>{/if}
   {#if !narrow}{@render audio()}{/if}
   <CrewButton />
+  <button class="btn" data-testid="invite-friends-open" aria-haspopup="dialog" onclick={() => (store.inviteFriendsOpen = true)}><Icon name="users" /><span class="wide">Invite friends</span></button>
   {#if isHost}
     <div class="invite" use:pop.box={"invite"}>
       <button class="btn" data-testid="copy-invite" onclick={() => void store.copyInvite()}><Icon name="link" /><span class="wide">Copy invite link</span></button>

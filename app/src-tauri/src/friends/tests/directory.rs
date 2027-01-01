@@ -39,7 +39,11 @@ impl World for StoreWorld {
         self.store.note_heard(discord, device);
     }
 
-    fn picture(&self, _friend: DiscordId) -> BoxFuture<Option<String>> {
+    fn mute_invites(&self, friend: FriendId, muted: bool) {
+        self.store.mute_invites(friend, muted);
+    }
+
+    fn picture(&self, _friend: FriendId) -> BoxFuture<Option<String>> {
         Box::pin(async { None })
     }
 

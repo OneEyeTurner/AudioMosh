@@ -317,6 +317,7 @@ pub(crate) struct Task<'a> {
     pub at_work_tx: &'a watch::Sender<AtWork>,
     pub delays_tx: &'a watch::Sender<Delays>,
     pub profile_join_tx: &'a watch::Sender<Option<ProfileJoinCode>>,
+    pub member_invite_tx: &'a watch::Sender<Option<ProfileJoinCode>>,
     /// For the menu this member works in, which the task says again every `RESTATE_MS`.
     pub shared: &'a Shared,
     pub cmd_rx: mpsc::Receiver<GuestMsg>,
@@ -341,6 +342,7 @@ impl Task<'_> {
             at_work_tx,
             delays_tx,
             profile_join_tx,
+            member_invite_tx,
             shared,
             mut cmd_rx,
             events,
@@ -484,12 +486,10 @@ impl Task<'_> {
                         });
                     }
                     Ok(Some(HostMsg::ProfileJoin(code))) => {
-                        let code = code.and_then(|c| own_code(&c, conn.remote_id()));
-                        profile_join_tx.send_if_modified(|shown| {
-                            let changed = *shown != code;
-                            *shown = code;
-                            changed
-                        });
+                        show_code(profile_join_tx, code, conn.remote_id());
+                    }
+                    Ok(Some(HostMsg::MemberInvite(code))) => {
+                        show_code(member_invite_tx, code, conn.remote_id());
                     }
                     Ok(Some(HostMsg::Progress(key, progress))) => {
                         show_progress(progress_tx, &state_tx.borrow(), key, progress);
@@ -543,13 +543,27 @@ impl Task<'_> {
 
 /// The join code a host sent, written again from what it parses to, or `None` unless it names
 /// `host`, the key the connection proved. The host writes the room state, so the state is no
-/// proof: a host could make its members' profiles send people to another computer.
+/// proof: a host could make its members, and their profiles, send people to another computer.
 fn own_code(code: &ProfileJoinCode, host: EndpointId) -> Option<ProfileJoinCode> {
     let ticket = parse_join_code(code.as_str()).ok()?;
     if ticket.addr.id != host {
         return None;
     }
     ProfileJoinCode::new(ticket.join_code()).ok()
+}
+
+/// Shows the join code the host sent when [`own_code`] believes it, and `None` otherwise.
+fn show_code(
+    shown: &watch::Sender<Option<ProfileJoinCode>>,
+    code: Option<ProfileJoinCode>,
+    host: EndpointId,
+) {
+    let code = code.and_then(|c| own_code(&c, host));
+    shown.send_if_modified(|shown| {
+        let changed = *shown != code;
+        *shown = code;
+        changed
+    });
 }
 
 /// Records what the host says `key` plays. The host sends a share's state before its song, so a

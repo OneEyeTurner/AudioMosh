@@ -17,7 +17,7 @@ import type { Loved } from "./notice";
 import type { MediaKey, PressedEvent } from "./presses";
 import type { LibraryView } from "./library";
 import type { MenuName } from "./lasers";
-import type { FriendsView } from "./friends";
+import type { FriendSeen, FriendsView } from "./friends";
 import type { FriendInviteView, InviteFriendsView } from "./friendInvites";
 
 export type SourceKind = "apps" | "system" | "device" | "file";
@@ -321,13 +321,25 @@ export const pendingInvite = () => call<InboxView>("pending_invite");
 /** Keeps the invite `id` names when a second link asked which one to use. */
 export const chooseInvite = (id: number) => call<InboxView>("choose_invite", { id });
 export const forgetInvite = () => call<void>("forget_invite");
-/** Sends a friend an invite to the room I host. `id` is the friend's key from `inviteFriends`. */
+/** Sends a friend an invite to the room I am in. `id` is the friend's key from `inviteFriends`. */
 export const inviteFriend = (id: string) => call<void>("invite_friend", { id });
 /** What `friends://invitable` last said, for a page that reloaded in a room. */
 export const invitableFriends = () => call<InviteFriendsView | null>("invitable_friends");
+/** On while the invite friends modal shows: Rust asks my friends who is open. */
+export const inviteFriendsOpen = (open: boolean) => call<void>("invite_friends_open", { open });
+/** A member's link to the room, which makes everyone knock. Rust puts it on the clipboard. */
+export const copyMemberLink = () => call<void>("copy_member_link");
+/** Shows no more invites from the friend `id`. */
+export const muteFriendInvites = (id: string) => call<void>("mute_friend_invites", { id });
+/** The friends whose invites are muted. */
+export const mutedInvites = () => call<FriendSeen[]>("muted_invites");
+export const unmuteFriendInvites = (id: string) => call<void>("unmute_friend_invites", { id });
 /** What `friends://invites` last said, for a page that loaded after it. */
 export const friendInvites = () => call<FriendInviteView[]>("friend_invites");
-/** Joins the room `id`, the friend who invited me, is hosting. */
+/** Rejects when the invite of the friend `id` no longer stands, and drops its card. Ask before
+ * leaving a room for it. */
+export const checkFriendInvite = (id: string) => call<void>("check_friend_invite", { id });
+/** Joins the room `id`, the friend who invited me, invited me to. */
 export const joinFriendInvite = (id: string, name: string, output: string | null) =>
   callJoin("join_friend_invite", { id, name, output });
 export const dismissFriendInvite = (id: string) => call<void>("dismiss_friend_invite", { id });
@@ -488,9 +500,10 @@ export interface RoomEvents {
   fetchProgress(p: FetchProgress): void;
   link(e: LinkEvent): void;
   gate(g: GateUi): void;
-  /** The friends I can invite, each time the list changes and as a room opens. Null signed out. */
+  /** The invite friends modal's rows, each time they change and as a room opens. Null outside a
+   * room. */
   inviteFriends(view: InviteFriendsView | null): void;
-  /** Every invite friends have sent this lobby, each time the list changes. */
+  /** Every invite friends have sent me, each time the list changes. */
   friendInvites(invites: FriendInviteView[]): void;
   knocking(device: string): void;
   /** Another member favorited my song on stage. */

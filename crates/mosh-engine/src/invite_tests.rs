@@ -1355,3 +1355,102 @@ async fn a_signed_in_host_is_marked_and_a_knock_keeps_its_mark_once_admitted() {
     let s = wait_state(&host, |s| s.members.contains_key(&ann.me())).await;
     assert_eq!(verified(&s), ["host", "ann"]);
 }
+
+/// A member's invite gets its friend to the door. The host's own friend goes through it.
+#[tokio::test]
+async fn a_members_friend_who_is_also_the_hosts_walks_in_with_no_knock() {
+    let service = Service::new();
+    let ada = Friend::new(&service, 1);
+    let bix = Friend::new(&service, 2);
+    let nova = Friend::new(&service, 3);
+    let (room, at) = adas_room(&service, &ada).await;
+    room.set_friends(FriendsDoor::WalkIn(vec![3]))
+        .await
+        .unwrap();
+    let (_, open) = invite(&room, InvitePolicy::OPEN).await;
+    let member_policy = InvitePolicy {
+        always_ask: true,
+        shared_knocks: true,
+        ..ASK
+    };
+    let (_, offered) = invite(&room, member_policy).await;
+    room.set_member_invite(Some(offered.join_code())).unwrap();
+
+    let endpoint = endpoint(&bix.key).await;
+    let member_at = PeerAddr {
+        relay: None,
+        direct: endpoint.addr().ip_addrs().copied().collect(),
+    };
+    let me = signed_in("bix", bix.pass);
+    let member = Room::join(endpoint, &open, me).await.unwrap();
+    let mut held = member.member_invite();
+    tokio::time::timeout(WAIT, held.wait_for(Option::is_some))
+        .await
+        .expect("the member holds the code")
+        .unwrap();
+
+    let lobby = nova.lobby().await;
+    bix.knows(&[(&nova, lobby.hint())]);
+    nova.knows(&[(&bix, member_at)]);
+    member.invite_friend(id(&service, &nova)).await.unwrap();
+    let mut cards = nova.link.invites();
+    let card = tokio::time::timeout(WAIT, cards.wait_for(|i| !i.is_empty()))
+        .await
+        .expect("the invite in time")
+        .unwrap()[0];
+    let code = lobby.fetch_code(&card).await.expect("a code");
+    let mut ticket = RoomTicket::of_member_code(code).unwrap();
+    ticket.addr = at;
+    lobby.close().await;
+
+    let (knocking, mut knocked) = oneshot::channel();
+    let me = signed_in("nova", nova.pass);
+    let ep = self::endpoint(&nova.key).await;
+    let joined = Room::join_knocking(ep, &ticket, me, Some(knocking)).await;
+    let _joined = joined.expect("she walks in");
+    assert!(knocked.try_recv().is_err(), "no knock");
+    wait_state(&room, |s| s.members.len() == 3).await;
+}
+
+/// FINDING: a member answers a fetch with `ASKING`, and the fetcher, a friend of the host,
+/// knocks as a friend who asked. The host shares no member code at all.
+#[tokio::test]
+async fn a_member_cannot_make_its_friend_ask_the_host_with_a_code_it_made_up() {
+    use mosh_core::friend::{MemberCode, Msg};
+    use mosh_core::invite::{ASKING, Via};
+    let service = Service::new();
+    let (ada, bix, nova) = (
+        Friend::new(&service, 1),
+        Friend::new(&service, 2),
+        Friend::new(&service, 3),
+    );
+    let (room, at) = adas_room(&service, &ada).await;
+    room.set_friends(FriendsDoor::Knock(vec![3])).await.unwrap();
+    let code = MemberCode {
+        host: peer(&ada.key),
+        token: ASKING,
+    };
+    let frame = Msg::Code {
+        pass: bix.pass,
+        code,
+    }
+    .to_bytes();
+    let Ok(code) = mosh_core::friend::hear_code(
+        &frame,
+        &peer(&bix.key),
+        service.pinned(),
+        id(&service, &bix),
+        wall_clock()(),
+    ) else {
+        return;
+    };
+    let mut ticket = RoomTicket::of_member_code(code).unwrap();
+    ticket.addr = at;
+    let _k = knock_as(&room, &nova.key, &ticket, signed_in("nova", nova.pass)).await;
+    let knock = room.gate().unwrap().borrow().knocks[0].via;
+    assert_ne!(
+        knock,
+        Via::Friend(id(&service, &nova)),
+        "knocks as a friend"
+    );
+}

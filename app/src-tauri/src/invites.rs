@@ -14,18 +14,20 @@ use mosh_core::invite::{
     InviteId, InvitePolicy, InviteStatus, KnockId, MAX_DEVICES, MAX_LABEL_CHARS, Via, fingerprint,
 };
 use mosh_core::wire::same_name;
-use mosh_engine::{GateView, Room, RoomTicket, Session};
+use mosh_engine::{GateView, Room, RoomTicket, Session, parse_invite};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tokio::sync::watch;
 
 use crate::commands::{AppState, Res, current_session};
+use crate::member_invite;
+use crate::presence::offer::{DISCORD_LABEL, is_label, labelled};
 use crate::recent::now_ms;
 
 /// The expiry choices for new links, in minutes. `None` lasts until the room closes.
 pub const EXPIRY_CHOICES_MIN: [u32; 3] = [15, 60, 480];
-/// A knock flashes the window at most this often.
+/// A knock flashes the window at most this often, and so does a friend's invite.
 pub const ATTENTION_GAP_MS: u64 = 30_000;
 
 /// The invite panel's settings for new links. The UI keeps them for the room, and each new
@@ -56,9 +58,14 @@ impl LinkSettings {
                 "A label is at most {MAX_LABEL_CHARS} characters, with no control characters."
             ));
         }
-        if crate::presence::offer::is_discord_label(label) {
+        if is_label(label, DISCORD_LABEL) {
             return Err(
                 "The label Discord is kept for Discord's Ask to Join. Pick another.".into(),
+            );
+        }
+        if is_label(label, member_invite::LABEL) {
+            return Err(
+                "The label Member invite is kept for your members' friends. Pick another.".into(),
             );
         }
         let policy = InvitePolicy {
@@ -72,19 +79,22 @@ impl LinkSettings {
     }
 }
 
-/// Refuses `what` on the invite `id` if it is the one Discord shows: it always asks the host
-/// first, and its code is only for Discord.
-pub fn not_discord(view: &GateView, id: u32, what: &str) -> Res<()> {
-    let discord = view
-        .invites
-        .iter()
-        .any(|i| i.id.0 == id && crate::presence::offer::is_discord(i));
-    match discord {
-        true => Err(format!(
-            "Discord's invite can't {what}. Turn off \"Let Discord friends ask to join\" instead."
-        )),
-        false => Ok(()),
-    }
+/// Refuses `what` on the invite `id` if the app keeps it for itself, the one Discord shows or
+/// the members' one: both always ask the host first, and their codes are not links.
+pub fn not_kept(view: &GateView, id: u32, what: &str) -> Res<()> {
+    let Some(invite) = view.invites.iter().find(|i| i.id.0 == id) else {
+        return Ok(());
+    };
+    let (whose, setting) = if labelled(invite, DISCORD_LABEL) {
+        ("Discord's invite", "Let Discord friends ask to join")
+    } else if member_invite::is_member_invite(invite) {
+        ("The member invite", "Members' friends can ask to join")
+    } else {
+        return Ok(());
+    };
+    Err(format!(
+        "{whose} can't {what}. Turn off \"{setting}\" instead."
+    ))
 }
 
 /// What goes on the clipboard: the page link, or for Discord a masked link that shows words.
@@ -147,7 +157,11 @@ pub fn gate_ui(view: &GateView, members: &[&str], friends: Option<&Friends>) -> 
     let invites = view
         .invites
         .iter()
-        .filter(|i| i.status == InviteStatus::Live && !crate::presence::offer::is_discord(i))
+        .filter(|i| {
+            i.status == InviteStatus::Live
+                && !labelled(i, DISCORD_LABEL)
+                && !member_invite::is_member_invite(i)
+        })
         .map(|i| InviteUi {
             id: i.id.0,
             label: i.label.clone(),
@@ -317,16 +331,16 @@ impl KnownSync {
     }
 }
 
-/// Decides when a knock flashes the window.
+/// Decides when something new, a knock or a friend's invite, flashes the window.
 #[derive(Default)]
-pub struct Attention {
-    seen: Vec<u32>,
+pub struct Attention<K> {
+    seen: Vec<K>,
     last_ms: Option<u64>,
 }
 
-impl Attention {
-    /// Whether to flash now, given the ids of the knocks waiting.
-    pub fn knocks(&mut self, ids: &[u32], now_ms: u64) -> bool {
+impl<K: Clone + PartialEq> Attention<K> {
+    /// Whether to flash now, given the ids of all that waits.
+    pub fn news(&mut self, ids: &[K], now_ms: u64) -> bool {
         let new = ids.iter().any(|id| !self.seen.contains(id));
         self.seen = ids.to_vec();
         let due = self
@@ -480,7 +494,7 @@ async fn follow_room(
                 k.saw(&view);
                 save_owed(k, out).await;
                 let ids: Vec<u32> = view.knocks.iter().map(|k| k.id.0).collect();
-                if attention.knocks(&ids, now_ms()) {
+                if attention.news(&ids, now_ms()) {
                     out.attention();
                 }
                 let s = state.borrow_and_update();
@@ -598,13 +612,33 @@ pub async fn copy_invite_again(
 ) -> Res<CopiedView> {
     let session = hosted(&state).await?;
     let room = session.room();
-    not_discord(&room.gate_watch().borrow(), id, "be copied")?;
+    not_kept(&room.gate_watch().borrow(), id, "be copied")?;
     let ticket = room
         .invite_link(InviteId(id))
         .await
         .map_err(|e| format!("{e:#}"))?
         .ok_or("That link no longer works.")?;
     copy(&app, room, InviteId(id), &ticket, discord).await
+}
+
+/// What a member's **Copy link** puts on the clipboard: the page link of the code its host keeps
+/// for members' friends, which makes whoever uses it knock, the host's own friend aside.
+fn member_link(room: &Room) -> Res<String> {
+    const OFF: &str = "The host has not let members invite friends.";
+    let code = room.member_invite().borrow().clone().ok_or(OFF)?;
+    let ticket = parse_invite(code.as_str()).map_err(|_| OFF)?;
+    Ok(link_text(&ticket, false))
+}
+
+/// **Copy link** on a member's invite friends modal. The link goes to the clipboard alone, never
+/// to the page or a log.
+#[tauri::command]
+pub async fn copy_member_link(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
+    let session = current_session(&state).await?;
+    let link = member_link(session.room())?;
+    app.clipboard()
+        .write_text(link)
+        .map_err(|_| "Could not copy the link to the clipboard.".to_string())
 }
 
 /// **Turn off**: the link admits nobody new, and its knocks are turned away.
@@ -630,7 +664,7 @@ pub async fn revoke_all_invites(state: State<'_, AppState>) -> Res<()> {
 #[tauri::command]
 pub async fn set_invite_approval(state: State<'_, AppState>, id: u32, approval: bool) -> Res<()> {
     let session = hosted(&state).await?;
-    not_discord(
+    not_kept(
         &session.room().gate_watch().borrow(),
         id,
         "skip your approval",
@@ -757,13 +791,41 @@ mod tests {
         assert_eq!(ids, [3]);
         // A friend from Discord still knocks, and the card says so.
         assert_eq!(ui.knocks[0].invite_label.as_deref(), Some("Discord"));
-        assert!(not_discord(&view, 3, "copy").is_ok());
+        assert!(not_kept(&view, 3, "copy").is_ok());
         assert!(
-            not_discord(&view, 9, "copy").is_ok(),
+            not_kept(&view, 9, "copy").is_ok(),
             "unknown ids are the room's to refuse"
         );
-        let e = not_discord(&view, 1, "copy").unwrap_err();
+        let e = not_kept(&view, 1, "copy").unwrap_err();
         assert!(e.contains("Discord"), "{e}");
+    }
+
+    #[test]
+    fn the_panel_never_lists_or_loosens_the_member_invite() {
+        let view = GateView {
+            invites: vec![
+                invite(1, Some("Member invite"), InviteStatus::Live, true),
+                invite(3, Some("Raid"), InviteStatus::Live, true),
+            ],
+            knocks: vec![knock(5, "Nova", 1, false)],
+            known: vec![],
+            invited: vec![],
+            hosting: true,
+            kicks: 0,
+        };
+        let ui = gate_ui(&view, &[], None);
+        let ids: Vec<_> = ui.invites.iter().map(|i| i.id).collect();
+        assert_eq!(ids, [3]);
+        assert_eq!(ui.knocks[0].invite_label.as_deref(), Some("Member invite"));
+        let e = not_kept(&view, 1, "skip your approval").unwrap_err();
+        assert_eq!(
+            e,
+            "The member invite can't skip your approval. Turn off \"Members' friends can ask to join\" instead."
+        );
+        for l in ["Member invite", " member INVITE "] {
+            let e = settings(None, l).policy().unwrap_err();
+            assert!(e.contains("Member invite"), "{e}");
+        }
     }
 
     fn ticket() -> RoomTicket {
@@ -1098,11 +1160,11 @@ mod tests {
     #[test]
     fn a_new_knock_flashes_the_window_at_most_every_30_seconds() {
         let mut a = Attention::default();
-        assert!(!a.knocks(&[], 0));
-        assert!(a.knocks(&[1], 1_000));
-        assert!(!a.knocks(&[1], 2_000), "the same knock");
-        assert!(!a.knocks(&[1, 2], 3_000), "too soon");
-        assert!(!a.knocks(&[2], 40_000), "nothing new since");
-        assert!(a.knocks(&[2, 3], 40_000));
+        assert!(!a.news(&[], 0));
+        assert!(a.news(&[1], 1_000));
+        assert!(!a.news(&[1], 2_000), "the same knock");
+        assert!(!a.news(&[1, 2], 3_000), "too soon");
+        assert!(!a.news(&[2], 40_000), "nothing new since");
+        assert!(a.news(&[2, 3], 40_000));
     }
 }

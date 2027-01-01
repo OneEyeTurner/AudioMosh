@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use mosh_audio::capture::{self, AppMatch, CaptureError, CaptureTarget};
 use mosh_audio::control::Target;
 use mosh_audio::playback;
+use mosh_core::friend_invite::Pending;
 use mosh_core::ids::{MemberIdx, PeerId, RoomId, SourceId};
 #[cfg(test)]
 use mosh_core::invite::InvitePolicy;
@@ -690,9 +691,10 @@ pub async fn join_friend_room(
     join(&app, &state, &joining, Door::Friend(&ticket), name, output).await
 }
 
-/// Joins the room of the friend who invited this member, on its host's key as
-/// [`join_friend_room`] does. `id` is the friend's key on the invite's card. A join the host
-/// never let in leaves the card.
+/// Joins the room of the friend who invited this member. `id` is the friend's key on the
+/// invite's card. A host's invite walks in on the host's key, as [`join_friend_room`] does. A
+/// member's joins with the host's code, fetched from that member now, and may have to knock. A
+/// join the host never let in leaves the card.
 #[tauri::command]
 pub async fn join_friend_invite(
     app: AppHandle,
@@ -704,11 +706,11 @@ pub async fn join_friend_invite(
     output: Option<String>,
 ) -> Result<Joined, JoinFailed> {
     let name = self::name(&name)?;
-    let gone = || String::from("That invite is no longer there.");
-    let invite = rail.invite(&id).ok_or_else(gone)?;
-    let ticket = mosh_engine::RoomTicket::on_key(invite.host).ok_or_else(gone)?;
+    let invite = rail
+        .invite(&id)
+        .ok_or_else(|| String::from(crate::friends::invites::NO_INVITE))?;
     let used = || rail.take_invite(invite.from);
-    let door = Door::Invite(&ticket, &used);
+    let door = Door::Card(invite, &used);
     join(&app, &state, &joining, door, name, output).await
 }
 
@@ -725,11 +727,12 @@ struct Knocking {
 }
 
 /// How a join gets in: through an invite link, into a friend's room on its host's key, or back
-/// into a recent room on this device's key. `Invite` is a friend's walk-in on an invite they
-/// sent, with what to run once the host lets this member in.
+/// into a recent room on this device's key. `Card` is a friend's invite, which becomes `Invite`
+/// once there is something to dial, with what to run once the host lets this member in.
 enum Door<'a> {
     Ticket(&'a mosh_engine::RoomTicket),
     Friend(&'a mosh_engine::RoomTicket),
+    Card(Pending, &'a (dyn Fn() + Send + Sync)),
     Invite(&'a mosh_engine::RoomTicket, &'a (dyn Fn() + Send + Sync)),
     Back(RoomId, Vec<Contact>),
 }
@@ -750,6 +753,18 @@ async fn join(
     if or_cancel(state.0.lock(), &mut cancelled).await?.is_some() {
         return Err(String::from("You are already in a room.").into());
     }
+    let dialed;
+    // A member's invite needs the host's code from that member. The lobby asks for it, so this
+    // comes before the room's endpoint, which shuts the lobby.
+    let door = match door {
+        Door::Card(invite, used) => {
+            let rail = app.state::<Rail>();
+            let ticket = crate::friends::invites::invite_ticket(&rail, &invite);
+            dialed = or_cancel(ticket, &mut cancelled).await??;
+            Door::Invite(&dialed, used)
+        }
+        door => door,
+    };
     // The hold drops with a join that fails, once its endpoint has closed.
     let (endpoint, hold) = endpoint(app).await?;
     let me = me(app, name);
@@ -769,7 +784,17 @@ async fn join(
             };
             join_or_cancel(endpoint, ticket, me, on_knock, cancelled, walk_in_failed).await?
         }
-        Door::Invite(ticket, used) => join_invited(endpoint, ticket, me, cancelled, used).await?,
+        // A host's invite walks in. A member's knocks unless the host's friend rule lets this
+        // member walk in.
+        Door::Invite(ticket, used) => {
+            let device = fingerprint(&PeerId(*endpoint.id().as_bytes()));
+            let on_knock = move || {
+                let _ = app.emit("room://knocking", Knocking { device });
+            };
+            join_invited(endpoint, ticket, me, on_knock, cancelled, used).await?
+        }
+        // Made into `Invite` above.
+        Door::Card(..) => return Err(String::from(crate::friends::invites::NO_INVITE).into()),
         Door::Back(id, contacts) => {
             let back = Room::rejoin(endpoint, id, &contacts, me);
             tokio::select! {
@@ -798,16 +823,17 @@ async fn join(
     }
 }
 
-/// A walk-in on a friend's invite. `used` runs as soon as the host lets this member in, before
-/// anything here can still fail: the host has dropped its note of the invite by then.
+/// A join on a friend's invite. `used` runs as soon as the host lets this member in, before
+/// anything here can still fail: a host has dropped its note of the invite by then.
 async fn join_invited(
     endpoint: mosh_engine::Endpoint,
     ticket: &mosh_engine::RoomTicket,
     me: Profile,
+    on_knock: impl FnOnce(),
     cancelled: oneshot::Receiver<()>,
     used: impl FnOnce(),
 ) -> Result<Room, JoinFailed> {
-    let room = join_or_cancel(endpoint, ticket, me, || (), cancelled, invite_failed).await?;
+    let room = join_or_cancel(endpoint, ticket, me, on_knock, cancelled, invite_failed).await?;
     used();
     Ok(room)
 }
@@ -1024,7 +1050,7 @@ fn walk_in_failed(e: anyhow::Error) -> JoinFailed {
 /// any more.
 fn invite_failed(e: anyhow::Error) -> JoinFailed {
     if mosh_engine::turned_away(&e) {
-        return String::from("That invite is no longer good. Ask for a new one.").into();
+        return String::from(crate::friends::invites::DEAD_INVITE).into();
     }
     walk_in_failed(e)
 }
@@ -1481,7 +1507,10 @@ fn forward(
         app.clone(),
         session.clone(),
     ));
-    vec![state, events, stopped, gate, friends, levels, invitable]
+    let members = spawn(crate::member_invite::follow(app.clone(), session.clone()));
+    vec![
+        state, events, stopped, gate, friends, levels, invitable, members,
+    ]
 }
 
 #[derive(Deserialize)]
@@ -2468,7 +2497,8 @@ mod tests {
             let count = || {
                 used.fetch_add(1, Ordering::Relaxed);
             };
-            let joined = join_invited(ep, door, "bix".into(), cancelled, count);
+            let knock = || panic!("a walk-in never knocks");
+            let joined = join_invited(ep, door, "bix".into(), knock, cancelled, count);
             tokio::time::timeout(WAIT, joined)
                 .await
                 .expect("the join ended")

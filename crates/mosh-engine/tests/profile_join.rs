@@ -6,26 +6,12 @@ use std::time::Duration;
 
 use common::freeze::Peer;
 use common::*;
-use iroh::endpoint::{Connection, SendStream};
 use mosh_core::avatar::Avatar;
-use mosh_core::ids::{MemberIdx, PeerAddr, PeerId};
+use mosh_core::ids::PeerId;
 use mosh_core::invite::InviteToken;
-use mosh_core::room::{Profile, RoomState, join};
-use mosh_core::wire::{ALPN, ALPN_32, HostMsg, ProfileJoinCode, encode_frame};
-use mosh_engine::{Endpoint, Room, RoomTicket, SecretKey};
-
-/// The join code of a ticket for `host`.
-fn code(host: PeerId, token: u8) -> String {
-    let ticket = RoomTicket {
-        invite: InviteToken([token; 16]),
-        ..RoomTicket::on_key(host).unwrap()
-    };
-    ticket.join_code()
-}
-
-fn stranger() -> PeerId {
-    PeerId(*SecretKey::generate().public().as_bytes())
-}
+use mosh_core::room::Profile;
+use mosh_core::wire::{ALPN_32, HostMsg, ProfileJoinCode, encode_frame};
+use mosh_engine::{Room, RoomTicket};
 
 /// Waits until `room` holds `want` as its host's code.
 async fn wait_code(room: &Room, want: Option<&str>) {
@@ -176,26 +162,6 @@ async fn a_code_that_names_another_computer_is_dropped_and_the_link_stays() {
     wait_code(&g, Some(&honest)).await;
     assert_eq!(h.state().borrow().members.len(), 2);
     h.leave().await;
-}
-
-/// A host whose state says another key hosts the room.
-async fn lying_host(ep: Endpoint, named: PeerId) -> (Connection, SendStream) {
-    let conn = ep.accept().await.unwrap().accept().unwrap().await.unwrap();
-    assert_eq!(conn.alpn(), ALPN);
-    let (mut send, recv) = conn.accept_bi().await.unwrap();
-    let mut state = RoomState::default();
-    join(&mut state, named, "host".into(), PeerAddr::default()).unwrap();
-    let guest = PeerId(*conn.remote_id().as_bytes());
-    let you = join(&mut state, guest, "ann".into(), PeerAddr::default()).unwrap();
-    assert_eq!(you, MemberIdx(1));
-    let welcome = encode_frame(&HostMsg::Welcome { you, state });
-    send.write_all(&welcome).await.unwrap();
-    // Kept open, so the guest's `Hello` finds a reader.
-    tokio::spawn(async move {
-        let _keep = (ep, recv);
-        std::future::pending::<()>().await
-    });
-    (conn, send)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

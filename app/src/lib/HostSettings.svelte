@@ -155,6 +155,15 @@
   </div>
 {/if}
 
+<label class="check">
+  <input type="checkbox" data-testid="settings-member-invites" checked={s.memberInvites} onchange={(e) => void store.saveSettings({ memberInvites: e.currentTarget.checked })} />
+  <span>
+    <span class="setting-label">Members' friends can ask to join</span>
+    <span class="help">While you host, your members can invite their Discord friends. Each one knocks, and you choose Admit or Deny, unless they are your Discord friend and Friends can walk in is on.</span>
+    <span class="help">While it is on, a friend of anyone in the room can learn this device's key, and the key does not expire when the setting is turned off. The key can reveal your network address.</span>
+  </span>
+</label>
+
 <style>
   .row { display: flex; align-items: center; gap: 10px; }
   .row select { flex: 1; min-width: 0; }
@@ -173,6 +182,11 @@
   .long { width: auto; min-width: 90px; }
   .chk { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; }
   .chk input { accent-color: var(--accent-strong); width: 16px; height: 16px; margin: 0; }
+  /* As PresenceSetting draws its boxes. */
+  .check { display: flex; align-items: flex-start; gap: 10px; margin-top: 12px; font-size: 13px; cursor: pointer; }
+  .check input { accent-color: var(--accent-strong); width: 16px; height: 16px; margin: 2px 0 0; flex: none; }
+  .check > span { display: flex; flex-direction: column; gap: 2px; }
+  .check .help { font-size: 12px; margin: 0; }
   .ordseg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 3px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); max-width: 360px; }
   .ordseg button { display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 86px; min-height: 40px; padding: 2px 8px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); line-height: 1.15; }
   .ordseg b { font-size: 13.5px; color: var(--text); }

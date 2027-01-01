@@ -79,6 +79,9 @@ class RoomStore {
   /** The invite panel's settings for new links. Each room starts with approval on. */
   linkSettings = $state<LinkSettings>({ ...DEFAULT_LINK_SETTINGS });
   invitePanel = $state(false);
+  inviteFriendsOpen = $state(false);
+  /** A Join from a room is asking whether its invite still stands. */
+  checkingInvite = $state(false);
   /** The lobby is connecting to join a room, not to host one. */
   joining = $state(false);
   /** While a join waits for the host: this device's code, which the host compares. */
@@ -92,9 +95,9 @@ class RoomStore {
   #gateEvents = 0;
   /** Invite links the OS handed the app, without their tickets. */
   inbox = $state<InboxView>(EMPTY_INBOX);
-  /** The friends the invite panel can invite, or null when not signed in with Discord. */
+  /** What the invite friends modal lists, or null until Rust says. */
   inviteFriends = $state<InviteFriendsView | null>(null);
-  /** The invites friends sent this lobby whose cards show: the ones not yet run out. */
+  /** The invites friends sent me whose cards show: the ones not yet run out. */
   friendInvites = $state<FriendInviteView[]>([]);
   /** The invites as Rust last said them. */
   #heardInvites: FriendInviteView[] = [];
@@ -562,7 +565,7 @@ class RoomStore {
       const view = await api.invitableFriends();
       if (this.#invitableEvents === seen && this.#rooms === room && this.phase === "room") this.inviteFriends = view;
     } catch {
-      // The invite panel lists no friends until the next change.
+      // The modal lists no friends until the next change.
     }
   }
 
@@ -858,15 +861,57 @@ class RoomStore {
     }
   }
   /** Joins the room of the friend who invited me. Never called without a click. Like the link
-   * card, it ignores a click just after the cards moved. */
-  joinFriendInvite(id: string) {
-    if (tooSoon(this.#friendInvitesAt, Date.now())) return Promise.resolve();
-    return this.#enter((out) => api.joinFriendInvite(id, this.name.trim(), out), false);
+   * card, it ignores a click just after the cards moved. From a room it first asks whether the
+   * invite still stands, then leaves as Leave does, so a host's room goes on with the next member:
+   * the card asks before that. */
+  async joinFriendInvite(id: string) {
+    if (tooSoon(this.#friendInvitesAt, Date.now()) || this.checkingInvite) return;
+    if (this.phase === "room") {
+      // In a room the knock cards sit above the invite cards, and move them.
+      if (tooSoon(this.#cardsAt, Date.now())) return;
+      this.checkingInvite = true;
+      try {
+        await api.checkFriendInvite(id);
+      } catch (e) {
+        this.#fail(e);
+        return;
+      } finally {
+        this.checkingInvite = false;
+      }
+      // The room can end while Rust asks, and then the lobby already says why.
+      if (this.phase === "room") await this.leave();
+    }
+    await this.#enter((out) => api.joinFriendInvite(id, this.name.trim(), out), false);
   }
   async dismissFriendInvite(id: string) {
     if (tooSoon(this.#friendInvitesAt, Date.now())) return;
     try {
       await api.dismissFriendInvite(id);
+    } catch (e) {
+      this.#fail(e);
+    }
+  }
+
+  async muteFriendInvites(id: string) {
+    if (tooSoon(this.#friendInvitesAt, Date.now())) return;
+    try {
+      await api.muteFriendInvites(id);
+    } catch (e) {
+      this.#fail(e);
+    }
+  }
+  /** Tells Rust whether the invite friends modal shows. A failure says nothing: after a Leave
+   * there is no room left to tell. */
+  askFriends(open: boolean) {
+    void api.inviteFriendsOpen(open).catch(() => {});
+  }
+  /** The modal's Copy link: the host's own link, or a member's. */
+  async copyFriendLink() {
+    if (this.view?.me === this.view?.host) return this.copyInvite();
+    try {
+      await api.copyMemberLink();
+      // The code in it is replaced every 10 minutes.
+      this.toast("Link copied. It works for up to 10 minutes, and the host may have to let them in.", "info");
     } catch (e) {
       this.#fail(e);
     }
@@ -1040,6 +1085,7 @@ class RoomStore {
     this.inviteFriends = null;
     clearTimeout(this.#cardTimer);
     this.invitePanel = false;
+    this.inviteFriendsOpen = false;
     this.reconnecting = false;
     this.#seatLevels.clear();
     this.seatDraft = {};

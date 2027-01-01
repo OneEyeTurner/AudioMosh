@@ -1,12 +1,12 @@
 import type { Meta } from "@storybook/svelte-vite";
-import type { InviteFriendsView } from "../../src/lib/friendInvites";
+import type { InviteFriendsView, InviteTo } from "../../src/lib/friendInvites";
 import { QUEUE_SOURCE } from "../../src/lib/util";
-import { echo, invitable, inviteView, miro, pax } from "../fixtures/friendInvites";
+import { bix, echo, friendInvite, inviteView, juno, longView, miro, online, pax, wren } from "../fixtures/friendInvites";
 import { members, queue, resumed, room, turns, type RoomSpec } from "../fixtures/room";
 import { defaultWorld, favorites, type World } from "../fixtures/world";
 import { emit } from "../tauri/backend";
 import Screen from "./Screen.svelte";
-import { drive, press, screen, screenMeta } from "./screen";
+import { drive, press, screen, screenMeta, type Page, type User } from "./screen";
 
 const meta = { ...screenMeta, title: "Screens/Room" } satisfies Meta<typeof Screen>;
 export default meta;
@@ -56,18 +56,13 @@ export const Multi = screen(
 
 export const StageFree = screen(inRoom({ stage: [], queue: [] }));
 
-export const Knock = screen(
-  inRoom(
-    {},
-    {
-      gate: {
-        invites: [{ id: 1, label: "Friday crew", createdMs: Date.now() - 600_000, expiresMs: Date.now() + 3_000_000, onePerson: false, uses: 3, approval: true }],
-        knocks: [{ id: 1, name: "Echo", device: "P9QD-3LRT", invite: 1, friend: null, inviteLabel: "Friday crew", inviteCreatedMs: Date.now() - 600_000, kickedBefore: false, sameName: false }],
-        known: 3,
-      },
-    },
-  ),
-);
+const knockGate = () => ({
+  invites: [{ id: 1, label: "Friday crew", createdMs: Date.now() - 600_000, expiresMs: Date.now() + 3_000_000, onePerson: false, uses: 3, approval: true }],
+  knocks: [{ id: 1, name: "Echo", device: "P9QD-3LRT", invite: 1, friend: null, inviteLabel: "Friday crew", inviteCreatedMs: Date.now() - 600_000, kickedBefore: false, sameName: false }],
+  known: 3,
+});
+
+export const Knock = screen(inRoom({}, { gate: knockGate() }));
 
 export const KnockFromFriend = screen(
   inRoom(
@@ -131,16 +126,56 @@ export const CrewVerified = screen(
   inRoomClick("crew-button"),
 );
 
-/** The invite panel of a host who signed in with Discord. */
-function invitePanel(view: InviteFriendsView, ...then: string[]) {
-  return screen(inRoom({}, { events: { "friends://invitable": view } }), inRoomClick("invite-menu", "invite-panel-open", ...then));
+/** The Invite friends modal. `me` 0 hosts. */
+function modal(name: string, view: InviteFriendsView, me = 0, then?: (page: Page, user: User) => Promise<void>) {
+  const play = drive(async (page, user) => {
+    await page.findByTestId("status-bar");
+    await press(page, user, ["invite-friends-open"]);
+    await then?.(page, user);
+  });
+  return { ...screen(inRoom({ me }, { events: { "friends://invitable": view } }), play), name: `Invite friends: ${name}` };
 }
 
-export const InviteFriendsDefault = { ...invitePanel(inviteView()), name: "Invite friends: Default" };
-export const InviteFriendsOneInvited = { ...invitePanel(inviteView(), "invite-friend-btn-juno"), name: "Invite friends: One Invited" };
-export const InviteFriendsRoomFull = { ...invitePanel(inviteView({ full: true })), name: "Invite friends: Room Full" };
-export const InviteFriendsNoFriendsAvailable = { ...invitePanel(inviteView({ friends: [] })), name: "Invite friends: No Friends Available" };
-export const InviteFriendsInAnotherRoom = {
-  ...invitePanel(inviteView({ friends: [invitable(miro, { inRoom: "Miro" }), invitable(pax, { inRoom: "Kit", invited: true }), invitable({ ...echo, picture: null }, { inRoom: "Fern" })] })),
-  name: "Invite friends: In Another Room",
+export const InviteFriendsHost = modal("Host default", inviteView());
+export const InviteFriendsMember = modal("Member default", inviteView(), 2);
+export const InviteFriendsOneInvited = modal("One invited", inviteView(), 0, (page, user) => press(page, user, ["invite-friend-btn-juno"]));
+export const InviteFriendsNeedsUpdate = modal("Needs an update", inviteView({ online: [online(echo), online(juno, { offer: "update" }), online(pax, { offer: "invited" })] }), 2);
+export const InviteFriendsInAnotherRoom = modal(
+  "In another room",
+  inviteView({
+    online: [
+      online(miro, { where: { kind: "room", host: "Miro" } }),
+      online(pax, { where: { kind: "room", host: "Kit" }, offer: "invited" }),
+      online({ ...wren, picture: null }, { where: { kind: "room", host: null } }),
+    ],
+  }),
+);
+export const InviteFriendsLongList = modal("Long list folded", longView());
+export const InviteFriendsSearch = modal("Search", longView(), 0, async (page, user) => {
+  await user.type(await page.findByTestId("invite-friends-search"), "ec");
+});
+export const InviteFriendsRoomFull = modal("Room full", inviteView({ blocked: "full" }));
+export const InviteFriendsHostOff = modal("Host has not let members invite", inviteView({ blocked: "host" }), 2);
+export const InviteFriendsSignedOut = modal("Signed out", { kind: "signedOut" });
+export const InviteFriendsNoneOnline = modal("No friends online", inviteView({ online: [] }));
+export const InviteFriendsLooking = modal("Looking", inviteView({ online: [], looking: true }));
+
+const invited = (to: InviteTo = { kind: "own" }) => ({ "friends://invites": [friendInvite(bix, 3, 16, to)] });
+
+export const InvitePromptGuest = { ...screen(inRoom({ me: 2 }, { events: invited() })), name: "Invite prompt: In a room as a guest" };
+export const InvitePromptHostConfirm = {
+  ...screen(
+    inRoom({ members: members().slice(0, 3) }, { events: invited({ kind: "member", host: "Miro" }) }),
+    drive(async (page, user) => {
+      await page.findByTestId("status-bar");
+      // The store ignores a press just after the cards move, and this one only asks.
+      await press(page, user, ["friend-invite-join-bix"]);
+    }),
+  ),
+  name: "Invite prompt: Host after one press on Join",
 };
+export const InvitePromptMany = {
+  ...screen(inRoom({ me: 2 }, { events: { "friends://invites": [bix, echo, juno, miro].map((from) => friendInvite(from, 3, 16, { kind: "own" })) } })),
+  name: "Invite prompt: Four at once, two shown",
+};
+export const InvitePromptWithKnock = { ...screen(inRoom({}, { gate: knockGate(), events: invited({ kind: "member", host: null }) })), name: "Invite prompt: With a knock card" };

@@ -26,6 +26,7 @@
   "discordJoin": true,
   "discordJoinSet": true,
   "discordJoinMembers": false,
+  "memberInvites": false,
   "friendsWalkIn": false,
   "friendsFindMe": false,
   "avatar": {

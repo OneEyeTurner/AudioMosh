@@ -30,10 +30,14 @@ pub mod v30;
 pub mod v31;
 
 /// The newest protocol version, which this build offers first.
-pub const ALPN: &[u8] = b"audiomosh/35";
+pub const ALPN: &[u8] = b"audiomosh/36";
+/// The protocol of the builds with the host's join code for its members' Discord profiles, which
+/// this build still speaks: it differs only in the message it lacks (see [`Message::since`]), the
+/// host's code for its members' friend invites.
+pub const ALPN_35: &[u8] = b"audiomosh/35";
 /// The protocol of the builds whose guests bring a pass, which this build still speaks: it differs
-/// only in the message it lacks (see [`Message::since`]), the host's join code for its members'
-/// Discord profiles. 33 and 34 are the friend link and the watch, which are no room versions.
+/// only in the messages it lacks (see [`Message::since`]), the host's two join codes. 33, 34 and 37
+/// are the friend link and the two names of the watch, which are no room versions.
 pub const ALPN_32: &[u8] = b"audiomosh/32";
 /// The protocol of the builds whose members can only listen, which this build still speaks: its
 /// `Hello` carries no pass and its room state does not say who is verified (see [`v31`]).
@@ -75,9 +79,9 @@ pub const ALPN_21: &[u8] = b"audiomosh/21";
 /// The protocol of AudioMosh 0.4.0, which this build still speaks.
 pub const ALPN_20: &[u8] = b"audiomosh/20";
 /// Every protocol this build speaks, newest first: the order an accepting endpoint prefers.
-pub const ALPNS: [&[u8]; 14] = [
-    ALPN, ALPN_32, ALPN_31, ALPN_30, ALPN_29, ALPN_28, ALPN_27, ALPN_26, ALPN_25, ALPN_24, ALPN_23,
-    ALPN_22, ALPN_21, ALPN_20,
+pub const ALPNS: [&[u8]; 15] = [
+    ALPN, ALPN_35, ALPN_32, ALPN_31, ALPN_30, ALPN_29, ALPN_28, ALPN_27, ALPN_26, ALPN_25, ALPN_24,
+    ALPN_23, ALPN_22, ALPN_21, ALPN_20,
 ];
 
 /// A protocol version this build speaks. A connection speaks the one its ALPN negotiated, and
@@ -115,15 +119,19 @@ pub enum Version {
     /// `audiomosh/35`: the host's join code for its members' Discord profiles (see
     /// [`HostMsg::ProfileJoin`]).
     V35,
+    /// `audiomosh/36`: the host's code for its members' friend invites (see
+    /// [`HostMsg::MemberInvite`]).
+    V36,
 }
 
 impl Version {
-    pub const NEWEST: Version = Version::V35;
+    pub const NEWEST: Version = Version::V36;
 
     /// The version a negotiated ALPN names, or `None` for one this build does not speak.
     pub fn from_alpn(alpn: &[u8]) -> Option<Version> {
         match alpn {
-            ALPN => Some(Version::V35),
+            ALPN => Some(Version::V36),
+            ALPN_35 => Some(Version::V35),
             ALPN_32 => Some(Version::V32),
             ALPN_31 => Some(Version::V31),
             ALPN_30 => Some(Version::V30),
@@ -158,6 +166,7 @@ impl Version {
             Version::V31 => 31,
             Version::V32 => 32,
             Version::V35 => 35,
+            Version::V36 => 36,
         }
     }
 }
@@ -434,10 +443,15 @@ pub enum HostMsg {
     /// The receiver believes only a code that names the key of the connection it came on. Since
     /// [`Version::V35`]; an older member is sent nothing.
     ProfileJoin(Option<ProfileJoinCode>),
+    /// The code of the invite the host keeps for its members' friends, or `None` while its members
+    /// may invite nobody. After `Welcome`, once when there is one, then whenever it changes. The
+    /// receiver believes only a code that names the key of the connection it came on. Since
+    /// [`Version::V36`]; an older member is sent nothing.
+    MemberInvite(Option<ProfileJoinCode>),
 }
 
-/// The join code of the host's Discord invite: a ticket with no address, as `mosh2` and lowercase
-/// base32. It carries an invite token, so `Debug` never prints it.
+/// The join code of an invite the host makes for its members to pass on: a ticket with no address,
+/// as `mosh2` and lowercase base32. It carries an invite token, so `Debug` never prints it.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ProfileJoinCode(String);
@@ -651,7 +665,9 @@ impl Message for HostMsg {
             HostMsg::Busy(_) => Ok(()),
             HostMsg::Turns(t) => check_turns(t),
             HostMsg::Delays(table) => latency::check(table).map_err(WireError::Limit),
-            HostMsg::ProfileJoin(code) => code.as_ref().map_or(Ok(()), ProfileJoinCode::check),
+            HostMsg::ProfileJoin(code) | HostMsg::MemberInvite(code) => {
+                code.as_ref().map_or(Ok(()), ProfileJoinCode::check)
+            }
         }
     }
 
@@ -677,6 +693,7 @@ impl Message for HostMsg {
             HostMsg::Turns(_) => Version::V27,
             HostMsg::Delays(_) => Version::V30,
             HostMsg::ProfileJoin(_) => Version::V35,
+            HostMsg::MemberInvite(_) => Version::V36,
         }
     }
 
@@ -1583,6 +1600,8 @@ mod tests {
             ),
             HostMsg::ProfileJoin(None),
             HostMsg::ProfileJoin(Some(join_code(MAX_JOIN_CODE_CHARS))),
+            HostMsg::MemberInvite(None),
+            HostMsg::MemberInvite(Some(join_code(MAX_JOIN_CODE_CHARS))),
             HostMsg::Delays(vec![]),
             HostMsg::Delays(
                 (0..MAX_MEMBERS as u8)
@@ -2170,7 +2189,8 @@ mod tests {
     #[test]
     fn each_alpn_names_its_version_and_the_newest_comes_first() {
         let alpns = [
-            b"audiomosh/35".as_slice(),
+            b"audiomosh/36".as_slice(),
+            b"audiomosh/35",
             b"audiomosh/32",
             b"audiomosh/31",
             b"audiomosh/30",
@@ -2187,8 +2207,9 @@ mod tests {
         ];
         assert_eq!(ALPNS, alpns);
         assert_eq!(Version::from_alpn(ALPN), Some(Version::NEWEST));
-        assert_eq!(Version::NEWEST, Version::V35);
-        assert_eq!(Version::from_alpn(ALPN), Some(Version::V35));
+        assert_eq!(Version::NEWEST, Version::V36);
+        assert_eq!(Version::from_alpn(ALPN), Some(Version::V36));
+        assert_eq!(Version::from_alpn(ALPN_35), Some(Version::V35));
         assert_eq!(Version::from_alpn(ALPN_32), Some(Version::V32));
         assert_eq!(Version::from_alpn(ALPN_31), Some(Version::V31));
         assert_eq!(Version::from_alpn(ALPN_30), Some(Version::V30));
@@ -2214,6 +2235,7 @@ mod tests {
                 && Version::V30 < Version::V31
                 && Version::V31 < Version::V32
                 && Version::V32 < Version::V35
+                && Version::V35 < Version::V36
         );
         for alpn in ALPNS {
             let number = std::str::from_utf8(&alpn[b"audiomosh/".len()..]).unwrap();
@@ -2226,6 +2248,7 @@ mod tests {
             &b"audiomosh/19"[..],
             b"audiomosh/33",
             b"audiomosh/34",
+            b"audiomosh/37",
             b"audiomosh/2",
             b"",
         ] {
@@ -2303,10 +2326,10 @@ mod tests {
         ProfileJoinCode::new(format!("mosh2{}", "a".repeat(chars - 5))).unwrap()
     }
 
-    /// The join code goes last in `HostMsg`, so every older message keeps its bytes, and a
+    /// The join code came after `Delays` in `HostMsg`, so every older message keeps its bytes, and a
     /// connection before `/35` neither sends nor reads it.
     #[test]
-    fn the_profile_join_goes_last_and_needs_35() {
+    fn the_profile_join_keeps_its_bytes_and_needs_35() {
         let code = HostMsg::ProfileJoin(Some(join_code(7)));
         let none = HostMsg::ProfileJoin(None);
         assert_eq!(
@@ -2318,19 +2341,44 @@ mod tests {
             postcard::to_stdvec(&HostMsg::Delays(vec![])).unwrap(),
             [18, 0]
         );
-        for m in [&code, &none] {
-            assert_eq!(m.since(), Version::V35, "{m:?}");
+        needs(Version::V35, &[code, none]);
+    }
+
+    /// The member invite code goes last in `HostMsg`, so every older message keeps its bytes, and a
+    /// connection before `/36` neither sends nor reads it.
+    #[test]
+    fn the_member_invite_goes_last_and_needs_36() {
+        let code = HostMsg::MemberInvite(Some(join_code(7)));
+        let none = HostMsg::MemberInvite(None);
+        assert_eq!(
+            hex(&postcard::to_stdvec(&code).unwrap()),
+            "1401076d6f7368326161"
+        );
+        assert_eq!(hex(&postcard::to_stdvec(&none).unwrap()), "1400");
+        needs(Version::V36, &[code, none]);
+    }
+
+    /// A message that came with `first`: an older connection is neither sent it nor reads it.
+    fn needs(first: Version, msgs: &[HostMsg]) {
+        for m in msgs {
+            assert_eq!(m.since(), first, "{m:?}");
             assert_eq!(m.older(), None, "{m:?}");
-            for old in spoken(..Version::V35) {
+            for old in spoken(..first) {
                 assert_eq!(encode_frame_for(m, old), None, "{m:?} on {old:?}");
                 let mut d = FrameDecoder::<HostMsg>::speaking(old);
                 d.push(&encode_frame(m));
                 assert_eq!(d.next_msg(), Err(WireError::TooNew), "{m:?} on {old:?}");
             }
-            assert_eq!(encode_frame_for(m, Version::V35), Some(encode_frame(m)));
-            let mut d = FrameDecoder::<HostMsg>::speaking(Version::V35);
-            d.push(&encode_frame(m));
-            assert_eq!(d.next_msg(), Ok(Some(m.clone())), "{m:?}");
+            for new in spoken(first..) {
+                assert_eq!(
+                    encode_frame_for(m, new),
+                    Some(encode_frame(m)),
+                    "{m:?} on {new:?}"
+                );
+                let mut d = FrameDecoder::<HostMsg>::speaking(new);
+                d.push(&encode_frame(m));
+                assert_eq!(d.next_msg(), Ok(Some(m.clone())), "{m:?} on {new:?}");
+            }
         }
     }
 
@@ -2347,14 +2395,23 @@ mod tests {
             format!("mosh2{}", "a".repeat(MAX_JOIN_CODE_CHARS - 4)),
         ] {
             assert!(ProfileJoinCode::new(bad.clone()).is_err(), "{bad}");
-            rejected(&HostMsg::ProfileJoin(Some(ProfileJoinCode(bad))));
+            rejected(&HostMsg::ProfileJoin(Some(ProfileJoinCode(bad.clone()))));
+            rejected(&HostMsg::MemberInvite(Some(ProfileJoinCode(bad))));
         }
-        let longest = HostMsg::ProfileJoin(Some(join_code(MAX_JOIN_CODE_CHARS)));
-        assert!(longest.validate().is_ok());
-        assert_eq!(
-            format!("{longest:?}"),
-            "ProfileJoin(Some(ProfileJoinCode(..)))"
-        );
+        let longest = join_code(MAX_JOIN_CODE_CHARS);
+        for (msg, printed) in [
+            (
+                HostMsg::ProfileJoin(Some(longest.clone())),
+                "ProfileJoin(Some(ProfileJoinCode(..)))",
+            ),
+            (
+                HostMsg::MemberInvite(Some(longest)),
+                "MemberInvite(Some(ProfileJoinCode(..)))",
+            ),
+        ] {
+            assert!(msg.validate().is_ok());
+            assert_eq!(format!("{msg:?}"), printed);
+        }
     }
 
     fn delay(rtt_ms: u16, own_ms: Option<u16>) -> Delay {

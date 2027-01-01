@@ -66,6 +66,10 @@ pub enum Cmd {
         /// number may.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..=16))]
         invite_uses: Option<u16>,
+        /// Let members invite their friends: share with them the code of a second invite, which
+        /// everyone knocks on. Its code lasts 15 minutes, and this CLI does not make another.
+        #[arg(long)]
+        member_invites: bool,
         #[command(flatten)]
         common: Common,
     },
@@ -97,6 +101,10 @@ pub enum Cmd {
         /// Seconds to stay, default until Ctrl-C.
         #[arg(long, value_parser = parse_duration)]
         duration: Option<Duration>,
+        /// Join the first invite that arrives: a host's on its key, a member's with the code
+        /// fetched from that member, knocking if the host says so. Plays nothing.
+        #[arg(long)]
+        join_invites: bool,
     },
     /// List apps that can be captured.
     Apps,
@@ -183,6 +191,10 @@ pub struct Common {
     pub relays: RelayArg,
     #[command(flatten)]
     pub friends: crate::friends::FriendArgs,
+    /// Invite this friend once they answer from the room: as its host, or on a guest with the
+    /// host's member code once it is here.
+    #[arg(long, value_name = "ID", requires = "pass_service")]
+    pub invite_friend: Option<u64>,
     /// How often this member's alien speaks on its own: off, rare or lively. Off by default, so
     /// a headless peer keeps quiet unless asked.
     #[arg(long, value_parser = parse_chatter, default_value = "off")]

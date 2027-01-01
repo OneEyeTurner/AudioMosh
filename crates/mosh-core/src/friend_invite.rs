@@ -1,4 +1,4 @@
-//! Friend invites: a host asks a Discord friend whose app is open into the room.
+//! Friend invites: a host, or a member of its room, asks a Discord friend whose app is open in.
 //!
 //! The host sends an [`Invite`] over the friend link ([`crate::friend`]) and notes the friend in
 //! [`Invited`], which lets that friend in with no link and no knock. [`crate::friend::hear_invite`]
@@ -6,11 +6,15 @@
 //! the friend joins by dialing the device the invite came from, taking the host's name from their
 //! own friends list.
 //!
+//! A member's invite is [`crate::friend::MemberInvite`] and goes into the same [`Inbox`] with its
+//! [`Via`]. It lets nobody in: the friend fetches the host's code from the member and knocks. The
+//! member notes whom it invited in [`Sent`].
+//!
 //! A lifetime ends at its `expires_at_ms`: the thing counts while `now_ms < expires_at_ms`.
 
 use thiserror::Error;
 
-use crate::friend::Invite;
+use crate::friend::{HostTag, Invite};
 use crate::ids::PeerId;
 use crate::pass::{DiscordId, VerifiedPass};
 
@@ -22,7 +26,7 @@ pub const MAX_INVITES_PER_WINDOW: usize = 3;
 pub const INVITE_WINDOW_MS: u64 = 10 * 60 * 1000;
 /// Friends a lobby tracks at once. One more pushes out the one heard from longest ago.
 pub const MAX_SENDERS: usize = 256;
-/// Friends a room has invited at once. One more pushes out the oldest invite.
+/// Friends a room, or a member, has invited at once. One more pushes out the oldest invite.
 pub const MAX_INVITED: usize = 64;
 
 /// Why a lobby ignored an invite. The sender is told nothing.
@@ -30,13 +34,25 @@ pub const MAX_INVITED: usize = 64;
 #[error("the sender has sent too many invites")]
 pub struct TooOften;
 
+/// Whether an invite came from its room's host or from a member of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Via {
+    Host,
+    /// `tag` names the room's host to the receiver.
+    Member {
+        tag: HostTag,
+    },
+}
+
 /// An invite a lobby shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pending {
     pub from: DiscordId,
-    /// The device to dial.
+    /// The device the invite came from: a host's is the one to dial, a member's the one to fetch
+    /// the code from.
     pub host: PeerId,
     pub invite: Invite,
+    pub via: Via,
     pub expires_at_ms: u64,
 }
 
@@ -57,12 +73,14 @@ pub struct Inbox {
 }
 
 impl Inbox {
-    /// Takes an invite that [`crate::friend::hear_invite`] believed. A friend's new invite
-    /// replaces their old one. A refused one does not count against the rate.
+    /// Takes an invite that [`crate::friend::hear_invite`] or
+    /// [`crate::friend::hear_member_invite`] believed. A friend's new invite replaces their old
+    /// one, of either kind, and both count against one rate. A refused one does not count.
     pub fn receive(
         &mut self,
         from: &VerifiedPass,
         invite: Invite,
+        via: Via,
         now_ms: u64,
     ) -> Result<(), TooOften> {
         self.prune(now_ms);
@@ -83,6 +101,7 @@ impl Inbox {
             from: who,
             host,
             invite,
+            via,
             expires_at_ms: now_ms.saturating_add(INVITE_TTL_MS),
         });
         if self.senders.len() >= MAX_SENDERS {
@@ -122,10 +141,33 @@ impl Inbox {
         self.senders.retain(|s| is_friend(s.from));
     }
 
-    /// Removes the invites into `host`'s room, for when that room has closed.
+    /// What one answer or Now from `device` does to the invites, of either kind. `room` is the
+    /// tag it named, if it is in a room, and `own` is [`HostTag::of`] `device` and this app, the
+    /// tag it names when it is the host.
+    pub fn heard(&mut self, device: &PeerId, room: Option<HostTag>, own: HostTag) {
+        if room != Some(own) {
+            self.withdraw(device);
+        }
+        self.withdraw_member(device, room);
+    }
+
+    /// Removes the invite `host` sent into its own room, for when that room has closed.
     pub fn withdraw(&mut self, host: &PeerId) {
+        self.remove_if(|pending| pending.host == *host && pending.via == Via::Host);
+    }
+
+    /// Removes the invite the member `device` sent, unless `room`, the tag of the room it is in
+    /// now, is the one it invited into.
+    pub fn withdraw_member(&mut self, device: &PeerId, room: Option<HostTag>) {
+        self.remove_if(|pending| {
+            pending.host == *device
+                && matches!(pending.via, Via::Member { tag } if room != Some(tag))
+        });
+    }
+
+    fn remove_if(&mut self, gone: impl Fn(&Pending) -> bool) {
         for sender in &mut self.senders {
-            sender.pending.take_if(|pending| pending.host == *host);
+            sender.pending.take_if(|pending| gone(pending));
         }
     }
 
@@ -198,6 +240,27 @@ impl Invited {
     }
 }
 
+/// The friends a member has invited, to show it whom it asked. It admits nobody: the host's gate
+/// does not know of a member's invite.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sent(Invited);
+
+impl Sent {
+    /// Notes an invite to `friend`, or restarts its time.
+    pub fn note(&mut self, friend: DiscordId, now_ms: u64) {
+        self.0.invite(friend, now_ms);
+    }
+
+    /// The friends whose invite stands, the one invited longest ago first.
+    pub fn standing(&self, now_ms: u64) -> Vec<DiscordId> {
+        self.0.pending(now_ms)
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use ed25519_dalek::{Signer, SigningKey};
@@ -255,13 +318,14 @@ mod tests {
     fn a_friends_invite_is_pending() {
         let mut inbox = Inbox::default();
         let pass = friend(1);
-        inbox.receive(&pass, INVITE, NOW).unwrap();
+        inbox.receive(&pass, INVITE, Via::Host, NOW).unwrap();
         assert_eq!(
             inbox.pending(NOW),
             [Pending {
                 from: pass.discord(),
                 host: device(1),
                 invite: INVITE,
+                via: Via::Host,
                 expires_at_ms: NOW + INVITE_TTL_MS,
             }]
         );
@@ -271,15 +335,15 @@ mod tests {
     fn a_new_invite_replaces_the_old_one_and_goes_last() {
         let mut inbox = Inbox::default();
         let (one, two) = (friend(1), friend(2));
-        inbox.receive(&one, INVITE, NOW).unwrap();
-        inbox.receive(&two, INVITE, NOW + 1).unwrap();
+        inbox.receive(&one, INVITE, Via::Host, NOW).unwrap();
+        inbox.receive(&two, INVITE, Via::Host, NOW + 1).unwrap();
         assert_eq!(senders(&inbox, NOW + 1), [one.discord(), two.discord()]);
 
         let fuller = Invite {
             headcount: 3,
             ..INVITE
         };
-        inbox.receive(&one, fuller, NOW + 2).unwrap();
+        inbox.receive(&one, fuller, Via::Host, NOW + 2).unwrap();
         assert_eq!(senders(&inbox, NOW + 2), [two.discord(), one.discord()]);
         let renewed = inbox.pending(NOW + 2)[1];
         assert_eq!(renewed.invite, fuller);
@@ -290,7 +354,7 @@ mod tests {
     fn an_invite_ends_at_its_expiry() {
         let mut inbox = Inbox::default();
         let pass = friend(1);
-        inbox.receive(&pass, INVITE, NOW).unwrap();
+        inbox.receive(&pass, INVITE, Via::Host, NOW).unwrap();
         let end = NOW + INVITE_TTL_MS;
         assert_eq!(inbox.pending(end - 1).len(), 1);
         assert_eq!(inbox.pending(end), []);
@@ -301,7 +365,7 @@ mod tests {
     fn take_gives_the_invite_once() {
         let mut inbox = Inbox::default();
         let pass = friend(1);
-        inbox.receive(&pass, INVITE, NOW).unwrap();
+        inbox.receive(&pass, INVITE, Via::Host, NOW).unwrap();
         let end = NOW + INVITE_TTL_MS;
         let taken = inbox.take(pass.discord(), end - 1).unwrap();
         assert_eq!(taken.host, device(1));
@@ -313,13 +377,13 @@ mod tests {
     fn dismiss_removes_one_invite_and_keeps_the_rate() {
         let mut inbox = Inbox::default();
         let (one, two) = (friend(1), friend(2));
-        inbox.receive(&two, INVITE, NOW).unwrap();
+        inbox.receive(&two, INVITE, Via::Host, NOW).unwrap();
         for _ in 0..MAX_INVITES_PER_WINDOW {
-            inbox.receive(&one, INVITE, NOW).unwrap();
+            inbox.receive(&one, INVITE, Via::Host, NOW).unwrap();
             inbox.dismiss(one.discord());
         }
         assert_eq!(senders(&inbox, NOW), [two.discord()]);
-        assert_eq!(inbox.receive(&one, INVITE, NOW), Err(TooOften));
+        assert_eq!(inbox.receive(&one, INVITE, Via::Host, NOW), Err(TooOften));
     }
 
     #[test]
@@ -327,25 +391,106 @@ mod tests {
         let mut inbox = Inbox::default();
         let (one, two) = (friend(1), friend(2));
         for _ in 0..MAX_INVITES_PER_WINDOW {
-            inbox.receive(&one, INVITE, NOW).unwrap();
+            inbox.receive(&one, INVITE, Via::Host, NOW).unwrap();
         }
-        inbox.receive(&two, INVITE, NOW).unwrap();
+        inbox.receive(&two, INVITE, Via::Host, NOW).unwrap();
 
         inbox.retain(|who| who != one.discord());
         assert_eq!(senders(&inbox, NOW), [two.discord()]);
         assert_eq!(inbox.take(one.discord(), NOW), None);
         // Friends again, they start with a clean slate.
-        assert_eq!(inbox.receive(&one, INVITE, NOW), Ok(()));
+        assert_eq!(inbox.receive(&one, INVITE, Via::Host, NOW), Ok(()));
     }
 
     #[test]
     fn withdraw_removes_the_invites_into_one_room() {
         let mut inbox = Inbox::default();
         let (one, two) = (friend(1), friend(2));
-        inbox.receive(&one, INVITE, NOW).unwrap();
-        inbox.receive(&two, INVITE, NOW).unwrap();
+        inbox.receive(&one, INVITE, Via::Host, NOW).unwrap();
+        inbox.receive(&two, INVITE, Via::Host, NOW).unwrap();
         inbox.withdraw(&device(1));
         assert_eq!(senders(&inbox, NOW), [two.discord()]);
+    }
+
+    const TAG: HostTag = HostTag([2; 32]);
+    const MEMBER: Via = Via::Member { tag: TAG };
+
+    #[test]
+    fn a_friend_holds_one_invite_of_either_kind_and_both_share_the_rate() {
+        let mut inbox = Inbox::default();
+        let pass = friend(1);
+        for via in [Via::Host, MEMBER, Via::Host] {
+            inbox.receive(&pass, INVITE, via, NOW).unwrap();
+            let held: Vec<_> = inbox.pending(NOW).iter().map(|p| p.via).collect();
+            assert_eq!(held, [via]);
+        }
+        assert_eq!(inbox.receive(&pass, INVITE, MEMBER, NOW), Err(TooOften));
+        assert_eq!(inbox.pending(NOW)[0].via, Via::Host);
+    }
+
+    #[test]
+    fn an_answer_ends_an_invite_unless_it_names_the_room_invited_into() {
+        let own = HostTag([1; 32]);
+        for (via, room, stands) in [
+            (Via::Host, Some(own), true),
+            (Via::Host, Some(TAG), false),
+            (Via::Host, None, false),
+            (MEMBER, Some(TAG), true),
+            (MEMBER, Some(own), false),
+            (MEMBER, None, false),
+        ] {
+            let mut inbox = Inbox::default();
+            let (one, two) = (friend(1), friend(2));
+            inbox.receive(&one, INVITE, via, NOW).unwrap();
+            inbox.receive(&two, INVITE, via, NOW).unwrap();
+            inbox.heard(&device(1), room, own);
+            let left = match stands {
+                true => vec![one.discord(), two.discord()],
+                false => vec![two.discord()],
+            };
+            assert_eq!(senders(&inbox, NOW), left, "{via:?} {room:?}");
+        }
+    }
+
+    #[test]
+    fn each_withdraw_leaves_the_other_kind_alone() {
+        let mut inbox = Inbox::default();
+        let (one, two) = (friend(1), friend(2));
+        inbox.receive(&one, INVITE, MEMBER, NOW).unwrap();
+        inbox.receive(&two, INVITE, Via::Host, NOW).unwrap();
+        inbox.withdraw(&device(1));
+        inbox.withdraw_member(&device(2), None);
+        inbox.withdraw_member(&device(1), Some(TAG));
+        assert_eq!(senders(&inbox, NOW), [one.discord(), two.discord()]);
+        inbox.withdraw_member(&device(1), None);
+        assert_eq!(senders(&inbox, NOW), [two.discord()]);
+    }
+
+    #[test]
+    fn a_sent_invite_stands_until_its_expiry_and_sending_again_restarts_it() {
+        let mut sent = Sent::default();
+        sent.note(id(1), NOW);
+        sent.note(id(2), NOW + 1);
+        assert_eq!(sent.standing(NOW + INVITE_TTL_MS - 1), [id(1), id(2)]);
+        assert_eq!(sent.standing(NOW + INVITE_TTL_MS), [id(2)]);
+
+        sent.note(id(1), NOW + 10);
+        assert_eq!(sent.standing(NOW + 10), [id(2), id(1)]);
+        assert_eq!(sent.standing(NOW + INVITE_TTL_MS + 9), [id(1)]);
+        assert_eq!(sent.standing(NOW + INVITE_TTL_MS + 10), []);
+
+        sent.clear();
+        assert_eq!(sent.standing(NOW + 10), []);
+    }
+
+    #[test]
+    fn a_full_sent_list_forgets_the_oldest_invite() {
+        let mut sent = Sent::default();
+        for n in 0..=MAX_INVITED as u64 {
+            sent.note(id(n), NOW);
+        }
+        let kept: Vec<_> = (1..=MAX_INVITED as u64).map(id).collect();
+        assert_eq!(sent.standing(NOW), kept);
     }
 
     #[test]
@@ -353,16 +498,19 @@ mod tests {
         let mut inbox = Inbox::default();
         let pass = friend(1);
         for at in [0, 1, 2] {
-            inbox.receive(&pass, INVITE, NOW + at).unwrap();
+            inbox.receive(&pass, INVITE, Via::Host, NOW + at).unwrap();
         }
         let end = NOW + INVITE_WINDOW_MS;
         for at in [NOW + 3, end - 1] {
-            assert_eq!(inbox.receive(&pass, INVITE, at), Err(TooOften));
+            assert_eq!(inbox.receive(&pass, INVITE, Via::Host, at), Err(TooOften));
         }
-        assert_eq!(inbox.receive(&friend(2), INVITE, end - 1), Ok(()));
+        assert_eq!(
+            inbox.receive(&friend(2), INVITE, Via::Host, end - 1),
+            Ok(())
+        );
         // The first invite has left the window, and the refused ones never entered it.
-        assert_eq!(inbox.receive(&pass, INVITE, end), Ok(()));
-        assert_eq!(inbox.receive(&pass, INVITE, end), Err(TooOften));
+        assert_eq!(inbox.receive(&pass, INVITE, Via::Host, end), Ok(()));
+        assert_eq!(inbox.receive(&pass, INVITE, Via::Host, end), Err(TooOften));
     }
 
     #[test]
@@ -372,7 +520,9 @@ mod tests {
             .map(|n| verified(n, device(1)))
             .collect();
         for (at, pass) in passes.iter().enumerate() {
-            inbox.receive(pass, INVITE, NOW + at as u64).unwrap();
+            inbox
+                .receive(pass, INVITE, Via::Host, NOW + at as u64)
+                .unwrap();
         }
         let expected: Vec<_> = passes[1..].iter().map(VerifiedPass::discord).collect();
         assert_eq!(senders(&inbox, NOW + MAX_SENDERS as u64), expected);

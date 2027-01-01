@@ -1,7 +1,7 @@
 // Discord friends for the invite stories. Every name is made up, and each picture is a small
 // drawing in a data URI, as the app's CSP lets no remote image in.
 import type { FriendSeen } from "../../src/lib/friends";
-import type { FriendInviteView, InvitableFriend, InviteFriendsView } from "../../src/lib/friendInvites";
+import type { FriendInviteView, InviteFriendsView, InviteTo, OnlineFriend } from "../../src/lib/friendInvites";
 
 const uri = (body: string) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">${body}</svg>`)}`;
 
@@ -35,11 +35,42 @@ export const wren = face("wren", "Wren", "wrenly");
 export const miro = face("miro", "Miro", "miro_ok");
 export const bix = face("bix", "Bix", "bix.wav");
 
-export const invitable = (f: FriendSeen, over: Partial<InvitableFriend> = {}): InvitableFriend => ({ ...f, inRoom: null, invited: false, ...over });
+const NAMES = [
+  "Ash", "Bo", "Cass", "Dara", "Eli", "Fern", "Gus", "Hollis", "Ines", "Jude", "Kit", "Lior",
+  "Mads", "Nico", "Odette", "Priya", "Quill", "Remy", "Sable", "Tamsin", "Umi", "Vesper",
+];
+const FILLS = ["#7c3aed", "#0e7490", "#be185d", "#b45309", "#3b7d4f", "#5865f2"];
 
-/** Four friends in no room and one in another. */
-export function inviteView(over: Partial<InviteFriendsView> = {}): InviteFriendsView {
-  return { friends: [...[echo, juno, pax, wren].map((f) => invitable(f)), invitable(miro, { inRoom: "Miro" })], full: false, ...over };
+/** `n` more made-up friends. Every fourth has no picture. */
+function crowd(n: number): FriendSeen[] {
+  return NAMES.slice(0, n).map((name, i) => ({
+    key: name.toLowerCase(),
+    name,
+    handle: `${name.toLowerCase()}.${["wav", "fm", "ogg"][i % 3]}`,
+    picture: i % 4 === 3 ? null : uri(`<rect width="64" height="64" fill="${FILLS[i % FILLS.length]}"/><circle cx="${20 + (i % 3) * 12}" cy="${22 + (i % 2) * 16}" r="${14 + (i % 4) * 3}" fill="#fde68a"/>`),
+  }));
 }
 
-export const friendInvite = (from: FriendSeen, count: number, cap: number): FriendInviteView => ({ from, count, cap, expiresMs: Date.now() + 600_000 });
+export const online = (f: FriendSeen, over: Partial<OnlineFriend> = {}): OnlineFriend => ({ ...f, where: { kind: "open" }, offer: "invite", ...over });
+
+type Friends = Extract<InviteFriendsView, { kind: "friends" }>;
+
+/** Four friends in no room and one in another, and two who are not online. */
+export function inviteView(over: Partial<Friends> = {}): InviteFriendsView {
+  return {
+    kind: "friends",
+    online: [echo, juno, miro, pax, wren].map((f) => online(f, f === miro ? { where: { kind: "room", host: "Miro" } } : {})),
+    offline: crowd(2),
+    blocked: null,
+    looking: false,
+    ...over,
+  };
+}
+
+/** Enough friends that both sections fold. */
+export function longView(): InviteFriendsView {
+  const more = crowd(NAMES.length);
+  return inviteView({ online: [...[echo, juno, miro, pax, wren], ...more.slice(0, 7)].map((f) => online(f)), offline: more.slice(7) });
+}
+
+export const friendInvite = (from: FriendSeen, count: number, cap: number, to: InviteTo = { kind: "own" }): FriendInviteView => ({ from, to, count, cap, expiresMs: Date.now() + 600_000 });

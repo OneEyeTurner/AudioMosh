@@ -110,6 +110,8 @@ pub(crate) struct Router {
     /// The join code this host shares with its members. This host's own channel: the room handle
     /// shows a guest the code another host sent, never its own.
     pub profile_join: watch::Sender<Option<ProfileJoinCode>>,
+    /// The join code this host shares for its members' friends to knock with.
+    pub member_invite: watch::Sender<Option<ProfileJoinCode>>,
     pub sinks: RwLock<HashMap<MemberIdx, Sink>>,
     buckets: Mutex<HashMap<StreamKey, Bucket>>,
     drops: Counters,
@@ -139,6 +141,7 @@ impl Router {
             at_work,
             delays,
             profile_join: watch::channel(None).0,
+            member_invite: watch::channel(None).0,
             sinks: RwLock::default(),
             buckets: Mutex::default(),
             drops: Counters::default(),

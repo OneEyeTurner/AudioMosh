@@ -79,9 +79,10 @@ async fn cli() -> Result<()> {
             identity: path,
             relays,
             duration,
+            join_invites,
         } => {
             let secret = identity(path.as_ref(), "identity.key")?;
-            friends::lobby(&friends, secret, relays.into(), duration).await?;
+            friends::lobby(&friends, secret, relays.into(), duration, join_invites).await?;
         }
         Cmd::Apps => {
             for a in capture::list_apps()? {
@@ -106,6 +107,7 @@ async fn cli() -> Result<()> {
             turns,
             invite_expires,
             invite_uses,
+            member_invites,
             common,
         } => {
             let says = args::parse_says(&common.say)?;
@@ -121,6 +123,9 @@ async fn cli() -> Result<()> {
             };
             let (_, ticket) = room.invite(policy, None).await?;
             println!("ticket: {ticket}");
+            if member_invites {
+                friends::let_members_invite(&room).await?;
+            }
             if mode != mosh_core::room::ModeKind::Open {
                 room.intent(Intent::SetMode(mode));
             }
@@ -190,14 +195,16 @@ fn looks_of(c: &Common) -> Looks {
 }
 
 fn name(c: &Common) -> String {
-    c.name.clone().unwrap_or_else(|| {
-        std::env::var("USER")
-            .or_else(|_| std::env::var("USERNAME"))
-            .unwrap_or_else(|_| "mosh".into())
-            .chars()
-            .take(mosh_core::wire::MAX_NAME_CHARS)
-            .collect()
-    })
+    c.name.clone().unwrap_or_else(default_name)
+}
+
+fn default_name() -> String {
+    std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_else(|_| "mosh".into())
+        .chars()
+        .take(mosh_core::wire::MAX_NAME_CHARS)
+        .collect()
 }
 
 fn config_dir() -> Result<PathBuf> {
@@ -575,6 +582,15 @@ async fn run(room: Room, c: Common, says: Vec<Words>, hold: Duration) -> Result<
             }
             std::future::pending::<()>().await
         });
+        let mut invite = std::pin::pin!(async {
+            if let Some(friend) = c.invite_friend {
+                match friends::invite(room, friend).await {
+                    Ok(()) => eprintln!("invited friend {friend}"),
+                    Err(e) => eprintln!("could not invite friend {friend}: {}", report(&e)),
+                }
+            }
+            std::future::pending::<()>().await
+        });
         let mut sleep = std::pin::pin!(async {
             match c.duration {
                 Some(d) => tokio::time::sleep(d).await,
@@ -588,6 +604,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>, hold: Duration) -> Result<
                 _ = &mut sleep => break,
                 () = &mut chat => break,
                 () = &mut says => {}
+                () = &mut invite => {}
                 ev = session.room().next_event() => match ev {
                     Some(RoomEvent::Rejected(r)) => eprintln!("host refused: {r}"),
                     Some(RoomEvent::HostChanged { from, how }) => {

@@ -90,7 +90,9 @@ function resend<T>(event: string, change: (last: T) => T) {
 }
 
 function inviteFriend(id: string) {
-  resend<InviteFriendsView>("friends://invitable", (v) => ({ ...v, friends: v.friends.map((f) => (f.key === id ? { ...f, invited: true } : f)) }));
+  resend<InviteFriendsView>("friends://invitable", (v) =>
+    v.kind === "signedOut" ? v : { ...v, online: v.online.map((f) => (f.key === id ? { ...f, offer: "invited" } : f)) },
+  );
 }
 
 const dropFriendInvite = (id: string) => resend<FriendInviteView[]>("friends://invites", (all) => all.filter((i) => i.from.key !== id));
@@ -148,6 +150,12 @@ const commands: Record<string, (args: Args) => unknown> = {
   invite_friend: ({ id }) => inviteFriend(id),
   invitable_friends: () => world.events["friends://invitable"] ?? null,
   friend_invites: () => world.events["friends://invites"] ?? [],
+  invite_friends_open: () => {},
+  copy_member_link: () => {},
+  mute_friend_invites: ({ id }) => dropFriendInvite(id),
+  muted_invites: () => world.muted,
+  unmute_friend_invites: ({ id }) => void (world.muted = world.muted.filter((f) => f.key !== id)),
+  check_friend_invite: () => {},
   join_friend_invite: ({ id }) => {
     dropFriendInvite(id);
     return opened();

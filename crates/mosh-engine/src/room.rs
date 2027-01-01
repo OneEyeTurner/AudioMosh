@@ -18,7 +18,8 @@ use iroh::endpoint::Connection;
 use mosh_core::avatar::Avatar;
 use mosh_core::busy::{self, Menu};
 use mosh_core::chatter::{Feeling, Floor, Said, Say};
-use mosh_core::friend::{Invite, Seen};
+use mosh_core::friend::{Invite, MemberCode, Seen};
+use mosh_core::friend_invite::{Pending, Sent};
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use mosh_core::invite::{FriendInvite, FriendsDoor, Gate, InviteId, InvitePolicy, KnockId};
 use mosh_core::latency::{self, Delay};
@@ -41,7 +42,7 @@ use mosh_core::wire::{
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::friend::Asking;
+use crate::friend::{Asking, code_of, mono_ms};
 use crate::guest::{Connected, GuestEnd, HostClosed, OtherVersion, host_key};
 use crate::host::{
     AWAY_GRACE, Actor, Clock, Exit, GateView, Greeted, HostCmd, LOCAL_SESSION, wall_clock,
@@ -505,6 +506,8 @@ pub(crate) struct Shared {
     /// Lock order: `replay`, then `link`. The handle records and sends under `replay`, and the
     /// driver puts a link up and replays under it, so nothing slips between the two.
     replay: Mutex<Replay>,
+    /// Whom this member invited while its host's guest, for [`Room::sent_invites`].
+    sent: Mutex<Sent>,
 }
 
 impl Shared {
@@ -518,6 +521,7 @@ impl Shared {
                 avatar,
                 ..Replay::default()
             }),
+            sent: Mutex::default(),
         }
     }
 
@@ -532,6 +536,10 @@ impl Shared {
 
     fn replay(&self) -> std::sync::MutexGuard<'_, Replay> {
         self.replay.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn sent(&self) -> std::sync::MutexGuard<'_, Sent> {
+        self.sent.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(crate) fn me(&self) -> MemberIdx {
@@ -575,6 +583,8 @@ pub struct Room {
     delays: watch::Receiver<Delays>,
     /// The join code the host shares, while this member is its guest.
     profile_join: watch::Receiver<Option<ProfileJoinCode>>,
+    /// The code this member's friends knock with, while this member is the host's guest.
+    member_invite: watch::Receiver<Option<ProfileJoinCode>>,
     /// The invites and knocks while this member hosts. Empty otherwise.
     gate: watch::Receiver<GateView>,
     // Async mutexes so one task can receive through `&Room` while other threads call `send_audio`.
@@ -748,6 +758,7 @@ impl Room {
         let (at_work_tx, at_work) = watch::channel(AtWork::new());
         let (delays_tx, delays) = watch::channel(Delays::new());
         let (profile_join_tx, profile_join) = watch::channel(None);
+        let (member_invite_tx, member_invite) = watch::channel(None);
         let (gate_view, gate) = watch::channel(GateView::default());
         let (audio_tx, audio) = mpsc::channel(AUDIO_QUEUE);
         let (events_tx, events) = mpsc::channel(EVENT_QUEUE);
@@ -770,6 +781,7 @@ impl Room {
             at_work_tx,
             delays_tx,
             profile_join_tx,
+            member_invite_tx,
             gate_view,
             clock,
             keys,
@@ -781,7 +793,12 @@ impl Room {
         // The link is up before the handle is returned, so its first intent is not dropped.
         let first = driver.ready(first);
         Room {
-            _friends: crate::friend::in_room(peer, state_rx.clone(), shared.clone()),
+            _friends: crate::friend::in_room(
+                peer,
+                state_rx.clone(),
+                shared.clone(),
+                member_invite.clone(),
+            ),
             shared,
             peer,
             endpoint,
@@ -795,6 +812,7 @@ impl Room {
             at_work,
             delays,
             profile_join,
+            member_invite,
             gate,
             audio: audio.into(),
             events: events.into(),
@@ -1219,6 +1237,22 @@ impl Room {
         self.host_cmd(HostCmd::SetProfileJoin(code))
     }
 
+    /// The host's code for its members' friends to knock with, checked as
+    /// [`Room::profile_join`] is. `None` while the host shares none, as soon as the link to it
+    /// goes down, while this member hosts or only listens, and always in a room whose host
+    /// speaks no `audiomosh/36`.
+    pub fn member_invite(&self) -> watch::Receiver<Option<ProfileJoinCode>> {
+        self.member_invite.clone()
+    }
+
+    /// Host only: the join code a member's friend may fetch from that member, or `None` to take
+    /// it back. A member that only listens, or speaks no `audiomosh/36`, is not sent it. A member
+    /// that takes over the room starts with `None`.
+    pub fn set_member_invite(&self, code: Option<String>) -> Result<()> {
+        let code = code.map(ProfileJoinCode::new).transpose()?;
+        self.host_cmd(HostCmd::SetMemberInvite(code))
+    }
+
     /// Each member's looks as the host shows them: an entry for every member that set some, which
     /// goes when it leaves. Across a host change each member keeps the looks the last host showed
     /// until it says its own again. Empty under a host before `audiomosh/23`.
@@ -1456,13 +1490,16 @@ impl Room {
         self.host_cmd(HostCmd::Deny(knock))
     }
 
-    /// Host only: invites the Discord friend `friend` on every device this app knows of theirs,
-    /// and notes them in [`GateView::invited`]. `Ok` once one device took the frame. When none
-    /// did, a note this call made is taken back, and one that stood before it stays. Fails for a
-    /// friend who is in the room.
+    /// Invites the Discord friend `friend` on every device this app knows of theirs. `Ok` once
+    /// one device took the frame. Fails for a friend who is in the room.
+    ///
+    /// A host's invite lets the friend walk in, and the host notes them in [`GateView::invited`].
+    /// When no device took the frame, a note this call made is taken back, and one that stood
+    /// before it stays. A guest's invite lets the friend knock, needs the host's code
+    /// ([`Room::member_invite`]) and shows in [`Room::sent_invites`] once a device took it.
     pub async fn invite_friend(&self, friend: DiscordId) -> Result<()> {
         if !self.is_host() {
-            bail!("only the host can do that");
+            return self.invite_as_member(friend).await;
         }
         let headcount = self.state.borrow().members.len();
         if headcount >= MAX_MEMBERS {
@@ -1495,6 +1532,70 @@ impl Room {
         Ok(())
     }
 
+    async fn invite_as_member(&self, friend: DiscordId) -> Result<()> {
+        let link = FriendLink::of(self.peer).context("sign in with Discord to invite a friend")?;
+        let host = self
+            .code_host()
+            .context("the host has not let members invite friends")?;
+        let headcount = self.state.borrow().members.len();
+        if headcount >= MAX_MEMBERS {
+            bail!("the room is full");
+        }
+        let devices = link.devices_of(friend);
+        if devices.is_empty() {
+            bail!("AudioMosh has not seen a device of this friend yet");
+        }
+        let theirs = |peer| devices.iter().any(|(device, _)| *device == peer);
+        let here = self.state.borrow().members.values().any(|m| theirs(m.peer));
+        if here {
+            bail!("this friend is already in the room");
+        }
+        let invite = Invite {
+            headcount: headcount as u8,
+            capacity: MAX_MEMBERS as u8,
+        };
+        let sent = link.send_member_invite_to_friend(&self.endpoint, &devices, host, invite);
+        if !sent.await {
+            bail!("could not reach this friend");
+        }
+        let mut sent = self.shared.sent();
+        if self.code_host() == Some(host) {
+            sent.note(friend, mono_ms());
+        }
+        Ok(())
+    }
+
+    /// The host a friend would knock at, while this member holds its code.
+    fn code_host(&self) -> Option<PeerId> {
+        code_of(&self.member_invite.borrow()).map(|code| code.host)
+    }
+
+    /// The friends this member invited as a guest whose invite still stands, the one invited
+    /// longest ago first. It admits nobody, and empties when this member loses its host or
+    /// becomes the host, whose own list is [`GateView::invited`].
+    pub fn sent_invites(&self) -> Vec<DiscordId> {
+        self.shared.sent().standing(mono_ms())
+    }
+
+    /// The code a member's `invite` needs, fetched from that member on this room's endpoint.
+    /// [`RoomTicket::of_member_code`] makes it the ticket to knock with. `None` without a
+    /// friend link, for a host's invite, and when the member gives no code that names the host
+    /// the invite named.
+    pub async fn fetch_code(&self, invite: &Pending) -> Option<MemberCode> {
+        let link = FriendLink::of(self.peer)?;
+        link.fetch_for(&self.endpoint, invite).await
+    }
+
+    /// Whether a host's `invite` still stands, for a member about to leave this room for it:
+    /// asks the host once over the friend link. `false` without a friend link and for a member's
+    /// invite, which [`Room::fetch_code`] checks.
+    pub async fn host_invite_stands(&self, invite: &Pending) -> bool {
+        let Some(link) = FriendLink::of(self.peer) else {
+            return false;
+        };
+        link.host_invite_stands(&self.endpoint, invite).await
+    }
+
     /// The friends who answered from this room, asked as a lobby asks them, while the room and
     /// the friend link both live. `None` without a friend link. After a new sign-in, call it
     /// again: it asks from the new link and the old watch ends. Call it inside the tokio runtime.
@@ -1506,8 +1607,8 @@ impl Room {
         Some(asking.insert(current).seen.clone())
     }
 
-    /// Ends the asking [`Room::friends_seen`] started, and its watches. For a member that stops
-    /// hosting, who has nobody to invite.
+    /// Ends the asking [`Room::friends_seen`] started, and its watches. For a member that has
+    /// nobody to invite for now.
     pub fn stop_asking_friends(&self) {
         let mut asking = self.friends_seen.lock().unwrap_or_else(|e| e.into_inner());
         *asking = None;
@@ -1631,6 +1732,7 @@ struct Driver {
     at_work_tx: watch::Sender<AtWork>,
     delays_tx: watch::Sender<Delays>,
     profile_join_tx: watch::Sender<Option<ProfileJoinCode>>,
+    member_invite_tx: watch::Sender<Option<ProfileJoinCode>>,
     gate_view: watch::Sender<GateView>,
     /// The gate's clock, for every term this member hosts.
     clock: Clock,
@@ -1881,6 +1983,7 @@ impl Driver {
             at_work_tx: &self.at_work_tx,
             delays_tx: &self.delays_tx,
             profile_join_tx: &self.profile_join_tx,
+            member_invite_tx: &self.member_invite_tx,
             shared: &self.shared,
             cmd_rx,
             events: &self.events,
@@ -1889,9 +1992,12 @@ impl Driver {
         };
         let end = task.run(stop).await;
         self.shared.set_link(Link::Down);
-        // However the link ended: the code is that host's, and a kick or a hand-off kills it.
-        self.profile_join_tx
-            .send_if_modified(|code| code.take().is_some());
+        // However the link ended: each code is that host's, and a kick or a hand-off kills it.
+        for code in [&self.profile_join_tx, &self.member_invite_tx] {
+            code.send_if_modified(|code| code.take().is_some());
+        }
+        // After the code: [`Room::invite_friend`] notes a friend only while it holds one.
+        self.shared.sent().clear();
         match end {
             GuestEnd::Done => Next::Done,
             GuestEnd::Moved {

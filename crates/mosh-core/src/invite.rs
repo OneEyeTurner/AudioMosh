@@ -693,7 +693,17 @@ impl Gate {
         std::mem::take(&mut self.knocks)
     }
 
-    /// Turns approval on or off for an invite already made. Turning it on forgets the devices
+    /// Whether `token`'s invite could let someone in without a knock. Not for a token of no
+    /// invite, which lets nobody in.
+    pub fn skips_the_knock(&self, token: &InviteToken) -> bool {
+        self.find(token).is_some_and(|i| {
+            let policy = &self.records[i].policy;
+            !(policy.approval && policy.always_ask)
+        })
+    }
+
+    /// Turns approval on or off for an invite already made, and never off for one that always
+    /// asks. Turning it on forgets the devices
     /// the invite let in without the host's say that are not among `members`, so they knock
     /// too. Knocks already waiting stay until the host answers them. Returns whether the invite
     /// exists.
@@ -701,6 +711,9 @@ impl Gate {
         let Some(r) = self.records.iter_mut().find(|r| r.id == id) else {
             return false;
         };
+        if r.policy.always_ask && !approval {
+            return false;
+        }
         r.policy.approval = approval;
         if approval {
             self.admitted

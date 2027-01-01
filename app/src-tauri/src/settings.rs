@@ -219,6 +219,9 @@ pub struct Settings {
     /// "Members can put Join on their profiles too": a host sends its members its join code. On by
     /// default. `join_members` says when it applies.
     pub discord_join_members: bool,
+    /// "Members' friends can ask to join": a host keeps an invite its members hand their own
+    /// Discord friends, who knock. On by default.
+    pub member_invites: bool,
     /// "Friends can walk in": a Discord friend of the host joins without a knock while the room has
     /// space. On by default. Whether the host is signed in is not part of this setting.
     pub friends_walk_in: bool,
@@ -328,6 +331,7 @@ impl Default for Settings {
             discord_join: false,
             discord_join_set: false,
             discord_join_members: true,
+            member_invites: true,
             friends_walk_in: true,
             friends_find_me: true,
             avatar: Avatar::default(),
@@ -718,6 +722,7 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         discord_join_set,
         discord_join_members: field(&obj, "discordJoinMembers", |_: &bool| true)
             .unwrap_or(d.discord_join_members),
+        member_invites: field(&obj, "memberInvites", |_: &bool| true).unwrap_or(d.member_invites),
         friends_walk_in: field(&obj, "friendsWalkIn", |_: &bool| true).unwrap_or(d.friends_walk_in),
         friends_find_me: field(&obj, "friendsFindMe", |_: &bool| true).unwrap_or(d.friends_find_me),
         update_channel: field(&obj, "updateChannel", |_: &Channel| true)
@@ -958,6 +963,8 @@ pub async fn set_settings(
     crate::presence::sync(&app);
     app.state::<crate::friends_door::FriendsDoor>()
         .set_walk_in(saved.friends_walk_in);
+    app.state::<crate::member_invite::MemberInvites>()
+        .set(saved.member_invites);
     crate::discord::commands::find_me(&app, saved.friends_find_me);
     Ok(saved)
 }
@@ -975,6 +982,8 @@ pub async fn reset_settings(app: AppHandle, store: State<'_, SettingsStore>) -> 
     crate::presence::sync(&app);
     app.state::<crate::friends_door::FriendsDoor>()
         .set_walk_in(saved.friends_walk_in);
+    app.state::<crate::member_invite::MemberInvites>()
+        .set(saved.member_invites);
     crate::discord::commands::find_me(&app, saved.friends_find_me);
     Ok(saved)
 }
@@ -1041,6 +1050,7 @@ mod tests {
             discord_join: true,
             discord_join_set: true,
             discord_join_members: false,
+            member_invites: false,
             friends_walk_in: false,
             friends_find_me: false,
             avatar: Avatar::random([9, 9, 9, 9, 9, 9, 9, 9]),
@@ -2112,6 +2122,7 @@ mod tests {
             "discordPresence": "on",
             "discordJoin": 1,
             "discordJoinMembers": "no",
+            "memberInvites": "no",
             "friendsWalkIn": "no",
             "friendsFindMe": "no",
             "updateChannel": "nightly",
@@ -2158,6 +2169,14 @@ mod tests {
             (false, Accent::Rose, 50)
         );
         assert!(parse(r#"{"albumAccent":1}"#).unwrap().album_accent);
+    }
+
+    #[test]
+    fn members_friends_can_ask_to_join_unless_the_file_says_no() {
+        assert!(Settings::fresh(DRAWN).member_invites);
+        // Every file an older build wrote lacks the field.
+        assert!(parse(r#"{"volume":50}"#).unwrap().member_invites);
+        assert!(!parse(r#"{"memberInvites":false}"#).unwrap().member_invites);
     }
 
     #[test]
