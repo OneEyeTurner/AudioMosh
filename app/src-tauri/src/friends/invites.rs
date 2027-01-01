@@ -33,6 +33,8 @@ pub const NO_INVITE: &str = "That invite is no longer there.";
 pub const NEEDS_UPDATE: &str = "This friend's AudioMosh needs an update to take your invite.";
 /// An invite that gets nobody in any more.
 pub const DEAD_INVITE: &str = "That invite is no longer good. Ask for a new one.";
+/// The room ended while this member asked from it whether an invite still stands.
+pub const ROOM_ENDED: &str = "Your room ended first. Press Join again.";
 /// How long a join on a member's invite waits for the lobby, which opens again a moment after
 /// this member leaves a room.
 const LOBBY_WAIT: Duration = Duration::from_secs(12);
@@ -214,10 +216,19 @@ impl Rail {
     /// The friends whose invites are muted, by name, with their pictures.
     pub async fn muted(&self) -> Vec<FriendSeen> {
         let friends = self.0.world.friends().unwrap_or_default();
+        // All at once: each one that does not load can take 10 seconds to say so.
+        let muted: Vec<_> = friends
+            .iter()
+            .filter(|f| f.invites_muted())
+            .map(|f| {
+                let picture = f.avatar.as_ref().map(|_| self.0.world.picture(f.id));
+                (f, picture.map(spawn))
+            })
+            .collect();
         let mut faces = Vec::new();
-        for friend in friends.iter().filter(|f| f.invites_muted()) {
-            let picture = match friend.avatar {
-                Some(_) => self.0.world.picture(friend.id).await,
+        for (friend, picture) in muted {
+            let picture = match picture {
+                Some(loading) => loading.await.ok().flatten(),
                 None => None,
             };
             faces.push(FriendSeen {
@@ -295,6 +306,10 @@ pub(super) async fn check_invite(rail: &Rail, room: &Room, key: &str) -> Res<()>
         Via::Member { .. } => room.fetch_code(&invite).await.is_some(),
     };
     if !stands {
+        // A room that ended took its endpoint with it, so nobody was asked.
+        if room.state().has_changed().is_err() {
+            return Err(ROOM_ENDED.into());
+        }
         rail.drop_invite(&invite);
         return Err(DEAD_INVITE.into());
     }
@@ -538,10 +553,11 @@ pub(super) async fn follow_invites(rail: Rail, mut say: impl FnMut(&Vec<FriendIn
             .collect();
         // Not kept across the wait below: a link lives only as long as the rail holds it.
         drop(link);
+        // Before the borrows: `door_to_ask` takes this lock first and then borrows the answers.
+        let me = rail.me();
         let now = {
             let friends = friends.borrow_and_update();
             let answered = answers.borrow_and_update();
-            let me = rail.me();
             hosts.retain(|id, _| ends.contains_key(id));
             for p in &standing {
                 let Via::Member { tag } = p.via else { continue };
@@ -746,14 +762,45 @@ pub fn setup(app: &AppHandle) {
     }));
 }
 
+/// Drops each invite whose sender is a member of `room`, where this member is too: it is an invite
+/// into this room, or into one its sender has left.
+pub(super) async fn drop_invites_from_members(room: &Room, rail: &Rail) {
+    let mut state = room.state();
+    let mut links = rail.links();
+    let mut pending = links.borrow_and_update().as_ref().map(FriendLink::invites);
+    loop {
+        let standing = pending
+            .as_mut()
+            .map(|p| p.borrow_and_update().clone())
+            .unwrap_or_default();
+        let members: Vec<PeerId> = {
+            let s = state.borrow_and_update();
+            s.members.values().map(|m| m.peer).collect()
+        };
+        for invite in standing.iter().filter(|p| members.contains(&p.host)) {
+            rail.drop_invite(invite);
+        }
+        tokio::select! {
+            changed = state.changed() => if changed.is_err() { return },
+            changed = links.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                pending = links.borrow_and_update().as_ref().map(FriendLink::invites);
+            }
+            () = news(&mut pending) => {}
+        }
+    }
+}
+
 /// What feeds `friends://invitable` while this member is in the room of `session`.
 pub async fn follow_room(app: AppHandle, session: Arc<Session>) {
     let rail = app.state::<Rail>().inner().clone();
     let said = app.state::<Said>();
-    keep_invitable(session.room(), &rail, &said, PACE, |view| {
+    let keep = keep_invitable(session.room(), &rail, &said, PACE, |view| {
         let _ = app.emit("friends://invitable", view);
-    })
-    .await;
+    });
+    tokio::join!(keep, drop_invites_from_members(session.room(), &rail));
 }
 
 /// Invites the friend the page names `key` into `room`, as its host or as a member of it.

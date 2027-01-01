@@ -174,4 +174,8 @@ export const InvitePromptHostConfirm = {
   ),
   name: "Invite prompt: Host after one press on Join",
 };
+export const InvitePromptMany = {
+  ...screen(inRoom({ me: 2 }, { events: { "friends://invites": [bix, echo, juno, miro].map((from) => friendInvite(from, 3, 16, { kind: "own" })) } })),
+  name: "Invite prompt: Four at once, two shown",
+};
 export const InvitePromptWithKnock = { ...screen(inRoom({}, { gate: knockGate(), events: invited({ kind: "member", host: null }) })), name: "Invite prompt: With a knock card" };

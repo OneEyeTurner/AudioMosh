@@ -219,3 +219,63 @@ async fn turning_off_all_links_stops_the_code_until_the_setting_is_ticked_again(
         () = script => {}
     }
 }
+
+#[tokio::test]
+async fn a_quick_off_and_on_ends_the_old_code() {
+    let (host, at, member) = room().await;
+    let setting = on();
+    let follow = follow_room(&host, setting.subscribe(), SLOW);
+    let script = async {
+        let old = first_code(&member).await;
+        let members = MemberInvites(setting.clone());
+        for _ in 0..3 {
+            members.set(false);
+            members.set(true);
+        }
+        next_code(&member, &old).await;
+        invites(&host, |kept| {
+            kept.iter()
+                .filter(|i| i.status == InviteStatus::Live)
+                .count()
+                == 1
+        })
+        .await;
+        let refused = Room::join(endpoint().await, &dialed(&old, &at), "eve".into()).await;
+        assert!(refused.is_err());
+    };
+    tokio::select! {
+        () = follow => panic!("the follow runs while the room does"),
+        () = script => {}
+    }
+}
+
+#[tokio::test]
+async fn a_new_host_goes_by_its_own_setting_and_the_old_code_ends() {
+    let (host, _, member) = room().await;
+    let (theirs, mine) = (on(), on());
+    MemberInvites(mine.clone()).set(false);
+    let (_, open) = host.invite(InvitePolicy::OPEN, None).await.unwrap();
+    let cy = Room::join(endpoint().await, &open, "cy".into())
+        .await
+        .unwrap();
+    let script = async {
+        let old = first_code(&cy).await;
+        host.transfer(member.me()).await.unwrap();
+        held(&cy, |c| c.is_none()).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(cy.member_invite().borrow().is_none(), "off on the new host");
+        MemberInvites(mine.clone()).set(true);
+        let fresh = first_code(&cy).await;
+        assert_ne!(
+            parse_invite(&fresh).unwrap().addr.id,
+            parse_invite(&old).unwrap().addr.id
+        );
+        let kept = invites(&member, |i| !i.is_empty()).await;
+        assert!(kept.iter().all(|i| i.approval));
+    };
+    tokio::select! {
+        () = follow_room(&host, theirs.subscribe(), SLOW) => panic!("the room goes on"),
+        () = follow_room(&member, mine.subscribe(), SLOW) => panic!("the room goes on"),
+        () = script => {}
+    }
+}

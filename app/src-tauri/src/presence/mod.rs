@@ -62,8 +62,9 @@ pub const TIMING: Timing = Timing {
     listen: Duration::from_secs(60),
 };
 
-/// How often a host's Discord invite, and its member invite, is replaced, and how long to wait after the room would not
-/// make one (as when the host already has the most live links), on the follower's clock.
+/// How often a host's Discord invite, and its member invite, is replaced, and how long to wait
+/// after the room would not make one (as when the host already has the most live links), on the
+/// follower's clock.
 #[derive(Clone, Copy, Debug)]
 pub struct Offering {
     pub rotate_ms: u64,

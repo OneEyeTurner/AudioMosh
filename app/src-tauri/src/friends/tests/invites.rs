@@ -15,8 +15,8 @@ use tokio::time::Instant;
 use super::*;
 use crate::friends::invites::{
     Blocked, FriendInviteView, Inside, InviteFriendsView, InviteTo, Offer, OnlineFriend, PACE,
-    Pace, Page, Said, Where, cards, check_invite, follow_invitable, follow_invites, invitable,
-    invite_ticket, keep_invitable, send_invite,
+    Pace, Page, Said, Where, cards, check_invite, drop_invites_from_members, follow_invitable,
+    follow_invites, invitable, invite_ticket, keep_invitable, send_invite,
 };
 use crate::friends::view::face_key;
 use crate::presence::offer::POLICY;
@@ -938,4 +938,100 @@ async fn a_members_card_names_the_host_who_is_a_friend_and_answered() {
     let host = Some("Cy".into());
     assert_eq!(cards[0].to, InviteTo::Member { host });
     follow.abort();
+}
+
+/// Two members of one room invite the app, and it joins on one of the invites.
+#[tokio::test]
+async fn an_invite_into_the_room_i_am_in_has_no_card() {
+    let rig = Rig::new().await;
+    let me = with_friends(&rig).await;
+    rig.bix_invites(&me, me.opens().await).await;
+    let _hold = me.rail.hold().await;
+    let (_, open) = rig.host.invite(InvitePolicy::OPEN, None).await.unwrap();
+    let room = Room::join(endpoint(&me.key).await, &open, "ada".into())
+        .await
+        .unwrap();
+    let card = face_key(account(BIX));
+    let gone = async {
+        while me.rail.invite(&card).is_some() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        () = drop_invites_from_members(&room, &me.rail) => panic!("it runs while the room does"),
+        gone = tokio::time::timeout(Duration::from_secs(3), gone) => gone.expect("the card went"),
+    }
+}
+
+#[tokio::test]
+async fn a_room_that_ends_during_the_check_keeps_the_invites_card() {
+    let rig = Rig::new().await;
+    let me = with_friends(&rig).await;
+    let card = rig.bix_invites(&me, me.opens().await).await;
+    let _hold = me.rail.hold().await;
+    let other = Room::host(endpoint(&SecretKey::generate()).await, "eve".into())
+        .await
+        .unwrap();
+    let (_, open) = other.invite(InvitePolicy::OPEN, None).await.unwrap();
+    let room = Room::join(endpoint(&me.key).await, &open, "ada".into())
+        .await
+        .unwrap();
+    other.end().await;
+    let mut state = room.state();
+    let ended = async { while state.changed().await.is_ok() {} };
+    tokio::time::timeout(WAIT, ended).await.expect("it ended");
+
+    assert!(check_invite(&me.rail, &room, &card).await.is_err());
+    assert!(me.rail.invite(&card).is_some(), "Bix's invite still stands");
+}
+
+/// A join reads the rail while the cards follow the same answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_join_and_the_cards_never_wait_on_each_other() {
+    let rig = Rig::new().await;
+    let me = with_friends(&rig).await;
+    rig.bix_invites(&me, me.opens().await).await;
+    let follow = spawn(follow_invites(me.rail.clone(), |_, _| {}));
+    let (tx, done) = std::sync::mpsc::channel();
+    for n in 0..3 {
+        let (rail, tx) = (me.rail.clone(), tx.clone());
+        std::thread::spawn(move || {
+            for _ in 0..300_000 {
+                match n {
+                    0 => drop(rail.0.seen.send_replace(Vec::new())),
+                    _ => drop(rail.door_to_ask("00")),
+                }
+            }
+            let _ = tx.send(());
+        });
+    }
+    for _ in 0..3 {
+        let done = tokio::task::block_in_place(|| done.recv_timeout(Duration::from_secs(20)));
+        done.expect("no thread is stuck");
+    }
+    follow.abort();
+}
+
+#[tokio::test]
+async fn the_muted_list_loads_every_picture_at_once() {
+    let told = Told {
+        pictures: Some(Arc::new(Semaphore::new(0))),
+        ..Told::default()
+    };
+    let me = Me::with(told);
+    let avatar = "0123456789abcdef0123456789abcdef";
+    let friends = [BIX, CY].map(|id| {
+        serde_json::json!({ "id": id.to_string(), "name": "x", "avatar": avatar, "mutedInvites": true })
+    });
+    let text = serde_json::json!({ "friends": friends }).to_string();
+    *me.told.friends.lock().unwrap() = Friends::parse(&text);
+    let asked = async {
+        while me.told.pictures_asked.lock().unwrap().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        _ = me.rail.muted() => panic!("no picture may load yet"),
+        asked = tokio::time::timeout(Duration::from_secs(3), asked) => asked.expect("both asked"),
+    }
 }

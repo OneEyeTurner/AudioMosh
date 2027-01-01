@@ -2,7 +2,7 @@
 // syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { leaveRoomLabel, countLine, foldRows, inviteSentence, moreRowsLabel, search, settleFriendCards, whereLine } from "./friendInvites.ts";
+import { moreInvitesLine, leaveRoomLabel, countLine, foldRows, inviteSentence, moreRowsLabel, search, settleFriendCards, whereLine } from "./friendInvites.ts";
 
 const friend = (name, handle = name) => ({ key: name, name, handle, picture: null });
 const invite = (id, expiresMs) => ({ from: friend(id), to: { kind: "own" }, count: 2, cap: 16, expiresMs });
@@ -67,4 +67,9 @@ test("the cards move when one expires, comes or changes place, and not when one 
   assert.equal(settleFriendCards([...list, invite("third", 300)], shown, 99).moved, true);
   assert.equal(settleFriendCards([list[1], list[0]], shown, 99).moved, true);
   assert.equal(settleFriendCards([invite("top", 400), list[1]], shown, 99).moved, false);
+});
+
+test("the line under a room's invite cards counts the ones behind them", () => {
+  assert.equal(moreInvitesLine(1), "1 more invite waits behind these.");
+  assert.equal(moreInvitesLine(2), "2 more invites wait behind these.");
 });

@@ -63,3 +63,7 @@ export function settleFriendCards(invites: FriendInviteView[], shown: FriendInvi
   const waitMs = cards.length ? Math.min(...cards.map((c) => c.expiresMs)) - now : null;
   return { cards, moved, waitMs };
 }
+
+/** A room shows this many invite cards, so a run of invites cannot push the stage off the window. */
+export const ROOM_INVITE_CARDS = 2;
+export const moreInvitesLine = (hidden: number) => `${hidden} more ${hidden === 1 ? "invite waits" : "invites wait"} behind these.`;

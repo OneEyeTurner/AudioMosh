@@ -97,7 +97,7 @@ class RoomStore {
   inbox = $state<InboxView>(EMPTY_INBOX);
   /** What the invite friends modal lists, or null until Rust says. */
   inviteFriends = $state<InviteFriendsView | null>(null);
-  /** The invites friends sent this lobby whose cards show: the ones not yet run out. */
+  /** The invites friends sent me whose cards show: the ones not yet run out. */
   friendInvites = $state<FriendInviteView[]>([]);
   /** The invites as Rust last said them. */
   #heardInvites: FriendInviteView[] = [];

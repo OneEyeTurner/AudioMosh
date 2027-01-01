@@ -6,7 +6,8 @@
 
   // The friends whose invites this member muted from a card. Settings mounts this each time it
   // opens, and nothing can mute while it is open.
-  let muted = $state.raw<FriendSeen[]>([]);
+  // Null until Rust says: it loads their pictures first.
+  let muted = $state.raw<FriendSeen[] | null>(null);
   let error = $state("");
   let heading: HTMLElement | undefined = $state();
 
@@ -21,8 +22,8 @@
       failed(e);
       return;
     }
-    const at = muted.findIndex((f) => f.key === id);
-    muted = muted.filter((f) => f.key !== id);
+    const at = muted?.findIndex((f) => f.key === id) ?? 0;
+    muted = muted?.filter((f) => f.key !== id) ?? null;
     // The pressed button is gone, so the focus goes to the row that took its place.
     await tick();
     const buttons = heading?.parentElement?.querySelectorAll("button");
@@ -33,7 +34,7 @@
 
 <div class="muted-invites" data-testid="muted-invites">
   <h5 bind:this={heading} tabindex="-1">Muted invites</h5>
-  {#if muted.length}
+  {#if muted?.length}
     <ul>
       {#each muted as f (f.key)}
         <li>
@@ -43,7 +44,7 @@
         </li>
       {/each}
     </ul>
-  {:else if !error}
+  {:else if muted && !error}
     <p class="muted help">You have muted nobody. A friend's invite has Mute in its menu.</p>
   {/if}
   {#if error}<p class="inline-error" role="alert"><bdi>{error}</bdi></p>{/if}
