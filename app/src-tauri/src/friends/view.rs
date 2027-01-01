@@ -50,6 +50,10 @@ pub struct FriendRoom {
     pub cap: u8,
     /// The host is a friend who answered, and says this device may walk in.
     pub can_join: bool,
+    /// The host is a friend who answered, and does not say this device may walk in: it can ask,
+    /// and the host lets it in or not. A host on a build before friends could ask, or one that
+    /// will not have this friend, closes without a word.
+    pub can_ask: bool,
     pub friends: Vec<FriendSeen>,
 }
 
@@ -133,7 +137,7 @@ pub(super) fn face_key(discord: DiscordId) -> String {
 }
 
 /// The name the list gives, or a stand-in when Discord's was unreadable.
-pub(super) fn name_of(friend: Option<&Friend>) -> String {
+pub(crate) fn name_of(friend: Option<&Friend>) -> String {
     let name = friend.map_or("", |f| f.name.as_str());
     match name {
         "" => "A friend".into(),
@@ -169,6 +173,7 @@ pub fn view(
             count: r.count,
             cap: r.cap,
             can_join: r.can_join,
+            can_ask: r.host.is_some() && !r.can_join,
             friends: faces(&r.friends),
         })
         .collect();
@@ -184,13 +189,12 @@ pub fn view(
 }
 
 /// The host to dial for the room the rail shows as `key`, if the room is still there and its host
-/// still says this device may walk in. The page names a room and never a device.
+/// is still a friend who answers: it lets this device walk in, or the device asks. The page
+/// names a room and never a device.
 pub fn door(seen: &[Seen], friends: &Friends, key: &str) -> Option<PeerId> {
     let (rooms, _) = place(seen, friends);
     let room = rooms.iter().find(|r| hex(&r.tag.0) == key)?;
-    room.host
-        .filter(|_| room.can_join)
-        .map(|(device, _)| device)
+    room.host.map(|(device, _)| device)
 }
 
 #[cfg(test)]
@@ -277,8 +281,12 @@ mod tests {
         assert_eq!(rooms.len(), 1);
         assert_eq!(names(&rooms[0].friends), ["Ada"]);
         assert_eq!(
-            (rooms[0].host_name.as_deref(), rooms[0].can_join),
-            (None, false)
+            (
+                rooms[0].host_name.as_deref(),
+                rooms[0].can_join,
+                rooms[0].can_ask
+            ),
+            (None, false, false)
         );
         assert_eq!(door(&seen, &friends, &rooms[0].key), None);
     }
@@ -307,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn a_room_opens_only_on_the_hosts_own_word() {
+    fn a_room_opens_only_on_the_hosts_own_word_and_a_friend_asks_a_host_who_says_no() {
         let friends = list(&[(ADA, "Ada"), (BIX, "Bix")]);
         // The host says no, though a guest's answer was read as a yes.
         let shut = [
@@ -315,19 +323,22 @@ mod tests {
             inside(BIX, device(2), device(1), true, true),
         ];
         let (rooms, _) = shown(&shut, &friends);
+        let room = &rooms[0];
         assert_eq!(
-            (rooms[0].host_name.as_deref(), rooms[0].can_join),
-            (Some("Ada"), false)
+            (room.host_name.as_deref(), room.can_join, room.can_ask),
+            (Some("Ada"), false, true)
         );
-        assert_eq!(door(&shut, &friends, &rooms[0].key), None);
-        // A host that is no friend who answered.
+        // The door is the host's own device, where this friend asks.
+        assert_eq!(door(&shut, &friends, &room.key), Some(device(1)));
+        // A host that is no friend who answered: nobody to ask, and no device to dial.
         let unknown = [inside(BIX, device(2), device(9), false, false)];
         let (rooms, _) = shown(&unknown, &friends);
+        let room = &rooms[0];
         assert_eq!(
-            (rooms[0].host_name.as_deref(), rooms[0].can_join),
-            (None, false)
+            (room.host_name.as_deref(), room.can_join, room.can_ask),
+            (None, false, false)
         );
-        assert_eq!(door(&unknown, &friends, &rooms[0].key), None);
+        assert_eq!(door(&unknown, &friends, &room.key), None);
     }
 
     #[test]
@@ -402,6 +413,7 @@ mod tests {
                 count: 2,
                 cap: 8,
                 can_join: true,
+                can_ask: false,
                 friends: vec![ada],
             }],
             open: vec![],
@@ -413,7 +425,7 @@ mod tests {
             serde_json::json!({
                 "kind": "friends",
                 "rooms": [{ "key": "ab".repeat(32), "hostName": "Ada", "count": 2, "cap": 8,
-                    "canJoin": true, "friends": [face] }],
+                    "canJoin": true, "canAsk": false, "friends": [face] }],
                 "open": [],
             })
         );

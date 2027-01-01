@@ -11,6 +11,7 @@ const knock = (id, name = "Ada") => ({
   device: "3fa2 c1d0 9b7e 44a1",
   invite: 1,
   inviteLabel: null,
+  friend: null,
   inviteCreatedMs: 0,
   kickedBefore: false,
   sameName: false,

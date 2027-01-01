@@ -6,7 +6,7 @@ import { door, fold, initial, isFull, moreLabel, roomLabel, roomTitle, tone } fr
 
 const friend = (name) => ({ key: name.toLowerCase(), name, handle: name, picture: null });
 const friends = (n) => Array.from({ length: n }, (_, i) => friend(`F${i}`));
-const room = (over = {}) => ({ key: "ab12", hostName: "Ada", count: 3, cap: 16, canJoin: true, friends: [friend("Bix")], ...over });
+const room = (over = {}) => ({ key: "ab12", hostName: "Ada", count: 3, cap: 16, canJoin: true, canAsk: false, friends: [friend("Bix")], ...over });
 
 test("four friends in no room all show, with nothing to fold", () => {
   assert.deepEqual(fold(friends(4), false), { faces: friends(4), hidden: 0, folds: false });
@@ -28,10 +28,11 @@ test("a room is full at its cap", () => {
   assert.equal(isFull(room({ count: 16 })), true);
 });
 
-test("a card offers Join only where the host lets you walk in, and says full before anything", () => {
+test("a card offers Join where you may walk in, Ask to join where you may ask, and says full before anything", () => {
   assert.equal(door(room()), "join");
+  assert.equal(door(room({ canJoin: false, canAsk: true })), "ask");
   assert.equal(door(room({ canJoin: false })), "link");
-  assert.equal(door(room({ count: 16, canJoin: false })), "full");
+  assert.equal(door(room({ count: 16, canJoin: false, canAsk: true })), "full");
 });
 
 test("the chip says how many friends it hides", () => {

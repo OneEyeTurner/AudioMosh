@@ -12,8 +12,8 @@ use mosh_core::busy::{self, Menu};
 use mosh_core::chatter::{Feeling, Floor, Said, Say, feeling_of};
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
 use mosh_core::invite::{
-    Door, DoorList, FriendInvite, Gate, InviteError, InviteId, InviteInfo, InvitePolicy,
-    InviteToken, Knock, KnockId, Refusal,
+    ASKING, Door, DoorList, FriendInvite, FriendsDoor, Gate, InviteError, InviteId, InviteInfo,
+    InvitePolicy, InviteToken, Knock, KnockId, Refusal, Via,
 };
 use mosh_core::latency;
 use mosh_core::looks::Looks;
@@ -315,7 +315,7 @@ pub(crate) enum HostCmd {
     SetProfileJoin(Option<ProfileJoinCode>),
     /// `done` fires once the door list holds the friends.
     SetFriends {
-        friends: Option<Vec<u64>>,
+        friends: FriendsDoor,
         done: oneshot::Sender<()>,
     },
 }
@@ -1199,11 +1199,12 @@ impl Actor {
                         reply.send(Ok((id, RoomTicket::for_host(&self.endpoint.addr(), token))));
                     return;
                 }
-                // Followers dial a new host with the all-zero token, so no invite ever has it.
+                // Followers dial a new host with the all-zero token and a friend who asks brings
+                // `ASKING`, so no invite ever has either.
                 let token = loop {
-                    let t: [u8; 16] = rand::random();
-                    if t != [0; 16] {
-                        break InviteToken(t);
+                    let t = InviteToken(rand::random());
+                    if t != ON_KEY && t != ASKING {
+                        break t;
                     }
                 };
                 let made = self
@@ -1730,28 +1731,35 @@ impl Actor {
                     self.friend_here(&answer, verified, peer);
                     answer
                 }
-                Ok(Door::Knock(id)) => match self.gate.knock(peer, name, id, now) {
-                    Err(r) => r.into(),
-                    Ok((knock, replaced)) => {
-                        if let Some(old) = replaced {
-                            self.answer_knock(old.id, Answer::Replaced);
+                Ok(door @ (Door::Knock(_) | Door::FriendKnock(_))) => {
+                    let via = match door {
+                        Door::FriendKnock(friend) => Via::Friend(friend),
+                        Door::Knock(id) => Via::Invite(id),
+                        _ => unreachable!("matched above"),
+                    };
+                    match self.gate.knock(peer, name, via, now) {
+                        Err(r) => r.into(),
+                        Ok((knock, replaced)) => {
+                            if let Some(old) = replaced {
+                                self.answer_knock(old.id, Answer::Replaced);
+                            }
+                            let (tx, rx) = oneshot::channel();
+                            self.waiting.insert(
+                                knock,
+                                Waiting {
+                                    avatar,
+                                    listen_only,
+                                    verified,
+                                    addr,
+                                    conn,
+                                    ctrl,
+                                    reply: tx,
+                                },
+                            );
+                            Answer::Knocking(knock, rx)
                         }
-                        let (tx, rx) = oneshot::channel();
-                        self.waiting.insert(
-                            knock,
-                            Waiting {
-                                avatar,
-                                listen_only,
-                                verified,
-                                addr,
-                                conn,
-                                ctrl,
-                                reply: tx,
-                            },
-                        );
-                        Answer::Knocking(knock, rx)
                     }
-                },
+                }
             }
         };
         // The handshake task waits for this answer, so it is gone only if it panicked.
@@ -1796,7 +1804,7 @@ impl Actor {
                 conn: w.conn,
                 ctrl: w.ctrl,
             },
-            Some(knock.invite),
+            knock.via.invite(),
         );
         self.friend_here(&answer, w.verified, knock.peer);
         match &answer {
@@ -3611,7 +3619,7 @@ mod tests {
             ..InvitePolicy::OPEN
         };
         let id = actor.gate.create(ask, policy, None, 0).unwrap();
-        actor.gate.set_friends(Some(vec![42]));
+        actor.gate.set_friends(FriendsDoor::WalkIn(vec![42]));
         let walks_in = |actor: &mut Actor, device: PeerId| {
             let pass = signed_in(device);
             let none = InviteToken([0; 16]);

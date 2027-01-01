@@ -13,7 +13,7 @@ use mosh_core::avatar::Avatar;
 use mosh_core::ids::PeerAddr;
 use mosh_core::ids::PeerId;
 use mosh_core::invite::{
-    InviteId, InvitePolicy, InviteStatus, InviteToken, KNOCK_TIMEOUT_MS, KnockId,
+    FriendsDoor, InviteId, InvitePolicy, InviteStatus, InviteToken, KNOCK_TIMEOUT_MS, KnockId,
 };
 use mosh_core::pass::{DiscordId, KeyId, Pass, ServiceKey};
 use mosh_core::room::{Profile, Reject, RoomState, succession};
@@ -565,8 +565,13 @@ const WEEK: u64 = 7 * 24 * 60 * MINUTE;
 /// A room whose host believes `service` and lets these friends walk in.
 async fn friends_host(clock: Clock, service: &Service, friends: Option<Vec<u64>>) -> Room {
     let host = host_pinning(clock, service, "host".into()).await;
-    host.set_friends(friends).await.unwrap();
+    host.set_friends(walk_in(friends)).await.unwrap();
     host
+}
+
+/// "Friends can walk in" on with this list, as the tests from before [`FriendsDoor`] set it.
+fn walk_in(friends: Option<Vec<u64>>) -> FriendsDoor {
+    friends.map_or(FriendsDoor::Shut, FriendsDoor::WalkIn)
 }
 
 /// What a friend with no link dials: the host's device key and no token of any invite.
@@ -657,7 +662,9 @@ async fn with_friends_walk_in_off_a_friend_needs_a_link_and_knocks() {
     let (_, ticket) = invite(&host, ASK).await;
     let k = knock_as(&host, &key, &ticket, bix.clone()).await;
     // Turning the setting on lets the friend in at the next try, and takes its knock away.
-    host.set_friends(Some(vec![BIX])).await.unwrap();
+    host.set_friends(FriendsDoor::WalkIn(vec![BIX]))
+        .await
+        .unwrap();
     let room = join_as(&key, &no_link(&host).await, bix).await.unwrap();
     assert!(finish(k).await.is_err());
     wait_gate(&host, |g| g.knocks.is_empty()).await;
@@ -665,6 +672,105 @@ async fn with_friends_walk_in_off_a_friend_needs_a_link_and_knocks() {
         wait_state(&host, |s| s.members.len() == 2).await.members[&room.me()].name,
         "bix"
     );
+}
+
+/// What a friend dials when a person presses Ask to join on the lobby's card.
+async fn asking(host: &Room) -> RoomTicket {
+    RoomTicket {
+        invite: mosh_core::invite::ASKING,
+        ..no_link(host).await
+    }
+}
+
+/// "Friends can walk in" is off and the host is signed in: a friend who asks waits for the host,
+/// with no link, and nobody else reaches the host at all.
+#[tokio::test]
+async fn with_walk_in_off_a_friend_who_asks_waits_for_the_host_and_nobody_else_does() {
+    let (_clock, c) = TestClock::new();
+    let service = Service::new();
+    let host = host_pinning(c, &service, "host".into()).await;
+    host.set_friends(FriendsDoor::Knock(vec![BIX]))
+        .await
+        .unwrap();
+    let door = asking(&host).await;
+    let key = SecretKey::generate();
+    let bix = signed_in("bix", service.pass_for(BIX, peer(&key), WEEK));
+
+    let refused = |why: String| assert!(why.contains("did not accept this invite"), "{why}");
+    // No pass.
+    refused(message(join(&SecretKey::generate(), &door, "eve").await));
+    // Signed in, and no friend of this host.
+    let eve = SecretKey::generate();
+    let pass = service.pass_for(BIX + 1, peer(&eve), WEEK);
+    refused(message(join_as(&eve, &door, signed_in("eve", pass)).await));
+    // The friend's pass, copied to another device.
+    refused(message(
+        join_as(&SecretKey::generate(), &door, bix.clone()).await,
+    ));
+    // A pass for the friend's account that the service never signed.
+    let forged = Service::new().pass_for(BIX, peer(&eve), WEEK);
+    refused(message(
+        join_as(&eve, &door, signed_in("eve", forged)).await,
+    ));
+    // The friend's own device coming back on its key, which nobody pressed a button for.
+    refused(message(
+        join_as(&key, &no_link(&host).await, bix.clone()).await,
+    ));
+    assert!(host.gate().unwrap().borrow().knocks.is_empty());
+
+    let k = knock_as(&host, &key, &door, bix.clone()).await;
+    let card = host.gate().unwrap().borrow().knocks[0].clone();
+    let friend =
+        matches!(card.via, mosh_core::invite::Via::Friend(account) if account.get() == BIX);
+    assert!(friend && card.name == "bix", "{card:?}");
+    host.admit(k.knock).unwrap();
+    let room = finish(k).await.unwrap();
+    let state = wait_state(&host, |s| s.members.len() == 2).await;
+    assert!(state.members[&room.me()].verified);
+    // An admitted knock is silent: the host pressed Admit, so it hears of no walk-in.
+    let event = tokio::time::timeout(WAIT, host.next_event()).await.unwrap();
+    assert!(
+        matches!(event, Some(RoomEvent::FriendHere { discord, device })
+            if discord.get() == BIX && device == peer(&key)),
+        "{event:?}"
+    );
+
+    // Admitted for the room: after leaving, the friend is back on the key with no second knock.
+    let contacts = crate::Contact::of_room(&state);
+    room.leave().await;
+    wait_state(&host, |s| s.members.len() == 1).await;
+    let back = Room::rejoin(endpoint(&key).await, state.id, &contacts, bix).await;
+    assert!(back.is_ok(), "{:?}", back.err());
+    assert!(host.gate().unwrap().borrow().knocks.is_empty());
+}
+
+/// A host the friend's app cannot tell apart from one that lets friends ask: a build from before
+/// they could, or a host that is not signed in. It closes without a word.
+#[tokio::test]
+async fn a_host_whose_door_is_shut_to_friends_closes_on_one_who_asks() {
+    let (_clock, c) = TestClock::new();
+    let service = Service::new();
+    let host = friends_host(c, &service, None).await;
+    let key = SecretKey::generate();
+    let bix = signed_in("bix", service.pass_for(BIX, peer(&key), WEEK));
+    let why = message(join_as(&key, &asking(&host).await, bix).await);
+    assert!(why.contains("did not accept this invite"), "{why}");
+    assert!(host.gate().unwrap().borrow().knocks.is_empty());
+}
+
+/// With "Friends can walk in" on, a friend who asks walks in, as one on a build from before the
+/// asking token does on the key alone.
+#[tokio::test]
+async fn with_walk_in_on_a_friend_who_asks_walks_in() {
+    let (_clock, c) = TestClock::new();
+    let service = Service::new();
+    let host = friends_host(c, &service, Some(vec![BIX])).await;
+    let key = SecretKey::generate();
+    let bix = signed_in("bix", service.pass_for(BIX, peer(&key), WEEK));
+    let room = join_as(&key, &asking(&host).await, bix).await.unwrap();
+    let state = wait_state(&host, |s| s.members.len() == 2).await;
+    assert!(state.members[&room.me()].verified);
+    assert!(host.gate().unwrap().borrow().knocks.is_empty());
 }
 
 #[tokio::test]

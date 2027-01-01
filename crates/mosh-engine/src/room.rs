@@ -20,7 +20,7 @@ use mosh_core::busy::{self, Menu};
 use mosh_core::chatter::{Feeling, Floor, Said, Say};
 use mosh_core::friend::{Invite, Seen};
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
-use mosh_core::invite::{FriendInvite, Gate, InviteId, InvitePolicy, KnockId};
+use mosh_core::invite::{FriendInvite, FriendsDoor, Gate, InviteId, InvitePolicy, KnockId};
 use mosh_core::latency::{self, Delay};
 use mosh_core::looks::Looks;
 use mosh_core::love::{self, Loves, Play};
@@ -1522,11 +1522,11 @@ impl Room {
         Ok(shown.await?)
     }
 
-    /// Host only: who walks in. `Some` with the Discord ids of the host's friends while "Friends
-    /// can walk in" is on and the host has signed in: a guest whose checked pass names one of
-    /// them joins with no invite and no knock. `None` turns that off. Returns once the door
-    /// holds the list. A member that takes over the room starts with `None`.
-    pub async fn set_friends(&self, friends: Option<Vec<u64>>) -> Result<()> {
+    /// Host only: what the host's Discord friends get at the door with no invite. A guest whose
+    /// checked pass names one of them walks in ([`FriendsDoor::WalkIn`]) or knocks and waits
+    /// for the host ([`FriendsDoor::Knock`]). Returns once the door holds the list. A member
+    /// that takes over the room starts with [`FriendsDoor::Shut`].
+    pub async fn set_friends(&self, friends: FriendsDoor) -> Result<()> {
         let (done, held) = oneshot::channel();
         self.host_cmd(HostCmd::SetFriends { friends, done })?;
         Ok(held.await?)

@@ -29,6 +29,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::watch;
 
 pub use view::FriendsView;
+pub(crate) use view::name_of;
 
 use crate::discord::{DiscordStore, unix_ms};
 

@@ -305,7 +305,7 @@ If a step fails, note the step and the time, and what the page said. The page lo
 
 ## Friends in the lobby
 
-While you are signed in and your pass is in date, the lobby shows a slim rail of your Discord friends who have AudioMosh open. A friend in a room shows as that room, with its headcount. **Join** shows when the room's host is your friend, has **Friends can walk in** on, and counts you as a friend. Join takes you into the room with no link and no knock. A room you cannot walk into says **Ask for an invite link to join.**
+While you are signed in and your pass is in date, the lobby shows a slim rail of your Discord friends who have AudioMosh open. A friend in a room shows as that room, with its headcount. **Join** shows when the room's host is your friend, has **Friends can walk in** on, and counts you as a friend. Join takes you into the room with no link and no knock. When the host is your friend and has **Friends can walk in** off, the room says **Ask to join**: you wait, the host sees a card with your Discord name, and lets you in or not. A host on an AudioMosh from before this cannot be asked, and the app then says that the room is not letting friends in. A room whose host is not a friend who answers you, such as one where your friend is a guest of someone you do not know, says **Ask for an invite link to join.**
 
 ### Who shows
 
@@ -337,7 +337,8 @@ Nobody has run this with two real accounts. The automated tests use stand-ins fo
 1. **Sign in.** Both sign in. **Settings**, **Discord**, **Account** shows **List this device for Discord friends** ticked, with its text, and a friends count that includes the other person.
 2. **First contact.** Both sit in the lobby. Within two minutes each rail shows the other with **Has AudioMosh open**. If only one side shows, wait one more minute: the other side learns the device from the first ask.
 3. **Walk in.** A hosts a room. Within a couple of seconds B's rail shows **A's room** with **Join**. B presses it and is in, with no link and no knock. A sees that B joined from a new device.
-4. **Walk in off.** B leaves. A turns **Friends can walk in** off. Within a couple of seconds B's rail shows A's room with **Ask for an invite link to join.** and no Join. A turns it on again.
+4. **Walk in off.** B leaves. A turns **Friends can walk in** off. Within a couple of seconds B's rail shows A's room with **Ask to join** in place of Join. B presses it and sees the waiting screen. A gets a card that says B's typed name wants to join, then **Discord friend** and B's Discord name, with **Admit** and **Deny** and no **Turn off this link**. A presses **Admit** and B is in the room with the verified mark. B leaves and rejoins from recent rooms: no second card. A turns the setting on again.
+   If step 3 or 4 fails, write down three things, because each names a different cause: what B's card for the room says (**Join**, **Ask to join** or **Ask for an invite link to join.**), whether A hosts that room or is a guest in it, and the words under the lobby after B presses. **Could not reach that room.** means B's app did not find A's by its key alone, which no test here can try: the tests dial a loopback address.
 5. **Switch off.** B unticks **List this device for Discord friends**. A still sees B, because A's app already met B's device. That is expected.
 6. **A friend who signs in later.** C, a friend of B on Discord who has never shared a room with B, signs in with a fresh config folder. C does not see B. B ticks the switch. With both in the lobby, C sees B within two minutes.
 7. **Sign out.** B signs out. C signs out and in again with a fresh config folder. C does not see B.

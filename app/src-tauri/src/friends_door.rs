@@ -1,10 +1,11 @@
-//! Friends can walk in: hands the host's gate the Discord ids of its friends while the setting
-//! is on and the host has signed in, and nothing otherwise, and tells the friend link to answer
-//! the same. See `docs/design/discord-friends.md`.
+//! Friends at the door: hands the host's gate the Discord ids of its friends while the host has
+//! signed in, with whether they walk in ("Friends can walk in") or knock and wait for the host,
+//! and tells the friend link when they walk in. See `docs/design/discord-friends.md`.
 
 use std::sync::Arc;
 
 use mosh_core::ids::PeerId;
+use mosh_core::invite::FriendsDoor as Rule;
 use mosh_core::pass::DiscordId;
 use mosh_engine::{Room, Session};
 use serde::Serialize;
@@ -44,9 +45,14 @@ impl FriendsDoor {
     }
 }
 
-/// What the gate gets: the friends while the setting is on and someone is signed in.
-fn walk_in_list(walk_in: bool, friends: Option<&[u64]>) -> Option<Vec<u64>> {
-    friends.filter(|_| walk_in).map(<[u64]>::to_vec)
+/// What the gate gets: the friends while someone is signed in, who walk in with the setting on
+/// and knock with it off.
+fn rule(walk_in: bool, friends: Option<&[u64]>) -> Rule {
+    match friends.map(<[u64]>::to_vec) {
+        Some(ids) if walk_in => Rule::WalkIn(ids),
+        Some(ids) => Rule::Knock(ids),
+        None => Rule::Shut,
+    }
 }
 
 /// Keeps the gate's friends list right while this member hosts, in a new room or after a host
@@ -73,7 +79,7 @@ impl<F: FnMut(bool)> Drop for Told<F> {
     }
 }
 
-/// `walk_in_open` hears `true` exactly while this member hosts and its gate holds a friends list.
+/// `walk_in_open` hears `true` exactly while this member hosts and its gate lets friends walk in.
 pub(crate) async fn follow_room(
     room: &Room,
     mut walk_in: watch::Receiver<bool>,
@@ -83,12 +89,12 @@ pub(crate) async fn follow_room(
     let mut told = Told(walk_in_open);
     let mut gate = room.gate_watch();
     // What the gate of this hosting term holds.
-    let mut handed: Option<Option<Vec<u64>>> = None;
+    let mut handed: Option<Rule> = None;
     loop {
         let hosting = gate.borrow_and_update().hosting && room.is_host();
         if hosting {
             let on = *walk_in.borrow_and_update();
-            let want = walk_in_list(on, friends.borrow_and_update().as_deref());
+            let want = rule(on, friends.borrow_and_update().as_deref());
             if handed.as_ref() != Some(&want) && room.set_friends(want.clone()).await.is_ok() {
                 handed = Some(want);
             }
@@ -96,7 +102,7 @@ pub(crate) async fn follow_room(
             handed = None;
         }
         // After the gate holds it, so a friend is never told it may walk in before it may.
-        (told.0)(matches!(handed, Some(Some(_))));
+        (told.0)(matches!(handed, Some(Rule::WalkIn(_))));
         let changed = tokio::select! {
             r = gate.changed() => r,
             r = walk_in.changed() => r,
@@ -201,11 +207,11 @@ mod tests {
     }
 
     #[test]
-    fn the_gate_gets_friends_only_with_the_setting_on_and_someone_signed_in() {
-        assert_eq!(walk_in_list(true, Some(&[1, 2])), Some(vec![1, 2]));
-        assert_eq!(walk_in_list(true, Some(&[])), Some(vec![]));
-        assert_eq!(walk_in_list(false, Some(&[1, 2])), None);
-        assert_eq!(walk_in_list(true, None), None);
-        assert_eq!(walk_in_list(false, None), None);
+    fn the_gate_gets_friends_while_someone_is_signed_in_and_the_setting_says_how_they_enter() {
+        assert_eq!(rule(true, Some(&[1, 2])), Rule::WalkIn(vec![1, 2]));
+        assert_eq!(rule(true, Some(&[])), Rule::WalkIn(vec![]));
+        assert_eq!(rule(false, Some(&[1, 2])), Rule::Knock(vec![1, 2]));
+        assert_eq!(rule(true, None), Rule::Shut);
+        assert_eq!(rule(false, None), Rule::Shut);
     }
 }

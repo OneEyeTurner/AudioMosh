@@ -97,6 +97,12 @@ pub fn fingerprint(peer: &PeerId) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct InviteId(pub u32);
 
+/// The token a friend of the host brings when a person asked to join a room the lobby shows and
+/// there is no invite: the host lets the friend walk in or has them wait for its Admit, by its
+/// own [`FriendsDoor`]. No invite ever has it. A member that comes back on its key brings
+/// [`ON_KEY`](crate::wire::ON_KEY) instead, and never waits at a door it did not ask at.
+pub const ASKING: InviteToken = InviteToken([0xff; 16]);
+
 /// The host's handle for one waiting guest. A knock that replaces another gets a new id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct KnockId(pub u32);
@@ -153,13 +159,37 @@ pub struct InviteInfo {
     pub status: InviteStatus,
 }
 
+/// What a waiting guest knocks through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Via {
+    Invite(InviteId),
+    /// No invite: a friend of the host who asked ([`Door::FriendKnock`]), with the Discord
+    /// account the pass proved. The name on the knock is still the guest's own choice.
+    Friend(DiscordId),
+}
+
+impl Via {
+    pub fn invite(self) -> Option<InviteId> {
+        match self {
+            Via::Invite(id) => Some(id),
+            Via::Friend(_) => None,
+        }
+    }
+}
+
+impl From<InviteId> for Via {
+    fn from(id: InviteId) -> Self {
+        Via::Invite(id)
+    }
+}
+
 /// A guest waiting for the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Knock {
     pub id: KnockId,
     pub peer: PeerId,
     pub name: String,
-    pub invite: InviteId,
+    pub via: Via,
     pub since_ms: u64,
     pub deadline_ms: u64,
     /// The host kicked this device earlier in the room, or a device of a Discord account
@@ -182,6 +212,9 @@ pub enum Door {
     Friend,
     /// Knock through this invite and wait for the host.
     Knock(InviteId),
+    /// A friend of the host with a checked pass who asked, while friends do not walk in: knock
+    /// through no invite, as this account, and wait for the host.
+    FriendKnock(DiscordId),
 }
 
 /// Why a guest does not get in. `Unknown` gets no message on the wire; the rest do.
@@ -275,25 +308,52 @@ pub struct DoorList {
     clock: u64,
 }
 
-/// The Discord ids of the host's friends, when friends walk in. `None` while the setting is off
-/// or the host has not signed in: then a pass changes nothing at the door. The ids are the
-/// host's own list, so they prove nothing about a peer. Only a [`VerifiedPass`] does.
+/// What the host's Discord friends get at the door when they bring no invite that lets them
+/// in. The ids are the host's own friends list, so they prove nothing about a peer. Only a
+/// [`VerifiedPass`] does.
 #[derive(Clone, Default, PartialEq, Eq)]
-struct Friends(Option<Arc<[u64]>>);
+pub enum FriendsDoor {
+    /// The host has not signed in: a pass changes nothing at the door.
+    #[default]
+    Shut,
+    /// "Friends can walk in" is off: a friend knocks with no invite and waits for the host.
+    Knock(Vec<u64>),
+    /// "Friends can walk in" is on: a friend joins with no invite and no knock.
+    WalkIn(Vec<u64>),
+}
+
+/// Leaves out the ids, which are not for logs.
+impl std::fmt::Debug for FriendsDoor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FriendsDoor::Shut => f.write_str("Shut"),
+            FriendsDoor::Knock(ids) => write!(f, "Knock({} ids)", ids.len()),
+            FriendsDoor::WalkIn(ids) => write!(f, "WalkIn({} ids)", ids.len()),
+        }
+    }
+}
+
+/// [`FriendsDoor`] as the gate holds it. `ids` is `None` while the door is shut.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Friends {
+    ids: Option<Arc<[u64]>>,
+    walk_in: bool,
+}
 
 /// Leaves out the ids, which are not for logs.
 impl std::fmt::Debug for Friends {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.0 {
-            Some(ids) => write!(f, "Friends({} ids)", ids.len()),
-            None => f.write_str("Friends(off)"),
+        match (&self.ids, self.walk_in) {
+            (Some(ids), true) => write!(f, "Friends({} ids walk in)", ids.len()),
+            (Some(ids), false) => write!(f, "Friends({} ids knock)", ids.len()),
+            (None, _) => f.write_str("Friends(off)"),
         }
     }
 }
 
 impl Friends {
     fn lists(&self, account: u64) -> bool {
-        self.0.as_ref().is_some_and(|ids| ids.contains(&account))
+        self.ids.as_ref().is_some_and(|ids| ids.contains(&account))
     }
 
     /// Whether `pass` is a friend's, for the device `peer`, in date at `now`.
@@ -572,7 +632,7 @@ impl Gate {
                 .iter()
                 .position(|r| {
                     r.status(now) != InviteStatus::Live
-                        && !self.knocks.iter().any(|k| k.invite == r.id)
+                        && !self.knocks.iter().any(|k| k.via == Via::Invite(r.id))
                 })
                 .expect("a full table holds a dead record without a knock");
             self.records.remove(dead);
@@ -601,7 +661,7 @@ impl Gate {
         r.revoked = true;
         self.admitted
             .retain(|p, a| a.via != Some(id) || members.contains(p));
-        self.take_knocks(|k| k.invite == id)
+        self.take_knocks(|k| k.via == Via::Invite(id))
     }
 
     /// Makes `id` expire at `now_ms`, unless it expires sooner, for an invite that a fresh one
@@ -659,13 +719,17 @@ impl Gate {
     ///    A friend the host invited ([`Gate::invite_friend`]) walks in too, listed or not. The
     ///    invite outranks what came before it: this device's kick or denial, and its account's,
     ///    here and in rule 2. A device kicked or denied since the invite is not let in by it.
-    /// 4. Otherwise the token must be known, and its invite live.
-    /// 5. A device denied in the last 10 minutes is turned away.
-    /// 6. A kicked device knocks, and so does a device the host does not know through an
-    ///    invite with approval.
+    /// 4. A kicked device knocks through a live invite it brought, and so does a device the host
+    ///    does not know through an invite with approval.
+    /// 5. Otherwise a friend who brings [`ASKING`] knocks through no invite
+    ///    ([`Door::FriendKnock`]): the friend of rule 3, by the same tests, while the list is
+    ///    [`FriendsDoor::Knock`]. So a friend with no link reaches the host's Admit when a
+    ///    person asks, and nobody else does. A device that comes back on its key never knocks.
+    /// 6. Otherwise the token must be known, and its invite live.
+    /// 7. A device denied in the last 10 minutes is turned away.
     ///
-    /// Only rule 3 reads `pass`, so a pass never gets a device in, or keeps it out, but by
-    /// rule 3. A kick binds an account at the friend door alone: a device that shows no pass
+    /// Only rules 3 and 5 read `pass`, so a pass never gets a device in, or keeps it out, but
+    /// by them. A kick binds an account at the friend door alone: a device that shows no pass
     /// is one more device, as a kicked person with a new key always was.
     ///
     /// `pass` is the caller's checked pass for this connection, `None` for a guest who brought
@@ -695,19 +759,24 @@ impl Gate {
             return Ok(Door::Rejoin);
         }
         let through_invite = self.through_invite(found, &peer, invited, now);
-        let listed = account.is_some_and(|friend| {
+        let listed = account.filter(|friend| {
             let id = friend.get();
             self.friends.lists(id)
                 && !self.kicked_accounts.contains(&id)
                 && !self.is_cooling(id, now)
-        }) && !self.kicked.contains(&peer)
-            && !self.is_denied(&peer, now);
-        let walks_in = invited || listed;
+                && !self.kicked.contains(&peer)
+                && !self.is_denied(&peer, now)
+        });
+        let walks_in = invited || (listed.is_some() && self.friends.walk_in);
         match through_invite {
             // A usable link is used, so its use is counted and the device is admitted.
             Ok(Door::Join(id)) => Ok(Door::Join(id)),
             _ if walks_in && members.len() >= MAX_MEMBERS => Err(Refusal::Full),
             _ if walks_in => Ok(Door::Friend),
+            Err(refusal) => match listed {
+                Some(friend) if token.ct_eq(&ASKING) => Ok(Door::FriendKnock(friend)),
+                _ => Err(refusal),
+            },
             other => other,
         }
     }
@@ -835,8 +904,10 @@ impl Gate {
             .any(|(id, until)| *id == account && now < *until)
     }
 
-    /// Adds a knock for `peer` through `invite`, checked in this order: the invite is live,
-    /// the name is valid, the device was not denied a moment ago, and the caps hold. Only a
+    /// Adds a knock for `peer` through `via`, the invite of a [`Door::Knock`] or the friend of a
+    /// [`Door::FriendKnock`], checked in this order: the invite is live,
+    /// the name is valid, the device was not denied a moment ago, and the caps hold. Friends
+    /// who knock through no invite count together as one invite does. Only a
     /// bad name is refused here: a taken name or a full room waits for the host's Admit, so a
     /// stranger with a leaked link learns nothing about who is in the room. A knock the same
     /// device had waiting is replaced and returned, so the caller can close it. The caps count
@@ -845,17 +916,19 @@ impl Gate {
         &mut self,
         peer: PeerId,
         name: String,
-        invite: InviteId,
+        via: impl Into<Via>,
         now_ms: u64,
     ) -> Result<(KnockId, Option<Knock>), Refusal> {
+        let via = via.into();
         let now = self.advance(now_ms);
-        let r = self
-            .records
-            .iter()
-            .find(|r| r.id == invite)
-            .ok_or(Refusal::Unknown)?;
-        if let Some(refusal) = Refusal::of(r.status(now)) {
-            return Err(refusal);
+        let mut shared = false;
+        if let Via::Invite(id) = via {
+            let r = self.records.iter().find(|r| r.id == id);
+            let r = r.ok_or(Refusal::Unknown)?;
+            if let Some(refusal) = Refusal::of(r.status(now)) {
+                return Err(refusal);
+            }
+            shared = r.policy.shared_knocks;
         }
         if !valid_name(&name) {
             return Err(Refusal::BadName);
@@ -865,14 +938,14 @@ impl Gate {
         if self.is_denied(&peer, now) {
             return Err(Refusal::NotAdmitted);
         }
-        let shared = r.policy.shared_knocks;
-        let shares = |id: InviteId| {
+        let shares = |via: Via| {
             self.records
                 .iter()
-                .any(|r| r.id == id && r.policy.shared_knocks)
+                .any(|r| Some(r.id) == via.invite() && r.policy.shared_knocks)
         };
         let others = || self.knocks.iter().filter(|k| k.peer != peer);
-        let same_door = |k: &&Knock| k.invite == invite || (shared && shares(k.invite));
+        // Friends who ask are one door, whichever accounts they are: none has an invite.
+        let same_door = |k: &&Knock| k.via.invite() == via.invite() || (shared && shares(k.via));
         if others().count() >= MAX_KNOCKS
             || others().filter(same_door).count() >= MAX_KNOCKS_PER_INVITE
         {
@@ -899,7 +972,7 @@ impl Gate {
             id,
             peer,
             name,
-            invite,
+            via,
             since_ms: now,
             deadline_ms: now.saturating_add(KNOCK_TIMEOUT_MS),
             kicked_before,
@@ -913,8 +986,13 @@ impl Gate {
     /// [`Gate::joined`] once `room::join` succeeds. The device stays known even if `room::join`
     /// then fails, because the host vouched for it. A knock past its deadline that the next
     /// [`Gate::tick`] has not taken out yet can still be admitted: the host clicked in time.
+    /// A friend who knocked through no invite is admitted as [`Gate::vouch`] admits, so it gets
+    /// back in on its key and does not knock again in this room.
     pub fn admit(&mut self, id: KnockId) -> Option<Knock> {
         let knock = self.take_knock(id)?;
+        if matches!(knock.via, Via::Friend(_)) {
+            self.vouch([knock.peer]);
+        }
         self.known.insert(knock.peer, ());
         let forgiven = |account: &u64| self.forgivable.contains(&(id, *account));
         self.kicked_accounts.retain(|account| !forgiven(account));
@@ -1008,7 +1086,7 @@ impl Gate {
         };
         r.uses = r.uses.saturating_add(1);
         if r.policy.max_uses.is_some_and(|m| r.uses >= m) {
-            gone.extend(self.take_knocks(|k| k.invite == id));
+            gone.extend(self.take_knocks(|k| k.via == Via::Invite(id)));
         }
         gone
     }
@@ -1062,14 +1140,21 @@ impl Gate {
         }
     }
 
-    /// Sets who walks in: `Some` with the Discord ids on the host's friends list while "Friends
-    /// can walk in" is on and the host has signed in, `None` otherwise. Keeps the first
-    /// [`MAX_FRIENDS`]. It changes nothing for anyone in the room: to remove a member, kick it.
-    pub fn set_friends(&mut self, friends: Option<Vec<u64>>) {
-        self.friends = Friends(friends.map(|mut ids| {
-            ids.truncate(MAX_FRIENDS);
-            ids.into()
-        }));
+    /// Sets what the host's Discord friends get at the door. Keeps the first [`MAX_FRIENDS`]
+    /// ids. It changes nothing for anyone in the room or waiting: to remove a member, kick it.
+    pub fn set_friends(&mut self, door: FriendsDoor) {
+        let (ids, walk_in) = match door {
+            FriendsDoor::Shut => (None, false),
+            FriendsDoor::Knock(ids) => (Some(ids), false),
+            FriendsDoor::WalkIn(ids) => (Some(ids), true),
+        };
+        self.friends = Friends {
+            ids: ids.map(|mut ids| {
+                ids.truncate(MAX_FRIENDS);
+                ids.into()
+            }),
+            walk_in,
+        };
     }
 
     /// Lets the Discord friend `friend` in with no link and no knock for

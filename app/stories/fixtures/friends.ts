@@ -32,17 +32,17 @@ export function friends(idle = 4): FriendsView {
   return {
     kind: "friends",
     rooms: [
-      { key: "b1", hostName: "Bix", friends: [bix, cleo], count: 5, cap: 16, canJoin: true },
-      { key: "a7", hostName: null, friends: [miro], count: 2, cap: 8, canJoin: false },
-      { key: "d0", hostName: "Dot", friends: [dot], count: 16, cap: 16, canJoin: false },
+      { key: "b1", hostName: "Bix", friends: [bix, cleo], count: 5, cap: 16, canJoin: true, canAsk: false },
+      { key: "a7", hostName: null, friends: [miro], count: 2, cap: 8, canJoin: false, canAsk: false },
+      { key: "d0", hostName: "Dot", friends: [dot], count: 16, cap: 16, canJoin: false, canAsk: true },
     ],
     open: open.slice(0, idle),
   };
 }
 
-/** Bix hosts and lets no friend walk in. */
-export function closedRoom(): FriendsView {
-  return { kind: "friends", rooms: [{ key: "b1", hostName: "Bix", friends: [bix, cleo], count: 5, cap: 16, canJoin: false }], open: [] };
+/** Bix hosts and lets no friend walk in, so a friend asks. */
+export function askRoom(): FriendsView {
+  return { kind: "friends", rooms: [{ key: "b1", hostName: "Bix", friends: [bix, cleo], count: 5, cap: 16, canJoin: false, canAsk: true }], open: [] };
 }
 
 export function nobodyInARoom(): FriendsView {

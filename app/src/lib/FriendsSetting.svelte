@@ -14,7 +14,7 @@
     />
     <span>
       <span class="setting-label">Friends can walk in</span>
-      <span class="help">A Discord friend joins your room without asking while it has space. Everyone else still knocks.</span>
+      <span class="help">A Discord friend joins your room without asking while it has space. Everyone else still knocks. Off: a friend who sees your room asks first, and you let them in.</span>
     </span>
   </label>
 </div>
