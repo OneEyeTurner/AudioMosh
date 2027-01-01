@@ -10,6 +10,8 @@ pub struct Session {
     pub pid: u32,
     pub display_name: String,
     pub exe: Option<String>,
+    /// The name Windows shows for the process's package ("Apple Music"), for a packaged app.
+    pub package_name: Option<String>,
 }
 
 pub fn apps(sessions: &[Session], own_pid: u32) -> Vec<AppInfo> {
@@ -30,7 +32,17 @@ fn app(s: &Session) -> AppInfo {
     let stem = file.map(without_exe).filter(|f| !f.is_empty());
     // A session's name is often empty, or a resource reference such as `@%SystemRoot%\...,-202`.
     let display = Some(s.display_name.trim()).filter(|n| !n.is_empty() && !n.starts_with('@'));
+    // A package's audio may come from a helper (`AMPLibraryAgent` for the Apple Music app), so
+    // the package names the app, unless its name only says more than the executable's
+    // ("Spotify - Music and Podcasts").
+    let lower = |s: &str| s.to_lowercase();
+    let package = s
+        .package_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && stem.is_none_or(|stem| !lower(p).contains(&lower(stem))));
     let name = display
+        .or(package)
         .or(stem)
         .map_or_else(|| format!("pid {}", s.pid), str::to_owned);
     AppInfo {
@@ -272,6 +284,7 @@ mod tests {
             pid,
             display_name: display.into(),
             exe: exe.map(Into::into),
+            package_name: None,
         }
     }
 
@@ -293,6 +306,43 @@ mod tests {
                 binary: Some("Spotify".into()),
                 pid: Some(100),
             }]
+        );
+    }
+
+    #[test]
+    fn a_packaged_app_is_named_by_its_package_when_the_executable_says_less() {
+        let named = |display: &str, exe: &str, package: &str| {
+            let s = Session {
+                package_name: Some(package.into()),
+                ..session(7, display, Some(exe))
+            };
+            let app = apps(&[s], OWN).pop().unwrap();
+            (app.name, app.binary.unwrap())
+        };
+        let apps_dir = r"C:\Program Files\WindowsApps\";
+        let path = |exe: &str| format!("{apps_dir}{exe}");
+        // The Apple Music app plays through a helper: the share is named for the app, and still
+        // picks the helper by its binary.
+        assert_eq!(
+            named("", &path("AMPLibraryAgent.exe"), "Apple Music"),
+            ("Apple Music".into(), "AMPLibraryAgent".into())
+        );
+        assert_eq!(
+            named("", &path("AppleMusic.exe"), " Apple Music "),
+            ("Apple Music".into(), "AppleMusic".into())
+        );
+        // A package name that holds the executable's keeps the shorter one.
+        let spotify = named("", &path("Spotify.exe"), "Spotify - Music and Podcasts");
+        assert_eq!(spotify.0, "Spotify");
+        assert_eq!(named("", &path("iTunes.exe"), "iTunes").0, "iTunes");
+        // The session's own name still wins, and an empty package name is none.
+        assert_eq!(
+            named("Radio", &path("AMPLibraryAgent.exe"), "Apple Music").0,
+            "Radio"
+        );
+        assert_eq!(
+            named("", &path("AMPLibraryAgent.exe"), " ").0,
+            "AMPLibraryAgent"
         );
     }
 

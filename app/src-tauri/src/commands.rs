@@ -2527,6 +2527,10 @@ mod tests {
         assert!(list.iter().all(|e| !e.known_player));
         let spotify = dedupe(vec![app("Spotify Free", Some("spotify"))]);
         assert!(spotify[0].known_player);
+        // The Apple Music app on Windows plays through a helper, named for its package.
+        let apple = dedupe(vec![app("Apple Music", Some("AMPLibraryAgent"))]);
+        assert!(apple[0].known_player);
+        assert!(!dedupe(vec![app("AMPLibraryAgent", Some("AMPLibraryAgent"))])[0].known_player);
         assert_eq!(
             serde_json::to_string(&spotify[0]).unwrap(),
             r#"{"name":"Spotify Free","binary":"spotify","knownPlayer":true}"#

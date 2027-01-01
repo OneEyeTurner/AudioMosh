@@ -15,17 +15,18 @@ use super::loopback::{self, Mixer, Session, SessionVolume};
 use super::{AppInfo, CaptureError, CaptureTarget, selected};
 use crate::playing::aumid::Proc;
 use rtrb::Producer;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use windows::Management::Deployment::PackageManager;
 use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::{
-    E_POINTER, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_NOT_FOUND, ERROR_TIMEOUT,
-    HANDLE, S_OK, WAIT_FAILED, WAIT_OBJECT_0,
+    E_POINTER, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_NOT_FOUND, ERROR_SUCCESS,
+    ERROR_TIMEOUT, HANDLE, S_OK, WAIT_FAILED, WAIT_OBJECT_0, WIN32_ERROR,
 };
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
@@ -44,6 +45,7 @@ use windows::Win32::Media::Audio::{
     WAVEFORMATEX, eMultimedia, eRender,
 };
 use windows::Win32::Media::Multimedia::WAVE_FORMAT_IEEE_FLOAT;
+use windows::Win32::Storage::Packaging::Appx::GetPackageFullName;
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
 };
@@ -62,7 +64,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::System::Variant::VT_BLOB;
 use windows::core::{
-    BOOL, GUID, HRESULT, IUnknown, Interface, Owned, PCWSTR, PWSTR, Ref, implement, w,
+    BOOL, GUID, HRESULT, HSTRING, IUnknown, Interface, Owned, PCWSTR, PWSTR, Ref, implement, w,
 };
 
 /// Process loopback needs this build, which is Windows Server 2022 and Windows 11 and later.
@@ -169,6 +171,61 @@ pub(crate) fn image_path(pid: u32) -> Option<String> {
     }
 }
 
+/// A call that reads one string of a process's package, such as `GetPackageFamilyName`.
+pub(crate) type PackageString = unsafe fn(HANDLE, *mut u32, Option<PWSTR>) -> WIN32_ERROR;
+
+/// What each of `calls` says of process `pid`: `None` for an unpackaged process, one that cannot
+/// be opened, or a string the call does not have for it.
+pub(crate) fn package_strings<const N: usize>(
+    pid: u32,
+    calls: [PackageString; N],
+) -> [Option<String>; N] {
+    // SAFETY: the handle is ours and `Owned` closes it. `buf` holds `len` u16s, and each call
+    // writes at most that many and sets `len` to the count, its NUL included.
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return [const { None }; N];
+        };
+        let process = Owned::new(process);
+        calls.map(|call| {
+            let mut buf = [0u16; 256];
+            let mut len = buf.len() as u32;
+            if call(*process, &mut len, Some(PWSTR(buf.as_mut_ptr()))) != ERROR_SUCCESS {
+                return None;
+            }
+            let chars = buf.get(..(len as usize).saturating_sub(1))?;
+            Some(String::from_utf16_lossy(chars)).filter(|s| !s.is_empty())
+        })
+    }
+}
+
+/// The name Windows shows for the package of process `pid`, such as "Apple Music". `None` for an
+/// unpackaged process. Each package is asked once in the life of the process.
+pub(crate) fn package_name(pid: u32) -> Option<String> {
+    static NAMES: Mutex<BTreeMap<String, Option<String>>> = Mutex::new(BTreeMap::new());
+    let [full] = package_strings(pid, [GetPackageFullName]);
+    let full = full?;
+    let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(name) = names.get(&full) {
+        return name.clone();
+    }
+    let name = display_name(&full);
+    names.insert(full, name.clone());
+    name
+}
+
+/// The display name of the package with this full name, among the user's packages.
+fn display_name(full: &str) -> Option<String> {
+    let packages = PackageManager::new().ok()?;
+    let package = packages
+        .FindPackageByUserSecurityIdPackageFullName(&HSTRING::new(), &HSTRING::from(full))
+        .ok()?;
+    let name = package.DisplayName().ok()?.to_string_lossy();
+    let name = name.trim();
+    // A name Windows could not resolve stays a resource reference.
+    (!name.is_empty() && !name.starts_with("ms-resource:")).then(|| name.to_owned())
+}
+
 fn session(list: &IAudioSessionEnumerator, i: i32) -> Option<Session> {
     // SAFETY: COM is initialized on this thread, `list` is a live enumerator, and each method
     // is called on an interface it returned. GetDisplayName's string is ours to free.
@@ -190,6 +247,7 @@ fn session(list: &IAudioSessionEnumerator, i: i32) -> Option<Session> {
         pid,
         display_name,
         exe: image_path(pid),
+        package_name: package_name(pid),
     })
 }
 

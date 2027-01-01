@@ -22,15 +22,14 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager as Manager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
 };
-use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE, RPC_E_CHANGED_MODE, S_OK, WIN32_ERROR};
+use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_OK};
 use windows::Win32::Media::Audio::{
     AudioSessionStateExpired, DEVICE_STATE_ACTIVE, IAudioSessionControl2, IAudioSessionEnumerator,
     IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eRender,
 };
 use windows::Win32::Storage::Packaging::Appx::{GetApplicationUserModelId, GetPackageFamilyName};
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoIncrementMTAUsage};
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-use windows::core::{GUID, IUnknown, Interface, Owned, PWSTR};
+use windows::core::{GUID, IUnknown, Interface};
 
 use super::media::{self, Status};
 use super::mixer::{self, Listing, Mixer};
@@ -39,6 +38,7 @@ use super::{
     Can, ControlError, MediaAction, Muted, PauseResult, Paused, PlayResult, PlayerRef, PressResult,
     ResumeResult, Support, Target, Unmuted,
 };
+use crate::capture::windows::PackageString;
 use crate::capture::{self, AppInfo, AppMatch, CaptureTarget, loopback, selected};
 use crate::playing::aumid::{self, Ident, Package};
 use crate::winrt::{Mta, wait};
@@ -322,6 +322,7 @@ impl Mixer for Audio {
                     pid: e.pid,
                     display_name: e.name.clone(),
                     exe,
+                    package_name: capture::windows::package_name(e.pid),
                 };
                 let mut info = loopback::apps(std::slice::from_ref(&session), own).pop()?;
                 info.node = e.id;
@@ -410,28 +411,9 @@ pub(crate) fn own_ident() -> Ident {
 
 /// The package of process `pid`: nothing for an unpackaged process or one that cannot be opened.
 fn package(pid: u32) -> Package {
-    type Name = unsafe fn(HANDLE, *mut u32, Option<PWSTR>) -> WIN32_ERROR;
-    // SAFETY: the handle is ours and `Owned` closes it. `buf` holds `len` u16s, and each call
-    // writes at most that many and sets `len` to the count, its NUL included.
-    unsafe {
-        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-            return Package::default();
-        };
-        let process = Owned::new(process);
-        let read = |name: Name| {
-            let mut buf = [0u16; 256];
-            let mut len = buf.len() as u32;
-            if name(*process, &mut len, Some(PWSTR(buf.as_mut_ptr()))) != ERROR_SUCCESS {
-                return None;
-            }
-            let chars = buf.get(..(len as usize).saturating_sub(1))?;
-            Some(String::from_utf16_lossy(chars)).filter(|s| !s.is_empty())
-        };
-        Package {
-            aumid: read(GetApplicationUserModelId),
-            family: read(GetPackageFamilyName),
-        }
-    }
+    let calls: [PackageString; 2] = [GetApplicationUserModelId, GetPackageFamilyName];
+    let [aumid, family] = capture::windows::package_strings(pid, calls);
+    Package { aumid, family }
 }
 
 #[cfg(test)]
@@ -466,6 +448,12 @@ mod tests {
             if let Some(id) = &p.aumid {
                 assert_eq!(id.split_once('!').map(|(f, _)| f), Some(family), "{id}");
             }
+        }
+        assert_eq!(capture::windows::package_name(own), None);
+        for p in procs.iter().filter(|p| package(p.pid).family.is_some()) {
+            let name = capture::windows::package_name(p.pid);
+            println!("{} is of package {name:?}", p.binary);
+            assert_ne!(name.as_deref(), Some(""));
         }
         let apps = families.iter().filter(|p| p.aumid.is_some()).count();
         println!(

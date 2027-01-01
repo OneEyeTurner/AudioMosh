@@ -975,6 +975,34 @@ mod tests {
     }
 
     #[test]
+    fn a_share_with_a_song_counts_at_its_end_and_not_every_four_minutes() {
+        // A six minute song, as a player that names its song and where it stands gives it.
+        let mut w = SongWatch::new();
+        let a = song("Apollo Rocket of Love", "Gramola", false);
+        let p = prog(0, 360_000, 1_000);
+        for t in [1_000, 241_000, 300_000, 361_249] {
+            assert_eq!(songs(&mut w, seen(share(), Some(&a), p), t), None, "{t}");
+        }
+        assert_eq!(
+            songs(&mut w, seen(share(), Some(&a), p), 361_250),
+            over(Over::Ended)
+        );
+        // The same song with a title alone counts when the next one begins.
+        let mut w = SongWatch::new();
+        let b = song("Next", "Gramola", false);
+        for t in [1_000, 241_000, 300_000] {
+            assert_eq!(songs(&mut w, seen(share(), Some(&a), None), t), None, "{t}");
+        }
+        assert_eq!(songs(&mut w, seen(share(), Some(&b), None), 361_000), None);
+        let counted = songs(
+            &mut w,
+            seen(share(), Some(&b), None),
+            361_000 + END_GRACE_MS,
+        );
+        assert_eq!(counted, over(Over::Ended), "one grace after the change");
+    }
+
+    #[test]
     fn a_share_with_no_song_counts_one_every_four_minutes_in_song_slots() {
         let mut w = SongWatch::new();
         assert_eq!(songs(&mut w, seen(share(), None, None), 1_000), None);

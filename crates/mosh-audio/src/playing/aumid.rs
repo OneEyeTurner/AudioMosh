@@ -25,7 +25,8 @@ pub struct Ident {
     pub binary: Option<String>,
     /// The process's packaged AUMID, if it is a packaged app.
     pub packaged: Option<String>,
-    /// The package families of the process, of its parent and of the processes it started.
+    /// The package families of the process and of the processes it started, which its capture
+    /// hears too. Never its parent's: the app that started a browser is not in the browser's share.
     pub families: Vec<String>,
 }
 
@@ -51,7 +52,7 @@ pub struct Package {
 pub enum Why {
     /// A shared process reports the session's own AUMID.
     Aumid,
-    /// A shared process, its parent or one it started is of the AUMID's package family.
+    /// A shared process, or one it started, is of the AUMID's package family.
     Family,
     /// The AUMID names a shared binary, or a name the share was made with.
     Name,
@@ -86,7 +87,6 @@ pub fn idents(
     for p in procs.iter().filter(|p| p.pid != p.parent) {
         children.entry(p.parent).or_default().push(p.pid);
     }
-    let parent = |pid| procs.iter().find(|p| p.pid == pid).map(|p| p.parent);
     let mut packages: HashMap<u32, Package> = HashMap::new();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -94,8 +94,8 @@ pub fn idents(
         if pid == 0 || pid == own_pid || !seen.insert(pid) {
             continue;
         }
-        // shortcut: trusts the parent pid, which Windows may have given to a new process after
-        // the parent exited, as `loopback::roots` does.
+        // shortcut: trusts each parent pid, which Windows may have given to a new process after
+        // the parent exited, as `loopback::roots` does for the capture of the same tree.
         let mut tree = vec![pid];
         let mut at = 0;
         while let Some(&p) = tree.get(at) {
@@ -106,7 +106,6 @@ pub fn idents(
                 }
             }
         }
-        tree.extend(parent(pid).filter(|&p| p != 0 && p != own_pid && !tree.contains(&p)));
         let mut of = |p: u32| packages.entry(p).or_insert_with(|| package(p)).clone();
         let packaged = of(pid).aumid;
         let mut families: Vec<String> = Vec::new();
@@ -299,6 +298,8 @@ mod tests {
                 Some("Contoso.Widget_8wekyb3d8bbwe!App"),
             )),
         ),
+        // A browser that the Store's Spotify opened for a link.
+        (60, 30, "msedge", None),
         (90, 1, "audiomosh-app", None),
     ];
 
@@ -352,7 +353,12 @@ mod tests {
             ("AppleMusic", &[10], APPLE_MUSIC, Some(Why::Aumid)),
             ("AppleMusic", &[], APPLE_MUSIC, Some(Why::Aumid)),
             ("AMPLibraryAgent", &[11], APPLE_MUSIC, Some(Why::Family)),
-            ("AppleMusicHelper", &[12], APPLE_MUSIC, Some(Why::Family)),
+            // An unpackaged process never takes the session of the app that started it: its
+            // share does not hear that app.
+            ("AppleMusicHelper", &[12], APPLE_MUSIC, None),
+            ("Widget", &[50], SPOTIFY, None),
+            ("msedge", &[60], SPOTIFY, None),
+            ("msedge", &[], SPOTIFY, None),
             // iTunes from the Store by its id, from the installer by its executable.
             ("iTunes", &[20], ITUNES, Some(Why::Aumid)),
             ("iTunes", &[21], "iTunes.exe", Some(Why::Name)),
@@ -368,7 +374,6 @@ mod tests {
             ("AppleMusic", &[10], ITUNES, None),
             ("AppleMusic", &[10], SPOTIFY, None),
             ("chrome", &[41], APPLE_MUSIC, None),
-            // A helper takes its parent's session, never its sibling's or a stranger's.
             ("AppleMusicHelper", &[12], ITUNES, None),
             ("Widget", &[50], APPLE_MUSIC, None),
             // A family that only looks like Apple Music's: another publisher, a longer or a
