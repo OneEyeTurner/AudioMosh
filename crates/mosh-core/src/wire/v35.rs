@@ -1,4 +1,4 @@
-//! The room as a peer from `audiomosh/32` to `/35` lays it out: it has no mode lock and does not
+//! The room as a peer from `audiomosh/32` to `/36` lays it out: it has no mode lock and does not
 //! say who set the mode. A state read from such a host is locked, because only that host can
 //! change its mode, and set by nobody.
 //!
@@ -82,7 +82,7 @@ impl RoomState35 {
     }
 }
 
-/// The body of `msg` for a peer from `/32` to `/35`.
+/// The body of `msg` for a peer from `/32` to `/36`.
 pub fn body_of(msg: &HostMsg) -> Vec<u8> {
     match msg {
         HostMsg::Welcome { you, state } => to_body(&HostMsg35::Welcome {
@@ -94,7 +94,7 @@ pub fn body_of(msg: &HostMsg) -> Vec<u8> {
     }
 }
 
-/// The message in `body` from a host from `/32` to `/35`. postcard writes an enum's variant index
+/// The message in `body` from a host from `/32` to `/36`. postcard writes an enum's variant index
 /// first, so a body that starts with 0 or 1 is a `Welcome` or a `State`.
 pub fn read(body: &[u8]) -> Result<HostMsg, WireError> {
     match body.first() {
