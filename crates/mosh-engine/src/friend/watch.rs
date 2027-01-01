@@ -1,5 +1,6 @@
 //! The watch: a friend who asks stays connected, and this app tells it each change. It is a
-//! protocol of its own beside the ask, on `mosh_core::friend::WATCH_ALPN`.
+//! protocol of its own beside the ask, on `mosh_core::friend::WATCH_ALPN` or, between two apps
+//! that read a member's invite, `WATCH2_ALPN`.
 //!
 //! The answering side is [`Watched`] and [`push`]. The watching side is [`Watches`], which the
 //! lobby's round keeps, and which outlives each round.
@@ -12,7 +13,7 @@ use std::time::Duration;
 use iroh::Endpoint;
 use iroh::endpoint::{Connection, ReadExactError, RecvStream, SendStream};
 use mosh_core::friend::{
-    AskLimiter, Heard, Msg, RoomNow, WATCH_ALPN, WatchMsg, hear_answer, hear_now, hear_watch,
+    AskLimiter, Heard, Msg, RoomNow, WATCH2_ALPN, WatchMsg, hear_answer, hear_now, hear_watch,
 };
 use mosh_core::ids::PeerId;
 use mosh_core::pass::{DiscordId, VerifiedPass};
@@ -21,7 +22,7 @@ use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use super::{
-    ASK_DEADLINE, CLOSE_WAIT, FriendLink, Inner, mono_ms, read_frame, unix_ms, unrevoked,
+    ASK_DEADLINE, CLOSE_WAIT, FriendLink, Inner, is_watch, mono_ms, read_frame, unix_ms, unrevoked,
     write_frame, write_open,
 };
 use crate::net;
@@ -406,9 +407,12 @@ impl Open {
                 Next::End if !self.told => return Read::OnlyAsked,
                 Next::End | Next::Bad => return Read::Lost,
             };
-            let (Ok(now), Some(link)) = (hear_now(&frame, self.heard.who), unrevoked(link)) else {
+            let (Ok(mut now), Some(link)) = (hear_now(&frame, self.heard.who), unrevoked(link))
+            else {
                 return Read::Lost;
             };
+            // The connection says it, not the frame.
+            now.member_invites = self.heard.member_invites;
             if Instant::now() >= self.until || !now.who.in_date(unix_ms()) {
                 return Read::Lost;
             }
@@ -462,7 +466,8 @@ async fn talk(
     conn: Connection,
     place: &mut Option<OwnedSemaphorePermit>,
 ) -> Option<Reply> {
-    let watched = conn.alpn() == WATCH_ALPN;
+    let watched = is_watch(conn.alpn());
+    let member_invites = conn.alpn() == WATCH2_ALPN;
     let peer = PeerId(*conn.remote_id().as_bytes());
     let (mut send, mut recv) = conn.open_bi().await.ok()?;
     let pass = unrevoked(link)?.0.pass;
@@ -477,7 +482,8 @@ async fn talk(
     }
     let link = FriendLink(link.upgrade()?);
     let is_friend = |id| link.0.book.borrow().knows(id);
-    let heard = hear_answer(&frame, &peer, &link.0.keys, is_friend, unix_ms()).ok()?;
+    let mut heard = hear_answer(&frame, &peer, &link.0.keys, is_friend, unix_ms()).ok()?;
+    heard.member_invites = member_invites;
     link.withdraw_closed(&heard);
     let place = place.take_if(|_| watched);
     let watch = place.map(|place| Open {

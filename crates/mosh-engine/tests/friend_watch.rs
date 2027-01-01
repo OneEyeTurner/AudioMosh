@@ -12,7 +12,7 @@ use iroh::endpoint::{
 };
 use iroh::{EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
 use mosh_core::friend::{
-    ALPN, ASK_BURST, HostTag, Invite, Msg, RoomNow, Seen, WATCH_ALPN, WalkIn, WatchMsg,
+    ALPN, ASK_BURST, HostTag, Invite, Msg, RoomNow, Seen, WATCH_ALPN, WATCH2_ALPN, WalkIn, WatchMsg,
 };
 use mosh_core::ids::{PeerAddr, PeerId};
 use mosh_core::invite::InvitePolicy;
@@ -314,7 +314,7 @@ async fn answers(peer: &Endpoint, who: &Person) -> (Connection, SendStream, Recv
         let Ok((mut send, recv)) = conn.accept_bi().await else {
             continue;
         };
-        assert_eq!(conn.alpn(), WATCH_ALPN);
+        assert_eq!(conn.alpn(), WATCH2_ALPN);
         tell(&mut send, &answer(who, None).unwrap()).await.unwrap();
         return (conn, send, recv);
     }

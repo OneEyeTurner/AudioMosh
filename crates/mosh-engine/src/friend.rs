@@ -16,8 +16,8 @@ use anyhow::{Context, Result, bail, ensure};
 use iroh::endpoint::{Accepting, Connection, RecvStream, SendStream};
 use iroh::{Endpoint, SecretKey};
 use mosh_core::friend::{
-    ALPN, ASK_EVERY_MS, AskLimiter, Heard, MAX_FRAME, Msg, Seen, WATCH_ALPN, hear_ask, room_now,
-    settle,
+    ALPN, ASK_EVERY_MS, AskLimiter, Heard, MAX_FRAME, Msg, Seen, WATCH_ALPN, WATCH2_ALPN, hear_ask,
+    room_now, settle,
 };
 use mosh_core::friends::Friend;
 use mosh_core::ids::{PeerAddr, PeerId};
@@ -317,7 +317,7 @@ impl FriendLink {
             return;
         };
         let answer = async {
-            if conn.alpn() == WATCH_ALPN {
+            if is_watch(conn.alpn()) {
                 return self.answer_watch(&conn, send, recv, &frame).await;
             }
             drop(recv);
@@ -339,7 +339,7 @@ impl FriendLink {
         let peer = PeerId(*conn.remote_id().as_bytes());
         let in_book = self.0.book.borrow().holds(peer);
         let limiter = match in_book {
-            _ if conn.alpn() == WATCH_ALPN => self.0.watched.limiter(in_book),
+            _ if is_watch(conn.alpn()) => self.0.watched.limiter(in_book),
             true => &self.0.limiter,
             false => &self.0.stranger_limiter,
         };
@@ -450,12 +450,17 @@ fn live(me: PeerId) -> Option<FriendLink> {
     (!link.revoked()).then_some(link)
 }
 
+/// Whether a connection speaks the watch, by either of its names.
+fn is_watch(alpn: &[u8]) -> bool {
+    alpn == WATCH2_ALPN || alpn == WATCH_ALPN
+}
+
 /// Takes a friend-link connection off a room's accept path and has it answered. `Some` hands
 /// back a connection that is the room's own. The caller bounds the wait for the handshake, as it
 /// does for a room connection.
 pub(crate) async fn sort(me: PeerId, mut accepting: Accepting) -> Option<Accepting> {
     match accepting.alpn().await {
-        Ok(alpn) if alpn == ALPN || alpn == WATCH_ALPN => {
+        Ok(alpn) if alpn == ALPN || is_watch(&alpn) => {
             let link = live(me);
             if let Some(link) = link {
                 tokio::spawn(async move { link.serve(accepting).await });

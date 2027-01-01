@@ -2,15 +2,124 @@
 //! fetch it from a member, and what the friend does with it.
 mod common;
 
+use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use common::freeze::Peer;
 use common::*;
+use iroh::endpoint::{ConnectOptions, RecvStream, SendStream, presets};
+use iroh::{EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
 use mosh_core::avatar::Avatar;
+use mosh_core::friend::{ALPN, HostTag, Msg, RoomNow, Seen, WATCH_ALPN, WalkIn, WatchMsg};
+use mosh_core::ids::{PeerAddr, PeerId};
 use mosh_core::invite::InviteToken;
+use mosh_core::pass::{KeyId, Pass, ServiceKey};
 use mosh_core::room::Profile;
 use mosh_core::wire::{ALPN_35, HostMsg, ProfileJoinCode, encode_frame};
-use mosh_engine::{Room, RoomTicket};
+use mosh_engine::{
+    Endpoint, FriendBook, FriendLink, Lobby, Relays, Room, RoomTicket, bind, test_pass,
+};
+use tokio::sync::watch;
+
+const ADA: u64 = 80_351_110_224_678_912;
+const BIX: u64 = 80_351_110_224_678_913;
+
+fn service() -> SecretKey {
+    SecretKey::from_bytes(&[7; 32])
+}
+
+fn pinned() -> Vec<ServiceKey> {
+    vec![ServiceKey {
+        id: KeyId(1),
+        public: *service().public().as_bytes(),
+    }]
+}
+
+/// Someone signed in: a device key, a pass for it and the friend link that holds both.
+struct Person {
+    discord: u64,
+    secret: SecretKey,
+    device: PeerId,
+    pass: Pass,
+    link: FriendLink,
+}
+
+fn person(discord: u64) -> Person {
+    let secret = SecretKey::generate();
+    let device = PeerId(*secret.public().as_bytes());
+    let pass = test_pass(&service(), KeyId(1), discord, device).unwrap();
+    let link = FriendLink::new(pinned(), pass, device).unwrap();
+    Person {
+        discord,
+        secret,
+        device,
+        pass,
+        link,
+    }
+}
+
+impl Person {
+    async fn lobby(&self) -> Lobby {
+        Lobby::open(self.link.clone(), self.secret.clone(), Relays::Disabled)
+            .await
+            .unwrap()
+    }
+
+    async fn endpoint(&self) -> Endpoint {
+        bind(self.secret.clone(), Relays::Disabled).await.unwrap()
+    }
+
+    /// Counts each of `friends` as a friend, at the device and address given.
+    fn knows(&self, friends: &[(&Person, PeerAddr)]) {
+        let mut book = FriendBook::default();
+        for (friend, hint) in friends {
+            book.note_device(friend.discord, friend.device, hint.clone());
+        }
+        self.link.set_book(book);
+    }
+}
+
+fn hint(endpoint: &Endpoint) -> PeerAddr {
+    PeerAddr {
+        relay: None,
+        direct: endpoint.addr().ip_addrs().copied().collect(),
+    }
+}
+
+fn dial(device: PeerId, hint: &PeerAddr) -> EndpointAddr {
+    let id = EndpointId::from_bytes(&device.0).unwrap();
+    EndpointAddr::from_parts(id, hint.direct.iter().copied().map(TransportAddr::Ip))
+}
+
+async fn seen_when(
+    seen: &mut watch::Receiver<Vec<Seen>>,
+    pred: impl Fn(&[Seen]) -> bool,
+) -> Vec<Seen> {
+    let found = seen.wait_for(|s| pred(s));
+    tokio::time::timeout(WAIT, found)
+        .await
+        .expect("the lobby saw it in time")
+        .unwrap()
+        .clone()
+}
+
+async fn send_frame(send: &mut SendStream, frame: &[u8]) {
+    let len = (frame.len() as u16).to_be_bytes();
+    send.write_all(&len).await.unwrap();
+    send.write_all(frame).await.unwrap();
+}
+
+/// The next frame, after its two bytes of length.
+async fn read_frame(recv: &mut RecvStream) -> Vec<u8> {
+    let read = async {
+        let mut len = [0; 2];
+        recv.read_exact(&mut len).await.unwrap();
+        let mut frame = vec![0; usize::from(u16::from_be_bytes(len))];
+        recv.read_exact(&mut frame).await.unwrap();
+        frame
+    };
+    tokio::time::timeout(WAIT, read).await.expect("a frame")
+}
 
 /// Waits until `room` holds `want` as the code its friends knock with.
 async fn wait_code(room: &Room, want: Option<&str>) {
@@ -166,4 +275,98 @@ async fn a_member_code_that_names_another_computer_is_dropped_and_the_link_stays
     say("mosh2aaaa".into()).await;
     wait_code(&g, None).await;
     assert!(conn.close_reason().is_none(), "the link stays");
+}
+
+/// An app from before `audiomosh/37`: it lists only the watch's first name and the ask.
+async fn old_app(secret: SecretKey) -> Endpoint {
+    Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .clear_ip_transports()
+        .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .secret_key(secret)
+        .alpns(vec![WATCH_ALPN.to_vec(), ALPN.to_vec()])
+        .bind()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_new_app_says_over_the_watch_that_it_reads_a_members_invite() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let (ada_lobby, bix_lobby) = (ada.lobby().await, bix.lobby().await);
+    bix.knows(&[(&ada, PeerAddr::default())]);
+    ada.knows(&[(&bix, bix_lobby.hint())]);
+
+    let mut seen = ada_lobby.seen();
+    let saw = seen_when(&mut seen, |s| !s.is_empty()).await;
+    assert!(saw[0].member_invites, "from the Answer");
+    // A room Bix hosts reaches Ada as a Now.
+    let room = Room::host(bix.endpoint().await, "bix".into())
+        .await
+        .unwrap();
+    let saw = seen_when(&mut seen, |s| s.iter().any(|f| f.room.is_some())).await;
+    assert!(saw[0].member_invites, "and from each Now");
+    room.leave().await;
+}
+
+#[tokio::test]
+async fn an_old_app_that_answers_reads_no_members_invite() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let old = old_app(bix.secret.clone()).await;
+    let old_at = hint(&old);
+    let pass = bix.pass;
+    let host = HostTag::of(bix.device, ada.device);
+    let room = Some(RoomNow {
+        host,
+        headcount: 1,
+        capacity: 16,
+        walk_in: WalkIn::No,
+    });
+    let answering = tokio::spawn(async move {
+        let conn = old.accept().await.unwrap().accept().unwrap().await.unwrap();
+        assert_eq!(conn.alpn(), WATCH_ALPN);
+        let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+        let watch = read_frame(&mut recv).await;
+        assert!(matches!(
+            WatchMsg::parse(&watch),
+            Ok(WatchMsg::Watch { .. })
+        ));
+        send_frame(&mut send, &Msg::Answer { pass, room: None }.to_bytes()).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        send_frame(&mut send, &WatchMsg::Now { room }.to_bytes()).await;
+        (old, conn, send)
+    });
+
+    let ada_lobby = ada.lobby().await;
+    let mut seen = ada_lobby.seen();
+    ada.knows(&[(&bix, old_at)]);
+    let saw = seen_when(&mut seen, |s| !s.is_empty()).await;
+    assert!(!saw[0].member_invites);
+    let saw = seen_when(&mut seen, |s| s.iter().any(|f| f.room.is_some())).await;
+    assert!(!saw[0].member_invites);
+    answering.await.unwrap();
+}
+
+#[tokio::test]
+async fn an_old_app_that_watches_is_served_as_before() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let bix_lobby = bix.lobby().await;
+    bix.knows(&[(&ada, PeerAddr::default())]);
+
+    let endpoint = old_app(ada.secret.clone()).await;
+    let older = ConnectOptions::new().with_additional_alpns(vec![ALPN.to_vec()]);
+    let to = dial(bix.device, &bix_lobby.hint());
+    let connecting = endpoint.connect_with_opts(to, WATCH_ALPN, older);
+    let conn = connecting.await.unwrap().await.unwrap();
+    assert_eq!(conn.alpn(), WATCH_ALPN);
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    send_frame(&mut send, &WatchMsg::Watch { pass: ada.pass }.to_bytes()).await;
+    let answer = Msg::Answer {
+        pass: bix.pass,
+        room: None,
+    };
+    assert_eq!(Msg::parse(&read_frame(&mut recv).await), Ok(answer));
+    let beat = read_frame(&mut recv).await;
+    assert_eq!(WatchMsg::parse(&beat), Ok(WatchMsg::Now { room: None }));
 }
