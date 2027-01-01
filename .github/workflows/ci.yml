@@ -59,7 +59,7 @@ jobs:
           git -c core.quotePath=false diff -z --name-only --no-renames HEAD^1 HEAD >"$RUNNER_TEMP/changed.txt"
           # The Rust and Cargo files that hold macOS-only code, before or after the PR. Docs and
           # scripts that only mention the cfg do not count. git grep exits 1 when it finds none.
-          git grep -lzF 'target_os = "macos"' HEAD^1 HEAD -- '*.rs' '*.toml' >"$RUNNER_TEMP/mac.txt" || [ $? = 1 ]
+          git grep -lzE 'target_os *= *"macos"' HEAD^1 HEAD -- '*.rs' '*.toml' >"$RUNNER_TEMP/mac.txt" || [ $? = 1 ]
           node "$RUNNER_TEMP/changes.cjs" "$RUNNER_TEMP/changed.txt" "$RUNNER_TEMP/mac.txt" >>"$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 

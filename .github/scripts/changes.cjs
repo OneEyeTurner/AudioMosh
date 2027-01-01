@@ -10,8 +10,8 @@
 // macOS, and `rust (macos-latest)` is not a required check, so a miss here costs a red main and
 // no more. A changed Rust or Cargo file is macOS code when it holds `target_os = "macos"`, on
 // the base branch or in the PR: the changes job lists those files with git grep. So is a path when one of its
-// parts names the OS: macos, apple, darwin, osa, or a .plist file, which covers a macOS module
-// that needs no cfg of its own because its parent gates it.
+// parts names the OS: macos, apple, darwin, osa, or a .plist file. A macOS module with neither,
+// gated only by its parent's `mod` line, is invisible here: give it `#![cfg(target_os = "macos")]`.
 //
 //   node changes.cjs <changed files> [<macOS files>]
 //     The changes job (.github/workflows/ci.yml). The changed files are NUL-separated, as
