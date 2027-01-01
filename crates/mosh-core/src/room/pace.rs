@@ -143,7 +143,10 @@ mod tests {
             rule: TurnRule::in_turn(slot, &[MemberIdx(0), MemberIdx(1), MemberIdx(2)]),
             seed: 1,
         };
-        assert_eq!(pace.apply(&mut s, MemberIdx(1), rule(Slot::Song), 0), Ok(()));
+        assert_eq!(
+            pace.apply(&mut s, MemberIdx(1), rule(Slot::Song), 0),
+            Ok(())
+        );
         let timed = Slot::Time {
             ms: MIN_TURN_MS,
             cut: true,
@@ -154,7 +157,10 @@ mod tests {
             Err(Reject::ModeTooSoon),
             "entering round robin at 0 started the wait, and the new rule at 1 did not move it"
         );
-        assert_eq!(ask(&mut pace, &mut s, 2, ModeKind::Open, MODE_PACE_MS), Ok(()));
+        assert_eq!(
+            ask(&mut pace, &mut s, 2, ModeKind::Open, MODE_PACE_MS),
+            Ok(())
+        );
     }
 
     #[test]
