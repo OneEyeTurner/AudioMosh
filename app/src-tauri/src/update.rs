@@ -25,6 +25,12 @@ pub const STABLE_ENDPOINT: &str =
 pub const DEV_ENDPOINT: &str =
     "https://github.com/OneEyeTurner/AudioMosh/releases/download/dev/update.json";
 
+/// This platform's own dev manifest, such as `update-darwin-aarch64.json`: the updater fills in
+/// the OS and the CPU. Each platform's moves when its build is published, so a Mac whose build
+/// is late reads its last build's manifest and is up to date, where `update.json`, which has one
+/// version for every platform, would name a version with no Mac file and fail the check.
+pub const DEV_PLATFORM_ENDPOINT: &str = "https://github.com/OneEyeTurner/AudioMosh/releases/download/dev/update-{{target}}-{{arch}}.json";
+
 /// How long what an update leaves for the app it starts stays good: the relaunch marker and the
 /// room to rejoin. On Windows the passive installer runs between the two apps, so it has to
 /// outlast the install.
@@ -45,10 +51,12 @@ pub enum Channel {
 }
 
 impl Channel {
-    pub fn endpoint(self) -> &'static str {
+    /// The feeds to ask, in order. The updater takes the first that answers with a manifest,
+    /// so dev reads `update.json` only while its platform's own manifest is not there.
+    pub fn endpoints(self) -> &'static [&'static str] {
         match self {
-            Channel::Stable => STABLE_ENDPOINT,
-            Channel::Dev => DEV_ENDPOINT,
+            Channel::Stable => &[STABLE_ENDPOINT],
+            Channel::Dev => &[DEV_PLATFORM_ENDPOINT, DEV_ENDPOINT],
         }
     }
 }
@@ -182,11 +190,16 @@ pub async fn check_update<R: Runtime>(
     }
     let channel = settings.get().update_channel;
     let current = webview.package_info().version.clone();
-    let endpoint = Url::parse(channel.endpoint()).map_err(|e| e.to_string())?;
+    let endpoints = channel
+        .endpoints()
+        .iter()
+        .map(|e| Url::parse(e))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
     let timeout = Duration::from_millis(timeout_ms.clamp(*TIMEOUT_MS.start(), *TIMEOUT_MS.end()));
     let updater = webview
         .updater_builder()
-        .endpoints(vec![endpoint])
+        .endpoints(endpoints)
         .map_err(|e| e.to_string())?
         .version_comparator(move |current, release| accepts(channel, &current, &release.version))
         .timeout(timeout)
@@ -296,16 +309,22 @@ mod tests {
     fn each_channel_has_its_own_feed() {
         assert_eq!(Channel::default(), Channel::Stable);
         assert_eq!(
-            Channel::Stable.endpoint(),
-            "https://github.com/OneEyeTurner/AudioMosh/releases/latest/download/latest.json"
+            Channel::Stable.endpoints(),
+            ["https://github.com/OneEyeTurner/AudioMosh/releases/latest/download/latest.json"]
         );
-        // Never dev/latest.json: the retired AudioMosh Dev app reads that one.
+        // Never dev/latest.json: the retired AudioMosh Dev app reads that one. The platform's
+        // own manifest comes first, and publish-dev.sh names it update-<os>-<cpu>.json.
         assert_eq!(
-            Channel::Dev.endpoint(),
-            "https://github.com/OneEyeTurner/AudioMosh/releases/download/dev/update.json"
+            Channel::Dev.endpoints(),
+            [
+                "https://github.com/OneEyeTurner/AudioMosh/releases/download/dev/update-{{target}}-{{arch}}.json",
+                "https://github.com/OneEyeTurner/AudioMosh/releases/download/dev/update.json"
+            ]
         );
         for c in [Channel::Stable, Channel::Dev] {
-            Url::parse(c.endpoint()).unwrap();
+            for endpoint in c.endpoints() {
+                Url::parse(endpoint).unwrap();
+            }
         }
         // The config names the stable feed too, and one key signs both.
         let conf: serde_json::Value =
