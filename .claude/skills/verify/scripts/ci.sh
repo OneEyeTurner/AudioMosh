@@ -23,11 +23,13 @@ PIDS=()
 trap 'for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done' EXIT
 
 audio() {
+  local id= _ wp
   pipewire >/dev/null 2>&1 & PIDS+=($!)
-  wireplumber >/dev/null 2>&1 & PIDS+=($!)
-  pipewire-pulse >/dev/null 2>&1 & PIDS+=($!)
-  local id= _
+  # WirePlumber exits when PipeWire's socket is not there yet, and nothing starts it again: no
+  # sink then becomes the default, and the doctor refuses to run. So the socket answers first.
   for _ in $(seq 50); do pw-cli info 0 >/dev/null 2>&1 && break; sleep 0.2; done
+  wireplumber >"$XDG_RUNTIME_DIR/wireplumber.log" 2>&1 & wp=$!; PIDS+=($wp)
+  pipewire-pulse >/dev/null 2>&1 & PIDS+=($!)
   pw-cli create-node adapter '{ factory.name=support.null-audio-sink node.name=mosh-null media.class=Audio/Sink object.linger=true audio.position=[FL FR] }' >/dev/null
   for _ in $(seq 50); do
     id=$(pw-dump 2>/dev/null | jq -r '.[] | select(.info.props["node.name"]? == "mosh-null") | .id' | head -n1)
@@ -42,6 +44,10 @@ audio() {
     sleep 0.2
   done
   wpctl status | sed -n '/^Audio/,/^Video/p'
+  # What a failed doctor check needs to be read: whether WirePlumber lives, and its last words.
+  if ! kill -0 "$wp" 2>/dev/null; then
+    echo "wireplumber is not running:"; tail -n 20 "$XDG_RUNTIME_DIR/wireplumber.log"
+  fi
 }
 
 display() {
