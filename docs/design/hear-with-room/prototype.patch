@@ -1,0 +1,37 @@
+diff --git a/crates/mosh-cli/src/main.rs b/crates/mosh-cli/src/main.rs
+index 0618e1d..17b35be 100644
+--- a/crates/mosh-cli/src/main.rs
++++ b/crates/mosh-cli/src/main.rs
+@@ -400,6 +400,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>, hold: Duration) -> Result<
+     }
+     let session = Session::start(room, c.output.clone().into()).await?;
+     session.listen(c.listen.clone());
++    let hold = std::env::var("MOSH_PROTO_HOLD_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis).unwrap_or(hold);
+     session.set_hold(hold);
+     for (i, p) in c.publish.iter().enumerate() {
+         let input = match (p.target(), p) {
+diff --git a/crates/mosh-core/src/ids.rs b/crates/mosh-core/src/ids.rs
+index 6b9cad8..305473e 100644
+--- a/crates/mosh-core/src/ids.rs
++++ b/crates/mosh-core/src/ids.rs
+@@ -70,7 +70,7 @@ impl StreamKey {
+     /// A member never hears its own live sources. It does hear its queue source, so whoever
+     /// queued a track hears it with the room's delay.
+     pub fn audible_to(self, member: MemberIdx) -> bool {
+-        self.member != member || self.source == SourceId::QUEUE
++        self.member != member || self.source == SourceId::QUEUE || std::env::var_os("MOSH_PROTO_HEAR").is_some()
+     }
+ }
+ 
+diff --git a/crates/mosh-engine/src/session.rs b/crates/mosh-engine/src/session.rs
+index 4a8b1fc..77f860d 100644
+--- a/crates/mosh-engine/src/session.rs
++++ b/crates/mosh-engine/src/session.rs
+@@ -1255,6 +1255,7 @@ async fn report_own_delay(
+         every.tick().await;
+         let own = sink.borrow().own_delay_ms(*hold.borrow());
+         if let Some(ms) = own {
++            if std::env::var_os("MOSH_PROTO_HEAR").is_some() { eprintln!("proto own_delay {ms} hold {}", hold.borrow().as_millis()); }
+             room.set_own_delay(ms);
+         }
+     }
