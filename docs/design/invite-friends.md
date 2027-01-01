@@ -1,6 +1,6 @@
 # Invite friends: a modal in the room, for the host and for members
 
-Status: design, 2027-01-01. Not built. The Storybook stories under `Screens/Room` and `Components/Invite friends` draw the modal and the prompt from mock data, so the owner can look before the engine lands.
+Status: design, 2027-01-01. Not built. The Storybook stories under `Screens/Room` ("Invite friends: …", "Invite prompt: …") and `Screens/Lobby` draw the modal and the prompt from mock data, so the owner can look before the engine lands.
 
 ## The problem
 
@@ -117,13 +117,13 @@ The friend on the older build sees nothing, which is why the row says so and sen
 
 ## The receiving side
 
-- **Where.** `friends://invites` already reaches every page. The lobby keeps its cards. In a room the same card shows in the corner stack where knock cards show, under them.
+- **Where.** `friends://invites` already reaches every page. The lobby keeps its cards. In a room the same card shows in the band under the header where knock cards show, under them.
 - **What it says.** The friend's picture and name from this device's own list, then "invited you to their room · 3/16" for a host, "invited you to Ada's room · 3/16" for a member whose host is a friend who answers, and "invited you to a room · 3/16" otherwise. Under a member's invite for a host who is not a friend: "You may need to wait for the host to let you in."
 - **Buttons.** **Join**, **Not now**, and a small menu with **Mute invites from Bix**.
-- **Join from a room.** Joining leaves the room the friend is in. A member leaves at once. A host gets one more press: "Join and close your room for 2 others?"
+- **Join from a room.** Joining leaves the room the friend is in, as **Leave** does. A member leaves at once. A host with others in the room gets one more press: "Join and hand your room to Bix?", or "Join and end your room for 2 others?" when nobody can take it over. Before the leave, the app checks that the invite still stands: for a member's invite it fetches the code, and for a host's it asks the host over the friend link. A dead invite then costs nothing. A knock the new host denies still leaves the friend in the lobby.
 - **No focus, no sound.** The card is `role="status"`, which a screen reader reads when it is idle. Nothing moves focus to it, it opens no window and plays no sound, so audio keeps playing. The window asks for attention in the taskbar or dock, at most once every 30 seconds, as a knock does; that raises nothing.
 - **Limits.** One invite per friend, 3 from one friend in 10 minutes, 5 minutes each (`Inbox`, unchanged). Each invite connection first passes the link's per-device limiter.
-- **Mute.** `mutedInvites` in `friends.json` beside the friend, a new field. A muted friend's invite is still counted by the inbox and never shown. The sender is not told: their row reads Invited either way. Settings, Discord, lists the muted friends with **Unmute**. Unfriending forgets the mute.
+- **Mute.** `mutedInvites` in `friends.json` beside the friend, a new field. A muted friend's invite is still counted by the inbox and never shown. The sender is not told: their row reads Invited either way. Settings, Discord, lists the muted friends with **Unmute** (`muted_invites` gives the page their faces, `unmute_friend_invites` takes a face key). Unfriending forgets the mute.
 - **An invite ends** after 5 minutes, when its room closes, when the host changes, when the inviter leaves, and on Not now. A Join the room turns away says "That invite is no longer good."
 
 ## The modal
