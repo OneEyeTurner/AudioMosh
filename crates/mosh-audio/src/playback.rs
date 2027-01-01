@@ -60,6 +60,7 @@ pub fn list_output_devices() -> Result<Vec<String>> {
 enum Command {
     Packet(StreamKey, u32, Vec<u8>),
     Gain(StreamKey, f32),
+    Target(StreamKey, usize),
     Subscribe(Vec<StreamKey>),
     Analyze(Measured),
 }
@@ -72,6 +73,7 @@ pub struct PlaybackHandle {
     commands: Sender<Command>,
     stats: SharedStats,
     levels: Arc<SeatLevels>,
+    rendered: Arc<AtomicU64>,
     device_underruns: Arc<AtomicU64>,
     device_errors: Arc<AtomicU64>,
     ring_ms: f64,
@@ -86,6 +88,11 @@ impl PlaybackHandle {
 
     pub fn set_gain(&self, stream: StreamKey, gain: f32) {
         let _ = self.commands.send(Command::Gain(stream, gain));
+    }
+
+    /// Moves a subscribed stream's buffer target. See [`Mixer::set_target`].
+    pub fn set_target(&self, stream: StreamKey, frames: usize) {
+        let _ = self.commands.send(Command::Target(stream, frames));
     }
 
     /// Plays only these streams. Packets for any other stream are dropped.
@@ -106,6 +113,12 @@ impl PlaybackHandle {
     /// Per-stream stats, refreshed about every 100 ms.
     pub fn stats(&self) -> Vec<(StreamKey, StreamStats)> {
         self.stats.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The 10 ms blocks the output took so far, silent ones too. It stands still when the device
+    /// takes no more. Lock-free.
+    pub fn rendered(&self) -> u64 {
+        self.rendered.load(Ordering::Relaxed)
     }
 
     /// Output callbacks that found the ring empty.
@@ -163,6 +176,7 @@ impl Playback {
         }
         let mixer = Mixer::new(config.sample_rate)?;
         let levels = mixer.levels();
+        let rendered = mixer.rendered();
         let block_frames = mixer.block_frames();
         let (producer, consumer) = RingBuffer::<f32>::new(ring_capacity(block_frames));
         let device_underruns = Arc::new(AtomicU64::new(0));
@@ -199,6 +213,7 @@ impl Playback {
             commands,
             stats,
             levels,
+            rendered,
             device_underruns,
             device_errors,
             ring_ms: (depth / CHANNELS) as f64 * 1_000.0 / f64::from(config.sample_rate),
@@ -313,6 +328,7 @@ fn mix_loop(
             match commands.try_recv() {
                 Ok(Command::Packet(s, seq, p)) => mixer.push_packet(s, seq, p),
                 Ok(Command::Gain(s, g)) => mixer.set_gain(s, g),
+                Ok(Command::Target(s, frames)) => mixer.set_target(s, frames),
                 Ok(Command::Subscribe(streams)) => mixer.subscribe(&streams),
                 Ok(Command::Analyze(streams)) => mixer.analyze(streams),
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,

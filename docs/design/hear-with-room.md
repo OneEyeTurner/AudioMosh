@@ -103,7 +103,7 @@ While the monitor sounds, the sharer's stage bars read the monitor stream, not t
 The player is silenced if and only if the monitor is delivering sound to the output. Everything robust about the feature follows from this one rule.
 
 - **Off stage.** When the share holds no seat the monitor stops and the player is restored. The stage hand-off then does what it always did: mute or pause under its policy, give the app back 3 s after the stage empties, nothing under *Do nothing*.
-- **Fail safe.** If the monitor cannot start, or its stream runs dry for 500 ms while the capture still delivers, or the output device fails, the player is restored at once and the switch shows why. The sharer never sits in silence.
+- **Fail safe.** If the monitor cannot start, or its stream misses its buffer target and 500 ms more of what the capture delivers, or the output device fails, the player is restored at once and the switch shows why. The sharer never sits in silence.
 - **Order.** On: start the monitor, wait until its buffer has filled and it sounds, then park. Off: restore, then stop the monitor. A short overlap of dry and delayed music is the safe side of both.
 - **Stop sharing, quit, host change, room closed.** Each restores. A host change keeps the share, so the monitor keeps sounding and holds its delay (below).
 - **Crash.** Linux heals by itself and replays the journal for a custom route. Windows replays the journal. macOS is the owner's `kill -9` test.

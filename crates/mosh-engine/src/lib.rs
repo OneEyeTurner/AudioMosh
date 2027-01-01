@@ -39,8 +39,8 @@ pub use room::{
 };
 pub use router::DropStats;
 pub use session::{
-    KeptTrack, Listen, NotListed, Output, QueuedDownload, Session, SessionStats, SourceInput,
-    TrackHold, subscription_set,
+    KeptTrack, Listen, NUDGE_MS, NotListed, Output, QueuedDownload, Session, SessionStats,
+    SourceInput, TrackHold, subscription_set,
 };
 pub use ticket::{
     DEV_SCHEME, InviteParseError, JOIN_PAGE, MAX_JOIN_CODE_CHARS, MAX_TICKET_CHARS, RoomTicket,

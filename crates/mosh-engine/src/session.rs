@@ -14,7 +14,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use mosh_audio::capture::{self, Capture, CaptureTarget};
+use mosh_audio::capture::{self, Capture, CaptureError, CaptureTarget};
 use mosh_audio::codec::FRAME_LEN;
 use mosh_audio::control::Target;
 use mosh_audio::levels::{Analyzer, BANDS, CarriedBeats, Levels, Meter, Reading};
@@ -24,6 +24,7 @@ use mosh_audio::receive::{Measured, Mixer, SeatLevels, StreamStats, TARGET_FRAME
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::latency;
+use mosh_core::monitor::Status;
 use mosh_core::room::{Intent, Reject, RoomState, SourceInfo};
 use mosh_core::wire::{
     CHANNELS, FRAME_SAMPLES, MAX_SEAT_LEVEL, MAX_STAGE, MAX_SUBSCRIPTIONS, SAMPLE_RATE, valid_label,
@@ -31,6 +32,7 @@ use mosh_core::wire::{
 use tokio::sync::{mpsc as tmpsc, watch};
 use tokio::task::JoinHandle as TaskHandle;
 
+use self::monitor::{Desk, Desks, LoopBack, OwnCopy, Wish};
 use self::queue::{Naming, Queue, TrackFile};
 pub use self::queue::{NotListed, QueuedDownload, TrackHold};
 use crate::fetch::Fetched;
@@ -38,6 +40,7 @@ use crate::router::DropStats;
 use crate::wav::WavWriter;
 use crate::{AudioIn, Room};
 
+mod monitor;
 mod queue;
 
 /// A file the caller keeps, queued by [`Session::enqueue_kept`].
@@ -194,7 +197,11 @@ enum Cmd {
     Packet(StreamKey, u32, Vec<u8>),
     Subscribe(Vec<StreamKey>),
     Gain(StreamKey, f32),
+    Target(StreamKey, usize),
     Analyze(Measured),
+    /// Hangs the writer until the other end drops, as an output device can hang.
+    #[cfg(test)]
+    Hang(Receiver<()>),
 }
 
 /// Local volume per stream heard off stage. A seated stream plays at the stage gain instead.
@@ -205,6 +212,9 @@ type Gains = Arc<Mutex<HashMap<StreamKey, f32>>>;
 
 /// The most a listener may turn the stage up: its own level for whatever holds the stage.
 pub const MAX_STAGE_GAIN: f32 = 2.0;
+
+/// How far [`Session::set_hear_with_room`] can move what the sharer hears, in ms.
+pub const NUDGE_MS: std::ops::RangeInclusive<i16> = -100..=400;
 
 /// A seated stream plays at its seat's level times this listener's stage gain, in every mode.
 /// Outside Multi every seat is at `MAX_SEAT_LEVEL`, so that is the stage gain. A stream off stage
@@ -240,6 +250,7 @@ enum Sink {
         tx: mpsc::Sender<Arrived>,
         stats: SharedStats,
         levels: Arc<SeatLevels>,
+        rendered: Arc<AtomicU64>,
         _worker: Worker,
     },
 }
@@ -278,7 +289,7 @@ impl Sink {
                 let wav = WavWriter::create(&path)
                     .with_context(|| format!("create {}", path.display()))?;
                 let mixer = Mixer::new(SAMPLE_RATE)?;
-                let levels = mixer.levels();
+                let (levels, rendered) = (mixer.levels(), mixer.rendered());
                 let (tx, rx) = mpsc::channel();
                 let stats = SharedStats::default();
                 let worker = {
@@ -291,6 +302,7 @@ impl Sink {
                     tx,
                     stats,
                     levels,
+                    rendered,
                     _worker: worker,
                 })
             }
@@ -309,6 +321,19 @@ impl Sink {
                 let _ = tx.send(Arrived {
                     at: Instant::now(),
                     cmd: Cmd::Gain(stream, gain),
+                });
+            }
+        }
+    }
+
+    fn set_target(&self, stream: StreamKey, frames: usize) {
+        match self {
+            Sink::None => {}
+            Sink::Device { handle, .. } => handle.set_target(stream, frames),
+            Sink::Wav { tx, .. } => {
+                let _ = tx.send(Arrived {
+                    at: Instant::now(),
+                    cmd: Cmd::Target(stream, frames),
                 });
             }
         }
@@ -371,6 +396,15 @@ impl Sink {
         }
     }
 
+    /// The blocks the output took so far, whatever they held.
+    fn rendered(&self) -> u64 {
+        match self {
+            Sink::None => 0,
+            Sink::Device { handle, .. } => handle.rendered(),
+            Sink::Wav { rendered, .. } => rendered.load(Ordering::Relaxed),
+        }
+    }
+
     fn device_underruns(&self) -> u64 {
         match self {
             Sink::Device { handle, .. } => handle.device_underruns(),
@@ -378,20 +412,27 @@ impl Sink {
         }
     }
 
-    fn own_delay_ms(&self, hold: Duration) -> Option<u16> {
+    /// The buffer target a stream starts with plus the output's own delay, and no stream's fill.
+    fn natural_ms(&self) -> Option<f64> {
         let device = match self {
             Sink::None => return None,
             Sink::Device { handle, .. } => handle.output_ms(),
             Sink::Wav { .. } => 0.0,
         };
-        let buffer = TARGET_FRAMES as f64 * 1_000.0 / f64::from(SAMPLE_RATE);
+        Some(TARGET_FRAMES as f64 * 1_000.0 / f64::from(SAMPLE_RATE) + device)
+    }
+
+    /// How late this member hears the others. Its own copy of its share is not one of them.
+    fn own_delay_ms(&self, hold: Duration) -> Option<u16> {
+        let natural = self.natural_ms()?;
         let over_target = self
             .streams()
             .iter()
+            .filter(|(k, _)| *k != monitor::KEY)
             .map(|(_, s)| s.error_ms)
             .reduce(f64::max)
             .unwrap_or(0.0);
-        let ms = buffer + over_target + device + hold.as_secs_f64() * 1_000.0;
+        let ms = natural + over_target + hold.as_secs_f64() * 1_000.0;
         Some(ms.round().clamp(0.0, f64::from(latency::MAX_MS)) as u16)
     }
 }
@@ -439,7 +480,10 @@ fn wav_loop(
                 Cmd::Packet(k, seq, p) => mixer.push_packet(k, seq, p),
                 Cmd::Subscribe(keep) => mixer.subscribe(&keep),
                 Cmd::Gain(k, g) => mixer.set_gain(k, g),
+                Cmd::Target(k, frames) => mixer.set_target(k, frames),
                 Cmd::Analyze(streams) => mixer.analyze(streams),
+                #[cfg(test)]
+                Cmd::Hang(until) => drop(until.recv()),
             }
         }
         mixer.render(&mut block);
@@ -454,9 +498,15 @@ fn wav_loop(
 }
 
 /// What a capture thread reads. A trait so tests can stop a capture without an audio device.
+/// Dropping it gives a silenced player its sound back.
 trait Feed: Send {
     fn read(&mut self, out: &mut Vec<f32>);
     fn is_running(&self) -> bool;
+    /// Silences the shared player at this machine's speakers, or gives it its sound back. An
+    /// error says why not.
+    fn set_silenced(&mut self, on: bool) -> Result<(), String>;
+    /// Why the feed gave a player it had silenced its sound back by itself, if it did.
+    fn gave_back(&self) -> Option<String>;
 }
 
 impl Feed for Capture {
@@ -465,6 +515,26 @@ impl Feed for Capture {
     }
     fn is_running(&self) -> bool {
         Capture::is_running(self)
+    }
+    fn set_silenced(&mut self, on: bool) -> Result<(), String> {
+        Capture::set_silenced(self, on).map_err(|e| match e {
+            CaptureError::CannotSilence(why) => why,
+            CaptureError::Unsupported => "not on this system yet".into(),
+            e => e.to_string(),
+        })
+    }
+    #[cfg(target_os = "linux")]
+    fn gave_back(&self) -> Option<String> {
+        match self.silence() {
+            capture::Silence::On(_) => None,
+            capture::Silence::Off(why) => {
+                Some(why.unwrap_or_else(|| "the capture gave the player back".into()))
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn gave_back(&self) -> Option<String> {
+        None
     }
 }
 
@@ -583,7 +653,7 @@ fn run_source(
     source: SourceId,
     input: Running,
     sent: &AtomicU64,
-    own_stage: OwnStage,
+    (own_stage, back): (OwnStage, LoopBack),
     stopped: &tmpsc::UnboundedSender<SourceStopped>,
     stop: &AtomicBool,
 ) {
@@ -591,6 +661,7 @@ fn run_source(
     let mut sender = Sender::new(rand::random());
     let mut emit = |seq: u32, payload: &[u8]| {
         room.send_audio(source, seq, payload);
+        back.packet(seq, payload);
         sent.fetch_add(1, Ordering::Relaxed);
     };
     let start = Instant::now();
@@ -615,6 +686,7 @@ fn run_source(
                 }
                 tap.feed(&frame);
                 sender.push(&frame, &mut emit);
+                back.serve(None);
             }
         }
         Running::Feed(mut cap) => {
@@ -642,6 +714,7 @@ fn run_source(
                 tap.feed(&samples);
                 sender.push(&samples, &mut emit);
                 samples.clear();
+                back.serve(Some(&mut *cap));
             }
         }
     }
@@ -671,7 +744,11 @@ pub struct Session {
     /// one does.
     measure: watch::Sender<Measure>,
     hold: watch::Sender<Duration>,
-    tasks: [AbortOnDrop; 3],
+    wish: watch::Sender<Wish>,
+    copy: watch::Receiver<Option<OwnCopy>>,
+    hear_with_room: watch::Receiver<Status>,
+    desks: Desks,
+    tasks: [AbortOnDrop; 4],
     queue: Queue,
 }
 
@@ -699,6 +776,18 @@ impl Session {
         let received = Arc::new(AtomicU64::new(0));
         let sent = Arc::<AtomicU64>::default();
         let queue = Queue::start(room.clone(), sent.clone());
+        let (wish, wish_rx) = watch::channel(Wish::default());
+        let (copy_tx, copy) = watch::channel(None);
+        let (status_tx, hear_with_room) = watch::channel(Status::Idle);
+        let desks = Desks::default();
+        let monitor = tokio::spawn(monitor::run(
+            room.clone(),
+            sink_rx.clone(),
+            desks.clone(),
+            wish_rx,
+            copy_tx,
+            status_tx,
+        ));
         let follow = tokio::spawn(follow(
             room.clone(),
             listen_rx,
@@ -710,6 +799,7 @@ impl Session {
                 gain_set: gain_set_rx,
             },
             measure_rx,
+            copy.clone(),
         ));
         let (hold, hold_rx) = watch::channel(Duration::ZERO);
         let report = tokio::spawn(report_own_delay(
@@ -736,10 +826,15 @@ impl Session {
             stage_beats: AtomicU32::new(CarriedBeats::START.to_bits()),
             measure,
             hold,
+            wish,
+            copy,
+            hear_with_room,
+            desks,
             tasks: [
                 AbortOnDrop(follow),
                 AbortOnDrop(receive),
                 AbortOnDrop(report),
+                AbortOnDrop(monitor),
             ],
             queue,
         })
@@ -828,13 +923,18 @@ impl Session {
             levels: self.own_stage.clone(),
             measure: self.measure.subscribe(),
         };
+        let desk = Desk::open(&self.desks, source);
+        let back = LoopBack::new(desk.clone(), self.copy.clone(), self.sink.subscribe());
         let (room, sent, stopped) = (
             self.room.clone(),
             self.sent.clone(),
             self.stopped_tx.clone(),
         );
         let worker = Worker::spawn("mosh-source", move |stop| {
-            run_source(&room, source, running, &sent, own_stage, &stopped, stop)
+            let ears = (own_stage, back);
+            run_source(&room, source, running, &sent, ears, &stopped, stop);
+            // The capture has dropped, so the player is audible: only now is the share gone.
+            drop(desk);
         })?;
         sources.insert(source, worker);
         Ok(())
@@ -1014,6 +1114,30 @@ impl Session {
         self.hold.send_replace(hold);
     }
 
+    /// While `on` and an app share of mine is on stage, I hear AudioMosh's own copy of it, as late
+    /// as the middle friend does, and the shared player is silent at my speakers. `nudge_ms`, held
+    /// to [`NUDGE_MS`], moves it later or earlier. Local: nothing goes to the room. Off until set.
+    /// [`Session::hear_with_room`] says how it goes.
+    pub fn set_hear_with_room(&self, on: bool, nudge_ms: i16) {
+        let nudge_ms = nudge_ms.clamp(*NUDGE_MS.start(), *NUDGE_MS.end());
+        self.wish.send_replace(Wish { on, nudge_ms });
+    }
+
+    /// Whether I hear my share with the room, and why not.
+    pub fn hear_with_room(&self) -> watch::Receiver<Status> {
+        self.hear_with_room.clone()
+    }
+
+    /// Whether the sink, and not my share's tap, holds what I hear of `stream`.
+    fn sink_plays(&self, stream: StreamKey) -> bool {
+        stream.audible_to(self.room.me())
+            || (matches!(*self.hear_with_room.borrow(), Status::On { .. })
+                && self
+                    .copy
+                    .borrow()
+                    .is_some_and(|c| c.source == stream.source))
+    }
+
     /// Switches where received audio plays while the session runs. The new output opens on a
     /// blocking thread before the old one closes, so a failure leaves the old one playing.
     pub async fn set_output(&self, output: Output) -> Result<()> {
@@ -1069,8 +1193,8 @@ impl Session {
     /// The first seat's seven band levels, 0 to 1 from bass to treble, and its beat count, as this
     /// member hears it, while [`Session::measure_stage`] or [`Session::hear_stage`] is on: measured
     /// after decode from the seat's stream before its local volume, or for my own live share on
-    /// that seat, from what it sends. A queued track is read
-    /// `mosh_audio::loudness::METER_MAKEUP_DB` over what plays. The bands fall to 0 within `mosh_audio::levels::DECAY_MS`
+    /// that seat, from what it sends, or from its copy while I hear it with the room. A queued
+    /// track is read `mosh_audio::loudness::METER_MAKEUP_DB` over what plays. The bands fall to 0 within `mosh_audio::levels::DECAY_MS`
     /// when the seat goes quiet or stops, when this member listens to something else, or when
     /// measuring stops, and read 0 at once when the stage empties. The count goes up by one on each
     /// bass onset and keeps its value as the bands fall. My share's tap and the mixer each count on
@@ -1081,7 +1205,7 @@ impl Session {
     pub fn stage_levels(&self) -> Reading {
         let stage = self.room.state().borrow().first_seat();
         let (mut reading, meter) = match stage {
-            Some(k) if !k.audible_to(self.room.me()) => (self.own_stage.load(), Meter::Tap),
+            Some(k) if !self.sink_plays(k) => (self.own_stage.load(), Meter::Tap),
             // `follow` points the sink at the stage while this member hears it, and at nothing
             // otherwise.
             Some(_) => (self.sink.borrow().levels()[0], Meter::Mixer),
@@ -1113,7 +1237,6 @@ impl Session {
     /// `mosh_audio::levels::DECAY_MS`. A seat that moves up or down the stage takes its levels with
     /// it. It gives no beat counts: [`Session::stage_levels`] counts the first seat's.
     pub fn seat_levels(&self) -> Vec<(StreamKey, [f32; BANDS])> {
-        let me = self.room.me();
         let heard = self.sink.borrow().levels();
         let own = self.own_stage.load();
         self.room
@@ -1123,7 +1246,11 @@ impl Session {
             .iter()
             .zip(heard)
             .map(|(seat, heard)| {
-                let reading = if seat.key.audible_to(me) { heard } else { own };
+                let reading = if self.sink_plays(seat.key) {
+                    heard
+                } else {
+                    own
+                };
                 (seat.key, reading.bands)
             })
             .collect()
@@ -1153,8 +1280,10 @@ impl Session {
 
     pub fn stats(&self) -> SessionStats {
         let sink = self.sink.borrow();
+        let mut streams = sink.streams();
+        streams.retain(|(k, _)| *k != monitor::KEY);
         SessionStats {
-            streams: sink.streams(),
+            streams,
             device_underruns: sink.device_underruns(),
             packets_sent: self.sent.load(Ordering::Relaxed),
             packets_received: self.received.load(Ordering::Relaxed),
@@ -1220,6 +1349,10 @@ async fn receive(
         tokio::select! {
             a = room.recv_audio() => {
                 let Some(a) = a else { break };
+                // A host names any member it likes, and my copy's is not one.
+                if a.stream.member == monitor::KEY.member {
+                    continue;
+                }
                 received.fetch_add(1, Ordering::Relaxed);
                 let hold = *hold.borrow();
                 if hold.is_zero() && held.is_empty() {
@@ -1273,9 +1406,12 @@ async fn follow(
     gains: Gains,
     mut volumes: Volumes,
     mut measure: watch::Receiver<Measure>,
+    mut copy: watch::Receiver<Option<OwnCopy>>,
 ) {
     let mut state = room.state();
     let mut applied = Vec::new();
+    // What the sink plays: `applied`, and the copy of my own share.
+    let mut played: Option<Vec<StreamKey>> = None;
     // A new sink knows no subscriptions yet.
     let mut new_sink = true;
     // The streams the sink measures for the stage bars, one per seat, `None` until the sink is told.
@@ -1299,12 +1435,26 @@ async fn follow(
                 .retain(|k, _| state.is_published(*k));
             if want != applied || new_sink {
                 if room.subscribe(want.clone()) {
-                    sink.subscribe(&want);
                     applied = want;
                     new_sink = false;
                 } else {
                     pending = true;
                 }
+            }
+            let copy = *copy.borrow_and_update();
+            let mine = copy.map(|c| StreamKey {
+                member: room.me(),
+                source: c.source,
+            });
+            let mut play = applied.clone();
+            play.extend(copy.map(|_| monitor::KEY));
+            if played.as_ref() != Some(&play) {
+                sink.subscribe(&play);
+            }
+            if let (Some(copy), Some(mine)) = (copy, mine) {
+                let gain = gain_for(&state, mine, None, default, stage_gain);
+                sink.set_gain(monitor::KEY, gain);
+                sink.set_target(monitor::KEY, copy.frames);
             }
             {
                 let gains = gains.lock().unwrap_or_else(|e| e.into_inner());
@@ -1319,9 +1469,16 @@ async fn follow(
                 state
                     .stage
                     .get(i)
-                    .map(|s| s.key)
-                    .filter(|k| asked.seat(i) && applied.contains(k))
+                    .map(|s| {
+                        if Some(s.key) == mine {
+                            monitor::KEY
+                        } else {
+                            s.key
+                        }
+                    })
+                    .filter(|k| asked.seat(i) && play.contains(k))
             });
+            played = Some(play);
             if analyzed != Some(stage) {
                 sink.analyze(stage);
                 analyzed = Some(stage);
@@ -1330,11 +1487,12 @@ async fn follow(
         tokio::select! {
             r = state.changed() => if r.is_err() { return },
             r = listen.changed() => if r.is_err() { return },
-            r = sink.changed() => if r.is_err() { return } else { new_sink = true; analyzed = None },
+            r = sink.changed() => if r.is_err() { return } else { new_sink = true; played = None; analyzed = None },
             r = volumes.default.changed() => if r.is_err() { return },
             r = volumes.stage.changed() => if r.is_err() { return },
             r = volumes.gain_set.changed() => if r.is_err() { return },
             r = measure.changed() => if r.is_err() { return },
+            r = copy.changed() => if r.is_err() { return },
             _ = tokio::time::sleep(SUBSCRIBE_RETRY), if pending => {}
         }
     }
@@ -1583,6 +1741,12 @@ mod tests {
         }
         fn is_running(&self) -> bool {
             self.reads > 0
+        }
+        fn set_silenced(&mut self, _: bool) -> Result<(), String> {
+            Err("nothing to silence".into())
+        }
+        fn gave_back(&self) -> Option<String> {
+            None
         }
     }
 

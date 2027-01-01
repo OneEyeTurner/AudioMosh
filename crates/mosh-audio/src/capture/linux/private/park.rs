@@ -6,6 +6,9 @@ use super::super::live::{assert_no_foreign_capture, tone, tone_wav};
 use super::super::{Sink, snapshot};
 use super::*;
 use crate::capture::{CaptureError, Route, Silence};
+use crate::playback::{Playback, PlaybackHandle};
+use crate::send::Sender;
+use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 
 /// What follows [`CONF`]'s list of modules: two more that WirePlumber needs, and two sinks. `speakers` is the default.
 /// `headset` has no priority, as most virtual sinks have none.
@@ -705,4 +708,94 @@ fn what_a_killed_capture_left_behind_is_no_route() {
     let object = value("target.object", node);
     println!("left behind: {left}; after the next capture: {object:?}");
     assert_eq!(object, None);
+}
+
+const COPY: StreamKey = StreamKey {
+    member: MemberIdx(u8::MAX),
+    source: SourceId(0),
+};
+
+/// What a share's thread does with its capture for `time`: encodes it, and plays the packets back
+/// while `copy` is on. Returns the left channel of the capture.
+fn relay(
+    cap: &mut Capture,
+    sender: &mut Sender,
+    out: &PlaybackHandle,
+    copy: bool,
+    time: Duration,
+) -> Vec<f32> {
+    let (mut all, mut read) = (vec![], vec![]);
+    let end = Instant::now() + time;
+    while Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+        cap.read(&mut read);
+        sender.push(&read, |seq, p| {
+            if copy {
+                out.push_packet(COPY, seq, p.to_vec());
+            }
+        });
+        all.extend(read.drain(..).step_by(2));
+    }
+    all
+}
+
+/// When `hz` starts in `samples`, in ms.
+fn onset(samples: &[f32], hz: f32) -> f32 {
+    let blocks = samples.as_chunks::<480>().0;
+    let found = blocks.iter().position(|b| tone(b, hz) > 0.2);
+    found.expect("the song never started") as f32 * 10.0
+}
+
+/// Hear it with the room, without the session: the player is parked and its own packets play back
+/// 320 ms late. The speakers carry that copy alone, and the capture never hears it.
+#[test]
+#[ignore]
+fn the_speakers_carry_only_the_delayed_copy() {
+    let Some(mut rig) = rig("the_speakers_carry_only_the_delayed_copy") else {
+        return;
+    };
+    let speakers = Speakers::new(&rig);
+    rig.children.push(play(APP, "player", HZ, ""));
+    until_on("player", "speakers");
+    let mut cap = share();
+    let (_playback, out) = Playback::start(Some("alsa:pipewire")).unwrap();
+    out.subscribe(&[COPY]);
+    out.set_target(COPY, 48 * 320);
+    let mut sender = Sender::new(0);
+    let second = Duration::from_secs(1);
+    relay(&mut cap, &mut sender, &out, true, second);
+    cap.set_silenced(true).unwrap();
+    until_on("player", "audiomosh-park");
+    relay(&mut cap, &mut sender, &out, true, second);
+
+    let len = speakers.len();
+    let heard = relay(&mut cap, &mut sender, &out, true, second);
+    let (ears, capture) = (speakers.since(len), db(tone(&heard, HZ)));
+    // Drift correction plays the copy up to 0.5% off pitch, which one long window reads as quieter.
+    let blocks = ears.as_chunks::<2_400>().0;
+    let copy = db(blocks.iter().map(|b| tone(b, HZ)).sum::<f32>() / blocks.len() as f32);
+
+    // The next song, in the capture and at the speakers, on one clock.
+    let len = speakers.len();
+    rig.children.push(play(APP, "next", 700.0, ""));
+    let heard = relay(&mut cap, &mut sender, &out, true, 2 * second);
+    let (sent, played) = (onset(&heard, 700.0), onset(&speakers.since(len), 700.0));
+    until_on("next", "audiomosh-park");
+
+    // Without the copy nothing is left at the speakers, so the player added nothing above.
+    relay(&mut cap, &mut sender, &out, false, second);
+    let len = speakers.len();
+    let heard = relay(&mut cap, &mut sender, &out, false, second);
+    let left = peak(&speakers.since(len));
+    let alone = db(tone(&heard, HZ));
+    println!(
+        "copy {copy:.1} dB at the speakers, {:.0} ms after the capture (output {:.0} ms); copy off: \
+         peak {left}; capture {capture:.2} dB with the copy, {alone:.2} dB without",
+        played - sent,
+        out.output_ms(),
+    );
+    assert!(copy > -7.0);
+    assert!((300.0..500.0).contains(&(played - sent)));
+    assert_eq!(left, 0.0, "the player sounds at the speakers");
+    assert!((capture - alone).abs() < 0.5, "the capture hears the copy");
 }

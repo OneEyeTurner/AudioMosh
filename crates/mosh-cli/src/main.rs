@@ -23,6 +23,7 @@ use mosh_core::invite::InvitePolicy;
 use mosh_core::latency::{Heard, Level};
 use mosh_core::looks::Looks;
 use mosh_core::love::{self, Play};
+use mosh_core::monitor::Status;
 use mosh_core::progress::Progress;
 use mosh_core::remote::{MediaAction, Remote};
 use mosh_core::room::{Intent, Mode, Profile, RoomState, SourceInfo, may_enqueue};
@@ -401,6 +402,10 @@ async fn run(room: Room, c: Common, says: Vec<Words>, hold: Duration) -> Result<
     let session = Session::start(room, c.output.clone().into()).await?;
     session.listen(c.listen.clone());
     session.set_hold(hold);
+    let mut hearing = session.hear_with_room();
+    if let Some(nudge_ms) = c.hear_with_room {
+        session.set_hear_with_room(true, nudge_ms);
+    }
     for (i, p) in c.publish.iter().enumerate() {
         let input = match (p.target(), p) {
             (Some(t), _) => SourceInput::Capture(t),
@@ -707,6 +712,10 @@ async fn run(room: Room, c: Common, says: Vec<Words>, hold: Duration) -> Result<
                     let line = describe_at_work(&state.borrow(), &at_work.borrow_and_update());
                     eprintln!("{line}");
                 }
+                r = hearing.changed() => {
+                    if r.is_err() { break }
+                    eprintln!("{}", describe_hearing(&hearing.borrow_and_update()));
+                }
                 r = delays.changed() => {
                     if r.is_err() { break }
                     let lines = latency_lines(
@@ -881,6 +890,15 @@ fn describe_at_work(s: &RoomState, at_work: &mosh_engine::AtWork) -> String {
     format!("at work: {}", each.join(", "))
 }
 
+/// The switch of `--hear-with-room` is always on, so an idle monitor waits for the stage.
+fn describe_hearing(status: &Status) -> String {
+    match status {
+        Status::On { heard_ms } => format!("hear-with-room on {heard_ms} ms"),
+        Status::Idle => "hear-with-room off: your share is not on stage".into(),
+        Status::Blocked(why) => format!("hear-with-room off: {why}"),
+    }
+}
+
 fn latency_lines(
     s: &RoomState,
     table: &mosh_engine::Delays,
@@ -1004,6 +1022,22 @@ mod tests {
     use clap::Parser;
     use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
     use mosh_core::room::{Member, Seat};
+
+    #[test]
+    fn hearing_says_how_late_or_why_not() {
+        use mosh_core::monitor::Blocked;
+        let refused = Blocked::Refused("a Discord screen share with audio is on".into());
+        for (status, line) in [
+            (Status::On { heard_ms: 320 }, "on 320 ms"),
+            (Status::Idle, "off: your share is not on stage"),
+            (
+                Status::Blocked(refused),
+                "off: a Discord screen share with audio is on",
+            ),
+        ] {
+            assert_eq!(describe_hearing(&status), format!("hear-with-room {line}"));
+        }
+    }
 
     #[test]
     fn join_tells_the_room_its_look_and_chatter() {
