@@ -1835,6 +1835,7 @@ impl Driver {
             board: Default::default(),
             progress: Default::default(),
             songwatch: Default::default(),
+            song_watched_ms: 0,
             loves: Default::default(),
             loved_mine: Default::default(),
             fans: Default::default(),

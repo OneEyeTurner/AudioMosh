@@ -1072,7 +1072,7 @@ async fn a_stage_that_does_not_move_after_the_pause_gets_the_player_back() {
 }
 
 #[tokio::test]
-async fn a_system_with_no_song_watch_pauses_after_the_stage_left() {
+async fn a_system_with_no_song_watch_pauses_as_the_stage_leaves_in_a_round_robin() {
     let (tx, state) = watch::channel(passing());
     let fake = Fake::new(BOTH);
     *fake.watches.lock().unwrap() = false;
@@ -1081,6 +1081,22 @@ async fn a_system_with_no_song_watch_pauses_after_the_stage_left() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(fake.on_start.lock().unwrap().is_none());
     song_ends(&tx, ME);
+    let moved = Instant::now();
+    assert_eq!(next_event(&mut events).await.held, Held::Paused);
+    assert!(moved.elapsed() < Duration::from_millis(SILENCE_AFTER_MS / 2));
+    assert_eq!(fake.calls(), ["pause"]);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_room_that_takes_no_turns_pauses_a_second_after_the_stage_left() {
+    let (tx, state) = watch::channel(room());
+    take_stage(&tx, ME.0);
+    let fake = Fake::new(BOTH);
+    let (h, mut events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
+    h.track(MINE, spotify(), Policy::Pause);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    take_stage(&tx, 0);
     let moved = Instant::now();
     assert_eq!(next_event(&mut events).await.held, Held::Paused);
     assert!(moved.elapsed() >= Duration::from_millis(SILENCE_AFTER_MS - 20));
@@ -1107,7 +1123,7 @@ async fn a_pause_at_the_start_that_finds_nothing_or_fails_holds_nothing_and_the_
         song_ends(&tx, ME);
         let moved = Instant::now();
         assert_eq!(next_event(&mut events).await.held, Held::Paused);
-        assert!(moved.elapsed() >= Duration::from_millis(SILENCE_AFTER_MS - 20));
+        assert!(moved.elapsed() < Duration::from_millis(SILENCE_AFTER_MS / 2));
         assert_eq!(fake.calls(), ["pause_at_start", "pause"]);
         h.close().await;
     }
@@ -1146,4 +1162,33 @@ async fn wait_dropped(fake: &Fake) {
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+/// A round robin of two, on a system with no song watch, as Windows and macOS are. Each time my
+/// turn ends the stage moves to the other member, whose stream AudioMosh then plays to me: my
+/// player has to be paused by then, or I hear both.
+#[tokio::test]
+async fn in_a_round_robin_the_player_pauses_as_its_turn_ends_at_every_change() {
+    let (tx, state) = watch::channel(passing());
+    let fake = Fake::new(BOTH);
+    *fake.watches.lock().unwrap() = false;
+    let (h, mut events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
+    h.track(MINE, spotify(), Policy::Pause);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut ran_on_ms = Vec::new();
+    for _ in 0..5 {
+        song_ends(&tx, ME);
+        let moved = Instant::now();
+        assert_eq!(next_event(&mut events).await.held, Held::Paused);
+        ran_on_ms.push(moved.elapsed().as_millis());
+        assert!(!*fake.playing.lock().unwrap());
+        song_ends(&tx, MemberIdx(0));
+        assert_eq!(next_event(&mut events).await.held, Held::Nothing);
+        assert!(*fake.playing.lock().unwrap());
+    }
+    assert!(
+        ran_on_ms.iter().all(|&ms| ms <= 200),
+        "the player ran on {ran_on_ms:?} ms after each of 5 turns ended"
+    );
+    h.close().await;
 }

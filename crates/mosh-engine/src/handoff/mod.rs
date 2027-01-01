@@ -590,6 +590,7 @@ async fn run(mut r: Run) {
         if room_open {
             let state = r.state.borrow_and_update();
             let key = key_in(&state, r.me.peer, r.source);
+            h.turns(state.turns.is_some());
             h.stage(stage_of(&state.stage, key), t);
             listed = key.is_some_and(|k| state.is_published(k));
         }
