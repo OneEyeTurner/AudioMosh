@@ -24,6 +24,9 @@ pub const FAIR_MS: u16 = 350;
 /// A figure keeps the level it showed until it is this far across an edge, so one that wobbles
 /// on an edge keeps its color.
 pub const HOLD_MS: u16 = 20;
+/// The most the room's figures add to what a sharer hears of its own share, so a broken figure
+/// never puts it far behind.
+pub const MAX_EXTRA_MS: u16 = 500;
 
 /// What the host knows of one member: the network round trip it measured, and the member's own
 /// buffer and output delay when it reports one.
@@ -163,6 +166,59 @@ impl Board {
     }
 }
 
+/// How long after `me` sends its share the middle one of the other members hears it. A guest's
+/// share goes to the host first, which has no row: its own delay is taken as [`FLOOR_MS`]. `None`
+/// while the table does not say.
+fn room_hears_ms(table: &[(MemberIdx, Delay)], me: MemberIdx, hosts: bool) -> Option<u16> {
+    let to_host = if hosts {
+        0
+    } else {
+        table.iter().find(|(who, _)| *who == me)?.1.one_way_ms()
+    };
+    let mut heard: Vec<u16> = table
+        .iter()
+        .filter(|(who, _)| *who != me)
+        .filter_map(|(_, d)| match d.heard() {
+            Heard::Ears(ms) => Some(ms),
+            Heard::Network(_) => None,
+        })
+        .chain((!hosts).then_some(FLOOR_MS))
+        .map(|ms| ms.saturating_add(to_host))
+        .collect();
+    heard.sort_unstable();
+    let upper = *heard.get(heard.len() / 2)?;
+    Some(heard[(heard.len() - 1) / 2].midpoint(upper))
+}
+
+/// How much longer than `natural_ms` a sharer that hears its own share with the room waits for
+/// it, so it hears it when the middle friend does. `natural_ms` is its own buffer target and
+/// output delay. It must hold neither this figure nor how far a buffer stands off its target, or
+/// the rule feeds on itself. `last` is what this returned before, 0 at first. It stays while the
+/// table is empty, as after a host change, and while the change is under [`HOLD_MS`].
+pub fn extra_ms(
+    table: &[(MemberIdx, Delay)],
+    me: MemberIdx,
+    hosts: bool,
+    natural_ms: u16,
+    last: u16,
+) -> u16 {
+    let Some(heard) = room_hears_ms(table, me, hosts) else {
+        return last;
+    };
+    let extra = heard.saturating_sub(natural_ms).min(MAX_EXTRA_MS);
+    if extra.abs_diff(last) < HOLD_MS {
+        last
+    } else {
+        extra
+    }
+}
+
+/// `extra_ms` moved by the sharer's own nudge. Never under 0: a stream's buffer stays at its own
+/// target at least, so a negative nudge only takes back extra.
+pub fn nudged_ms(extra_ms: u16, nudge_ms: i16) -> u16 {
+    extra_ms.saturating_add_signed(nudge_ms)
+}
+
 /// Whether a table from a peer is within the limits: at most [`MAX_MEMBERS`] rows, members that
 /// can exist in strictly ascending order, and no figure over [`MAX_MS`].
 pub fn check(table: &[(MemberIdx, Delay)]) -> Result<(), &'static str> {
@@ -185,6 +241,8 @@ pub fn check(table: &[(MemberIdx, Delay)]) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::playout::DriftController;
+    use crate::wire::SAMPLE_RATE;
 
     fn m(i: u8) -> MemberIdx {
         MemberIdx(i)
@@ -298,5 +356,114 @@ mod tests {
         assert!(check(&[(m(1), d(MAX_MS + 1, None))]).is_err());
         assert!(check(&[(m(1), d(1, Some(MAX_MS + 1)))]).is_err());
         assert_eq!(check(&[(m(1), d(MAX_MS, Some(MAX_MS)))]), Ok(()));
+    }
+
+    /// The extra for a fresh rule, a base of 200 ms and 50 ms of output.
+    fn extra(table: &[(MemberIdx, Delay)], me: u8, hosts: bool) -> u16 {
+        extra_ms(table, m(me), hosts, 250, 0)
+    }
+
+    #[test]
+    fn a_host_waits_for_the_middle_guest() {
+        let guests = |owns: &[Option<u16>]| -> Vec<_> {
+            (1..)
+                .zip(owns)
+                .map(|(i, own)| (m(i), d(40, *own)))
+                .collect()
+        };
+        for (owns, want) in [
+            (&[][..], 0),
+            (&[Some(330)], 100),
+            (&[Some(330), Some(430)], 150),
+            (&[Some(330), Some(1_500), Some(350)], 120),
+            // A guest that reports no own delay does not count, alone or with others.
+            (&[None], 0),
+            (&[Some(330), None], 100),
+            (&[Some(200)], 0),
+            (&[Some(5_000)], MAX_EXTRA_MS),
+            (&[Some(MAX_MS), Some(MAX_MS)], MAX_EXTRA_MS),
+        ] {
+            assert_eq!(extra(&guests(owns), 0, true), want, "{owns:?}");
+        }
+    }
+
+    #[test]
+    fn a_guest_waits_for_the_middle_of_the_host_and_the_other_guests() {
+        let me = (m(1), d(60, Some(900)));
+        for (others, want) in [
+            // 30 ms to the host, which hears it a floor later. My own row's delay never counts.
+            (&[][..], 30),
+            (&[(m(2), d(40, Some(380)))], (30 + (250 + 400) / 2) - 250),
+            (
+                &[(m(2), d(40, Some(380))), (m(3), d(100, Some(450)))],
+                30 + 20 + 380 - 250,
+            ),
+            (&[(m(2), d(40, None))], 30),
+        ] {
+            let table = [&[me], others].concat();
+            assert_eq!(extra(&table, 1, false), want, "{others:?}");
+        }
+        // Without my own row the way to the host is unknown.
+        assert_eq!(extra(&[(m(2), d(40, Some(900)))], 1, false), 0);
+    }
+
+    #[test]
+    fn the_extra_holds_without_a_figure_and_through_a_wobble() {
+        let at = |own, last| extra_ms(&[(m(1), d(0, Some(own)))], m(0), true, 250, last);
+        assert_eq!(at(370, 0), 120);
+        assert_eq!(at(389, 120), 120);
+        assert_eq!(at(351, 120), 120);
+        assert_eq!(at(390, 120), 140);
+        assert_eq!(at(350, 120), 100);
+        assert_eq!(extra_ms(&[], m(0), true, 250, 120), 120, "no rows");
+        assert_eq!(extra_ms(&[], m(1), false, 250, 120), 120, "no rows");
+    }
+
+    #[test]
+    fn a_nudge_moves_the_extra_and_stops_at_the_floor() {
+        assert_eq!(nudged_ms(120, 0), 120);
+        assert_eq!(nudged_ms(120, 400), 520);
+        assert_eq!(nudged_ms(120, -50), 70);
+        assert_eq!(nudged_ms(120, 10), 130, "a step under the hold");
+        assert_eq!(nudged_ms(40, -100), 0);
+        assert_eq!(nudged_ms(0, -100), 0);
+    }
+
+    /// The rule and the drift controller that carries it out, on a clock: a guest 120 ms later
+    /// than the sharer, whose figure wobbles by 15 ms. The extra must settle there and not move
+    /// again. The same loop with the monitor's own fill error in `natural`, the first draft's
+    /// mistake, runs off: that shows the test can see it.
+    #[test]
+    fn the_rule_settles_with_the_drift_controller() {
+        let run = |fed_back: bool| {
+            let rate = f64::from(SAMPLE_RATE);
+            let frames = |ms: u16| usize::from(ms) * SAMPLE_RATE as usize / 1_000;
+            let mut drift = DriftController::new(frames(200), SAMPLE_RATE);
+            let (mut fill, mut extra, mut moves) = (rate / 5.0, 0, vec![]);
+            for block in 0..12_000u32 {
+                if block % 200 == 0 {
+                    let wobble = [0, 15, 7, 12][(block / 200 % 4) as usize];
+                    let table = [(m(1), d(0, Some(370 + wobble)))];
+                    let error = if fed_back { drift.error_ms() } else { 0.0 };
+                    let natural = (250.0 + error).max(0.0) as u16;
+                    let next = extra_ms(&table, m(0), true, natural, extra);
+                    if next != extra {
+                        moves.push((block / 100, next));
+                        extra = next;
+                        drift.retarget(frames(200 + extra));
+                    }
+                }
+                let ratio = drift.update(fill as usize);
+                fill += rate * DriftController::BLOCK_S * (1.0 - 1.0 / ratio);
+            }
+            (moves, fill * 1_000.0 / rate)
+        };
+        let (moves, fill) = run(false);
+        println!("moves (s, ms): {moves:?}, fill {fill:.1} ms after 120 s");
+        assert_eq!(moves, [(0, 120)]);
+        assert!((fill - 320.0).abs() < 2.0, "{fill}");
+        let (moves, _) = run(true);
+        println!("with the fill error fed back: {moves:?}");
+        assert!(moves.len() > 3, "{moves:?}");
     }
 }

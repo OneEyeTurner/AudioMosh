@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use mosh_core::ids::{SourceId, StreamKey};
 use mosh_core::playout::{DriftController, JitterBuffer, JitterStats, Next};
@@ -95,6 +96,9 @@ pub struct StreamStats {
     pub error_ms: f64,
     /// Times the PCM queue ran dry after playback started.
     pub underruns: u64,
+    /// The 10 ms blocks the stream put into the mix. It stands still while the stream is silent
+    /// or the output takes nothing more.
+    pub blocks: u64,
 }
 
 pub struct StreamPlayer {
@@ -115,6 +119,7 @@ pub struct StreamPlayer {
     gain: GainRamp,
     playing: bool,
     underruns: u64,
+    blocks: u64,
     pcm: [f32; FRAME_LEN],
     resample_in: Vec<f32>,
     resample_out: Vec<f32>,
@@ -148,6 +153,7 @@ impl StreamPlayer {
             gain: GainRamp::new(device_rate),
             playing: false,
             underruns: 0,
+            blocks: 0,
             pcm: [0.0; FRAME_LEN],
             resample_in: vec![0.0; resampler.input_frames_max() * CHANNELS],
             resample_out: vec![0.0; resampler.output_frames_max() * CHANNELS],
@@ -211,6 +217,7 @@ impl StreamPlayer {
             jitter: self.jitter.stats(),
             error_ms: self.drift.error_ms(),
             underruns: self.underruns,
+            blocks: self.blocks,
         }
     }
 
@@ -303,6 +310,7 @@ impl StreamPlayer {
                 *o += s * g;
             }
         }
+        self.blocks += 1;
         Some(block)
     }
 }
@@ -349,6 +357,7 @@ pub struct Mixer {
     leaving: Vec<StreamPlayer>,
     gauges: [Gauge; MAX_STAGE],
     levels: Arc<SeatLevels>,
+    rendered: Arc<AtomicU64>,
     limiter: Limiter,
 }
 
@@ -368,6 +377,7 @@ impl Mixer {
                 counted: 0,
             }),
             levels: Arc::default(),
+            rendered: Arc::default(),
             limiter: Limiter::new(device_rate, MIX_CEILING),
         })
     }
@@ -470,6 +480,12 @@ impl Mixer {
         self.levels.clone()
     }
 
+    /// The blocks rendered so far, silent ones too. It stands still when the output takes no more.
+    /// The same count for the life of the mixer.
+    pub fn rendered(&self) -> Arc<AtomicU64> {
+        self.rendered.clone()
+    }
+
     /// Overwrites `out` (`2 * block_frames()` interleaved samples) with the mix, then limited: a mix
     /// under full scale passes as it is, and a louder one is turned down together.
     pub fn render(&mut self, out: &mut [f32]) {
@@ -497,6 +513,7 @@ impl Mixer {
         for [l, r] in out.as_chunks_mut::<CHANNELS>().0 {
             (*l, *r) = self.limiter.run(*l, *r);
         }
+        self.rendered.fetch_add(1, Ordering::Relaxed);
     }
 }
 

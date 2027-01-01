@@ -23,7 +23,7 @@ use mosh_core::turns::{
 };
 use mosh_core::wire::{MAX_SEAT_LEVEL, MAX_SOURCES_PER_MEMBER, MAX_TURN_MS, MIN_TURN_MS};
 use mosh_engine::fetch::MediaUrl;
-use mosh_engine::{Listen, Output, Relays};
+use mosh_engine::{Listen, NUDGE_MS, Output, Relays};
 
 #[derive(Parser, Debug)]
 #[command(name = "mosh", about = "Share live audio with friends, headless")]
@@ -37,14 +37,9 @@ impl Cli {
     pub fn parse_checked() -> Cli {
         let cli = Cli::parse();
         if let Cmd::Host { common, .. } | Cmd::Join { common, .. } = &cli.cmd
-            && common.publish.len() > MAX_SOURCES_PER_MEMBER
+            && let Err((kind, why)) = common.check()
         {
-            Cli::command()
-                .error(
-                    ErrorKind::TooManyValues,
-                    format!("--publish may be given at most {MAX_SOURCES_PER_MEMBER} times"),
-                )
-                .exit();
+            Cli::command().error(kind, why).exit();
         }
         cli
     }
@@ -130,6 +125,19 @@ pub struct Common {
     /// repair a mute after a crash.
     #[arg(long, value_parser = parse_handoff, default_value = "off")]
     pub handoff: Policy,
+    /// While the `app:` share is on stage, hear it when the middle friend does: the app goes silent
+    /// at the speakers and AudioMosh plays its own copy late. `--hear-with-room=<ms>`, -100 to
+    /// 400, moves it later or earlier. Linux only so far. stderr says when it goes on or off.
+    #[arg(
+        long,
+        value_name = "NUDGE_MS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "0",
+        allow_hyphen_values = true,
+        value_parser = clap::value_parser!(i16).range(nudge_range())
+    )]
+    pub hear_with_room: Option<i16>,
     /// Read commands from stdin, one per line. `next`, `previous` and `play-pause` press that key
     /// on the share on stage, and the room's answer goes to stderr. In a Multi room:
     /// `join-stage [<source>|queue]` takes a seat with this member's own share or queue (by
@@ -236,6 +244,29 @@ pub struct Common {
     pub laser: Laser,
 }
 
+impl Common {
+    fn check(&self) -> Result<(), (ErrorKind, String)> {
+        if self.publish.len() > MAX_SOURCES_PER_MEMBER {
+            return Err((
+                ErrorKind::TooManyValues,
+                format!("--publish may be given at most {MAX_SOURCES_PER_MEMBER} times"),
+            ));
+        }
+        let app = |p: &Publish| matches!(p, Publish::App(_));
+        if self.hear_with_room.is_some()
+            && (self.publish.is_empty() || !self.publish.iter().all(app))
+        {
+            return Err((
+                ErrorKind::ArgumentConflict,
+                "--hear-with-room needs --publish app:<name> and no other kind of share: only an \
+                 app can be silenced at the speakers while the room still hears it"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum RelayArg {
     Default,
@@ -305,6 +336,10 @@ impl From<OutputSpec> for Output {
             OutputSpec::None => Output::None,
         }
     }
+}
+
+fn nudge_range() -> std::ops::RangeInclusive<i64> {
+    i64::from(*NUDGE_MS.start())..=i64::from(*NUDGE_MS.end())
 }
 
 fn nonempty(what: &str, s: &str) -> Result<String> {
@@ -766,6 +801,44 @@ mod tests {
         assert_eq!(hold(&["--hold-ms", "2001"]), None);
         assert_eq!(hold(&["--hold-ms", "-1"]), None);
         assert!(Cli::try_parse_from(["mosh", "host", "--hold-ms", "5"]).is_err());
+    }
+
+    #[test]
+    fn hear_with_room_takes_a_nudge_and_only_app_shares() {
+        let host = |args: &[&str]| {
+            let all = ["mosh", "host"].iter().chain(args);
+            match Cli::try_parse_from(all).map(|c| c.cmd) {
+                Ok(Cmd::Host { common, .. }) => Ok(common),
+                Ok(_) => panic!("not a host"),
+                Err(e) => Err(e.to_string()),
+            }
+        };
+        let app = ["--publish", "app:mpv"];
+        let nudge = |flag| host(&[app[0], app[1], flag]).map(|c| c.hear_with_room);
+        assert_eq!(host(&app).unwrap().hear_with_room, None);
+        assert_eq!(nudge("--hear-with-room").unwrap(), Some(0));
+        assert_eq!(nudge("--hear-with-room=-100").unwrap(), Some(-100));
+        assert_eq!(nudge("--hear-with-room=400").unwrap(), Some(400));
+        for bad in [
+            "--hear-with-room=-101",
+            "--hear-with-room=401",
+            "--hear-with-room=x",
+            "--hear-with-room=",
+        ] {
+            assert!(nudge(bad).is_err(), "{bad}");
+        }
+        let check = |args: &[&str]| host(args).unwrap().check();
+        assert!(check(&[app[0], app[1], "--hear-with-room"]).is_ok());
+        assert!(check(&["--publish", "tone:440"]).is_ok());
+        for others in [
+            &["--hear-with-room"][..],
+            &["--hear-with-room", "--publish", "everything"],
+            &["--hear-with-room", "--publish", "tone:440"],
+            &["--hear-with-room", app[0], app[1], "--publish", "device"],
+        ] {
+            let (_, why) = check(others).unwrap_err();
+            assert!(why.contains("only an app can be silenced"), "{why}");
+        }
     }
 
     #[test]

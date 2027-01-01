@@ -1,0 +1,528 @@
+//! The monitor over real loopback connections, with WAV files for outputs and a made-up player for
+//! the capture, so no test needs an audio device. Run with `--nocapture` for the numbers.
+
+use std::sync::atomic::AtomicBool;
+
+use iroh::SecretKey;
+use mosh_audio::receive::MAX_TARGET_FRAMES;
+use mosh_core::invite::InvitePolicy;
+use mosh_core::latency::Delay;
+use mosh_core::monitor::Blocked;
+use mosh_core::room::{Intent, SourceInfo};
+
+use super::super::{Arrived, Cmd, Listen, Output, Running, Session, SourceInput};
+use super::*;
+use crate::{Relays, RoomTicket, bind};
+
+#[path = "../../tests/common/wavcheck.rs"]
+mod wavcheck;
+use wavcheck::TempWav;
+
+const SHARE: SourceId = SourceId(1);
+const LONG: Duration = Duration::from_secs(15);
+const BURST_EVERY: u64 = SAMPLE_RATE as u64 / 2;
+
+/// What a [`Player440`] was told, when, and its switches.
+#[derive(Default)]
+struct Told {
+    silenced: Mutex<Vec<(Instant, bool)>>,
+    /// The player is paused: the capture delivers nothing.
+    paused: AtomicBool,
+    refuses: AtomicBool,
+}
+
+impl Told {
+    fn last(&self) -> Option<(Instant, bool)> {
+        self.silenced.lock().unwrap().last().copied()
+    }
+    fn moves(&self) -> usize {
+        self.silenced.lock().unwrap().len()
+    }
+    fn pause(&self, on: bool) {
+        self.paused.store(on, Ordering::Relaxed);
+    }
+    fn tell(&self, on: bool) {
+        self.silenced.lock().unwrap().push((Instant::now(), on));
+    }
+    /// When the player was last restored, which must be within `within`.
+    async fn restored(&self, within: Duration) -> Instant {
+        let end = Instant::now() + within;
+        loop {
+            match self.last() {
+                Some((at, false)) => return at,
+                _ if Instant::now() > end => panic!("still silenced after {within:?}"),
+                _ => tokio::time::sleep(Duration::from_millis(5)).await,
+            }
+        }
+    }
+}
+
+/// A player in real time: a 440 Hz burst of 50 ms every 500 ms. Restores on drop, as `Capture`
+/// does.
+struct Player440 {
+    told: Arc<Told>,
+    start: Instant,
+    at: u64,
+    silent: bool,
+}
+
+impl Feed for Player440 {
+    fn read(&mut self, out: &mut Vec<f32>) {
+        let now = self.start.elapsed().as_micros() as u64 * u64::from(SAMPLE_RATE) / 1_000_000;
+        if !self.told.paused.load(Ordering::Relaxed) {
+            for n in self.at..now {
+                let on = n % BURST_EVERY < BURST_EVERY / 10;
+                let t = n as f32 * 440.0 / SAMPLE_RATE as f32;
+                let v = f32::from(on) * 0.5 * (t.fract() * std::f32::consts::TAU).sin();
+                out.extend([v, v]);
+            }
+        }
+        self.at = now;
+    }
+    fn is_running(&self) -> bool {
+        true
+    }
+    fn set_silenced(&mut self, on: bool) -> Result<(), String> {
+        if on && self.told.refuses.load(Ordering::Relaxed) {
+            return Err("it cannot be moved".into());
+        }
+        self.told.tell(on);
+        self.silent = on;
+        Ok(())
+    }
+    fn gave_back(&self) -> Option<String> {
+        let refuses = self.told.refuses.load(Ordering::Relaxed);
+        refuses.then(|| "a Discord share started".into())
+    }
+}
+
+impl Drop for Player440 {
+    fn drop(&mut self) {
+        if self.silent {
+            self.told.tell(false);
+        }
+    }
+}
+
+async fn host() -> (Room, RoomTicket) {
+    let endpoint = bind(SecretKey::generate(), Relays::Disabled).await.unwrap();
+    let room = Room::host(endpoint, "host".into()).await.unwrap();
+    let (_, ticket) = room.invite(InvitePolicy::OPEN, None).await.unwrap();
+    (room, ticket)
+}
+
+async fn guest(ticket: &RoomTicket, name: &str) -> Room {
+    let endpoint = bind(SecretKey::generate(), Relays::Disabled).await.unwrap();
+    Room::join(endpoint, ticket, name.into()).await.unwrap()
+}
+
+/// A session that records to a WAV, and when the WAV's clock started.
+async fn recorded(room: Room, name: &str) -> (Session, TempWav, Instant) {
+    let wav = TempWav::new(&format!("monitor-{name}"));
+    let t0 = Instant::now();
+    let session = Session::start(room, Output::Wav(wav.to_path_buf()))
+        .await
+        .unwrap();
+    (session, wav, t0)
+}
+
+fn info(kind: SourceKind) -> SourceInfo {
+    SourceInfo {
+        label: "player".into(),
+        kind,
+        remote: Default::default(),
+    }
+}
+
+async fn share(session: &Session) -> Arc<Told> {
+    let told = Arc::<Told>::default();
+    let player = Player440 {
+        told: told.clone(),
+        start: Instant::now(),
+        at: 0,
+        silent: false,
+    };
+    let running = Running::Feed(Box::new(player));
+    session
+        .publish_running(SHARE, info(SourceKind::Apps), running)
+        .await
+        .unwrap();
+    told
+}
+
+async fn until(session: &Session, what: &str, done: impl Fn(&Status) -> bool) -> Status {
+    let mut status = session.hear_with_room();
+    let found = tokio::time::timeout(LONG, status.wait_for(|s| done(s))).await;
+    match found {
+        Ok(s) => s.unwrap().clone(),
+        Err(_) => panic!("never {what}: {:?}", session.hear_with_room().borrow()),
+    }
+}
+
+async fn until_on(session: &Session) -> u16 {
+    match until(session, "on", |s| matches!(s, Status::On { .. })).await {
+        Status::On { heard_ms } => heard_ms,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A host with a silent output and one app share on stage, heard with the room.
+async fn lone_sharer(name: &str) -> (Session, TempWav, Arc<Told>) {
+    let (session, wav, _) = recorded(host().await.0, name).await;
+    session.set_hear_with_room(true, 0);
+    let told = share(&session).await;
+    until_on(&session).await;
+    (session, wav, told)
+}
+
+async fn until_held(room: &Room, guests: &[MemberIdx]) {
+    let held = |d: &Delay| d.own_ms.is_some_and(|ms| ms >= 320);
+    let all = |t: &crate::Delays| {
+        guests
+            .iter()
+            .all(|g| t.iter().any(|(who, d)| who == g && held(d)))
+    };
+    tokio::time::timeout(LONG, room.delays().wait_for(|t| all(t)))
+        .await
+        .expect("the guests' delays never came")
+        .unwrap();
+}
+
+/// When each burst starts in the recording, in seconds since `t0` from `from` on.
+fn bursts(wav: &TempWav, started: Instant, t0: Instant) -> Vec<f64> {
+    let left = wavcheck::read(wav).left();
+    let shift = started.duration_since(t0).as_secs_f64();
+    let (mut found, mut quiet) = (vec![], usize::MAX / 2);
+    for (i, s) in left.iter().enumerate() {
+        if s.abs() > 0.15 {
+            if quiet > SAMPLE_RATE as usize / 5 {
+                found.push(i as f64 / wavcheck::RATE + shift);
+            }
+            quiet = 0;
+        } else {
+            quiet += 1;
+        }
+    }
+    found
+}
+
+/// Ears `a` after ears `b`, in ms, over the last `n` bursts of `a`.
+fn after(a: &[f64], b: &[f64], n: usize) -> Vec<f64> {
+    a[a.len().saturating_sub(n + 1)..a.len() - 1]
+        .iter()
+        .map(|a| {
+            let near = b
+                .iter()
+                .map(|b| a - b)
+                .min_by(|x, y| x.abs().total_cmp(&y.abs()));
+            near.expect("no bursts") * 1_000.0
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_hears_its_share_when_its_held_guest_does() {
+    let (room, ticket) = host().await;
+    let (host, host_wav, t0) = recorded(room, "host").await;
+    let (held, guest_wav, t1) = recorded(guest(&ticket, "held").await, "host-guest").await;
+    held.set_hold(Duration::from_millis(120));
+    until_held(host.room(), &[held.room().me()]).await;
+
+    // The switch is off: the guest hears the share, and the host's output carries none of it.
+    let told = share(&host).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(told.last(), None, "touched the player");
+    let on_at = Instant::now();
+    host.set_hear_with_room(true, 0);
+    let heard = until_on(&host).await;
+    let silenced = told.last().expect("never silenced");
+    assert!(silenced.1);
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    host.close().await;
+    held.close().await;
+
+    let (own, theirs) = (bursts(&host_wav, t0, t0), bursts(&guest_wav, t1, t0));
+    let on_at = (on_at - t0).as_secs_f64();
+    let silenced = (silenced.0 - t0).as_secs_f64();
+    let apart = after(&own, &theirs, 8);
+    println!(
+        "on {heard} ms; the copy's first burst {:.0} ms and the silence {:.0} ms after the switch; \
+         host's ears after the guest's (ms): {apart:.1?}",
+        (own[0] - on_at) * 1_000.0,
+        (silenced - on_at) * 1_000.0,
+    );
+    assert!(theirs[0] < on_at, "the guest heard nothing before");
+    let before = wavcheck::read(&host_wav).left();
+    let before = &before[..(on_at * wavcheck::RATE) as usize];
+    assert!(
+        before.iter().all(|s| *s == 0.0),
+        "a copy with the switch off"
+    );
+    assert!(silenced - on_at > 0.3 + 0.25 - 0.02, "silenced too early");
+    assert!((310..=360).contains(&heard), "{heard}");
+    assert!(apart.iter().all(|ms| ms.abs() <= 30.0), "{apart:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_guest_hears_its_share_when_the_held_guests_do() {
+    let (room, ticket) = host().await;
+    let host = Session::start(room, Output::None).await.unwrap();
+    let (sharer, own_wav, t0) = recorded(guest(&ticket, "sharer").await, "sharer").await;
+    let (a, a_wav, t1) = recorded(guest(&ticket, "a").await, "sharer-a").await;
+    let (b, _b_wav, _) = recorded(guest(&ticket, "b").await, "sharer-b").await;
+    for held in [&a, &b] {
+        held.set_hold(Duration::from_millis(120));
+    }
+    until_held(sharer.room(), &[a.room().me(), b.room().me()]).await;
+    sharer.set_hear_with_room(true, 0);
+    share(&sharer).await;
+    let heard = until_on(&sharer).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    for s in [sharer, a, b, host] {
+        s.close().await;
+    }
+    let apart = after(&bursts(&own_wav, t0, t0), &bursts(&a_wav, t1, t0), 8);
+    println!("on {heard} ms; the sharer's ears after a held guest's (ms): {apart:.1?}");
+    assert!((310..=360).contains(&heard), "{heard}");
+    assert!(apart.iter().all(|ms| ms.abs() <= 30.0), "{apart:?}");
+}
+
+/// Hangs the session's output until the returned end drops.
+fn hang(s: &Session) -> std::sync::mpsc::Sender<()> {
+    let (release, until) = std::sync::mpsc::channel();
+    let sink = s.sink.borrow().clone();
+    let Sink::Wav { tx, .. } = &*sink else {
+        panic!("not a WAV");
+    };
+    let (at, cmd) = (Instant::now(), Cmd::Hang(until));
+    tx.send(Arrived { at, cmd }).unwrap();
+    release
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paused_player_stays_silent_and_its_copy_comes_back() {
+    let (s, wav, t0) = recorded(host().await.0, "paused").await;
+    // The copy's buffer then takes longer to fill than a dry copy may last.
+    s.set_hear_with_room(true, 400);
+    let told = share(&s).await;
+    until_on(&s).await;
+    for pause_ms in [700, 3_000] {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        told.pause(true);
+        tokio::time::sleep(Duration::from_millis(pause_ms)).await;
+        let on = matches!(*s.hear_with_room().borrow(), Status::On { .. });
+        assert!(on, "{:?}", s.hear_with_room().borrow());
+        told.pause(false);
+        let resumed = Instant::now();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let heard = bursts(&wav, t0, t0);
+        let resumed = (resumed - t0).as_secs_f64();
+        let back = heard.iter().find(|b| **b > resumed).map(|b| b - resumed);
+        let silent = heard.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
+        println!(
+            "paused {pause_ms} ms: the copy's first burst {back:.2?} s after the player resumed, \
+             {silent:.2} s after the one before; {} change(s) to the player",
+            told.moves()
+        );
+        // 600 ms of buffer, and up to 500 ms to the next burst.
+        assert!(back.is_some_and(|s| s < 1.3), "{back:?}");
+        assert_eq!(told.moves(), 1, "the pause touched the player");
+    }
+    s.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_player_sounds_again_soon_after_the_copy_or_the_output_stops() {
+    let (s, _wav, told) = lone_sharer("dry").await;
+    let soon = Duration::from_secs(1);
+    // The sink drops the copy while the share still sends.
+    s.sink.borrow().subscribe(&[]);
+    let cut = Instant::now();
+    let back = told.restored(LONG).await - cut;
+    println!("the copy was cut, and the player sounds {back:?} later");
+    assert!(back < soon, "{back:?}");
+    until(&s, "dry", |s| *s == Status::Blocked(Blocked::Dry)).await;
+    // It comes back by itself.
+    until_on(&s).await;
+    assert!(told.last().unwrap().1);
+
+    // The output hangs, while the player plays and while it is paused.
+    for paused in [false, true] {
+        told.pause(paused);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(told.last().unwrap().1, "the pause restored the player");
+        let release = hang(&s);
+        let hung = Instant::now();
+        let back = told.restored(LONG).await - hung;
+        println!("the output hung (paused: {paused}), and the player sounds {back:?} later");
+        assert!(back < soon, "{back:?}");
+        until(&s, "no output", |s| {
+            *s == Status::Blocked(Blocked::NoOutput)
+        })
+        .await;
+        drop(release);
+        told.pause(false);
+        until_on(&s).await;
+    }
+
+    // An output that plays nothing.
+    s.set_output(Output::None).await.unwrap();
+    told.restored(Duration::from_millis(500)).await;
+    until(&s, "no output", |s| {
+        *s == Status::Blocked(Blocked::NoOutput)
+    })
+    .await;
+    s.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_player_sounds_again_when_the_share_ends() {
+    let soon = Duration::from_millis(500);
+    // The switch goes off.
+    let (s, _wav, told) = lone_sharer("ends").await;
+    s.set_hear_with_room(false, 0);
+    told.restored(soon).await;
+    until(&s, "idle", |s| *s == Status::Idle).await;
+
+    // Another stream takes the stage, and gives it back.
+    s.set_hear_with_room(true, 0);
+    until_on(&s).await;
+    let tone = SourceInput::Tone { hz: 330.0 };
+    s.publish(SourceId(2), info(SourceKind::System), tone)
+        .await
+        .unwrap();
+    let take = |source| {
+        let member = s.room().me();
+        s.room()
+            .intent(Intent::TakeStage(StreamKey { member, source }))
+    };
+    take(SourceId(2));
+    told.restored(soon).await;
+    until(&s, "not an app", |s| {
+        *s == Status::Blocked(Blocked::NotAnApp)
+    })
+    .await;
+    take(SHARE);
+    until_on(&s).await;
+
+    // Unpublished, then closed.
+    s.unpublish(SHARE).await.unwrap();
+    assert!(!told.last().unwrap().1, "unpublished and still silent");
+    until(&s, "off", |s| !matches!(s, Status::On { .. })).await;
+    let told = share(&s).await;
+    take(SHARE);
+    until_on(&s).await;
+    s.close().await;
+    assert!(!told.last().unwrap().1, "closed and still silent");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_gives_the_player_back_and_says_why() {
+    let (s, _wav, told) = lone_sharer("refused").await;
+    told.refuses.store(true, Ordering::Relaxed);
+    told.restored(Duration::from_millis(500)).await;
+    let why = |why: &str| Status::Blocked(Blocked::Refused(why.into()));
+    let started = why("a Discord share started");
+    until(&s, "refused", |s| *s == started).await;
+    s.set_hear_with_room(false, 0);
+    until(&s, "idle", |s| *s == Status::Idle).await;
+    s.set_hear_with_room(true, 0);
+    let fixed = why("it cannot be moved");
+    until(&s, "refused", |s| *s == fixed).await;
+    assert!(!told.last().unwrap().1);
+    s.close().await;
+}
+
+/// The host hands the room over: the share and its copy play on. Then the room ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_host_keeps_the_copy_and_a_room_that_ends_restores_the_player() {
+    let (room, ticket) = host().await;
+    let first = Session::start(room, Output::None).await.unwrap();
+    let (sharer, _wav, _) = recorded(guest(&ticket, "sharer").await, "moved").await;
+    let last = Session::start(guest(&ticket, "last").await, Output::None)
+        .await
+        .unwrap();
+    first.room().intent(Intent::SetHeir(Some(last.room().me())));
+    sharer.set_hear_with_room(true, 0);
+    let told = share(&sharer).await;
+    let before = until_on(&sharer).await;
+    first.close().await;
+    let hosts = |s: &RoomState| s.host == last.room().me();
+    tokio::time::timeout(LONG, sharer.room().state().wait_for(hosts))
+        .await
+        .expect("no new host")
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let now = until_on(&sharer).await;
+    let moves = told.moves();
+    println!(
+        "heard {before} ms before the new host and {now} ms after, {moves} change(s) to the player"
+    );
+    assert_eq!(moves, 1, "a host change touched the player");
+
+    last.room().end_on_leave(true);
+    last.close().await;
+    told.restored(Duration::from_secs(5)).await;
+    sharer.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sharing_guest_reports_the_same_own_delay_with_and_without_the_copy() {
+    let (room, ticket) = host().await;
+    let host = Session::start(room, Output::None).await.unwrap();
+    let (s, _wav, _) = recorded(guest(&ticket, "sharer").await, "own").await;
+    share(&s).await;
+    let own = || s.sink.borrow().own_delay_ms(Duration::ZERO);
+    let off = own();
+    s.set_hear_with_room(true, 0);
+    until_on(&s).await;
+    // The copy is now on its way to a target 400 ms further, so its fill is far under it.
+    s.set_hear_with_room(true, 400);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let copy = s.sink.borrow().streams();
+    let error = copy.iter().find(|(k, _)| *k == KEY).unwrap().1.error_ms;
+    println!(
+        "own delay {off:?} off and {:?} on, the copy {error:.0} ms off its target",
+        own()
+    );
+    assert!(error < -300.0, "{error}");
+    assert_eq!(own(), off);
+    assert!(s.stats().streams.is_empty(), "the copy shows as a stream");
+    s.close().await;
+    host.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_bars_read_the_copy_while_it_sounds() {
+    let (s, _wav, _) = recorded(host().await.0, "bars").await;
+    s.measure_stage(true);
+    s.listen(Listen::Stage);
+    let tone = SourceInput::Tone { hz: 440.0 };
+    s.publish(SHARE, info(SourceKind::Apps), tone)
+        .await
+        .unwrap();
+    let key = StreamKey {
+        member: s.room().me(),
+        source: SHARE,
+    };
+    let peak = |bands: [f32; mosh_audio::levels::BANDS]| bands.into_iter().fold(0.0, f32::max);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!s.sink_plays(key));
+    assert_eq!(peak(s.sink.borrow().levels()[0].bands), 0.0);
+    assert!(peak(s.stage_levels().bands) > 0.1, "the tap");
+    s.set_hear_with_room(true, 0);
+    until_on(&s).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(s.sink_plays(key));
+    // With the tap's own reading gone, what shows is the copy's.
+    s.own_stage.add(&Default::default(), &mut 0);
+    assert!(peak(s.sink.borrow().levels()[0].bands) > 0.1);
+    assert!(peak(s.seat_levels()[0].1) > 0.1 && peak(s.stage_levels().bands) > 0.1);
+    s.close().await;
+}
+
+#[test]
+fn the_most_the_rule_and_the_nudge_ask_fits_the_buffer() {
+    let most = usize::from(latency::MAX_EXTRA_MS) + *super::super::NUDGE_MS.end() as usize;
+    assert!(TARGET_FRAMES + most * SAMPLE_RATE as usize / 1_000 <= MAX_TARGET_FRAMES);
+}
