@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { store } from "./store.svelte";
-  import { closeRoomLabel, inviteSentence, type FriendInviteView } from "./friendInvites";
+  import { leaveRoomLabel, inviteSentence, type FriendInviteView } from "./friendInvites";
   import { pop } from "./popovers.svelte";
   import FriendFace from "./FriendFace.svelte";
 
@@ -10,7 +10,7 @@
   const said = $derived(inviteSentence(invite.to));
   const menu = $derived(`invite-from-${id}`);
 
-  // Joining closes the room I host, so with others in it Join asks once more.
+  // Joining leaves the room I host, so with others in it Join asks once more.
   const others = $derived(store.phase === "room" && store.view && store.view.me === store.view.host ? store.view.members.length - 1 : 0);
   let armed = $state(false);
   const confirming = $derived(armed && others > 0);
@@ -44,7 +44,7 @@
     </div>
   </div>
   <div class="row">
-    <button type="button" class="btn btn-primary join" data-testid={`friend-invite-join-${id}`} disabled={busy} onclick={join} onblur={() => (armed = false)} onkeydown={(e) => { if (e.key === "Escape") armed = false; }}>{confirming ? closeRoomLabel(others) : "Join"}</button>
+    <button type="button" class="btn btn-primary join" data-testid={`friend-invite-join-${id}`} disabled={busy} onclick={join} onblur={() => (armed = false)} onkeydown={(e) => { if (e.key === "Escape") armed = false; }}>{confirming ? leaveRoomLabel(others, store.continuesWith) : "Join"}</button>
     <button type="button" class="btn" data-testid={`friend-invite-dismiss-${id}`} disabled={busy} onclick={() => void store.dismissFriendInvite(id)}>Not now</button>
     <div class="more" use:pop.box={menu} onfocusout={pop.onfocusout}>
       <button type="button" class="btn dots" data-pop data-testid={`friend-invite-more-${id}`} aria-label={`More options for ${invite.from.name}'s invite`} aria-expanded={pop.open === menu} onclick={() => pop.toggle(menu)}>⋯</button>

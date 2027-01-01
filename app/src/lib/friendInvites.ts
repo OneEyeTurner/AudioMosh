@@ -50,8 +50,10 @@ export function inviteSentence(to: InviteTo): { before: string; host: string | n
   return { before: "invited you to ", host: to.host, after: "'s room", mayWait: false };
 }
 
-/** Join's second press, for a host whose room has `others` in it. */
-export const closeRoomLabel = (others: number) => `Join and close your room for ${others} ${others === 1 ? "other" : "others"}?`;
+/** Join's second press, for a host whose room has `others` in it. `next` takes the room over,
+ * and with nobody who can, it ends. */
+export const leaveRoomLabel = (others: number, next: string | null) =>
+  next === null ? `Join and end your room for ${others} ${others === 1 ? "other" : "others"}?` : `Join and hand your room to ${iso(next)}?`;
 
 /** The cards that show at `now`: Rust may say nothing when an invite runs out. `moved` when a card
  * came, went or changed place since `shown`, and `waitMs` until the next one runs out. */

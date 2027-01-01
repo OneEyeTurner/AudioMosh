@@ -859,14 +859,14 @@ class RoomStore {
     }
   }
   /** Joins the room of the friend who invited me. Never called without a click. Like the link
-   * card, it ignores a click just after the cards moved. From a room it leaves first, and a host
-   * ends theirs: the card asks before that. */
+   * card, it ignores a click just after the cards moved. From a room it leaves first, as Leave
+   * does, so a host's room goes on with the next member: the card asks before that. */
   async joinFriendInvite(id: string) {
     if (tooSoon(this.#friendInvitesAt, Date.now())) return;
     if (this.phase === "room") {
       // In a room the knock cards sit above the invite cards, and move them.
       if (tooSoon(this.#cardsAt, Date.now())) return;
-      await this.leave(this.view?.me === this.view?.host);
+      await this.leave();
     }
     await this.#enter((out) => api.joinFriendInvite(id, this.name.trim(), out), false);
   }
