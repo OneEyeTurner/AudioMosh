@@ -1,6 +1,6 @@
 name: dev
 
-# Dev builds: each push to main replaces the rolling `dev` prerelease, which AudioMosh updates from
+# Dev builds: each push to main puts its build on the rolling `dev` prerelease, which AudioMosh updates from
 # when Get dev builds is on (dev/update.json). The stable channel never sees a dev build, because
 # a prerelease is never the latest release. The release also keeps AudioMosh Dev's last build and
 # its dev/latest.json. See docs/releasing.md.
@@ -19,42 +19,101 @@ permissions:
   contents: read
 
 jobs:
+  # A dev build is two calls of bundle.yml, so a macOS runner that never arrives holds nothing
+  # up: on 2026-12-29 the Mac build waited 15 minutes for a runner and was cancelled, twice, and
+  # no dev build went out. This call builds, signs and verifies Linux and Windows.
+  #
+  # On main a build in progress finishes, and only the newest push waits behind it: GitHub keeps
+  # one pending run per group and cancels an older pending one. A build takes longer than the
+  # gap between merges, so cancelling the running one published nothing for hours. On any
+  # other branch a newer push cancels the build in progress. Each branch has its own group, and
+  # a one-OS dispatch its own too, so it never replaces main's waiting push.
   bundle:
-    # On main a build in progress finishes, and only the newest push waits behind it: GitHub keeps
-    # one pending run per group and cancels an older pending one. A build takes longer than the
-    # gap between merges, so cancelling the running one published nothing for hours. On any
-    # other branch a newer push cancels the build in progress. Each branch has its own group, and
-    # a one-OS dispatch its own too, so it never replaces main's waiting push.
+    if: (inputs.os || 'all') != 'macos-latest'
     concurrency:
       group: dev-bundle-${{ github.ref }}-${{ inputs.os || 'all' }}
       cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
     uses: ./.github/workflows/bundle.yml
     with:
       channel: dev
-      os: ${{ inputs.os || 'all' }}
+      os: ${{ (inputs.os || 'all') == 'all' && 'linux-windows' || inputs.os }}
     secrets:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
-  # Only main moves the `dev` tag and replaces the prerelease's dev build. A run on any other
-  # branch stops at its AudioMosh-dev artifact, so it proves a build without touching what testers
-  # install. A publish that has started finishes: a newer one waits for it.
+  # The Mac build, in a group of its own: while one waits for a runner, the Linux and Windows
+  # builds of later pushes go on, and only the newest push's Mac build waits behind it.
+  bundle-mac:
+    if: contains(fromJSON('["all","macos-latest"]'), inputs.os || 'all')
+    concurrency:
+      group: dev-bundle-mac-${{ github.ref }}
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+    uses: ./.github/workflows/bundle.yml
+    with:
+      channel: dev
+      os: macos-latest
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+  # Only main moves the `dev` tag and changes the prerelease. A run on any other branch stops at
+  # its AudioMosh-dev-* artifacts, so it proves a build without touching what testers install.
+  #
+  # Every publish, of either half and of every run, is in the one group, so two never change
+  # update.json at once. None is cancelled: each waits its turn (queue: max), because a waiting
+  # Mac publish must not replace a waiting Linux and Windows one, nor the other way round.
+  #
+  # This job publishes Linux and Windows as soon as they are signed. It takes the Mac build too
+  # when that is already signed, which is the usual case, so update.json then never lacks its Mac
+  # entry. It does not wait for it.
   publish:
     if: github.ref == 'refs/heads/main' && (inputs.os || 'all') == 'all'
     needs: bundle
     concurrency:
       group: dev-publish
       cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: AudioMosh-dev
+          pattern: AudioMosh-dev-*
           path: dist
-      - name: Replace the dev prerelease
+      - name: Publish Linux and Windows, and the Mac build if it is ready
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ needs.bundle.outputs.artifact }}
+        run: |
+          ls -l dist/*
+          [ -d "dist/$ARTIFACT" ]
+          .github/scripts/publish-dev.sh dist/*/
+
+  # The Mac build joins the version the job above published. If it was there already, this
+  # changes nothing. If a later push has published meanwhile, it is left out, and that push's own
+  # Mac build joins instead. A Mac build that fails, is cancelled or never gets a runner skips
+  # this job: the release then says its Mac files are from an older build (publish-dev.sh).
+  publish-mac:
+    if: github.ref == 'refs/heads/main' && (inputs.os || 'all') == 'all'
+    needs: [publish, bundle-mac]
+    concurrency:
+      group: dev-publish
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.bundle-mac.outputs.artifact }}
+          path: dist
+      - name: Add the Mac build to the dev prerelease
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/publish-dev.sh dist

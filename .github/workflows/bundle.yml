@@ -16,7 +16,10 @@ on:
         type: string
         required: true
       os:
-        description: all, or the one runner to build on
+        description: >-
+          What to build: all, linux-windows, or one runner (build-set.sh). A release builds all.
+          A dev build calls this twice, linux-windows and macos-latest, so its Linux and Windows
+          files publish without waiting for a macOS runner.
         type: string
         default: all
     secrets:
@@ -35,6 +38,9 @@ on:
       manifest:
         description: The updater manifest the build writes (latest.json or update.json)
         value: ${{ jobs.prepare.outputs.manifest }}
+      artifact:
+        description: The artifact that holds the signed and verified files of this call
+        value: ${{ jobs.prepare.outputs.artifact }}
 
 permissions:
   contents: read
@@ -52,6 +58,9 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
       manifest: ${{ steps.version.outputs.manifest }}
+      runners: ${{ steps.set.outputs.runners }}
+      platforms: ${{ steps.set.outputs.platforms }}
+      artifact: ${{ steps.set.outputs.artifact }}
     steps:
       - uses: actions/checkout@v4
       - name: Check the signing secret and the public key
@@ -65,11 +74,20 @@ jobs:
           CHANNEL: ${{ inputs.channel }}
           RUN_NUMBER: ${{ github.run_number }}
         run: .github/scripts/channel-version.sh | tee -a "$GITHUB_OUTPUT"
+      - name: Pick the runners and the platforms
+        id: set
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          BUILD_SET: ${{ inputs.os }}
+        run: .github/scripts/build-set.sh "$BUILD_SET" | tee -a "$GITHUB_OUTPUT"
 
   build:
     name: build (${{ matrix.os }})
     needs: prepare
     runs-on: ${{ matrix.os }}
+    # The slowest passing build of runs 52451278247 and 52461581029 took 8.6 minutes, on Windows.
+    # The limit counts from the job's start, so it does not end a job that waits for a runner.
+    timeout-minutes: 60
     env:
       # ubuntu-24.04 is the oldest runner whose PipeWire headers build the pipewire crate. 22.04 ships
       # 0.3.48, and libspa 0.10 fails to compile against it. macOS builds the .app too, because the
@@ -79,7 +97,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ inputs.os != 'all' && fromJSON(format('["{0}"]', inputs.os)) || fromJSON('["ubuntu-24.04","macos-latest","windows-latest"]') }}
+        os: ${{ fromJSON(needs.prepare.outputs.runners) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -164,7 +182,8 @@ jobs:
           ls -l release
       - uses: actions/upload-artifact@v4
         with:
-          name: unsigned-${{ matrix.os }}
+          # Named after the call, so the sign job of a dev build's other half leaves it alone.
+          name: unsigned-${{ inputs.os }}-${{ matrix.os }}
           path: release/*
           if-no-files-found: error
 
@@ -192,7 +211,7 @@ jobs:
           sudo apt-get install -y minisign
       - uses: actions/download-artifact@v4
         with:
-          pattern: unsigned-*
+          pattern: unsigned-${{ inputs.os }}-*
           path: dist
           merge-multiple: true
       - name: Sign the updater files
@@ -200,14 +219,15 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: .github/scripts/sign-updates.sh dist "$VERSION"
-      # Every signature must verify against plugins.updater.pubkey and name this version. A run
-      # that built all three platforms also writes the manifest: latest.json or update.json.
+      # Every signature must verify against plugins.updater.pubkey and name this version, and
+      # the folder must hold each platform of this call and no other updater file. update.json
+      # names those platforms. latest.json is written only when they are all three.
       - name: Verify the signatures and write the manifest
         env:
-          PARTIAL: ${{ inputs.os != 'all' && '1' || '' }}
+          PLATFORMS: ${{ needs.prepare.outputs.platforms }}
         run: .github/scripts/updater-manifest.sh dist "$GITHUB_REPOSITORY" "$VERSION" "$TAG" "$MANIFEST"
       - uses: actions/upload-artifact@v4
         with:
-          name: AudioMosh-${{ inputs.channel }}
+          name: ${{ needs.prepare.outputs.artifact }}
           path: dist/*
           if-no-files-found: error

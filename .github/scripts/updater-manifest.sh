@@ -5,8 +5,10 @@
 # update.json for a dev build, which Get dev builds fetches from releases/download/dev/update.json.
 # The app picks its platform's URL and installs the download only if its signature checks out
 # against the same key.
-# With PARTIAL=1 it verifies whatever updater files the folder holds and writes no manifest, which
-# must name all three platforms.
+# PLATFORMS lists the platforms the folder must hold, of windows, linux and macos: all three by
+# default. Each needs its updater file, and the folder may hold no other updater file, so nothing
+# unverified leaves with the rest. update.json names those platforms, and publish-dev.sh joins the
+# halves of a dev build. latest.json must name all three, so a partial run verifies and writes none.
 # Needs jq and minisign.
 # Usage: updater-manifest.sh <folder> <owner/repo> <version> <tag> <latest.json|update.json>
 set -euo pipefail
@@ -66,33 +68,39 @@ entry() {
     --arg signature "$(tr -d '[:space:]' < "$1.sig")" '{signature: $signature, url: $url}'
 }
 
-if [ "${PARTIAL:-}" = 1 ]; then
-  shopt -s nullglob
-  files=("$dir"/*.AppImage "$dir"/*-setup.exe "$dir"/*.app.tar.gz)
-  [ "${#files[@]}" -gt 0 ] || fail "no updater files in $dir"
-  for file in "${files[@]}"; do
-    verify "$file"
-  done
-  echo "$manifest must name all three platforms, so a partial run writes none." >&2
-  exit 0
-fi
+declare -A key=([windows]=windows-x86_64 [linux]=linux-x86_64 [macos]=darwin-aarch64)
+declare -A pattern=(
+  [windows]="*_${version}_x64-setup.exe" [linux]="*_${version}_amd64.AppImage" [macos]="*_${version}_aarch64.app.tar.gz"
+)
+read -ra platforms <<< "${PLATFORMS:-windows linux macos}"
+[ "${#platforms[@]}" -gt 0 ] || fail "PLATFORMS names no platform"
 
 # Each step is its own assignment, so the first failed check stops the script.
-file=$(one "*_${version}_x64-setup.exe")
-windows=$(entry "$file")
-file=$(one "*_${version}_amd64.AppImage")
-linux=$(entry "$file")
-file=$(one "*_${version}_aarch64.app.tar.gz")
-macos=$(entry "$file")
+entries='{}'
+verified=()
+for platform in "${platforms[@]}"; do
+  [ -n "${key[$platform]:-}" ] || fail "PLATFORMS names '$platform', not windows, linux or macos"
+  file=$(one "${pattern[$platform]}")
+  made=$(entry "$file")
+  entries=$(jq -c --arg key "${key[$platform]}" --argjson entry "$made" '. + {($key): $entry}' <<< "$entries")
+  verified+=("$file")
+done
+
+shopt -s nullglob
+for file in "$dir"/*.AppImage "$dir"/*-setup.exe "$dir"/*.app.tar.gz; do
+  [[ " ${verified[*]} " == *" $file "* ]] || fail "$(basename "$file") is an updater file this run did not verify (PLATFORMS: ${platforms[*]})"
+done
+
+if [ "$manifest" = latest.json ] && [ "${#platforms[@]}" -lt 3 ]; then
+  echo "latest.json must name all three platforms, so a partial run writes none." >&2
+  exit 0
+fi
 
 jq -n \
   --arg version "$version" \
   --arg notes "https://github.com/$repo/releases/tag/$tag" \
   --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  --argjson windows "$windows" \
-  --argjson linux "$linux" \
-  --argjson macos "$macos" \
-  '{version: $version, notes: $notes, pub_date: $date, platforms: {
-    "windows-x86_64": $windows, "linux-x86_64": $linux, "darwin-aarch64": $macos}}' \
+  --argjson platforms "$entries" \
+  '{version: $version, notes: $notes, pub_date: $date, platforms: $platforms}' \
   > "$dir/$manifest"
 cat "$dir/$manifest"

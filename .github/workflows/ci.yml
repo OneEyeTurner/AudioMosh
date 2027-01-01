@@ -134,10 +134,15 @@ jobs:
       - name: Format
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
-      # The release scripts' channel rules: versions, manifest names and what the dev publish keeps.
-      - name: Test the release channels
+      # The release scripts' channel rules: versions, build sets, manifest names and what the dev
+      # publish keeps. Then a dry run of dev publishes against a stand-in for the release, with
+      # files signed by a throwaway key: with the Mac build, without it, and with it late.
+      - name: Test the release channels and the dev publish
         if: runner.os == 'Linux'
-        run: .github/scripts/test-channels.sh
+        run: |
+          sudo apt-get install -y minisign
+          .github/scripts/test-channels.sh
+          .github/scripts/test-dev-publish.sh
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - uses: taiki-e/install-action@v2
