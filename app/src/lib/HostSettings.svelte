@@ -186,6 +186,7 @@
   .check { display: flex; align-items: flex-start; gap: 10px; margin-top: 12px; font-size: 13px; cursor: pointer; }
   .check input { accent-color: var(--accent-strong); width: 16px; height: 16px; margin: 2px 0 0; flex: none; }
   .check > span { display: flex; flex-direction: column; gap: 2px; }
+  .check .help { font-size: 12px; margin: 0; }
   .ordseg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 3px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); max-width: 360px; }
   .ordseg button { display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 86px; min-height: 40px; padding: 2px 8px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); line-height: 1.15; }
   .ordseg b { font-size: 13.5px; color: var(--text); }
