@@ -22,14 +22,12 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager as Manager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
 };
-use windows::Win32::Foundation::{
-    ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, RPC_E_CHANGED_MODE, S_OK,
-};
+use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE, RPC_E_CHANGED_MODE, S_OK, WIN32_ERROR};
 use windows::Win32::Media::Audio::{
     AudioSessionStateExpired, DEVICE_STATE_ACTIVE, IAudioSessionControl2, IAudioSessionEnumerator,
     IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eRender,
 };
-use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+use windows::Win32::Storage::Packaging::Appx::{GetApplicationUserModelId, GetPackageFamilyName};
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoIncrementMTAUsage};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::core::{GUID, IUnknown, Interface, Owned, PWSTR};
@@ -42,7 +40,7 @@ use super::{
     ResumeResult, Support, Target, Unmuted,
 };
 use crate::capture::{self, AppInfo, AppMatch, CaptureTarget, loopback, selected};
-use crate::playing::aumid::Ident;
+use crate::playing::aumid::{self, Ident, Package};
 use crate::winrt::{Mta, wait};
 
 /// One SMTC call.
@@ -123,7 +121,7 @@ impl Smtc {
             Target::Apps(ms) => idents(ms),
             Target::Everything { except } => idents(except),
         };
-        let own = ident(std::process::id(), own_binary());
+        let own = own_ident();
         let aumids: Vec<String> = self.sessions()?.into_iter().map(|(id, _)| id).collect();
         Ok(smtc::players(target, &aumids, &procs, &own))
     }
@@ -391,47 +389,91 @@ pub fn unmute(muted: &Muted) -> Result<Unmuted, ControlError> {
     mixer::unmute(&Audio::default(), muted, std::process::id())
 }
 
-/// The processes of the apps `ms` picks among those that play.
+/// The processes of the apps `ms` picks: those that play, and those `ms` names that run.
 pub(crate) fn idents(ms: &[AppMatch]) -> Vec<Ident> {
-    capture::list_apps()
-        .unwrap_or_default()
-        .iter()
-        .filter(|a| ms.iter().any(|m| m.matches(a)))
-        .filter_map(|a| Some(ident(a.pid?, a.binary.clone())))
-        .collect()
+    let playing = capture::list_apps().unwrap_or_default();
+    let procs = capture::windows::processes().unwrap_or_default();
+    aumid::idents(&playing, ms, &procs, std::process::id(), package)
 }
 
-pub(crate) fn ident(pid: u32, binary: Option<String>) -> Ident {
+/// AudioMosh's own process.
+pub(crate) fn own_ident() -> Ident {
+    let own = package(std::process::id());
+    let exe = std::env::current_exe().ok();
+    let stem = exe.as_deref().and_then(|e| e.file_stem()?.to_str());
     Ident {
-        binary,
-        packaged: packaged_id(pid),
+        binary: stem.map(str::to_owned),
+        packaged: own.aumid,
+        families: own.family.into_iter().collect(),
     }
 }
 
-pub(crate) fn own_binary() -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    Some(exe.file_stem()?.to_str()?.to_owned())
-}
-
-/// The AUMID of a packaged app's process, or `None` for any other process.
-fn packaged_id(pid: u32) -> Option<String> {
-    // SAFETY: the handle is ours and `Owned` closes it. `buf` holds `len` u16s, and the call
+/// The package of process `pid`: nothing for an unpackaged process or one that cannot be opened.
+fn package(pid: u32) -> Package {
+    type Name = unsafe fn(HANDLE, *mut u32, Option<PWSTR>) -> WIN32_ERROR;
+    // SAFETY: the handle is ours and `Owned` closes it. `buf` holds `len` u16s, and each call
     // writes at most that many and sets `len` to the count, its NUL included.
     unsafe {
-        let process = Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
-        let mut buf = [0u16; 256];
-        let mut len = buf.len() as u32;
-        let err = GetApplicationUserModelId(*process, &mut len, Some(PWSTR(buf.as_mut_ptr())));
-        if err == ERROR_INSUFFICIENT_BUFFER || err != ERROR_SUCCESS {
-            return None;
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return Package::default();
+        };
+        let process = Owned::new(process);
+        let read = |name: Name| {
+            let mut buf = [0u16; 256];
+            let mut len = buf.len() as u32;
+            if name(*process, &mut len, Some(PWSTR(buf.as_mut_ptr()))) != ERROR_SUCCESS {
+                return None;
+            }
+            let chars = buf.get(..(len as usize).saturating_sub(1))?;
+            Some(String::from_utf16_lossy(chars)).filter(|s| !s.is_empty())
+        };
+        Package {
+            aumid: read(GetApplicationUserModelId),
+            family: read(GetPackageFamilyName),
         }
-        let chars = buf.get(..(len as usize).saturating_sub(1))?;
-        Some(String::from_utf16_lossy(chars))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// Runs in CI: it reads the process list and plays nothing.
+    #[test]
+    fn the_process_list_holds_this_test_and_its_packages_agree() {
+        let own = std::process::id();
+        let procs = capture::windows::processes().unwrap();
+        let me = procs.iter().find(|p| p.pid == own).expect("this process");
+        let exe = std::env::current_exe().unwrap();
+        let stem = exe.file_stem().unwrap().to_str().unwrap();
+        assert!(
+            me.binary.eq_ignore_ascii_case(stem),
+            "{} is {stem}",
+            me.binary
+        );
+        assert_eq!(
+            package(own),
+            Package::default(),
+            "a test is no packaged app"
+        );
+        assert_eq!(own_ident().families, Vec::<String>::new());
+        // Whatever packaged processes this machine runs: an app's AUMID starts with its family.
+        let packaged = procs.iter().map(|p| package(p.pid));
+        let families: Vec<Package> = packaged.filter(|p| p.family.is_some()).collect();
+        for p in &families {
+            let family = p.family.as_deref().unwrap();
+            assert!(family.contains('_'), "{family}");
+            if let Some(id) = &p.aumid {
+                assert_eq!(id.split_once('!').map(|(f, _)| f), Some(family), "{id}");
+            }
+        }
+        let apps = families.iter().filter(|p| p.aumid.is_some()).count();
+        println!(
+            "{} packaged processes, {apps} with an AUMID",
+            families.len()
+        );
+    }
+
     /// Run on Windows only, by a tester who checked that no screen share with audio is live:
     /// `$env:MOSH_TEST_TONE=1; cargo test -p mosh-audio --lib control::windows::tests::live -- --ignored --test-threads=1 --nocapture`
     mod live {

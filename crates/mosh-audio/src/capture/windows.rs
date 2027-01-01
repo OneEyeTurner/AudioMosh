@@ -13,6 +13,7 @@ use super::convert::write_ring;
 use super::gain::Gains;
 use super::loopback::{self, Mixer, Session, SessionVolume};
 use super::{AppInfo, CaptureError, CaptureTarget, selected};
+use crate::playing::aumid::Proc;
 use rtrb::Producer;
 use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
@@ -723,7 +724,8 @@ impl Drop for Client {
     }
 }
 
-pub(crate) fn parents() -> Result<HashMap<u32, u32>, CaptureError> {
+/// Every process: its pid, its parent's, and its executable's name without `.exe`.
+pub(crate) fn processes() -> Result<Vec<Proc>, CaptureError> {
     // SAFETY: the snapshot handle is ours and `Owned` closes it. `entry` is a PROCESSENTRY32W
     // with its size set, which both calls fill in.
     unsafe {
@@ -735,17 +737,27 @@ pub(crate) fn parents() -> Result<HashMap<u32, u32>, CaptureError> {
             ..Default::default()
         };
         Process32FirstW(*snapshot, &mut entry).map_err(step("read the process list"))?;
-        let mut parents = HashMap::new();
+        let mut processes = Vec::new();
         loop {
-            parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
-            // A partial map could miss an ancestor of AudioMosh and let it be captured.
+            let name = entry.szExeFile.split(|&c| c == 0).next().unwrap_or(&[]);
+            processes.push(Proc {
+                pid: entry.th32ProcessID,
+                parent: entry.th32ParentProcessID,
+                binary: loopback::without_exe(&String::from_utf16_lossy(name)).to_owned(),
+            });
+            // A partial list could miss an ancestor of AudioMosh and let it be captured.
             match Process32NextW(*snapshot, &mut entry) {
                 Ok(()) => {}
-                Err(e) if e.code() == ERROR_NO_MORE_FILES.to_hresult() => return Ok(parents),
+                Err(e) if e.code() == ERROR_NO_MORE_FILES.to_hresult() => return Ok(processes),
                 Err(e) => return Err(step("read the process list")(e)),
             }
         }
     }
+}
+
+pub(crate) fn parents() -> Result<HashMap<u32, u32>, CaptureError> {
+    let processes = processes()?.into_iter();
+    Ok(processes.map(|p| (p.pid, p.parent)).collect())
 }
 
 fn jobs(

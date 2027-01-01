@@ -43,7 +43,7 @@ fn app(s: &Session) -> AppInfo {
 }
 
 /// `Spotify.exe` is binary `Spotify`, as on Linux, where no binary has an extension.
-fn without_exe(file: &str) -> &str {
+pub(super) fn without_exe(file: &str) -> &str {
     match file.len().checked_sub(4) {
         Some(i) if file.is_char_boundary(i) && file[i..].eq_ignore_ascii_case(".exe") => &file[..i],
         _ => file,
