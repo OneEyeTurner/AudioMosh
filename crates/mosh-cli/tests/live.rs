@@ -372,3 +372,118 @@ fn a_multi_room_takes_seats_and_levels_from_the_command_line() {
     drop(host);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A `mosh` whose stdout and stderr are read line by line as they come, into one channel.
+fn both_lines(mut command: Command) -> (KillOnDrop, std::sync::mpsc::Receiver<String>) {
+    let (read, write) = std::io::pipe().unwrap();
+    command.stdout(write.try_clone().unwrap()).stderr(write);
+    let proc = KillOnDrop(command.spawn().unwrap());
+    // The command holds the pipe's other end until it is dropped.
+    drop(command);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(read).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    (proc, rx)
+}
+
+/// Reads until a line has `needle`, and keeps every line read in `log` under `who`.
+fn until(
+    rx: &std::sync::mpsc::Receiver<String>,
+    who: &str,
+    needle: &str,
+    log: &mut Vec<String>,
+) -> String {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+        let Ok(line) = rx.recv_timeout(left) else {
+            break;
+        };
+        let secret = line.contains("mosh2") && !line.starts_with("ticket: ");
+        assert!(!secret, "{who} printed an invite");
+        let found = line.contains(needle);
+        if !line.starts_with("ticket: ") {
+            log.push(format!("{who:6} | {line}"));
+        }
+        if found {
+            return line;
+        }
+    }
+    panic!(
+        "{who}: no line with {needle:?}. So far:\n{}",
+        log.join("\n")
+    );
+}
+
+/// A member's friend, who is no friend of the host's, knocks through the member's invite.
+#[test]
+#[ignore = "10 s, spawns three processes"]
+fn a_members_friend_knocks_through_the_members_invite() {
+    const ADA: &str = "111";
+    const BIX: &str = "222";
+    const NOVA: &str = "333";
+    let dir = std::env::temp_dir().join(format!("mosh-member-live-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let service = dir.join("service.key").display().to_string();
+    let peer = |identity: &str, discord: &str| {
+        let mut command = mosh(&dir);
+        let identity = dir.join(identity).display().to_string();
+        command.args(["--identity", &identity]);
+        command.args(["--pass-service", &service, "--discord", discord]);
+        command.args(["--relays", "disabled"]);
+        command
+    };
+    // `mosh` takes the subcommand first.
+    let run = |sub: &[&str], flags: Command| {
+        let mut command = mosh(&dir);
+        command.args(sub).args(flags.get_args());
+        command
+    };
+    let at = |line: &str| line.strip_prefix("friend-link: ").unwrap().to_owned();
+    let mut log = Vec::new();
+
+    let mut host_cmd = run(&["host"], peer("ada.key", ADA));
+    host_cmd.args(["--member-invites", "--output", "none", "--duration", "60"]);
+    let (_host, host_out) = both_lines(host_cmd);
+    let ada_at = at(&until(&host_out, "host", "friend-link: ", &mut log));
+    let ticket = until(&host_out, "host", "ticket: ", &mut log);
+    let ticket = ticket.strip_prefix("ticket: ").unwrap();
+
+    // Nova counts Bix as a friend. Ada's address stands in for the lookup loopback has none of.
+    let mut nova_cmd = run(&["friends"], peer("nova.key", NOVA));
+    let ada = format!("{ADA}:{ada_at}");
+    nova_cmd.args(["--friend", BIX, "--friend", &ada]);
+    nova_cmd.args(["--join-invites", "--duration", "40"]);
+    let (_nova, nova_out) = both_lines(nova_cmd);
+    let nova_at = at(&until(&nova_out, "friend", "friend-link: ", &mut log));
+
+    let mut bix_cmd = run(&["join", "-"], peer("bix.key", BIX));
+    let nova = format!("{NOVA}:{nova_at}");
+    bix_cmd.args(["--friend", &nova, "--invite-friend", NOVA]);
+    bix_cmd.args(["--name", "bix", "--output", "none", "--duration", "30"]);
+    let (ticket_in, mut ticket_out) = std::io::pipe().unwrap();
+    writeln!(ticket_out, "{ticket}").unwrap();
+    drop(ticket_out);
+    bix_cmd.stdin(ticket_in);
+    let (_bix, bix_out) = both_lines(bix_cmd);
+
+    until(&bix_out, "member", "invited friend 333", &mut log);
+    until(
+        &nova_out,
+        "friend",
+        "invite from 222 via member 2/16",
+        &mut log,
+    );
+    until(
+        &nova_out,
+        "friend",
+        "waiting for the host to let you in",
+        &mut log,
+    );
+    println!("{}", log.join("\n"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
