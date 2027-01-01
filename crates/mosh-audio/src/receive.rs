@@ -104,12 +104,12 @@ pub struct StreamPlayer {
     queue: VecDeque<f32>,
     drift: DriftController,
     resampler: Async<f32>,
-    /// `device_rate / 48000`, before the drift ratio.
     /// The fill the drift controller steers to, in frames.
     target: usize,
     /// The delay, in packets, that the decoder fills to and the jitter buffer trims to. It is the
     /// target rounded up, except while the fill comes down to a lowered target: see `set_target`.
     cap: u32,
+    /// `device_rate / 48000`, before the drift ratio.
     base_ratio: f64,
     block_frames: usize,
     gain: GainRamp,
