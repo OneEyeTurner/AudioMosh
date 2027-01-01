@@ -684,7 +684,7 @@ impl Message for HostMsg {
         // No wildcard: a new message does not build until it names its version.
         match self {
             HostMsg::Rejected(Reject::EntryPlaying(_)) => Version::V29,
-            HostMsg::Rejected(Reject::ModeLocked) => Version::V38,
+            HostMsg::Rejected(Reject::ModeLocked | Reject::ModeTooSoon) => Version::V38,
             HostMsg::Welcome { .. }
             | HostMsg::State(_)
             | HostMsg::Rejected(_)
@@ -716,8 +716,10 @@ impl Message for HostMsg {
                 from: *from,
                 say: Say::Typed(words.clone()),
             })),
-            // A locked room reads to an older member as it always has.
-            HostMsg::Rejected(Reject::ModeLocked) => Some(HostMsg::Rejected(Reject::NotHost)),
+            // A refused mode change reads to an older member as it always has.
+            HostMsg::Rejected(Reject::ModeLocked | Reject::ModeTooSoon) => {
+                Some(HostMsg::Rejected(Reject::NotHost))
+            }
             _ => None,
         }
     }
@@ -4182,35 +4184,47 @@ mod tests {
     }
 
     /// The messages `audiomosh/38` adds come last in `Intent` and `Reject`, and these are their
-    /// bytes. A connection on `/35` or older carries neither: the lock is not sent, and the
+    /// bytes. A connection on `/35` or older carries none: the lock is not sent, and each
     /// refusal goes as the one that version knows.
     #[test]
-    fn the_mode_lock_goes_last_and_needs_38() {
+    fn the_mode_lock_messages_go_last_and_need_38() {
         let lock = GuestMsg::Intent(Intent::SetModeLock(true));
-        let locked = HostMsg::Rejected(Reject::ModeLocked);
         assert_eq!(hex(&postcard::to_stdvec(&lock).unwrap()), "011201");
-        assert_eq!(hex(&postcard::to_stdvec(&locked).unwrap()), "021d");
-        assert_eq!((lock.since(), locked.since()), (Version::V38, Version::V38));
+        assert_eq!(lock.since(), Version::V38);
+        let refusals = [(Reject::ModeLocked, "021d"), (Reject::ModeTooSoon, "021e")]
+            .map(|(r, bytes)| (HostMsg::Rejected(r), bytes));
+        for (refusal, bytes) in &refusals {
+            assert_eq!(hex(&postcard::to_stdvec(refusal).unwrap()), *bytes);
+            assert_eq!(refusal.since(), Version::V38, "{refusal:?}");
+        }
         for old in spoken(..Version::V38) {
             assert_eq!(encode_frame_for(&lock, old), None, "{old:?}");
-            assert_eq!(
-                encode_frame_for(&locked, old),
-                Some(encode_frame(&HostMsg::Rejected(Reject::NotHost))),
-                "{old:?}"
-            );
             let mut d = FrameDecoder::<GuestMsg>::speaking(old);
             d.push(&encode_frame(&lock));
             assert_eq!(d.next_msg(), Err(WireError::TooNew), "{old:?}");
-            let mut d = FrameDecoder::<HostMsg>::speaking(old);
-            d.push(&encode_frame(&locked));
-            assert_eq!(d.next_msg(), Err(WireError::TooNew), "{old:?}");
+            for (refusal, _) in &refusals {
+                assert_eq!(
+                    encode_frame_for(refusal, old),
+                    Some(encode_frame(&HostMsg::Rejected(Reject::NotHost))),
+                    "{refusal:?} on {old:?}"
+                );
+                let mut d = FrameDecoder::<HostMsg>::speaking(old);
+                d.push(&encode_frame(refusal));
+                assert_eq!(
+                    d.next_msg(),
+                    Err(WireError::TooNew),
+                    "{refusal:?} on {old:?}"
+                );
+            }
         }
         let mut d = FrameDecoder::<GuestMsg>::speaking(Version::V38);
         d.push(&encode_frame_for(&lock, Version::V38).unwrap());
         assert_eq!(d.next_msg(), Ok(Some(lock)));
-        let mut d = FrameDecoder::<HostMsg>::speaking(Version::V38);
-        d.push(&encode_frame_for(&locked, Version::V38).unwrap());
-        assert_eq!(d.next_msg(), Ok(Some(locked)));
+        for (refusal, _) in refusals {
+            let mut d = FrameDecoder::<HostMsg>::speaking(Version::V38);
+            d.push(&encode_frame_for(&refusal, Version::V38).unwrap());
+            assert_eq!(d.next_msg(), Ok(Some(refusal)));
+        }
     }
 
     fn read_state(msg: &HostMsg, version: Version) -> RoomState {

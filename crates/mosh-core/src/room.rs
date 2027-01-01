@@ -24,6 +24,8 @@ use crate::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use crate::pass::Pass;
 use crate::remote::Remote;
 use crate::turns::{Event, MAX_SEQUENCE_SLOTS, Over, Slot, Step, TurnRule, Turns, TurnsAt};
+mod pace;
+pub use pace::{MODE_PACE_MS, ModePace};
 mod round_robin;
 pub use round_robin::{accept_turns, roster, song_over, stalled, turn_share};
 use round_robin::{
@@ -569,6 +571,10 @@ pub enum Reject {
     /// Only on `audiomosh/38`: an older member reads [`Reject::NotHost`].
     #[error("the host locked the mode")]
     ModeLocked,
+    /// A guest's mode change inside [`MODE_PACE_MS`] of the last one ([`ModePace`]). Only on
+    /// `audiomosh/38`: an older member reads [`Reject::NotHost`].
+    #[error("the mode just changed. Try again in a few seconds")]
+    ModeTooSoon,
 }
 
 /// Runs `f` as one atomic step: roll back on `Err`, bump `epoch` iff the state changed.
