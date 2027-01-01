@@ -3,13 +3,18 @@
 # builds on fetches https://github.com/<repo>/releases/download/dev/update.json.
 #
 # A dev build comes in two halves, so a macOS runner that never arrives holds nothing up: Linux and
-# Windows, which move the channel to a new version, and the Mac build, which only joins the version
-# the channel already serves. update.json has one version for every platform, and an app refuses a
-# file signed for another version, so it names a platform only when that platform's file is of its
-# version. Without the Mac build it has no darwin entry: a Mac tester's check then fails, finds no
-# update, and they stay on their build until the Mac build joins or the next build brings one. The
-# last Mac build's files stay on the release meanwhile, and the release notes say which build they
-# are from. A Mac build older than what the channel serves is left out.
+# Windows, which move the channel to a new version, and the Mac build, which comes when it can.
+#
+# Each platform has a manifest of its own, update-<platform>.json (update-darwin-aarch64.json),
+# which the app reads first. It moves when that platform's build arrives and never waits on
+# another: a Mac whose build is not here yet reads its last build's manifest and is up to date.
+#
+# update.json is for the builds installed before those manifests existed, which read only it. It
+# has one version for every platform, and an app refuses a file signed for another version, so it
+# names a platform only when that platform's file is of its version. Without the Mac build it has
+# no darwin entry: such an older Mac build's check fails, finds no update, and it stays as it is
+# until a Mac build joins update.json's version. A Mac build older than that version goes into
+# its own manifest only. The release notes say which build the Mac files are from.
 #
 # The order keeps the manifest pointing at files that exist: new files go up first, then
 # update.json, and only then do the older files of the same platforms go.
@@ -129,35 +134,28 @@ next_manifest() { # next_manifest <live json> <build json>
   fi
 }
 
-# This build's files that must go up, one path per line: those of each platform whose entry the
-# channel does not serve yet. A file the served manifest already points at stays as it is, so
-# joining the Mac build, or publishing again, leaves what testers download alone. Only a second
-# attempt of the whole run, which builds the same version again with new signatures, replaces
-# served files; a download in those seconds fails its signature check and the next check retries.
-new_files() { # new_files <live json> <build json> <folder>...
-  local live=$1 build=$2 dir name key
-  shift 2
-  [ -n "$live" ] || live='{}'
+# This build's files of the platforms in $1, a JSON list, one path per line.
+files_of() { # files_of <platforms> <folder>...
+  local keys=$1 dir name
+  shift
   for dir in "$@"; do
     while read -r name; do
-      key=$(platform_of "$name")
-      jq -e --arg key "$key" --argjson build "$build" \
-        '.version == $build.version and .platforms[$key] == $build.platforms[$key]' <<< "$live" > /dev/null ||
-        echo "$dir/$name"
+      jq -e --arg key "$(platform_of "$name")" 'index($key)' <<< "$keys" > /dev/null && echo "$dir/$name"
     done < <(find "$dir" -maxdepth 1 -type f ! -name "$MANIFEST" -printf '%f\n' | sort)
   done
+  return 0
 }
 
 # Reads the release's assets on stdin, "<id> <name>" per line, and prints those to delete: older
 # files of the platforms this build brings ($2, its manifest). It keeps this build's files ($1,
-# one name per line), the manifest, the files of a platform this build lacks, which are the last
-# Mac build's until a newer one joins, and AudioMosh Dev's whole last build (latest.json and
+# one name per line), every manifest, the files of a platform this build lacks, which are the last
+# Mac build's until a newer one comes, and AudioMosh Dev's whole last build (latest.json and
 # every AudioMosh_Dev_ file, signatures and dmg included).
 stale_assets() { # stale_assets <names> <build json>
   local keep build=$2 asset name key
   keep=$(printf '%s\n' "$1" "$MANIFEST" "$FROZEN")
   while read -r asset name; do
-    [[ $name == AudioMosh_Dev_* ]] && continue
+    [[ $name == AudioMosh_Dev_* || $name =~ ^update-[a-z0-9_-]+\.json$ ]] && continue
     grep -qxF "$name" <<< "$keep" && continue
     key=$(platform_of "$name")
     if [ -n "$key" ] && ! jq -e --arg key "$key" '.platforms | has($key)' <<< "$build" > /dev/null; then
@@ -179,7 +177,7 @@ notes() { # notes <manifest json> <asset names> <sha>
     mac=$(sed -n '/^AudioMosh_Dev_/d; s/^AudioMosh_\(.*\)_aarch64\.app\.tar\.gz$/\1/p' <<< "$2" | sort -V | tail -n 1)
     text+=" The Windows and Linux files are $version."
     if [ -n "$mac" ]; then
-      text+=" The Mac files are from an older build, $mac: the Mac build of $version is not here yet. AudioMosh on a Mac stays on its build, and its update check fails, until the Mac build joins or the next dev build brings one."
+      text+=" The Mac files are from an older build, $mac: the Mac build of $version is not here yet. AudioMosh on a Mac gets $mac until then."
     else
       text+=" There is no Mac build yet."
     fi
@@ -227,36 +225,70 @@ main() {
       fail "the dev release has no $MANIFEST, and holds files of $floor, newer than this run's $version. Run the newest build instead."
     fi
   fi
+  # Empty for a Mac build older than update.json's version, which then stays as it is.
   next=$(next_manifest "$live" "$build")
-  if [ -z "$next" ]; then
-    echo "::notice::The dev channel already serves $(jq -r .version <<< "$live"), newer than this Mac build, $version, so it is left out. The Mac build of the newest push joins when it finishes."
+
+  # What each platform of this build needs: its files, unless a manifest serves them already,
+  # and its own manifest, unless that says the same. A platform whose own manifest is newer than
+  # this build is left out.
+  local key own wanted none='{}' bring='{}' upload='[]' write='[]'
+  for key in $(jq -r '.platforms | keys[]' <<< "$build"); do
+    wanted=$(jq -c --arg key "$key" '{version, notes, pub_date, platforms: {($key): .platforms[$key]}}' <<< "$build")
+    own=""
+    if cut -d' ' -f2- <<< "$assets" | grep -qxF "update-$key.json"; then
+      own=$(gh release download dev --repo "$repo" --pattern "update-$key.json" --output - | jq -ce 'select(.version)') ||
+        fail "the dev release has an update-$key.json that cannot be read. Run this job again."
+      if newer "$(jq -r .version <<< "$own")" "$version"; then
+        echo "::notice::$key already has $(jq -r .version <<< "$own"), newer than this build, $version, so its files are left out."
+        continue
+      fi
+    fi
+    bring=$(jq -c --argjson wanted "$wanted" '. + $wanted.platforms' <<< "$bring")
+    if [ -n "$own" ] && [ "$(jq -cS '{version, platforms}' <<< "$own")" = "$(jq -cS '{version, platforms}' <<< "$wanted")" ]; then
+      continue
+    fi
+    write=$(jq -c --arg key "$key" '. + [$key]' <<< "$write")
+    # A file that update.json points at already stays as it is: only a second attempt of the
+    # whole run, which builds the version again with new signatures, replaces served files.
+    if [ -z "$live" ] || ! jq -e --arg key "$key" --argjson wanted "$wanted" \
+      '.version == $wanted.version and .platforms[$key] == $wanted.platforms[$key]' <<< "$live" > /dev/null; then
+      upload=$(jq -c --arg key "$key" '. + [$key]' <<< "$upload")
+    fi
+  done
+  if [ "$bring" = '{}' ]; then
+    echo "::notice::Every platform of this build, $version, already has a newer one. Nothing to publish."
     return 0
   fi
 
   local files=()
-  mapfile -t files < <(new_files "$live" "$build" "$@")
+  mapfile -t files < <(files_of "$upload" "$@")
   if [ "${#files[@]}" -gt 0 ]; then
-    # The dev tag names the commit the files were built from.
-    gh api -X PATCH "repos/$repo/git/refs/tags/dev" -f sha="$GITHUB_SHA" -F force=true > /dev/null
+    # The dev tag names the commit of the newest files.
+    [ -z "$next" ] || gh api -X PATCH "repos/$repo/git/refs/tags/dev" -f sha="$GITHUB_SHA" -F force=true > /dev/null
     gh release upload dev "${files[@]}" --repo "$repo" --clobber
   fi
 
-  # The manifest goes up only when every file it names is on the release.
+  # A manifest goes up only when every file it names is on the release.
   assets=$(release_assets "$repo" "$id")
   while read -r name; do
-    cut -d' ' -f2- <<< "$assets" | grep -qxF "$name" || fail "$MANIFEST would name $name, which is not on the dev release"
-  done < <(jq -r '.platforms[].url | sub(".*/"; "")' <<< "$next")
-  # An upload replaces the asset, and for that moment no check finds it. So the manifest goes up
+    cut -d' ' -f2- <<< "$assets" | grep -qxF "$name" || fail "a manifest would name $name, which is not on the dev release"
+  done < <(jq -r --argjson bring "$bring" '(.platforms // {}) + $bring | .[].url | sub(".*/"; "")' <<< "${next:-$none}")
+  # An upload replaces the asset, and for that moment no check finds it. So a manifest goes up
   # only when it changes: the Mac build joining a publish that already took it writes nothing.
-  if [ -z "$live" ] || [ "$(jq -cS . <<< "$next")" != "$(jq -cS . <<< "$live")" ]; then
-    work=$(mktemp -d)
+  work=$(mktemp -d)
+  for key in $(jq -r '.[]' <<< "$write"); do
+    jq --arg key "$key" '{version, notes, pub_date, platforms: {($key): .platforms[$key]}}' <<< "$build" > "$work/update-$key.json"
+    gh release upload dev "$work/update-$key.json" --repo "$repo" --clobber
+  done
+  if [ -n "$next" ] && { [ -z "$live" ] || [ "$(jq -cS . <<< "$next")" != "$(jq -cS . <<< "$live")" ]; }; then
     jq . <<< "$next" > "$work/$MANIFEST"
     gh release upload dev "$work/$MANIFEST" --repo "$repo" --clobber
-    rm -rf "$work"
   fi
+  rm -rf "$work"
+  next=${next:-$live}
 
-  names=$(for dir in "$@"; do find "$dir" -maxdepth 1 -type f ! -name "$MANIFEST" -printf '%f\n'; done)
-  stale_assets "$names" "$build" <<< "$assets" |
+  names=$(files_of "$(jq -c keys <<< "$bring")" "$@" | sed 's|.*/||')
+  stale_assets "$names" "$(jq -c '{platforms: .}' <<< "$bring")" <<< "$assets" |
     while read -r asset name; do
       echo "removing $name from an older build"
       gh api -X DELETE "repos/$repo/releases/assets/$asset"

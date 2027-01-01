@@ -101,9 +101,12 @@ refused() {
   fi
 }
 
-# What AudioMosh on the dev channel does at a check, for a platform and an installed version.
-tester() { # tester <platform key> <installed version>
-  local key=$1 installed=$2 manifest=$FAKE_RELEASE/assets/update.json version url signature name comment
+# What AudioMosh on the dev channel does at a check, for a platform and an installed version. It
+# reads its platform's own manifest, and update.json where that is missing. With `old` it is a
+# build from before the platforms had manifests of their own, which reads update.json only.
+tester() { # tester <platform key> <installed version> [old]
+  local key=$1 installed=$2 manifest=$FAKE_RELEASE/assets/update-$1.json version url signature name comment
+  [ -f "$manifest" ] && [ "${3:-}" != old ] || manifest=$FAKE_RELEASE/assets/update.json
   [ -f "$manifest" ] || { echo "the check fails: no update.json"; return; }
   version=$(jq -r .version "$manifest")
   if [ "$version" = "$installed" ] || [ "$(printf '%s\n' "$version" "$installed" | sort -V | tail -n 1)" = "$installed" ]; then
@@ -126,7 +129,8 @@ testers() { # testers <name> <installed> <windows> <linux> <mac>: what each plat
   expect "$1: Linux" "$4" "$(tester linux-x86_64 "$2")"
   expect "$1: Mac" "$5" "$(tester darwin-aarch64 "$2")"
 }
-assets() { (cd "$FAKE_RELEASE/assets" && ls | grep -v -e '^AudioMosh_Dev_' -e '^latest.json$' | tr '\n' ' '); }
+old_mac() { expect "$1: a Mac build from before this change" "$3" "$(tester darwin-aarch64 "$2" old)"; }
+assets() { (cd "$FAKE_RELEASE/assets" && ls | grep -v -e '^AudioMosh_Dev_' -e '^latest.json$' -e '^update-' | tr '\n' ' '); }
 mac_note() { grep -o 'The Mac files are from an older build, [^:]*' "$FAKE_RELEASE/body" || echo none; }
 
 # Build 51: every platform is ready when the publish starts.
@@ -134,9 +138,12 @@ build b51 0.3.1-dev.51 windows linux
 build m51 0.3.1-dev.51 macos
 published "a build with all three platforms publishes" b51 m51
 testers "all three present" 0.3.1-dev.50 "updates to 0.3.1-dev.51" "updates to 0.3.1-dev.51" "updates to 0.3.1-dev.51"
+old_mac "all three present" 0.3.1-dev.50 "updates to 0.3.1-dev.51"
+expect "each platform has a manifest of its own" "update-darwin-aarch64.json update-linux-x86_64.json update-windows-x86_64.json" \
+  "$(cd "$FAKE_RELEASE/assets" && echo update-*.json)"
 expect "all three present: the notes name no older Mac build" none "$(mac_note)"
 expect "the files go up before the manifest, and the tag names the commit" \
-  "tag upload upload upload upload upload upload upload upload notes" \
+  "tag upload upload upload upload upload upload upload upload upload upload upload notes" \
   "$(awk '{print $1}' "$FAKE_RELEASE/log" | tr '\n' ' ' | sed 's/ $//')"
 expect "the tag names the commit the files were built from" "commit-of-b51" "$(cat "$FAKE_RELEASE/tag")"
 expect "the manifest goes up last" "upload update.json" "$(grep upload "$FAKE_RELEASE/log" | tail -n 1)"
@@ -148,8 +155,9 @@ expect "publishing again uploads nothing, the manifest included" "notes" \
 # Build 52: the Mac build never got a runner.
 build b52 0.3.1-dev.52 windows linux
 published "Linux and Windows publish without the Mac build" b52
-testers "Mac missing" 0.3.1-dev.51 "updates to 0.3.1-dev.52" "updates to 0.3.1-dev.52" \
-  "stays on 0.3.1-dev.51: the check fails, 0.3.1-dev.52 has no darwin-aarch64 entry"
+testers "Mac missing" 0.3.1-dev.51 "updates to 0.3.1-dev.52" "updates to 0.3.1-dev.52" "stays on 0.3.1-dev.51: up to date"
+testers "Mac missing, two builds behind" 0.3.1-dev.50 "updates to 0.3.1-dev.52" "updates to 0.3.1-dev.52" "updates to 0.3.1-dev.51"
+old_mac "Mac missing" 0.3.1-dev.51 "stays on 0.3.1-dev.51: the check fails, 0.3.1-dev.52 has no darwin-aarch64 entry"
 expect "Mac missing: the manifest names Windows and Linux only" '["linux-x86_64","windows-x86_64"]' \
   "$(jq -c '.platforms | keys' "$FAKE_RELEASE/assets/update.json")"
 expect "Mac missing: the last Mac build's files stay, the older Windows and Linux files go" \
@@ -157,16 +165,20 @@ expect "Mac missing: the last Mac build's files stay, the older Windows and Linu
   "$(assets)"
 expect "Mac missing: the notes say the Mac files are older" "The Mac files are from an older build, 0.3.1-dev.51" "$(mac_note)"
 
-# Build 53 publishes while build 52's Mac build is still waiting. That Mac build then has
-# nothing to join.
+# Build 53 publishes while build 52's Mac build is still waiting. That Mac build then goes into
+# the Mac's own manifest, and update.json stays as it is.
 build b53 0.3.1-dev.53 windows linux
 published "the next build publishes" b53
 build m52 0.3.1-dev.52 macos
-before=$(snapshot)
-out=$(publish m52) || bad "a Mac build older than the channel stops the job: $out"
-expect "a Mac build older than the channel is left out" "$before" "$(snapshot)"
-testers "a stale Mac build" 0.3.1-dev.51 "updates to 0.3.1-dev.53" "updates to 0.3.1-dev.53" \
-  "stays on 0.3.1-dev.51: the check fails, 0.3.1-dev.53 has no darwin-aarch64 entry"
+before=$(sha256sum < "$FAKE_RELEASE/assets/update.json")
+log=$(wc -l < "$FAKE_RELEASE/log")
+published "a Mac build older than update.json publishes for the Mac alone" m52
+expect "a late Mac build leaves update.json as it is" "$before" "$(sha256sum < "$FAKE_RELEASE/assets/update.json")"
+expect "a late Mac build replaces no Windows or Linux file" "" \
+  "$(tail -n +$((log + 1)) "$FAKE_RELEASE/log" | grep -e setup.exe -e AppImage -e 'update.json' -e tag || true)"
+testers "a late Mac build" 0.3.1-dev.51 "updates to 0.3.1-dev.53" "updates to 0.3.1-dev.53" "updates to 0.3.1-dev.52"
+old_mac "a late Mac build" 0.3.1-dev.51 "stays on 0.3.1-dev.51: the check fails, 0.3.1-dev.53 has no darwin-aarch64 entry"
+expect "a late Mac build: the notes say which build the Mac files are from" "The Mac files are from an older build, 0.3.1-dev.52" "$(mac_note)"
 
 # Build 53's Mac build arrives late.
 build m53 0.3.1-dev.53 macos
@@ -174,11 +186,15 @@ log=$(wc -l < "$FAKE_RELEASE/log")
 published "the Mac build joins its version late" m53
 testers "Mac arriving late" 0.3.1-dev.51 "updates to 0.3.1-dev.53" "updates to 0.3.1-dev.53" "updates to 0.3.1-dev.53"
 expect "Mac arriving late: only Mac files go up, and the older Mac files go" \
-  "tag upload upload upload upload delete delete delete notes" \
+  "tag upload upload upload upload upload delete delete delete notes" \
   "$(tail -n +$((log + 1)) "$FAKE_RELEASE/log" | awk '{print $1}' | tr '\n' ' ' | sed 's/ $//')"
 expect "Mac arriving late: no Windows or Linux file is replaced" "" \
   "$(tail -n +$((log + 1)) "$FAKE_RELEASE/log" | grep -e setup.exe -e AppImage || true)"
 expect "Mac arriving late: the notes name no older Mac build" none "$(mac_note)"
+old_mac "Mac arriving late" 0.3.1-dev.51 "updates to 0.3.1-dev.53"
+before=$(snapshot)
+out=$(publish m52) || bad "a Mac build older than the Mac's own manifest stops the job: $out"
+expect "a Mac build older than the Mac's own manifest is left out" "$before" "$(snapshot)"
 expect "AudioMosh Dev's last build is still there" 4 "$(ls "$FAKE_RELEASE/assets" | grep -c -e '^AudioMosh_Dev_' -e '^latest.json$')"
 
 # What must never publish.
@@ -267,7 +283,8 @@ id=$(sed -n 's/ AudioMosh_0.3.1-dev.55_x64-setup.exe$//p' "$FAKE_RELEASE/ids")
 FAKE_RELEASE=$FAKE_RELEASE "$here/test/fake-github/gh" api -X DELETE "repos/o/r/releases/assets/$id"
 build m55 0.3.1-dev.55 macos
 out=$(publish m55) && bad "a manifest that names a missing file goes up: $out"
-expect "the manifest is not written while a file it names is missing" "" "$(jq -r '.platforms["darwin-aarch64"] // ""' "$FAKE_RELEASE/assets/update.json")"
+expect "update.json is not written while a file it names is missing" "" "$(jq -r '.platforms["darwin-aarch64"] // ""' "$FAKE_RELEASE/assets/update.json")"
+expect "nor is the Mac's own manifest" 0.3.1-dev.53 "$(jq -r .version "$FAKE_RELEASE/assets/update-darwin-aarch64.json")"
 
 # With no manifest on the release, a publish that died between deleting and uploading it, an
 # older run must not take the channel back, and the Mac build cannot stand in for the rest.
