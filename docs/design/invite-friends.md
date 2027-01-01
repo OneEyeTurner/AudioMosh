@@ -68,7 +68,7 @@ Why fetch at Join, and not put the code in the invite:
 
 ### The host's side
 
-- A new setting, **Members can invite their friends** (`memberInvites` in `settings.json`, a new field, on by default). It does not need Discord presence, which is off by default, so it cannot ride on `discordJoinMembers`: an older member would put the code on its Discord profile when the host only meant it for invites. That is why the code gets a message of its own.
+- A new setting, **Members' friends can ask to join** (`memberInvites` in `settings.json`, a new field, on by default). It does not need Discord presence, which is off by default, so it cannot ride on `discordJoinMembers`: an older member would put the code on its Discord profile when the host only meant it for invites. That is why the code gets a message of its own.
 - While the setting is on and this member hosts, the app keeps one invite labelled `Member invite`, by the rules the Discord code already has (`presence/offer.rs`, `Offers`): approval on, `always_ask`, `shared_knocks`, 15 minutes, a fresh one every 10 minutes, the old one retired once the gate lists the fresh one, a fresh one at once after a kick or when the setting goes off and on. `shared_knocks` puts its knocks in the same 4 places the Discord knocks share, so member invites cannot fill the room's 8 places. The panel hides it as it hides `Discord`, and link settings refuse the label.
 - The host sends it in `HostMsg::MemberInvite(Option<code>)`, the whole value, latest wins, after `Welcome` and on each change, to members that hold a seat and speak `audiomosh/36`. Not to one who only listens. It is `ProfileJoin`'s path with another name.
 - **Turn off all links** revokes it, and the follower makes no new one until the setting is toggled, as for Discord.
@@ -79,8 +79,8 @@ Why fetch at Join, and not put the code in the invite:
 - The guest task believes a code only when it parses and the key inside is the connection's own (`conn.remote_id()`), as for `ProfileJoin`. It keeps the key and the token, never the host's string. The code never shows in `Debug`.
 - The room asks its friends who is open (`Room::friends_seen`) for any signed-in member while the modal is open, and for a minute after. Today only a host's room asks.
 - `Room::invite_friend` on a guest: refuses with no code ("The host has turned member invites off"), in a full room, and for a friend already here. Otherwise it notes the friend in `Sent` (the Discord id, for 5 minutes, at most 64, the oldest pushed out) and sends the invite frame to each of the friend's devices.
-- A fetch is answered only while all of these hold: the pass verifies against the connection's key, the account is on the member's friends list, `Sent` holds that account, and the member holds a code now. Anything else is the link's silent close. A fetch does not use the note up, so a friend whose join fails can press Join again inside the 5 minutes; the link's per-device limiter (4, then one every 15 s) bounds it.
-- Leaving the room, a lost host, or becoming the host drops `Sent`.
+- A fetch is answered only while all of these hold: the pass verifies against the connection's key, the account is on the member's friends list, and the member holds a code now. Anything else is the link's silent close. The member need not have invited the friend first (decided 2027-01-01, the owner: "people who can see you can join your room"): a friend who sees the member's room in their lobby can ask for the code too, which is what **Ask to join** on that row uses (#328's follow-up). `Sent` only draws the row's Invited chip. The link's per-device limiter (4, then one every 15 s) bounds fetches, and a fetch changes nothing on the member.
+- Leaving the room, a lost host, or becoming the host drops `Sent` and the code.
 
 ### The friend link
 
@@ -150,9 +150,9 @@ Opened by **Invite friends** in the header, for everyone. The host's chevron men
 | Can a non-friend send one? | No. The receiver needs a pass that verifies against the connection's key and names an account on its list. Otherwise a silent close |
 | Can an invite be forged in a friend's name? | Only with that friend's pass and device key |
 | Can an invite be replayed? | A recorded frame is useless on another connection: the pass names one device key and QUIC proves the connection's. The sender itself can resend, inside the rate |
-| Can a fetch be forged or replayed? | Same rule. And it is answered only for an account the member invited in the last 5 minutes |
+| Can a fetch be forged or replayed? | Same rule. Any verified friend of the member may fetch while the host's setting is on, invited or not. It gets them to the host's door, where the gate decides |
 | Can a member's invite skip the host's gate? | No. The member holds one token, and its invite is `always_ask`: every device knocks, a known one too. Only the gate's friend rule lets someone walk in, and it reads the host's own list |
-| What does the friend of a member learn? | The host's device key and a knock-only token that dies within 15 minutes. That is what Join on a member's profile gives anyone who can see it, here given to one verified friend the member chose |
+| What does the friend of a member learn? | The host's device key and a knock-only token that dies within 15 minutes, whenever they ask while the member is in the room. That is what Join on a member's profile gives anyone who can see it on Discord, here given only to the member's verified friends. The setting's help text says so |
 | Can a kicked member keep inviting? | A kick rotates the code at once and the kicked member is sent nothing (`Router::holds`), as for `ProfileJoin` |
 | Can a member flood the host with knocks? | At most 4 knocks wait through all shared invites together, a denied device waits 10 minutes, and the host can turn the setting off |
 | Does a server see anything? | No. The directory gives device keys, as before. Invite, fetch and code go between the two apps inside TLS |
