@@ -1,7 +1,7 @@
 //! When the song on stage is over, or its player stalled, from what the stage shows: its song and
-//! its progress. Round robin turns follow the song, and the host asks [`SongWatch`] every tick
-//! what happened, then tells [`crate::turns`] with `Event::SongOver` or `Event::Stalled`. See
-//! `docs/design/round-robin-turns.md`, "When a song is over".
+//! its progress. Round robin turns follow the song, and the host asks [`SongWatch`] every tick, and
+//! at [`SongWatch::due_ms`], what happened, then tells [`crate::turns`] with `Event::SongOver` or
+//! `Event::Stalled`. See `docs/design/round-robin-turns.md`, "When a song is over".
 //!
 //! The watch keeps what it saw of the stage alone: the stage's key, the song, when it began, and
 //! how long the player has been paused. A new stage, or no stage, starts it afresh. A new turn on
@@ -19,8 +19,8 @@ use crate::progress::{DRIFT_MS, Stamped, jumped};
 use crate::turns::{Over, Phase, STALL_MS, Slot, Turns};
 
 /// How long after a progress reaches its end the song counts as ended: the audio is still on its
-/// way to the listeners. A live song that moved on and would end counts this long after the watch
-/// first saw it move, for the same reason.
+/// way to the listeners. A live song that moved on and would end counts this long after the end its
+/// progress names, or after the watch first saw it move when that end had not come yet.
 pub const END_GRACE_MS: u64 = 250;
 /// How long a share that names no song plays for one song to count.
 pub const SILENT_SONG_MS: u64 = 4 * 60_000;
@@ -147,7 +147,9 @@ impl SongWatch {
     /// - A song with progress ends [`END_GRACE_MS`] after its progress reaches the end. A change
     ///   of song before that is a skip.
     /// - A live song that moves on when it would end as [`Over::Ended`] ends [`END_GRACE_MS`]
-    ///   after the tick that first saw it move. It counts once, however many ticks the hold spans,
+    ///   after the end its progress names, and at once when the watch sees the move later than
+    ///   that. When that end had not come, or it has no progress, it ends [`END_GRACE_MS`] after
+    ///   the call that first saw it move. It counts once, however many ticks the hold spans,
     ///   and a song seen to be back before the hold is over is not held. A skip, and a queued
     ///   track, are not held.
     /// - A song with only a title ends when its title or artist changes, and is held so.
@@ -182,6 +184,23 @@ impl SongWatch {
             .step(&seen, live, phase, &turn.slot, turn.long_song_ms, now_ms);
         over.map(Verdict::Over)
             .or_else(|| stage.pause.stalled(now_ms))
+    }
+
+    /// When the song on stage ends by the clock alone: the next `now_ms` at which [`Self::watch`]
+    /// can say [`Over::Ended`] with nothing new seen. The host wakes then instead of at its next
+    /// tick, so the stage moves at the song's end and not up to a tick after it. `None` for a
+    /// queued track, which the room counts.
+    pub fn due_ms(&self) -> Option<u64> {
+        let stage = self.stage.as_ref()?;
+        if stage.key.source == SourceId::QUEUE {
+            return None;
+        }
+        let song = &stage.song;
+        if let Some(held) = song.end_held_since_ms {
+            return Some(song.hold_ends(held));
+        }
+        let end = song.play.as_ref().and_then(ends_at)?;
+        (!song.counted).then(|| end.saturating_add(END_GRACE_MS))
     }
 }
 
@@ -284,6 +303,17 @@ impl Song {
         Move::Same
     }
 
+    /// When a live song first seen to have moved on at `held_since_ms` counts as ended. Its
+    /// last sound left the player at the end its progress names, when that had come by then, and
+    /// else no later than the watch saw the move.
+    fn hold_ends(&self, held_since_ms: u64) -> u64 {
+        let ended = match self.play.as_ref().and_then(ends_at) {
+            Some(end) if end <= held_since_ms => end,
+            _ => held_since_ms,
+        };
+        ended.saturating_add(END_GRACE_MS).max(held_since_ms)
+    }
+
     fn ended_as(&self, now_ms: u64) -> Option<Over> {
         if self.counted {
             return None;
@@ -319,7 +349,7 @@ impl Song {
                 let over = self.ended_as(now_ms);
                 if live && over == Some(Over::Ended) {
                     let held_since = *self.end_held_since_ms.get_or_insert(now_ms);
-                    if now_ms < held_since.saturating_add(END_GRACE_MS) {
+                    if now_ms < self.hold_ends(held_since) {
                         return None;
                     }
                 }
@@ -824,6 +854,95 @@ mod tests {
             over(Over::Ended),
             "the next song counts on its own"
         );
+    }
+
+    #[test]
+    fn a_song_seen_to_move_on_after_its_end_counts_a_grace_after_that_end() {
+        let a = song("A", "x", false);
+        let b = song("B", "x", false);
+        let pa = prog(0, 100_000, 0);
+        for (sighted, counts) in [
+            (100_000, 100_250),
+            (100_100, 100_250),
+            (100_249, 100_250),
+            (100_250, 100_250),
+            (100_900, 100_900),
+        ] {
+            let pb = prog(0, 80_000, sighted);
+            let moved = || seen(share(), Some(&b), pb);
+            let mut w = SongWatch::new();
+            assert_eq!(songs(&mut w, seen(share(), Some(&a), pa), 0), None);
+            if sighted < counts {
+                assert_eq!(songs(&mut w, moved(), sighted), None, "{sighted}");
+                assert_eq!(w.due_ms(), Some(counts), "{sighted}");
+                assert_eq!(songs(&mut w, moved(), counts - 1), None, "{sighted}");
+            }
+            assert_eq!(songs(&mut w, moved(), counts), over(Over::Ended));
+            assert_eq!(songs(&mut w, moved(), counts + 1), None, "once");
+        }
+    }
+
+    #[test]
+    fn a_song_seen_to_move_on_before_its_end_counts_a_grace_after_the_sighting() {
+        let a = song("A", "x", false);
+        let b = song("B", "x", false);
+        let pb = prog(0, 80_000, 99_000);
+        let mut w = SongWatch::new();
+        let pa = prog(0, 100_000, 0);
+        assert_eq!(songs(&mut w, seen(share(), Some(&a), pa), 0), None);
+        assert_eq!(songs(&mut w, seen(share(), Some(&b), pb), 99_000), None);
+        assert_eq!(w.due_ms(), Some(99_250));
+        assert_eq!(songs(&mut w, seen(share(), Some(&b), pb), 99_249), None);
+        assert_eq!(
+            songs(&mut w, seen(share(), Some(&b), pb), 99_250),
+            over(Over::Ended)
+        );
+    }
+
+    #[test]
+    fn a_playing_song_is_due_a_grace_after_its_end_and_is_over_then() {
+        let a = song("A", "x", false);
+        let p = prog(10_000, 100_000, 5_000);
+        let mut w = SongWatch::new();
+        assert_eq!(songs(&mut w, seen(share(), Some(&a), p), 5_000), None);
+        let due = w.due_ms().unwrap();
+        assert_eq!(due, 95_000 + END_GRACE_MS);
+        assert_eq!(songs(&mut w, seen(share(), Some(&a), p), due - 1), None);
+        assert_eq!(
+            songs(&mut w, seen(share(), Some(&a), p), due),
+            over(Over::Ended)
+        );
+        assert_eq!(w.due_ms(), None, "counted");
+    }
+
+    #[test]
+    fn nothing_is_due_while_paused_or_silent_or_off_stage_or_on_a_queue() {
+        let a = song("A", "x", false);
+        let p = prog(10_000, 100_000, 0);
+        let mut w = SongWatch::new();
+        assert_eq!(w.due_ms(), None, "no stage yet");
+        for (what, stage) in [
+            ("paused", seen(share(), Some(&a), paused_prog(10, 100, 0))),
+            ("only a title", seen(share(), Some(&a), None)),
+            ("silent", seen(share(), None, None)),
+            ("a queued track", seen(queue(), None, p)),
+            ("off stage", None),
+        ] {
+            songs(&mut w, seen(share(), Some(&a), p), 0);
+            assert!(w.due_ms().is_some());
+            songs(&mut w, stage, 1);
+            assert_eq!(w.due_ms(), None, "{what}");
+        }
+        songs(&mut w, seen(share(), Some(&a), p), 0);
+        run(
+            &mut w,
+            seen(share(), Some(&a), p),
+            &Phase::Idle,
+            &Slot::Song,
+            LONG,
+            1,
+        );
+        assert_eq!(w.due_ms(), None, "no turn plays");
     }
 
     #[test]
@@ -1716,6 +1835,10 @@ mod tests {
                 };
                 let s = k.map(|key| Seen { key, playing: playing.as_ref(), progress });
                 let _ = run(&mut w, s, &phase, &slot, long, now);
+                // A second look at the same stage settles all that is due, so a host that wakes
+                // when it is due never wakes for the same moment again.
+                let _ = run(&mut w, s, &phase, &slot, long, now);
+                prop_assert!(w.due_ms().is_none_or(|due| due > now), "due {:?} at {now}", w.due_ms());
             }
         }
     }

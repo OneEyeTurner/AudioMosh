@@ -344,6 +344,9 @@ pub struct Mixer {
     players: HashMap<StreamKey, StreamPlayer>,
     /// The streams to play and their gains. Packets for any other stream are dropped.
     subscribed: HashMap<StreamKey, Wanted>,
+    /// Players of streams that left the subscription, while they fade out. At most
+    /// `MAX_SUBSCRIPTIONS`.
+    leaving: Vec<StreamPlayer>,
     gauges: [Gauge; MAX_STAGE],
     levels: Arc<SeatLevels>,
     limiter: Limiter,
@@ -358,6 +361,7 @@ impl Mixer {
             device_rate,
             players: HashMap::new(),
             subscribed: HashMap::new(),
+            leaving: Vec::new(),
             gauges: std::array::from_fn(|_| Gauge {
                 stream: None,
                 analyzer: Analyzer::new(device_rate),
@@ -413,7 +417,9 @@ impl Mixer {
         }
     }
 
-    /// Plays only `streams`, the first `MAX_SUBSCRIPTIONS` of them. Frees the players and gains of streams left out.
+    /// Plays only `streams`, the first `MAX_SUBSCRIPTIONS` of them. A stream left out takes no more packets and
+    /// fades out over [`GAIN_RAMP_MS`], then its player is freed. One that is silent, or that leaves while
+    /// `MAX_SUBSCRIPTIONS` players fade already, is freed at once. A stream that comes back starts a fresh player.
     /// A newly subscribed stream is at gain 1 until [`Mixer::set_gain`] and at the 200 ms target until
     /// [`Mixer::set_target`].
     pub fn subscribe(&mut self, streams: &[StreamKey]) {
@@ -425,9 +431,15 @@ impl Mixer {
                 target: TARGET_FRAMES,
             });
         }
-        self.players.retain(|k, _| keep.contains(k));
+        for (_, mut p) in self.players.extract_if(|k, _| !keep.contains(k)) {
+            if p.playing && self.leaving.len() < MAX_SUBSCRIPTIONS {
+                p.set_gain(0.0);
+                self.leaving.push(p);
+            }
+        }
     }
 
+    /// The subscribed streams that have a player. A stream that fades out is not among them.
     pub fn stats(&self) -> Vec<(StreamKey, StreamStats)> {
         self.players.iter().map(|(k, p)| (*k, p.stats())).collect()
     }
@@ -471,6 +483,10 @@ impl Mixer {
                 heard[seat] = true;
             }
         }
+        self.leaving.retain_mut(|p| {
+            p.render(out);
+            p.playing && p.gain.frames_left > 0
+        });
         let frames = self.device_rate as usize / 100;
         for ((gauge, heard), levels) in self.gauges.iter_mut().zip(heard).zip(self.levels.iter()) {
             if !heard {
@@ -1093,6 +1109,113 @@ mod tests {
             mixer.push_packet(k, 0, payload.clone());
         }
         assert_eq!(mixer.stats().len(), MAX_SUBSCRIPTIONS);
+    }
+
+    /// `KEY`'s tone, 400 ms in, and the same tone in a mixer that stays subscribed.
+    fn two_mixers_mid_tone(pkts: &[Packet]) -> [(Mixer, usize); 2] {
+        std::array::from_fn(|_| {
+            let (mut mixer, mut rendered) = (keyed_mixer(), 0);
+            render_tones(&mut mixer, &[(KEY, pkts)], &mut rendered, 40);
+            (mixer, rendered)
+        })
+    }
+
+    /// The next `blocks` blocks, left channel.
+    fn hear((mixer, rendered): &mut (Mixer, usize), pkts: &[Packet], blocks: usize) -> Vec<f32> {
+        let mut block = vec![0.0; mixer.block_frames() * CHANNELS];
+        let mut left = Vec::new();
+        for _ in 0..blocks {
+            *rendered += 1;
+            let now = *rendered as f64 * 10.0;
+            for p in pkts.iter().filter(|p| p.0 <= now && p.0 > now - 10.0) {
+                mixer.push_packet(KEY, p.1, p.2.clone());
+            }
+            mixer.render(&mut block);
+            left.extend(block.iter().step_by(CHANNELS));
+        }
+        left
+    }
+
+    #[test]
+    fn a_stream_that_leaves_falls_steadily_to_silence_over_the_ramp_and_is_gone() {
+        let pkts = tone(440.0, 100);
+        let [mut stays, mut leaves] = two_mixers_mid_tone(&pkts);
+        let before = *hear(&mut leaves, &pkts, 1).last().unwrap();
+        assert_eq!(before, *hear(&mut stays, &pkts, 1).last().unwrap());
+        leaves.0.subscribe(&[]);
+        let (full, faded) = (hear(&mut stays, &pkts, 5), hear(&mut leaves, &pkts, 5));
+
+        let ramp = (RATE * GAIN_RAMP_MS / 1000) as usize;
+        for (i, (f, s)) in full.iter().zip(&faded).enumerate() {
+            let gain = (1.0 - i as f32 / ramp as f32).max(0.0);
+            assert!(
+                (s - f * gain).abs() < 0.01,
+                "sample {i}: {s}, and {f} at gain {gain}"
+            );
+        }
+        let jump = |x: &[f32]| {
+            x.windows(2)
+                .fold((x[0] - before).abs(), |a, w| a.max((w[1] - w[0]).abs()))
+        };
+        let peak = full.iter().fold(0.0f32, |a, s| a.max(s.abs()));
+        let most = jump(&full) + peak / ramp as f32;
+        assert!(peak > 0.4, "the tone plays: {peak}");
+        assert!(
+            jump(&faded) <= most + 1e-3,
+            "a jump of {}, more than {most}",
+            jump(&faded)
+        );
+        assert!(faded[ramp..].iter().all(|&s| s == 0.0), "silent after it");
+        assert!(leaves.0.leaving.is_empty(), "its player is freed");
+    }
+
+    #[test]
+    fn a_stream_back_during_its_fade_starts_a_fresh_player_and_the_old_one_still_fades() {
+        let pkts = tone(440.0, 100);
+        let [_, mut m] = two_mixers_mid_tone(&pkts);
+        m.0.subscribe(&[]);
+        hear(&mut m, &pkts, 1);
+        m.0.subscribe(&[KEY]);
+        assert!(m.0.stats().is_empty(), "no player before its first packet");
+        let out = hear(&mut m, &pkts, 40);
+        let fade_end = m.0.block_frames();
+        let starts = fade_end + out[fade_end..].iter().position(|&s| s != 0.0).unwrap();
+        assert!(out[..fade_end].iter().any(|s| s.abs() > 0.1), "still fades");
+        let starts_ms = starts * 1000 / RATE as usize;
+        assert!(
+            (180..=250).contains(&starts_ms),
+            "the fresh player fills its buffer first: {starts_ms} ms"
+        );
+        assert_eq!(m.0.stats()[0].1.jitter.late, 0);
+    }
+
+    #[test]
+    fn a_flood_of_subscriptions_keeps_the_fading_players_bounded() {
+        let pkts = tone(440.0, 12);
+        let many: Vec<StreamKey> = (0..MAX_SUBSCRIPTIONS)
+            .map(|i| StreamKey {
+                member: MemberIdx((i / 8) as u8),
+                source: SourceId((i % 8) as u8),
+            })
+            .collect();
+        let mut mixer = Mixer::new(RATE).unwrap();
+        let mut block = vec![0.0; mixer.block_frames() * CHANNELS];
+        // Each round takes one block, half a fade, so the second round finds the first still there.
+        for _ in 0..2 {
+            mixer.subscribe(&many);
+            for &k in &many {
+                for p in &pkts {
+                    mixer.push_packet(k, p.1, p.2.clone());
+                }
+            }
+            mixer.render(&mut block);
+            mixer.subscribe(&[]);
+            assert_eq!(mixer.leaving.len(), MAX_SUBSCRIPTIONS);
+        }
+        for _ in 0..2 {
+            mixer.render(&mut block);
+        }
+        assert!(mixer.leaving.is_empty());
     }
 
     fn key(member: u8) -> StreamKey {

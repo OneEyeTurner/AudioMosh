@@ -423,6 +423,8 @@ pub(crate) struct Actor {
     /// How far each share has played, at most one change per share every 2 s.
     pub progress: progress::Board,
     pub songwatch: SongWatch,
+    /// The clock at the last `watch_song`.
+    pub song_watched_ms: u64,
     /// Who loved the play on stage, so each member's love reaches its owner once.
     pub loves: Loves,
     /// The loves this host showed for its own plays: a second guard, as each guest owner keeps.
@@ -498,7 +500,7 @@ impl Actor {
             let before = self.state.first_seat();
             let mut handing = None;
             // A drag that settles or a board that may go: shots and menus leave on time.
-            let wake = self.lasers_due();
+            let wake = self.lasers_due().into_iter().chain(self.song_due()).min();
             let wake_at = instant_at(wake.unwrap_or(0));
             // Each arm reads the clock once it wakes: a wait can last a whole tick.
             tokio::select! {
@@ -721,7 +723,15 @@ impl Actor {
         }
     }
 
+    /// When the song on stage ends by the clock, if that is still to come since the last watch.
+    fn song_due(&self) -> Option<u64> {
+        self.songwatch
+            .due_ms()
+            .filter(|&due| due > self.song_watched_ms)
+    }
+
     fn watch_song(&mut self, now_ms: u64) {
+        self.song_watched_ms = now_ms;
         let turns = self.state.turns.as_deref();
         let stage = turns.and(self.state.first_seat());
         let watched = turns.zip(stage).map(|(t, key)| {
@@ -3513,6 +3523,7 @@ mod tests {
             board: Board::default(),
             progress: Default::default(),
             songwatch: Default::default(),
+            song_watched_ms: 0,
             loves: Loves::default(),
             loved_mine: Loves::default(),
             fans: Fans::default(),

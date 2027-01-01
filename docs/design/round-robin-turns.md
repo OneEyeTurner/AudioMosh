@@ -62,9 +62,11 @@ The host decides. It counts a song once.
 | Source on stage | The song is over when |
 |---|---|
 | A song from the member's queue | Its owner sends `TrackEnded`, anyone presses Skip, or its owner or the host removes it. Each play of a repeating song counts as one song. |
-| A live share with song progress (#144) | The progress reaches the end, plus 0.25 s for the audio still on its way. The host can see the player's next song before that. A change within 1.5 s of the end is the song's end, and it counts 0.25 s after the host saw it, for the same reason. A song change that comes sooner is a skip and ends it then. A song that starts over in the player's repeat counts again. |
+| A live share with song progress (#144) | The progress reaches the end, plus 0.25 s for the audio still on its way. The host can see the player's next song before that. A change within 1.5 s of the end is the song's end, and it counts 0.25 s after that end, for the same reason. It counts at once if the host sees the change later than that, and 0.25 s after the host saw it if the end had not come yet. A song change that comes sooner is a skip and ends it then. A song that starts over in the player's repeat counts again. |
 | A live share with only the song's title (no progress) | The title or the artist changes, plus 0.25 s. |
 | A share with no song | Every 4 minutes. |
+
+The host checks the stage every 0.25 s and on every change. It also wakes at the moment a live song ends by its progress, so the stage leaves then and not at the next check. The listeners cut the share when the stage leaves, so each moment of delay lets them hear the start of its next song.
 
 Pressing Next on the player, from the player itself or from the room's media keys, changes the song, so it counts as a skip.
 

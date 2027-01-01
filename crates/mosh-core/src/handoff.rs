@@ -28,8 +28,8 @@ use crate::room::{RoomState, Seat, song_over};
 use crate::songwatch::START_MS;
 use crate::turns::Over;
 
-/// The stage must stay elsewhere this long before the app is silenced, so a stage that flips back
-/// within a second never touches the player.
+/// In a room that takes no turns, the stage must stay elsewhere this long before the app is
+/// silenced, so a stage that flips back within a second never touches the player.
 pub const SILENCE_AFTER_MS: u64 = 1_000;
 /// The share must hold the stage this long before its app comes back.
 pub const RESTORE_ON_STAGE_MS: u64 = 250;
@@ -247,6 +247,8 @@ pub struct Handoff {
     play_due: bool,
     boundary_at_ms: Option<u64>,
     held_on_stage_until_ms: Option<u64>,
+    /// The room takes turns, so a stage that left stays away: silence at once.
+    turns: bool,
     /// The action running, and the setting it started under.
     pending: Option<(Action, Policy)>,
     check_at_ms: u64,
@@ -273,6 +275,7 @@ impl Handoff {
             play_due: false,
             boundary_at_ms: None,
             held_on_stage_until_ms: None,
+            turns: false,
             pending: None,
             check_at_ms: 0,
             retry_at_ms: 0,
@@ -338,11 +341,21 @@ impl Handoff {
         self.drop_stale_boundary();
     }
 
+    /// Whether the room takes turns (`RoomState::turns`). There the stage moves when a turn ends
+    /// and does not flip back, so the app is silenced as soon as the stage is elsewhere, with no
+    /// [`SILENCE_AFTER_MS`] wait: the wait would let the player run on over the next turn. A
+    /// pause still waiting for its song boundary then runs at once too, so the new song is still
+    /// put back at its start.
+    pub fn turns(&mut self, turns: bool) {
+        self.turns = turns;
+    }
+
     /// The share's player moved to its next song. `passes` is [`passes_on`] for the room as it is
     /// now, false when the room shows no song for the share. Feed it the latest stage first. When
     /// the turn passes on, under *Pause*, with nothing held, and while the share holds the stage
     /// or the stage is elsewhere and this period's silencing has not run, a pause is due
-    /// [`TAIL_MS`] later ([`Action::PauseAtStart`]). Otherwise this changes nothing.
+    /// [`TAIL_MS`] later, or as soon as the stage is elsewhere in a room that takes turns
+    /// ([`Action::PauseAtStart`]). Otherwise this changes nothing.
     pub fn song_changed(&mut self, passes: bool, now_ms: u64) {
         if passes && self.boundary_allowed() {
             self.boundary_at_ms = Some(now_ms.saturating_add(TAIL_MS));
@@ -413,7 +426,8 @@ impl Handoff {
         let Some(at) = self.boundary_at_ms else {
             return self.next_usual(now_ms);
         };
-        if now_ms >= at {
+        let turn_over = self.turns && self.stage == Stage::Other;
+        if turn_over || now_ms >= at {
             self.boundary_at_ms = None;
             return if now_ms <= at.saturating_add(BOUNDARY_LATE_MS) {
                 self.act(Action::PauseAtStart)
@@ -471,7 +485,8 @@ impl Handoff {
         let Some(action) = self.silence() else {
             return Step::Idle;
         };
-        let at = self.since_ms.saturating_add(SILENCE_AFTER_MS);
+        let wait = if self.turns { 0 } else { SILENCE_AFTER_MS };
+        let at = self.since_ms.saturating_add(wait);
         if now_ms >= at {
             self.act(action)
         } else {
@@ -728,6 +743,50 @@ mod tests {
         h.stage(Stage::Mine, 1_099);
         assert_eq!(h.next(5_000), Step::Idle);
         assert_eq!(h.held(), Held::Nothing);
+    }
+
+    /// A share on stage in a room that takes turns.
+    fn in_turns() -> Handoff {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.turns(true);
+        h.stage(Stage::Mine, 0);
+        h
+    }
+
+    #[test]
+    fn in_turns_the_player_pauses_the_moment_the_stage_leaves() {
+        let mut h = in_turns();
+        for turn in 1..4 {
+            let left = turn * 100_000;
+            h.stage(Stage::Other, left);
+            assert_eq!(run(&mut h, left, Outcome::Done), Some(Action::Pause));
+            assert_eq!(h.held(), Held::Paused);
+            let back = left + 50_000;
+            h.stage(Stage::Mine, back);
+            assert_eq!(h.next(back), Step::Wait(back + RESTORE_ON_STAGE_MS));
+            let restored = back + RESTORE_ON_STAGE_MS;
+            assert_eq!(run(&mut h, restored, Outcome::Done), Some(Action::Resume));
+        }
+    }
+
+    #[test]
+    fn in_turns_a_failed_pause_falls_back_to_mute_at_once() {
+        let mut h = in_turns();
+        h.stage(Stage::Other, 10_000);
+        assert_eq!(run(&mut h, 10_000, Outcome::Failed), Some(Action::Pause));
+        assert_eq!(run(&mut h, 10_000, Outcome::Done), Some(Action::Mute));
+        assert_eq!(h.held(), Held::Muted);
+    }
+
+    #[test]
+    fn a_room_that_stops_taking_turns_waits_a_second_again() {
+        let mut h = in_turns();
+        h.turns(false);
+        h.stage(Stage::Other, 10_000);
+        assert_eq!(h.next(10_000), Step::Wait(10_000 + SILENCE_AFTER_MS));
+        assert_eq!(h.next(10_999), Step::Wait(11_000));
+        h.turns(true);
+        assert_eq!(h.next(10_999), Step::Act(Action::Pause), "turns again");
     }
 
     #[test]
@@ -1567,6 +1626,24 @@ mod tests {
     }
 
     #[test]
+    fn in_turns_a_stage_that_leaves_before_the_boundary_pause_runs_it_at_once() {
+        let mut h = in_turns();
+        h.song_changed(true, 100_000);
+        assert_eq!(h.next(100_000), Step::Wait(100_000 + TAIL_MS));
+        h.stage(Stage::Other, 100_050);
+        assert_eq!(
+            run(&mut h, 100_050, Outcome::Nothing),
+            Some(Action::PauseAtStart),
+            "the new song still goes back to its start"
+        );
+        assert_eq!(
+            run(&mut h, 100_050, Outcome::Done),
+            Some(Action::Pause),
+            "a boundary pause that finds nothing leaves the usual one"
+        );
+    }
+
+    #[test]
     fn a_stage_elsewhere_whose_silencing_ran_arms_no_boundary_pause() {
         let mut h = Handoff::new(Policy::Pause, BOTH, 0);
         h.stage(Stage::Other, 0);
@@ -1985,6 +2062,7 @@ mod tests {
         Advance(u16),
         Outcome(u8),
         Song(bool),
+        Turns(bool),
         End,
     }
 
@@ -1997,6 +2075,7 @@ mod tests {
             6 => prop_oneof![0u16..400, 0u16..4_000, any::<u16>()].prop_map(Input::Advance),
             6 => (0u8..3).prop_map(Input::Outcome),
             4 => any::<bool>().prop_map(Input::Song),
+            1 => any::<bool>().prop_map(Input::Turns),
             1 => Just(Input::End),
         ]
     }
@@ -2008,8 +2087,14 @@ mod tests {
     const STAGES: [Stage; 3] = [Stage::Mine, Stage::Other, Stage::Empty];
     const POLICIES: [Policy; 3] = [Policy::Pause, Policy::Mute, Policy::Off];
 
+    /// How long the stage has to be elsewhere before the app may be silenced.
+    fn silence_after(turns: bool) -> u64 {
+        if turns { 0 } else { SILENCE_AFTER_MS }
+    }
+
     /// The stage as the test set it, and when it last changed.
     struct Seen {
+        turns: bool,
         stage: Stage,
         since: u64,
         support: Support,
@@ -2028,6 +2113,7 @@ mod tests {
     impl Seen {
         fn new(support: Support) -> Seen {
             Seen {
+                turns: false,
                 stage: Stage::Empty,
                 since: 0,
                 support,
@@ -2064,6 +2150,11 @@ mod tests {
                 self.early = None;
             }
             h.stage(stage, now);
+        }
+
+        fn turns(&mut self, h: &mut Handoff, turns: bool) {
+            self.turns = turns;
+            h.turns(turns);
         }
 
         fn song(&mut self, h: &mut Handoff, passes: bool, now: u64) {
@@ -2113,7 +2204,7 @@ mod tests {
                             prop_assert_eq!(held, Held::Nothing);
                             prop_assert_eq!(self.stage, Stage::Other);
                             prop_assert!(
-                                now >= self.since + SILENCE_AFTER_MS,
+                                now >= self.since + silence_after(self.turns),
                                 "{a:?} {} ms after the stage left",
                                 now - self.since
                             );
@@ -2164,8 +2255,13 @@ mod tests {
                             );
                             let changed =
                                 self.changed.expect("a boundary pause with no song change");
+                            let from = if self.turns && self.stage == Stage::Other {
+                                changed
+                            } else {
+                                changed + TAIL_MS
+                            };
                             prop_assert!(
-                                now >= changed + TAIL_MS && now <= changed + TAIL_MS + RETRY_MS,
+                                now >= from && now <= changed + TAIL_MS + RETRY_MS,
                                 "a boundary pause {} ms after the song changed",
                                 now - changed
                             );
@@ -2192,7 +2288,15 @@ mod tests {
                     }
                     self.pending = Some(a);
                 }
-                Step::Wait(at) => prop_assert!(at > now),
+                Step::Wait(at) => {
+                    prop_assert!(at > now);
+                    let waits_to_silence = self.turns
+                        && self.stage == Stage::Other
+                        && h.held() == Held::Nothing
+                        && !h.tried
+                        && h.silence().is_some();
+                    prop_assert!(!waits_to_silence, "a turn is over and the app plays on");
+                }
                 Step::Idle | Step::Finished => {}
             }
             Ok(step)
@@ -2201,7 +2305,7 @@ mod tests {
 
     proptest! {
         /// Whatever the stage, the setting and the platform do, it pauses or mutes only after the
-        /// stage has been elsewhere for a second, with nothing held, and only as the platform
+        /// stage has been elsewhere for a second, or at once in a room that takes turns, with nothing held, and only as the platform
         /// allows. It undoes only what it holds, and not before the restore delay unless the share
         /// ended, the setting is Off or the user undid part of a mute. It plays at most once per
         /// pick, under Pause, with nothing held, one to three seconds after a move onto the stage
@@ -2228,6 +2332,7 @@ mod tests {
                     Input::Advance(ms) => now += u64::from(ms),
                     Input::Outcome(n) => seen.outcome(&mut h, outcome_of(n), now),
                     Input::Song(passes) => seen.song(&mut h, passes, now),
+                    Input::Turns(on) => seen.turns(&mut h, on),
                     Input::End => {
                         seen.end(&mut h);
                         ended = true;
@@ -2326,6 +2431,7 @@ mod tests {
         Advance(u16),
         Press(u8),
         Song(bool),
+        Turns(bool),
     }
 
     fn room_input() -> impl Strategy<Value = Room> {
@@ -2335,6 +2441,7 @@ mod tests {
             6 => prop_oneof![0u16..300, 0u16..4_000].prop_map(Room::Advance),
             5 => (0u8..3).prop_map(Room::Press),
             3 => any::<bool>().prop_map(Room::Song),
+            1 => any::<bool>().prop_map(Room::Turns),
         ]
     }
 
@@ -2346,8 +2453,8 @@ mod tests {
         /// hand-off pause is always resumed, a Play/Pause pressed while that resume was due plays
         /// it once, and a pick's play never runs after a Play/Pause until the next pick. A pause at
         /// a song's boundary is the exception for BOUNDARY_HOLD_MS after it, while the share holds
-        /// the stage. Once the stage has been elsewhere past the debounce under Pause, the player
-        /// is paused.
+        /// the stage. Once the stage has been elsewhere past the debounce under Pause, or at once
+        /// in a room that takes turns, the player is paused.
         #[test]
         fn presses_and_the_hand_off_leave_the_player_as_the_room_left_it(
             inputs in prop::collection::vec(room_input(), 0..200),
@@ -2358,6 +2465,7 @@ mod tests {
             let mut wanted = true;
             let (mut stage, mut since, mut now) = (Stage::Empty, 0u64, 0u64);
             let mut policy = Policy::Pause;
+            let mut turns = false;
             // When the share last left the stage, and whether the room pressed Play/Pause since
             // the last pick: a move onto the stage after a second off it.
             let (mut left, mut room_said) = (Some(0u64), false);
@@ -2381,6 +2489,10 @@ mod tests {
                         h.stage(stage, now);
                     }
                     Room::Song(passes) => h.song_changed(passes, now),
+                    Room::Turns(on) => {
+                        turns = on;
+                        h.turns(on);
+                    }
                     Room::Policy(on) => {
                         policy = if on { Policy::Pause } else { Policy::Off };
                         h.set_policy(policy);
@@ -2432,7 +2544,7 @@ mod tests {
                         prop_assert_eq!(h.held(), Held::Nothing);
                     }
                 }
-                if stage == Stage::Other && policy == Policy::Pause && now >= since + SILENCE_AFTER_MS {
+                if stage == Stage::Other && policy == Policy::Pause && now >= since + silence_after(turns) {
                     prop_assert!(!player.playing, "off stage under Pause, still playing");
                 }
             }
