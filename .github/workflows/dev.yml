@@ -46,7 +46,7 @@ jobs:
   bundle-mac:
     if: contains(fromJSON('["all","macos-latest"]'), inputs.os || 'all')
     concurrency:
-      group: dev-bundle-mac-${{ github.ref }}
+      group: dev-bundle-mac-${{ github.ref }}-${{ inputs.os || 'all' }}
       cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
     uses: ./.github/workflows/bundle.yml
     with:

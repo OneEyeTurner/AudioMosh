@@ -31,8 +31,8 @@ case "$*" in
     done
     ;;
   "api -X PATCH repos/o/r/git/refs/tags/dev -f sha="*" -F force=true")
-    echo "${7#sha=}" > "$r/tag"
-    echo "tag ${7#sha=}" >> "$r/log"
+    echo "${6#sha=}" > "$r/tag"
+    echo "tag ${6#sha=}" >> "$r/log"
     ;;
   "api repos/o/r/releases/tags/dev --jq .id") echo 1 ;;
   "api repos/o/r/releases/1/assets?per_page=100 --jq "*) cat "$r/ids" ;;

@@ -130,8 +130,10 @@ next_manifest() { # next_manifest <live json> <build json>
 }
 
 # This build's files that must go up, one path per line: those of each platform whose entry the
-# channel does not serve yet. A file the served manifest already points at is never replaced, so
-# joining the Mac build, or publishing again, leaves what testers download alone.
+# channel does not serve yet. A file the served manifest already points at stays as it is, so
+# joining the Mac build, or publishing again, leaves what testers download alone. Only a second
+# attempt of the whole run, which builds the same version again with new signatures, replaces
+# served files; a download in those seconds fails its signature check and the next check retries.
 new_files() { # new_files <live json> <build json> <folder>...
   local live=$1 build=$2 dir name key
   shift 2
@@ -190,7 +192,7 @@ release_assets() { # release_assets <owner/repo> <release id>: "<id> <name>" per
 }
 
 main() {
-  local repo=$GITHUB_REPOSITORY dir json build="" version live next id assets names name latest served work
+  local repo=$GITHUB_REPOSITORY dir json build="" version live next id assets names name latest served work floor
   [ "${GITHUB_REF:-}" = refs/heads/main ] || fail "only main publishes dev builds, not ${GITHUB_REF:-an unknown ref}"
   [ $# -gt 0 ] || fail "no build folder"
   for dir in "$@"; do
@@ -211,14 +213,26 @@ main() {
 
   # A re-run of an older run must not put an older build back in front of testers. The same
   # version again is fine: that joins the Mac build, or retries a publish that failed partway.
-  live=$(gh release download dev --repo "$repo" --pattern "$MANIFEST" --output - 2> /dev/null | jq -ce 'select(.version)') || live=""
+  # A manifest that is there but cannot be read stops the publish: taking it for none would let
+  # an old run through. With none at all, the newest Windows file on the release is the floor.
+  id=$(gh api "repos/$repo/releases/tags/dev" --jq .id)
+  assets=$(release_assets "$repo" "$id")
+  live=""
+  if cut -d' ' -f2- <<< "$assets" | grep -qxF "$MANIFEST"; then
+    live=$(gh release download dev --repo "$repo" --pattern "$MANIFEST" --output - | jq -ce 'select(.version)') ||
+      fail "the dev release has a $MANIFEST that cannot be read. Run this job again."
+  else
+    floor=$(cut -d' ' -f2- <<< "$assets" | sed -n '/^AudioMosh_Dev_/d; s/^AudioMosh_\(.*\)_x64-setup\.exe$/\1/p' | sort -V | tail -n 1)
+    if [ -n "$floor" ] && newer "$floor" "$version"; then
+      fail "the dev release has no $MANIFEST, and holds files of $floor, newer than this run's $version. Run the newest build instead."
+    fi
+  fi
   next=$(next_manifest "$live" "$build")
   if [ -z "$next" ]; then
     echo "::notice::The dev channel already serves $(jq -r .version <<< "$live"), newer than this Mac build, $version, so it is left out. The Mac build of the newest push joins when it finishes."
     return 0
   fi
 
-  id=$(gh api "repos/$repo/releases/tags/dev" --jq .id)
   local files=()
   mapfile -t files < <(new_files "$live" "$build" "$@")
   if [ "${#files[@]}" -gt 0 ]; then
@@ -232,10 +246,14 @@ main() {
   while read -r name; do
     cut -d' ' -f2- <<< "$assets" | grep -qxF "$name" || fail "$MANIFEST would name $name, which is not on the dev release"
   done < <(jq -r '.platforms[].url | sub(".*/"; "")' <<< "$next")
-  work=$(mktemp -d)
-  jq . <<< "$next" > "$work/$MANIFEST"
-  gh release upload dev "$work/$MANIFEST" --repo "$repo" --clobber
-  rm -rf "$work"
+  # An upload replaces the asset, and for that moment no check finds it. So the manifest goes up
+  # only when it changes: the Mac build joining a publish that already took it writes nothing.
+  if [ -z "$live" ] || [ "$(jq -cS . <<< "$next")" != "$(jq -cS . <<< "$live")" ]; then
+    work=$(mktemp -d)
+    jq . <<< "$next" > "$work/$MANIFEST"
+    gh release upload dev "$work/$MANIFEST" --repo "$repo" --clobber
+    rm -rf "$work"
+  fi
 
   names=$(for dir in "$@"; do find "$dir" -maxdepth 1 -type f ! -name "$MANIFEST" -printf '%f\n'; done)
   stale_assets "$names" "$build" <<< "$assets" |

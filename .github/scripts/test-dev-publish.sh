@@ -138,10 +138,11 @@ expect "all three present: the notes name no older Mac build" none "$(mac_note)"
 expect "the files go up before the manifest, and the tag names the commit" \
   "tag upload upload upload upload upload upload upload upload notes" \
   "$(awk '{print $1}' "$FAKE_RELEASE/log" | tr '\n' ' ' | sed 's/ $//')"
+expect "the tag names the commit the files were built from" "commit-of-b51" "$(cat "$FAKE_RELEASE/tag")"
 expect "the manifest goes up last" "upload update.json" "$(grep upload "$FAKE_RELEASE/log" | tail -n 1)"
 log=$(wc -l < "$FAKE_RELEASE/log")
 published "the Mac build publishing again changes nothing" m51
-expect "publishing again uploads only the same manifest" "upload update.json notes" \
+expect "publishing again uploads nothing, the manifest included" "notes" \
   "$(tail -n +$((log + 1)) "$FAKE_RELEASE/log" | tr '\n' ' ' | sed 's/ $//')"
 
 # Build 52: the Mac build never got a runner.
@@ -267,6 +268,21 @@ FAKE_RELEASE=$FAKE_RELEASE "$here/test/fake-github/gh" api -X DELETE "repos/o/r/
 build m55 0.3.1-dev.55 macos
 out=$(publish m55) && bad "a manifest that names a missing file goes up: $out"
 expect "the manifest is not written while a file it names is missing" "" "$(jq -r '.platforms["darwin-aarch64"] // ""' "$FAKE_RELEASE/assets/update.json")"
+
+# With no manifest on the release, a publish that died between deleting and uploading it, an
+# older run must not take the channel back, and the Mac build cannot stand in for the rest.
+build b56 0.3.1-dev.56 windows linux
+published "build 56 publishes" b56
+id=$(sed -n 's/ update.json$//p' "$FAKE_RELEASE/ids")
+"$here/test/fake-github/gh" api -X DELETE "repos/o/r/releases/assets/$id"
+refused "with no manifest, an older build does not publish over newer files" b53
+build m56 0.3.1-dev.56 macos
+refused "with no manifest, the Mac build alone does not publish" m56
+published "with no manifest, the same build publishes again" b56 m56
+testers "after the manifest came back" 0.3.1-dev.55 "updates to 0.3.1-dev.56" "updates to 0.3.1-dev.56" "updates to 0.3.1-dev.56"
+echo '{broken' > "$FAKE_RELEASE/assets/update.json"
+build b57 0.3.1-dev.57 windows linux
+refused "a manifest that cannot be read stops the publish" b57
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures check(s) failed" >&2
