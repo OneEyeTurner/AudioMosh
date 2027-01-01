@@ -543,7 +543,7 @@ impl Task<'_> {
 
 /// The join code a host sent, written again from what it parses to, or `None` unless it names
 /// `host`, the key the connection proved. The host writes the room state, so the state is no
-/// proof: a host could make its members' profiles send people to another computer.
+/// proof: a host could make its members, and their profiles, send people to another computer.
 fn own_code(code: &ProfileJoinCode, host: EndpointId) -> Option<ProfileJoinCode> {
     let ticket = parse_join_code(code.as_str()).ok()?;
     if ticket.addr.id != host {

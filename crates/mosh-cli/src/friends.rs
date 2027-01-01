@@ -201,9 +201,15 @@ pub async fn lobby(
     let lobby = Lobby::open(link.clone(), secret.clone(), relays).await?;
     announce(PeerId(*secret.public().as_bytes()), &lobby.hint().direct);
     let mut stop = std::pin::pin!(async {
-        match duration {
-            Some(d) => tokio::time::sleep(d).await,
-            None => drop(tokio::signal::ctrl_c().await),
+        let time_up = async {
+            match duration {
+                Some(d) => tokio::time::sleep(d).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            () = time_up => {}
+            () = crate::stop_signal() => {}
         }
     });
     let seen = lobby.seen();

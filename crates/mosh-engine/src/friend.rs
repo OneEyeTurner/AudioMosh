@@ -270,9 +270,9 @@ impl FriendLink {
     }
 
     /// Stops this link for good, at once: no endpoint of this device answers on it again, and it
-    /// writes its pass nowhere again, in an answer, an ask, an invite or a fetch. The watches it holds end
-    /// at once, and those held on it within a second. The app calls it when the account signs out
-    /// or its pass is replaced or runs out.
+    /// writes its pass nowhere again, in an answer, an ask, an invite or a fetch. The watches it
+    /// holds end at once, and those held on it within a second. The app calls it when the account
+    /// signs out or its pass is replaced or runs out.
     pub fn revoke(&self) {
         self.0.revoked.store(true, Relaxed);
         local(self.0.device, |l| {

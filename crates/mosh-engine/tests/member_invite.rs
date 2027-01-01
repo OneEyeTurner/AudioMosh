@@ -206,7 +206,10 @@ async fn an_older_guest_and_a_listener_are_sent_no_member_code() {
     h.set_member_invite(Some(shared.clone())).unwrap();
     let quiet = Duration::from_millis(500);
     let read = codes_read(&mut new, quiet).await;
-    assert_eq!(read.last(), Some(&Some(shared)));
+    assert!(
+        read.last() == Some(&Some(shared)),
+        "the new member's last code"
+    );
     assert!(codes_read(&mut old, quiet).await.is_empty());
     assert!(old.conn.close_reason().is_none());
     assert!(listener.member_invite().borrow().is_none());
