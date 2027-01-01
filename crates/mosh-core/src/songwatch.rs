@@ -30,7 +30,10 @@ pub const START_MS: u32 = 3_000;
 /// How long after a turn starts on a song in its last [`DRIFT_MS`] that song's end is not the
 /// turn's: the player was paused in the tail of its last turn's song, and the turn's own song
 /// comes next. Long enough for the player to resume, play the tail and report its next song.
-pub const TAIL_TURN_MS: u64 = 10_000;
+pub const TAIL_TURN_MS: u64 = 6_000;
+/// How long after a tail's end the turn waits for the player's next song before it counts the
+/// tail as its song: the tail was the last the player had.
+pub const TAIL_NEXT_MS: u64 = 3_000;
 
 /// What the watch found on the stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,9 +99,18 @@ struct Stage {
     slot: Option<(u64, u8)>,
     song: Song,
     pause: Pause,
-    /// Until when the first song's end is a tail's, not the turn's. 0 when the turn began
-    /// anywhere else in a song.
-    tail_until_ms: u64,
+    tail: Tail,
+}
+
+/// A turn that began in a song's last moments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tail {
+    /// The turn began anywhere else in a song, or its tail is dealt with.
+    No,
+    /// The song's end before this time is the tail's, not the turn's.
+    Until(u64),
+    /// The tail ended and no song has begun. At this time the tail was the turn's song.
+    NextBy(u64),
 }
 
 #[derive(Debug)]
@@ -166,9 +178,10 @@ impl SongWatch {
     ///   slots whose cut is off, counted from when it began, or its turn or its song slot did if
     ///   later. A share with no song has no song to limit.
     /// - A turn that starts on a live song in its last [`DRIFT_MS`], more than that into it and
-    ///   before its end, plays
-    ///   a tail: that song's end within [`TAIL_TURN_MS`] is not counted, and the next song is the
-    ///   turn's. A player paused just before its song ended resumes so.
+    ///   before its end, plays a tail in a song-slot turn: that song's end within
+    ///   [`TAIL_TURN_MS`] is not counted, and the next song is the turn's. A player paused just
+    ///   before its song ended resumes so. With no next song [`TAIL_NEXT_MS`] after the tail, the
+    ///   tail was the turn's song.
     /// - A pause of [`STALL_MS`] gives [`Verdict::Stalled`].
     ///
     /// One verdict per call: a song's end first, then its limit, then the stall.
@@ -186,6 +199,7 @@ impl SongWatch {
         if stage.slot != turn.slot_on_stage() {
             stage.slot = turn.slot_on_stage();
             stage.pause = Pause::Running;
+            stage.tail = Tail::No;
             stage.song.restart(&seen, now_ms);
         }
         stage.pause.track(paused(&seen), now_ms);
@@ -193,13 +207,7 @@ impl SongWatch {
         let over = stage
             .song
             .step(&seen, live, phase, &turn.slot, turn.long_song_ms, now_ms);
-        let over = match over {
-            Some(Over::Ended | Over::Skipped) if now_ms < stage.tail_until_ms => {
-                stage.tail_until_ms = 0;
-                None
-            }
-            over => over,
-        };
+        let over = stage.tail.judge(over, stage.song.counted, now_ms);
         over.map(Verdict::Over)
             .or_else(|| stage.pause.stalled(now_ms))
     }
@@ -231,11 +239,37 @@ impl Stage {
             slot: turn.slot_on_stage(),
             song: Song::begin(seen, now_ms),
             pause,
-            tail_until_ms: if in_tail(seen) {
-                now_ms.saturating_add(TAIL_TURN_MS)
+            tail: if matches!(turn.phase, Phase::Songs { .. }) && in_tail(seen) {
+                Tail::Until(now_ms.saturating_add(TAIL_TURN_MS))
             } else {
-                0
+                Tail::No
             },
+        }
+    }
+}
+
+impl Tail {
+    /// What the turn makes of `over`, the watch's word on its song. `counted` says the song that
+    /// ended is still the one the watch holds: no other has begun.
+    fn judge(&mut self, over: Option<Over>, counted: bool, now_ms: u64) -> Option<Over> {
+        match (*self, over) {
+            (Tail::Until(until), Some(Over::Ended | Over::Skipped)) if now_ms < until => {
+                *self = if counted {
+                    Tail::NextBy(now_ms.saturating_add(TAIL_NEXT_MS))
+                } else {
+                    Tail::No
+                };
+                None
+            }
+            (Tail::NextBy(_), over) if !counted => {
+                *self = Tail::No;
+                over
+            }
+            (Tail::NextBy(by), None) if now_ms >= by => {
+                *self = Tail::No;
+                Some(Over::Ended)
+            }
+            (_, over) => over,
         }
     }
 }
@@ -676,6 +710,56 @@ mod tests {
             songs(&mut w, seen(share(), Some(&b), next), 81_950),
             over(Over::Ended)
         );
+    }
+
+    #[test]
+    fn a_tail_with_no_song_after_it_ends_the_turn_three_seconds_later() {
+        let a = song("A", "x", false);
+        let mut w = SongWatch::new();
+        let tail = paused_prog(99_200, 100_000, 0);
+        assert_eq!(songs(&mut w, seen(share(), Some(&a), tail), 0), None);
+        let resumed = prog(99_200, 100_000, 500);
+        let seen_at = |w: &mut SongWatch, now| songs(w, seen(share(), Some(&a), resumed), now);
+        assert_eq!(seen_at(&mut w, 1_550), None);
+        assert_eq!(seen_at(&mut w, 1_550 + TAIL_NEXT_MS - 1), None);
+        assert_eq!(seen_at(&mut w, 1_550 + TAIL_NEXT_MS), over(Over::Ended));
+        assert_eq!(seen_at(&mut w, 60_000), None, "once");
+    }
+
+    #[test]
+    fn only_the_tail_is_passed_over_and_a_skip_of_the_turns_song_counts() {
+        let a = song("A", "x", false);
+        let b = song("B", "x", false);
+        let c = song("C", "x", false);
+        let mut w = SongWatch::new();
+        let tail = paused_prog(99_200, 100_000, 0);
+        assert_eq!(songs(&mut w, seen(share(), Some(&a), tail), 0), None);
+        let next = prog(0, 80_000, 1_000);
+        assert_eq!(songs(&mut w, seen(share(), Some(&b), next), 1_000), None);
+        let skipped_to = prog(0, 80_000, 3_000);
+        assert_eq!(
+            songs(&mut w, seen(share(), Some(&c), skipped_to), 3_000),
+            over(Over::Skipped)
+        );
+    }
+
+    #[test]
+    fn a_turn_that_waits_for_its_song_to_end_takes_a_tails_end() {
+        let a = song("A", "x", false);
+        let mut w = SongWatch::new();
+        let p = prog(99_000, 100_000, 0);
+        let seen_at = |w: &mut SongWatch, now| {
+            run(
+                w,
+                seen(share(), Some(&a), p),
+                &FINISHING,
+                &TIME_FINISH,
+                LONG,
+                now,
+            )
+        };
+        assert_eq!(seen_at(&mut w, 0), None);
+        assert_eq!(seen_at(&mut w, 1_250), over(Over::Ended));
     }
 
     #[test]

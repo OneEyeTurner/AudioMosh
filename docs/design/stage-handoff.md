@@ -136,7 +136,7 @@ Measured on such a system: mpv on Linux with the song watch off, 3 members in a 
 | The old member's player runs on past its song for | 1.23 to 1.78 s | 0.10 to 0.39 s |
 | and over the next member's stream for | 505 to 545 ms | none |
 
-The position a player reports decides what is left. The host counts a song's end from it, and mpv's runs about 0.1 s behind its sound. A player whose position runs ahead of its sound by more than about 0.3 s is paused before its song ends, and its next turn starts with that tail (`docs/design/round-robin-turns.md`, When a song is over).
+The position a player reports decides what is left. The host counts a song's end from it. What the room still hears with mpv is the 50 ms by which the grace exceeds a listener's 200 ms buffer, the 20 ms fade, and how late mpv's position is, which is not measured apart. A player whose position runs ahead of its sound by more than about 0.3 s is paused before its song ends, and its next turn starts with that tail (`docs/design/round-robin-turns.md`, When a song is over).
 
 ## Matching the shared source
 
