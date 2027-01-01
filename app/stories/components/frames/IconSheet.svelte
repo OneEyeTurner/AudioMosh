@@ -9,7 +9,7 @@
     kick: true, copy: true, leave: true, upload: true, download: true, refresh: true, stop: true, close: true, skip: true, previous: true,
     playPause: true, play: true, pause: true, trash: true, warning: true, speaker: true, plus: true, minus: true, sliders: true, repeat: true,
     chevron: true, link: true, crown: true, external: true, library: true, search: true, favorites: true, queue: true, bookmark: true,
-    gear: true, user: true, users: true, palette: true, chat: true, grip: true, info: true,
+    gear: true, user: true, users: true, palette: true, chat: true, grip: true, info: true, lock: true,
   };
   let { size = 24, filled = false }: { size?: number; filled?: boolean } = $props();
 </script>
