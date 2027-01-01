@@ -342,6 +342,10 @@ pub struct RoomView {
     pub term: u64,
     pub epoch: u64,
     pub mode: ModeView,
+    /// Only the host changes the mode. Always set on a host before `audiomosh/38`.
+    pub mode_locked: bool,
+    /// The member who last changed the mode, if the host said and it is still a member.
+    pub mode_by: Option<u8>,
     /// The first seat. Outside Multi it is the one stream on stage.
     pub stage: Option<KeyView>,
     pub members: Vec<MemberView>,
@@ -448,6 +452,8 @@ pub fn room_view(
             Mode::Queue => ModeView::Queue,
             Mode::Multi => ModeView::Multi,
         },
+        mode_locked: s.mode_locked,
+        mode_by: s.mode_by.map(|m| m.0),
         stage: s.first_seat().map(Into::into),
         members: s
             .members
@@ -1228,6 +1234,30 @@ mod tests {
             reject_text(&Reject::EntryPlaying(4)),
             "The song that plays stays where it is."
         );
+        assert_eq!(
+            reject_text(&Reject::ModeLocked),
+            "The host locked the mode."
+        );
+        assert_eq!(
+            reject_text(&Reject::ModeTooSoon),
+            "The mode just changed. Try again in a few seconds."
+        );
+    }
+
+    #[test]
+    fn the_view_says_who_may_change_the_mode_and_who_did() {
+        let mut s = RoomState::default();
+        let host = join(&mut s, PeerId([1; 32]), "h".into(), PeerAddr::default()).unwrap();
+        let guest = join(&mut s, PeerId([2; 32]), "g".into(), PeerAddr::default()).unwrap();
+        let view = |s: &RoomState| {
+            let v = room_view(s, guest, &LooksTable::new(), Version::NEWEST);
+            let v = serde_json::to_value(v).unwrap();
+            (v["modeLocked"].clone(), v["modeBy"].clone())
+        };
+        assert_eq!(view(&s), (false.into(), serde_json::Value::Null));
+        apply(&mut s, guest, Intent::SetMode(ModeKind::Queue), 0).unwrap();
+        apply(&mut s, host, Intent::SetModeLock(true), 0).unwrap();
+        assert_eq!(view(&s), (true.into(), guest.0.into()));
     }
 
     #[test]
