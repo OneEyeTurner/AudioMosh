@@ -68,6 +68,8 @@ The host decides. It counts a song once.
 
 The host checks the stage every 0.25 s and on every change. It also wakes at the moment a live song ends by its progress, so the stage leaves then and not at the next check. The listeners cut the share when the stage leaves, so each moment of delay lets them hear the start of its next song.
 
+A turn can start on a live song in its last 1.5 s: a player whose position runs ahead of its sound is paused, as its turn ends, just before the song does. That song's end within 10 s (`TAIL_TURN_MS`) is not the turn's. The room hears the tail, and the next song is the turn's song. A turn that starts in the first 1.5 s of a song counts it, however short it is.
+
 Pressing Next on the player, from the player itself or from the room's media keys, changes the song, so it counts as a skip.
 
 ## When a turn ends

@@ -128,12 +128,15 @@ It is the second way the hand-off acts on a player it did not pause, after the p
 
 **Where it does not apply.** A player that sends no event when its song changes, or sends it late, gets the usual pause as the stage leaves, and its next turn starts where the pause stopped it. So do Windows and macOS for now: SMTC has the event (`MediaPropertiesChanged`) and a seek (`TryChangePlaybackPositionAsync`), but nothing here could build or run them, and a wrong seek on a friend's player is worse than a next turn that starts a moment in. AppleScript has no event for a change of song. Measured with mpv only. Cider, Spotify and the browsers send the same signal, but how early each sends it is not measured.
 
-Measured on such a system: mpv on Linux with the song watch off, 3 members, 10 to 15 turn changes.
+Measured on such a system: mpv on Linux with the song watch off, 3 members in a round robin of one song a turn, 3 runs of 90 s a side in turn, 10 to 13 turn changes a run.
 
 | | Waiting for the tick and 1 s | Now |
 |---|---|---|
-| The room hears the old member's next song for | 255 to 515 ms, median 285 | 60 to 125 ms, median 85 |
-| The old member's player runs on over the next member's stream for | about 520 ms | none |
+| The room hears the old member's next song for | 35 to 550 ms, a run's median 285 to 300 | 70 to 165 ms, a run's median 90 to 115, the last 20 ms of it fading |
+| The old member's player runs on past its song for | 1.23 to 1.78 s | 0.10 to 0.39 s |
+| and over the next member's stream for | 505 to 545 ms | none |
+
+The position a player reports decides what is left. The host counts a song's end from it, and mpv's runs about 0.1 s behind its sound. A player whose position runs ahead of its sound by more than about 0.3 s is paused before its song ends, and its next turn starts with that tail (`docs/design/round-robin-turns.md`, When a song is over).
 
 ## Matching the shared source
 
