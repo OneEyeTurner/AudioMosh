@@ -313,6 +313,8 @@ pub(crate) enum HostCmd {
     },
     /// The join code to send the members for their Discord profiles, or `None` for none.
     SetProfileJoin(Option<ProfileJoinCode>),
+    /// The join code the members' friends knock with, or `None` for none.
+    SetMemberInvite(Option<ProfileJoinCode>),
     /// `done` fires once the door list holds the friends.
     SetFriends {
         friends: FriendsDoor,
@@ -1265,6 +1267,11 @@ impl Actor {
                     .profile_join
                     .send_if_modified(|shared| replace_if_changed(shared, code));
             }
+            HostCmd::SetMemberInvite(code) => {
+                self.router
+                    .member_invite
+                    .send_if_modified(|shared| replace_if_changed(shared, code));
+            }
             HostCmd::SetFriends { friends, done } => {
                 self.gate.set_friends(friends);
                 self.gate_dirty = true;
@@ -2142,6 +2149,8 @@ async fn enter(greeted: Greeted, ctx: Arc<Ctx>) {
         // A member that only listens has no profile to put it on.
         profile_join: (version >= Version::V35 && !listen_only)
             .then(|| ctx.router.profile_join.subscribe()),
+        member_invite: (version >= Version::V36 && !listen_only)
+            .then(|| ctx.router.member_invite.subscribe()),
     };
     let router = ctx.router.clone();
     let seated = move || router.holds(idx, session);
@@ -2507,10 +2516,12 @@ struct Watches {
     delays: watch::Receiver<Delays>,
     /// `None` for a guest that has no use for the join code.
     profile_join: Option<watch::Receiver<Option<ProfileJoinCode>>>,
+    /// `None` for a guest that has no friends to invite.
+    member_invite: Option<watch::Receiver<Option<ProfileJoinCode>>>,
 }
 
-/// The next change to the join code, or never for a guest that has no use for it.
-async fn profile_join_changed(
+/// The next change to a join code, or never for a guest that has no use for it.
+async fn code_changed(
     rx: &mut Option<watch::Receiver<Option<ProfileJoinCode>>>,
 ) -> Option<ProfileJoinCode> {
     if let Some(rx) = rx
@@ -2785,6 +2796,7 @@ async fn control_writer(
         at_work: mut at_work_rx,
         delays: mut delays_rx,
         profile_join: mut profile_join_rx,
+        member_invite: mut member_invite_rx,
     } = w;
     let peer = Peer::new(version).member(you);
     let welcome = HostMsg::Welcome {
@@ -2845,6 +2857,17 @@ async fn control_writer(
     {
         return;
     }
+    let code = member_invite_rx
+        .as_mut()
+        .and_then(|rx| rx.borrow_and_update().clone());
+    if code.is_some()
+        && seated()
+        && write_msg(send, &HostMsg::MemberInvite(code), version)
+            .await
+            .is_err()
+    {
+        return;
+    }
     loop {
         let next = tokio::select! {
             changed = state_rx.changed() => {
@@ -2890,11 +2913,15 @@ async fn control_writer(
                 if changed.is_err() { break }
                 Next::AfterState(HostMsg::Delays(delays_rx.borrow_and_update().clone()))
             }
-            // The code was read before `seated` is asked, and a kick takes the seat before the
+            // Each code is read before `seated` is asked, and a kick takes the seat before the
             // host makes the code that replaces the one the kicked member holds.
-            code = profile_join_changed(&mut profile_join_rx) => {
+            code = code_changed(&mut profile_join_rx) => {
                 if !seated() { continue }
                 Next::Msg(HostMsg::ProfileJoin(code))
+            }
+            code = code_changed(&mut member_invite_rx) => {
+                if !seated() { continue }
+                Next::Msg(HostMsg::MemberInvite(code))
             }
             _ = conn.closed() => return,
         };

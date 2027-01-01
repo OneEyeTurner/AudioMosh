@@ -9,11 +9,11 @@ use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use bytes::Bytes;
-use iroh::endpoint::{Connection, QuicTransportConfig, RecvStream, presets};
+use iroh::endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream, presets};
 use iroh::{Endpoint, RelayMode, SecretKey};
-use mosh_core::ids::{MemberIdx, PeerAddr, SourceId, StreamKey};
-use mosh_core::invite::InvitePolicy;
-use mosh_core::room::{Intent, RoomState, SourceInfo, SourceKind};
+use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
+use mosh_core::invite::{InvitePolicy, InviteToken};
+use mosh_core::room::{Intent, RoomState, SourceInfo, SourceKind, join};
 use mosh_core::wire::{
     ALPN, ALPN_20, ALPN_21, AudioHeader, FrameDecoder, GuestMsg, HostMsg, Version, encode_datagram,
     encode_frame, encode_frame_for,
@@ -55,6 +55,41 @@ pub async fn guest(ticket: &RoomTicket, name: &str) -> Room {
     Room::join(endpoint().await, ticket, name.into())
         .await
         .unwrap()
+}
+
+/// The join code of a ticket for `host`.
+pub fn code(host: PeerId, token: u8) -> String {
+    let ticket = RoomTicket {
+        invite: InviteToken([token; 16]),
+        ..RoomTicket::on_key(host).unwrap()
+    };
+    ticket.join_code()
+}
+
+/// A device nobody knows.
+pub fn stranger() -> PeerId {
+    PeerId(*SecretKey::generate().public().as_bytes())
+}
+
+/// A host whose state says `named` hosts the room, which the connection's key does not. It takes
+/// the one guest that dials it and gives back the stream to send that guest more.
+pub async fn lying_host(ep: Endpoint, named: PeerId) -> (Connection, SendStream) {
+    let conn = ep.accept().await.unwrap().accept().unwrap().await.unwrap();
+    assert_eq!(conn.alpn(), ALPN);
+    let (mut send, recv) = conn.accept_bi().await.unwrap();
+    let mut state = RoomState::default();
+    join(&mut state, named, "host".into(), PeerAddr::default()).unwrap();
+    let guest = PeerId(*conn.remote_id().as_bytes());
+    let you = join(&mut state, guest, "ann".into(), PeerAddr::default()).unwrap();
+    assert_eq!(you, MemberIdx(1));
+    let welcome = encode_frame(&HostMsg::Welcome { you, state });
+    send.write_all(&welcome).await.unwrap();
+    // Kept open, so the guest's `Hello` finds a reader.
+    tokio::spawn(async move {
+        let _keep = (ep, recv);
+        std::future::pending::<()>().await
+    });
+    (conn, send)
 }
 
 pub fn info() -> Intent {

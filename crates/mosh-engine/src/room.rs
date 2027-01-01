@@ -575,6 +575,8 @@ pub struct Room {
     delays: watch::Receiver<Delays>,
     /// The join code the host shares, while this member is its guest.
     profile_join: watch::Receiver<Option<ProfileJoinCode>>,
+    /// The code this member's friends knock with, while this member is the host's guest.
+    member_invite: watch::Receiver<Option<ProfileJoinCode>>,
     /// The invites and knocks while this member hosts. Empty otherwise.
     gate: watch::Receiver<GateView>,
     // Async mutexes so one task can receive through `&Room` while other threads call `send_audio`.
@@ -748,6 +750,7 @@ impl Room {
         let (at_work_tx, at_work) = watch::channel(AtWork::new());
         let (delays_tx, delays) = watch::channel(Delays::new());
         let (profile_join_tx, profile_join) = watch::channel(None);
+        let (member_invite_tx, member_invite) = watch::channel(None);
         let (gate_view, gate) = watch::channel(GateView::default());
         let (audio_tx, audio) = mpsc::channel(AUDIO_QUEUE);
         let (events_tx, events) = mpsc::channel(EVENT_QUEUE);
@@ -770,6 +773,7 @@ impl Room {
             at_work_tx,
             delays_tx,
             profile_join_tx,
+            member_invite_tx,
             gate_view,
             clock,
             keys,
@@ -795,6 +799,7 @@ impl Room {
             at_work,
             delays,
             profile_join,
+            member_invite,
             gate,
             audio: audio.into(),
             events: events.into(),
@@ -1219,6 +1224,22 @@ impl Room {
         self.host_cmd(HostCmd::SetProfileJoin(code))
     }
 
+    /// The host's code for its members' friends to knock with, checked as
+    /// [`Room::profile_join`] is. `None` while the host shares none, as soon as the link to it
+    /// goes down, while this member hosts or only listens, and always in a room whose host
+    /// speaks no `audiomosh/36`.
+    pub fn member_invite(&self) -> watch::Receiver<Option<ProfileJoinCode>> {
+        self.member_invite.clone()
+    }
+
+    /// Host only: the join code a member's friend may fetch from that member, or `None` to take
+    /// it back. A member that only listens, or speaks no `audiomosh/36`, is not sent it. A member
+    /// that takes over the room starts with `None`.
+    pub fn set_member_invite(&self, code: Option<String>) -> Result<()> {
+        let code = code.map(ProfileJoinCode::new).transpose()?;
+        self.host_cmd(HostCmd::SetMemberInvite(code))
+    }
+
     /// Each member's looks as the host shows them: an entry for every member that set some, which
     /// goes when it leaves. Across a host change each member keeps the looks the last host showed
     /// until it says its own again. Empty under a host before `audiomosh/23`.
@@ -1631,6 +1652,7 @@ struct Driver {
     at_work_tx: watch::Sender<AtWork>,
     delays_tx: watch::Sender<Delays>,
     profile_join_tx: watch::Sender<Option<ProfileJoinCode>>,
+    member_invite_tx: watch::Sender<Option<ProfileJoinCode>>,
     gate_view: watch::Sender<GateView>,
     /// The gate's clock, for every term this member hosts.
     clock: Clock,
@@ -1880,6 +1902,7 @@ impl Driver {
             at_work_tx: &self.at_work_tx,
             delays_tx: &self.delays_tx,
             profile_join_tx: &self.profile_join_tx,
+            member_invite_tx: &self.member_invite_tx,
             shared: &self.shared,
             cmd_rx,
             events: &self.events,
@@ -1888,9 +1911,10 @@ impl Driver {
         };
         let end = task.run(stop).await;
         self.shared.set_link(Link::Down);
-        // However the link ended: the code is that host's, and a kick or a hand-off kills it.
-        self.profile_join_tx
-            .send_if_modified(|code| code.take().is_some());
+        // However the link ended: each code is that host's, and a kick or a hand-off kills it.
+        for code in [&self.profile_join_tx, &self.member_invite_tx] {
+            code.send_if_modified(|code| code.take().is_some());
+        }
         match end {
             GuestEnd::Done => Next::Done,
             GuestEnd::Moved {
