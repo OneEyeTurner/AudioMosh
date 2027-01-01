@@ -210,7 +210,7 @@ export function ruleSentence(t: TurnsView, letters: string): string {
   const rule = savedRule(t);
   const unit = rule.slot.kind === "song" ? "song" : fmtTurn(rule.slot.ms);
   if (!rule.follows) {
-    return `The host built a sequence, ${letters || "empty"}. Each letter is one ${unit === "song" ? "song" : `${unit} slot`}.${rule.shuffle ? " The blocks play in a new order each round." : ""}`;
+    return `A custom sequence, ${letters || "empty"}. Each letter is one ${unit === "song" ? "song" : `${unit} slot`}.${rule.shuffle ? " The blocks play in a new order each round." : ""}`;
   }
   const order = rule.shuffle ? "in a new order each round" : rule.follows === "snake" ? "forward, then back" : "in turn";
   return `Each member plays ${slotWords(rule)} a turn, ${order}.`;

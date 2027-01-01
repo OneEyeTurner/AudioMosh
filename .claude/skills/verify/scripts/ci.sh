@@ -231,7 +231,7 @@ SHOTS=(
   "M m-row the next host's row, the narrowest, at three times the size: the whole name, the green bars and the On stage and Next host chips; the counter gives way and stays in the title"
   "M m-menu the guest's host menu in Everyone here: Make host now alone, since the guest is the next host already"
   "M m-confirm Make host now's confirm: what the guest gets, what stops, and that the app stays in the room"
-  "M m-after the app as a guest after the hand-over: Everyone here names the guest as host and the app Next host, no Copy invite link, the mode chip only shows the mode, and the toast says so"
+  "M m-after the app as a guest after the hand-over: Everyone here names the guest as host and the app Next host, no Copy invite link, the mode chip still picks the mode, and the toast says so"
   "N n-picker Settings, Profile: When you're on stage, 15 marks in four groups on your own alien, Party hat picked"
   "N n-seen Settings, Profile: above the cards, Party hat at the three sizes friends see it, Ready to play, the turn line and the owner line, and on your saucer in the sky"
   "N n-room the guest's tone on stage, every popover closed: its alien wears its Little moon in Ready to play and on the stage card's owner line"
