@@ -83,6 +83,42 @@ async fn a_live_share_whose_progress_reaches_its_end_hands_the_turn_on() {
     assert_eq!(seen.first_seat(), Some(key(bo.me(), 1)));
 }
 
+/// How long after a song's end the host keeps the stage on its share, past the grace, over eight
+/// changes of turn. Each song has its own length, so its end falls anywhere in the host's tick.
+/// The room hears the share's next song for that long: the stage has to leave at the end.
+#[tokio::test]
+async fn the_stage_leaves_a_live_share_at_its_songs_end_and_not_a_tick_later() {
+    use mosh_core::songwatch::END_GRACE_MS;
+    let (host, ticket) = host().await;
+    let ann = sharer(&host, &ticket, "ann").await;
+    let bo = sharer(&host, &ticket, "bo").await;
+    start_turns(&host, &[ann.me(), bo.me()]);
+    let mut late_ms = Vec::new();
+    for turn in 0..8u32 {
+        let (on, next) = if turn % 2 == 0 {
+            (&ann, &bo)
+        } else {
+            (&bo, &ann)
+        };
+        wait_state(&host, on_stage(key(on.me(), 1))).await;
+        let length_ms = 600 + 83 * turn;
+        on.set_playing(SourceId(1), Some(song(&format!("Song {turn}"))))
+            .unwrap();
+        on.set_progress(SourceId(1), Some(play(0, length_ms, false)))
+            .unwrap();
+        let started = Instant::now();
+        wait_state(&host, on_stage(key(next.me(), 1))).await;
+        let took = started.elapsed().as_millis() as u64;
+        late_ms.push(took.saturating_sub(u64::from(length_ms) + END_GRACE_MS));
+    }
+    late_ms.sort_unstable();
+    let median = late_ms[late_ms.len() / 2];
+    assert!(
+        median <= 60,
+        "the stage stayed {median} ms past the song's end at the median, {late_ms:?} ms over 8 changes"
+    );
+}
+
 #[tokio::test]
 async fn a_share_paused_for_30_seconds_passes_the_turn() {
     let (host, ticket) = host().await;
