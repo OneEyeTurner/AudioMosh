@@ -1,7 +1,7 @@
 import type { Meta } from "@storybook/svelte-vite";
-import type { InviteFriendsView } from "../../src/lib/friendInvites";
+import type { InviteFriendsView, InviteTo } from "../../src/lib/friendInvites";
 import { QUEUE_SOURCE } from "../../src/lib/util";
-import { echo, inviteView, juno, longView, miro, online, pax, wren } from "../fixtures/friendInvites";
+import { bix, echo, friendInvite, inviteView, juno, longView, miro, online, pax, wren } from "../fixtures/friendInvites";
 import { members, queue, resumed, room, turns, type RoomSpec } from "../fixtures/room";
 import { defaultWorld, favorites, type World } from "../fixtures/world";
 import { emit } from "../tauri/backend";
@@ -160,3 +160,18 @@ export const InviteFriendsSignedOut = modal("Signed out", { kind: "signedOut" })
 export const InviteFriendsNoneOnline = modal("No friends online", inviteView({ online: [] }));
 export const InviteFriendsLooking = modal("Looking", inviteView({ online: [], looking: true }));
 
+const invited = (to: InviteTo = { kind: "own" }) => ({ "friends://invites": [friendInvite(bix, 3, 16, to)] });
+
+export const InvitePromptGuest = { ...screen(inRoom({ me: 2 }, { events: invited() })), name: "Invite prompt: In a room as a guest" };
+export const InvitePromptHostConfirm = {
+  ...screen(
+    inRoom({ members: members().slice(0, 3) }, { events: invited({ kind: "member", host: "Miro" }) }),
+    drive(async (page, user) => {
+      await page.findByTestId("status-bar");
+      // The store ignores a press just after the cards move, and this one only asks.
+      await press(page, user, ["friend-invite-join-bix"]);
+    }),
+  ),
+  name: "Invite prompt: Host after one press on Join",
+};
+export const InvitePromptWithKnock = { ...screen(inRoom({}, { gate: knockGate(), events: invited({ kind: "member", host: null }) })), name: "Invite prompt: With a knock card" };

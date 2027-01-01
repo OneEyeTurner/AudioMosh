@@ -30,5 +30,11 @@ export const Settings = screen(world(), click("settings-button"));
 export const DiscordSettings = screen(world(), click("settings-button", "settings-tab-discord"));
 export const Library = screen(world({ library: library() }), click("library-button"));
 export const Favorites = screen(world({ favorites: favorites() }), click("favorites-button"));
-export const Invited = screen(world({ events: { "friends://invites": [friendInvite(bix, 5, 16)] } }));
-export const TwoInvites = screen(world({ events: { "friends://invites": [friendInvite(bix, 5, 16), friendInvite({ ...miro, picture: null }, 2, 8)] } }));
+const prompt = (name: string, ...invites: ReturnType<typeof friendInvite>[]) => ({
+  ...screen(world({ events: { "friends://invites": invites } })),
+  name: `Invite prompt: ${name}`,
+});
+
+export const Invited = prompt("Lobby, host invite", friendInvite(bix, 5, 16));
+export const MemberInvited = prompt("Lobby, member invite", friendInvite(bix, 3, 16, { kind: "member", host: null }));
+export const TwoInvites = prompt("Lobby, two invites", friendInvite(bix, 5, 16), friendInvite({ ...miro, picture: null }, 2, 8, { kind: "member", host: "Ada" }));

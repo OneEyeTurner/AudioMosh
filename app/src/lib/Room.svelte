@@ -9,6 +9,7 @@
   import KnockCards from "./KnockCards.svelte";
   import InvitePanel from "./InvitePanel.svelte";
   import InviteFriendsModal from "./InviteFriendsModal.svelte";
+  import FriendInviteCard from "./FriendInviteCard.svelte";
   import Sky from "./Sky.svelte";
   import Lasers from "./Lasers.svelte";
   import MenuPresence from "./MenuPresence.svelte";
@@ -25,6 +26,11 @@
   <Header />
   <!-- Nothing that comes and goes sits above the cards, so they do not move under a click. -->
   <KnockCards />
+  {#if store.friendInvites.length}
+    <section class="invites" aria-label="Invites from friends" data-testid="room-invites">
+      {#each store.friendInvites as invite (invite.from.key)}<FriendInviteCard {invite} busy={store.leaving} />{/each}
+    </section>
+  {/if}
   <div class="body">
     <div class="page">
       <main class="main">
@@ -46,6 +52,8 @@
 <style>
   .room { position: relative; height: 100%; display: flex; flex-direction: column; min-height: 0; }
   /* `--gutter` is the free ground around the cards, which the stage visual may draw on. */
+  /* As KnockCards draws its band. Over the room, so a card's menu is not drawn under it. */
+  .invites { position: relative; z-index: 30; display: flex; flex-direction: column; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--surface); }
   .body { --gutter: 16px; flex: 1; min-height: 0; overflow: auto; padding: var(--gutter); }
   .page { max-width: 1600px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
   .main { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
