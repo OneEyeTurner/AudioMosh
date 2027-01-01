@@ -103,8 +103,14 @@ fn a_picked_member_on_0_4_0_takes_the_room_and_lets_the_old_host_back_in() {
     assert_eq!(over_the_wire(&hosted), hosted);
 
     assert_eq!(
+        apply(&mut hosted, ADA, Intent::SetModeLock(true), 0),
+        Err(Reject::NotHost),
+        "Ada has no host powers left"
+    );
+    assert_eq!(apply(&mut hosted, BO, Intent::SetModeLock(true), 0), Ok(()));
+    assert_eq!(
         apply(&mut hosted, ADA, Intent::SetMode(ModeKind::Queue), 0),
-        Err(Reject::NotHost)
+        Err(Reject::ModeLocked)
     );
     assert_eq!(apply(&mut hosted, ADA, Intent::Vote(None), 0), Ok(()));
     assert_eq!(

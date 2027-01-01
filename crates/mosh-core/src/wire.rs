@@ -28,12 +28,16 @@ use crate::turns::{TurnRule, TurnsAt};
 pub mod v20;
 pub mod v30;
 pub mod v31;
+pub mod v35;
 
 /// The newest protocol version, which this build offers first.
-pub const ALPN: &[u8] = b"audiomosh/36";
+pub const ALPN: &[u8] = b"audiomosh/38";
+/// The protocol of the builds whose members invite friends, which this build still speaks: its
+/// room state has no mode lock (see [`v35`]), and only the host changes the mode.
+pub const ALPN_36: &[u8] = b"audiomosh/36";
 /// The protocol of the builds with the host's join code for its members' Discord profiles, which
-/// this build still speaks: it differs only in the message it lacks (see [`Message::since`]), the
-/// host's code for its members' friend invites.
+/// this build still speaks: it differs from `/36` only in the message it lacks (see
+/// [`Message::since`]), the host's code for its members' friend invites.
 pub const ALPN_35: &[u8] = b"audiomosh/35";
 /// The protocol of the builds whose guests bring a pass, which this build still speaks: it differs
 /// only in the messages it lacks (see [`Message::since`]), the host's two join codes. 33, 34 and 37
@@ -79,9 +83,9 @@ pub const ALPN_21: &[u8] = b"audiomosh/21";
 /// The protocol of AudioMosh 0.4.0, which this build still speaks.
 pub const ALPN_20: &[u8] = b"audiomosh/20";
 /// Every protocol this build speaks, newest first: the order an accepting endpoint prefers.
-pub const ALPNS: [&[u8]; 15] = [
-    ALPN, ALPN_35, ALPN_32, ALPN_31, ALPN_30, ALPN_29, ALPN_28, ALPN_27, ALPN_26, ALPN_25, ALPN_24,
-    ALPN_23, ALPN_22, ALPN_21, ALPN_20,
+pub const ALPNS: [&[u8]; 16] = [
+    ALPN, ALPN_36, ALPN_35, ALPN_32, ALPN_31, ALPN_30, ALPN_29, ALPN_28, ALPN_27, ALPN_26, ALPN_25,
+    ALPN_24, ALPN_23, ALPN_22, ALPN_21, ALPN_20,
 ];
 
 /// A protocol version this build speaks. A connection speaks the one its ALPN negotiated, and
@@ -122,15 +126,18 @@ pub enum Version {
     /// `audiomosh/36`: the host's code for its members' friend invites (see
     /// [`HostMsg::MemberInvite`]).
     V36,
+    /// `audiomosh/38`: the mode lock (see [`crate::room::RoomState::mode_locked`]).
+    V38,
 }
 
 impl Version {
-    pub const NEWEST: Version = Version::V36;
+    pub const NEWEST: Version = Version::V38;
 
     /// The version a negotiated ALPN names, or `None` for one this build does not speak.
     pub fn from_alpn(alpn: &[u8]) -> Option<Version> {
         match alpn {
-            ALPN => Some(Version::V36),
+            ALPN => Some(Version::V38),
+            ALPN_36 => Some(Version::V36),
             ALPN_35 => Some(Version::V35),
             ALPN_32 => Some(Version::V32),
             ALPN_31 => Some(Version::V31),
@@ -167,6 +174,7 @@ impl Version {
             Version::V32 => 32,
             Version::V35 => 35,
             Version::V36 => 36,
+            Version::V38 => 38,
         }
     }
 }
@@ -602,6 +610,7 @@ impl Message for GuestMsg {
             GuestMsg::Intent(Intent::SetTurns { .. } | Intent::PassTurn) => Version::V27,
             GuestMsg::Intent(Intent::MoveQueued { .. }) => Version::V29,
             GuestMsg::OwnDelay(_) => Version::V30,
+            GuestMsg::Intent(Intent::SetModeLock(_)) => Version::V38,
         }
     }
 
@@ -675,6 +684,7 @@ impl Message for HostMsg {
         // No wildcard: a new message does not build until it names its version.
         match self {
             HostMsg::Rejected(Reject::EntryPlaying(_)) => Version::V29,
+            HostMsg::Rejected(Reject::ModeLocked) => Version::V38,
             HostMsg::Welcome { .. }
             | HostMsg::State(_)
             | HostMsg::Rejected(_)
@@ -706,6 +716,8 @@ impl Message for HostMsg {
                 from: *from,
                 say: Say::Typed(words.clone()),
             })),
+            // A locked room reads to an older member as it always has.
+            HostMsg::Rejected(Reject::ModeLocked) => Some(HostMsg::Rejected(Reject::NotHost)),
             _ => None,
         }
     }
@@ -731,6 +743,8 @@ impl Message for HostMsg {
             v30::body_of(self)
         } else if peer.version < Version::V32 {
             v31::body_of(self)
+        } else if peer.version < Version::V38 {
+            v35::body_of(self)
         } else {
             to_body(self)
         }
@@ -745,6 +759,9 @@ impl Message for HostMsg {
         }
         if version < Version::V32 {
             return v31::read(body);
+        }
+        if version < Version::V38 {
+            return v35::read(body);
         }
         from_body(body)
     }
@@ -1451,6 +1468,7 @@ mod tests {
                 seed: u64::MAX,
             }),
             GuestMsg::Intent(Intent::PassTurn),
+            GuestMsg::Intent(Intent::SetModeLock(true)),
             GuestMsg::Busy(Some(1)),
             GuestMsg::Busy(Some(u8::MAX)),
             GuestMsg::Busy(None),
@@ -1657,6 +1675,26 @@ mod tests {
                     .collect(),
             ),
         ]
+    }
+
+    /// `state` as a reader gets it from a host before `/38`: locked.
+    fn locked(state: &RoomState) -> RoomState {
+        RoomState {
+            mode_locked: true,
+            ..state.clone()
+        }
+    }
+
+    /// `msg` as a reader gets it from a host before `/38`.
+    fn from_an_older_host(msg: &HostMsg) -> HostMsg {
+        match msg {
+            HostMsg::Welcome { you, state } => HostMsg::Welcome {
+                you: *you,
+                state: locked(state),
+            },
+            HostMsg::State(state) => HostMsg::State(locked(state)),
+            other => other.clone(),
+        }
     }
 
     fn hex(b: &[u8]) -> String {
@@ -2189,7 +2227,8 @@ mod tests {
     #[test]
     fn each_alpn_names_its_version_and_the_newest_comes_first() {
         let alpns = [
-            b"audiomosh/36".as_slice(),
+            b"audiomosh/38".as_slice(),
+            b"audiomosh/36",
             b"audiomosh/35",
             b"audiomosh/32",
             b"audiomosh/31",
@@ -2207,8 +2246,9 @@ mod tests {
         ];
         assert_eq!(ALPNS, alpns);
         assert_eq!(Version::from_alpn(ALPN), Some(Version::NEWEST));
-        assert_eq!(Version::NEWEST, Version::V36);
-        assert_eq!(Version::from_alpn(ALPN), Some(Version::V36));
+        assert_eq!(Version::NEWEST, Version::V38);
+        assert_eq!(Version::from_alpn(ALPN), Some(Version::V38));
+        assert_eq!(Version::from_alpn(ALPN_36), Some(Version::V36));
         assert_eq!(Version::from_alpn(ALPN_35), Some(Version::V35));
         assert_eq!(Version::from_alpn(ALPN_32), Some(Version::V32));
         assert_eq!(Version::from_alpn(ALPN_31), Some(Version::V31));
@@ -2236,6 +2276,7 @@ mod tests {
                 && Version::V31 < Version::V32
                 && Version::V32 < Version::V35
                 && Version::V35 < Version::V36
+                && Version::V36 < Version::V38
         );
         for alpn in ALPNS {
             let number = std::str::from_utf8(&alpn[b"audiomosh/".len()..]).unwrap();
@@ -2638,7 +2679,12 @@ mod tests {
             };
             assert_eq!(read.turns, None, "the state carries no turns");
             s.turns = None;
-            assert_eq!(read, s, "{version:?}");
+            let want = if version < Version::V38 {
+                locked(&s)
+            } else {
+                s.clone()
+            };
+            assert_eq!(read, want, "{version:?}");
             s.turns = state_turns(&state);
         }
     }
@@ -2835,7 +2881,12 @@ mod tests {
             }
         };
         for v in spoken(Version::V24..) {
-            assert_eq!(read(&s, v), s, "a peer on {v:?} gets it all");
+            let want = if v < Version::V38 {
+                locked(&s)
+            } else {
+                s.clone()
+            };
+            assert_eq!(read(&s, v), want, "a peer on {v:?} gets it all");
         }
 
         let old = read(&s, Version::V20);
@@ -2863,7 +2914,7 @@ mod tests {
 
         go(&mut s, 1, Intent::Publish(SourceId::QUEUE, info("queue")));
         for v in [Version::V20, Version::V21, Version::V22, Version::V23] {
-            assert_eq!(read(&s, v), s);
+            assert_eq!(read(&s, v), locked(&s));
         }
         let welcome = HostMsg::Welcome {
             you: MemberIdx(2),
@@ -3769,7 +3820,8 @@ mod tests {
                 assert_eq!(hex(&frame[4..]), *want, "{name} {kind}");
                 let mut d = FrameDecoder::<HostMsg>::speaking(Version::V20);
                 d.push(&frame);
-                assert_eq!(d.next_msg(), Ok(Some(msg)), "{name} {kind}");
+                let want = from_an_older_host(&msg);
+                assert_eq!(d.next_msg(), Ok(Some(want)), "{name} {kind}");
             }
         }
     }
@@ -3822,7 +3874,8 @@ mod tests {
                 );
                 let mut d = FrameDecoder::<HostMsg>::speaking(version);
                 d.push(&frame);
-                assert_eq!(d.next_msg(), Ok(Some(msg.clone())), "{label} {version:?}");
+                let want = from_an_older_host(msg);
+                assert_eq!(d.next_msg(), Ok(Some(want)), "{label} {version:?}");
             }
             let said = GuestMsg::Progress(SourceId(0), Some(progress()));
             let frame = encode_frame_for(&said, version).unwrap();
@@ -3943,13 +3996,13 @@ mod tests {
         for (name, state) in golden_states() {
             for receiver in [None, Some(MemberIdx(0)), Some(MemberIdx(1))] {
                 let back = RoomState20::of(&state, receiver).into_state();
-                assert_eq!(back, state, "{name} {receiver:?}");
+                assert_eq!(back, locked(&state), "{name} {receiver:?}");
             }
         }
         let multi = multi_room(3, &[1]);
         let mut open = multi.clone();
         open.mode = Mode::Open;
-        assert_eq!(RoomState20::of(&multi, None).into_state(), open);
+        assert_eq!(RoomState20::of(&multi, None).into_state(), locked(&open));
     }
 
     #[test]
@@ -4050,7 +4103,7 @@ mod tests {
                         panic!("{version:?} {name} does not decode");
                     };
                     if version >= Version::V26 {
-                        assert_eq!(read, shown, "{version:?} {name}");
+                        assert_eq!(read, locked(&shown), "{version:?} {name}");
                     } else {
                         let joined = |s: &RoomState| {
                             s.members.values().map(|m| m.joined).collect::<Vec<_>>()
@@ -4102,6 +4155,7 @@ mod tests {
         };
         let mut state = sample_state();
         state.members.get_mut(&MemberIdx(1)).unwrap().listen_only = true;
+        state.mode_locked = true;
         let mut d = FrameDecoder::<GuestMsg>::speaking(Version::V31);
         d.push(&encode_frame_for(&hello, Version::V31).unwrap());
         assert_eq!(d.next_msg(), Ok(Some(hello)));
@@ -4113,6 +4167,115 @@ mod tests {
         for msg in [welcome, HostMsg::State(state)] {
             d.push(&encode_frame_for(&msg, Version::V31).unwrap());
             assert_eq!(d.next_msg(), Ok(Some(msg)));
+        }
+    }
+
+    /// The messages `audiomosh/38` adds come last in `Intent` and `Reject`, and these are their
+    /// bytes. A connection on `/35` or older carries neither: the lock is not sent, and the
+    /// refusal goes as the one that version knows.
+    #[test]
+    fn the_mode_lock_goes_last_and_needs_38() {
+        let lock = GuestMsg::Intent(Intent::SetModeLock(true));
+        let locked = HostMsg::Rejected(Reject::ModeLocked);
+        assert_eq!(hex(&postcard::to_stdvec(&lock).unwrap()), "011201");
+        assert_eq!(hex(&postcard::to_stdvec(&locked).unwrap()), "021d");
+        assert_eq!((lock.since(), locked.since()), (Version::V38, Version::V38));
+        for old in spoken(..Version::V38) {
+            assert_eq!(encode_frame_for(&lock, old), None, "{old:?}");
+            assert_eq!(
+                encode_frame_for(&locked, old),
+                Some(encode_frame(&HostMsg::Rejected(Reject::NotHost))),
+                "{old:?}"
+            );
+            let mut d = FrameDecoder::<GuestMsg>::speaking(old);
+            d.push(&encode_frame(&lock));
+            assert_eq!(d.next_msg(), Err(WireError::TooNew), "{old:?}");
+            let mut d = FrameDecoder::<HostMsg>::speaking(old);
+            d.push(&encode_frame(&locked));
+            assert_eq!(d.next_msg(), Err(WireError::TooNew), "{old:?}");
+        }
+        let mut d = FrameDecoder::<GuestMsg>::speaking(Version::V38);
+        d.push(&encode_frame_for(&lock, Version::V38).unwrap());
+        assert_eq!(d.next_msg(), Ok(Some(lock)));
+        let mut d = FrameDecoder::<HostMsg>::speaking(Version::V38);
+        d.push(&encode_frame_for(&locked, Version::V38).unwrap());
+        assert_eq!(d.next_msg(), Ok(Some(locked)));
+    }
+
+    fn read_state(msg: &HostMsg, version: Version) -> RoomState {
+        let mut d = FrameDecoder::<HostMsg>::speaking(version);
+        d.push(&encode_frame_for(msg, Peer::new(version).member(MemberIdx(1))).unwrap());
+        match d.next_msg() {
+            Ok(Some(HostMsg::Welcome { state, .. } | HostMsg::State(state))) => state,
+            other => panic!("{version:?}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn v38_says_whether_the_mode_is_locked() {
+        for locked in [false, true] {
+            let mut state = sample_state();
+            state.mode_locked = locked;
+            let welcome = HostMsg::Welcome {
+                you: MemberIdx(1),
+                state: state.clone(),
+            };
+            for msg in [welcome, HostMsg::State(state.clone())] {
+                assert_eq!(read_state(&msg, Version::V38), state, "{locked}");
+            }
+        }
+    }
+
+    /// An older peer gets the same bytes whether the room is locked or not, and what it sends
+    /// as a host reads as locked, since only that host can change its mode.
+    #[test]
+    fn a_peer_before_38_gets_no_lock_and_its_state_reads_as_locked() {
+        let open = sample_state();
+        for version in spoken(..Version::V38) {
+            let peer = Peer::new(version).member(MemberIdx(1));
+            let msg = HostMsg::State(open.clone());
+            assert_eq!(
+                encode_frame_for(&msg, peer),
+                encode_frame_for(&HostMsg::State(locked(&open)), peer),
+                "{version:?}"
+            );
+            assert!(read_state(&msg, version).mode_locked, "{version:?}");
+        }
+    }
+
+    /// The golden bytes are those the last `audiomosh/35` build writes: the `Welcome { you: 1 }`
+    /// and `State` of two rooms.
+    #[test]
+    fn a_peer_on_v35_gets_the_bytes_it_got() {
+        let golden = |name: &str| {
+            include_str!("wire/v35_golden.txt")
+                .lines()
+                .find_map(|l| l.strip_prefix(&format!("{name} ")))
+                .unwrap_or_else(|| panic!("no golden for {name}"))
+        };
+        let mut away = sample_state();
+        away.heir = Some(MemberIdx(1));
+        let m = away.members.get_mut(&MemberIdx(1)).unwrap();
+        m.away_until = Some(77);
+        m.loves_current = true;
+        m.listen_only = true;
+        for (room, mut state) in [("away", away), ("multi", multi_state())] {
+            for m in state.members.values_mut() {
+                m.verified = true;
+            }
+            let welcome = HostMsg::Welcome {
+                you: MemberIdx(1),
+                state: state.clone(),
+            };
+            for (kind, msg) in [
+                ("welcome", welcome),
+                ("state", HostMsg::State(state.clone())),
+            ] {
+                let name = format!("{room}_{kind}");
+                let frame = encode_frame_for(&msg, Version::V35).unwrap();
+                assert_eq!(hex(&frame[4..]), golden(&name), "{name}");
+                assert_eq!(read_state(&msg, Version::V35), locked(&state), "{name}");
+            }
         }
     }
 
@@ -4182,7 +4345,9 @@ mod tests {
                 else {
                     panic!("{name} does not decode");
                 };
-                assert_eq!(read, state, "{name}");
+                let mut want = state.clone();
+                want.mode_locked = true;
+                assert_eq!(read, want, "{name}");
             }
         }
     }
@@ -4235,6 +4400,7 @@ mod tests {
         }
         let mut state = sample_state();
         state.members.get_mut(&MemberIdx(1)).unwrap().verified = true;
+        state.mode_locked = true;
         let welcome = HostMsg::Welcome {
             you: MemberIdx(1),
             state: state.clone(),

@@ -86,6 +86,8 @@ async fn a_guests_skip_shoots_once_at_every_member_and_a_refused_intent_never() 
     let id = wait_state(&b, |s| !s.queue.is_empty()).await.queue[0].id;
     h.intent(Intent::TakeStage(key(h.me(), SourceId::QUEUE.0)));
     wait_state(&b, |s| s.playing_track(h.me()).is_some_and(|e| e.id == id)).await;
+    h.intent(Intent::SetModeLock(true));
+    wait_state(&b, |s| s.mode_locked).await;
     let mut rxs = [h.shots(), a.shots(), b.shots()];
     settle(&mut rxs).await;
 
@@ -102,9 +104,9 @@ async fn a_guests_skip_shoots_once_at_every_member_and_a_refused_intent_never() 
         );
     }
 
-    // A guest may not switch the mode, and the song it skipped is gone: neither shoots.
+    // A guest may not switch a locked mode, and the song it skipped is gone: neither shoots.
     b.intent(Intent::SetMode(ModeKind::Elected));
-    assert_eq!(rejected(&b).await, Reject::NotHost);
+    assert_eq!(rejected(&b).await, Reject::ModeLocked);
     b.intent(Intent::Skip(id));
     a.intent(Intent::Vote(None));
     for rx in &mut rxs {

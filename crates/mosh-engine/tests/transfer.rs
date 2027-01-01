@@ -149,7 +149,7 @@ async fn a_host_transfers_the_room_and_stays_in_it() {
     assert!(why.contains("did not accept this invite"), "{why}");
     let dee = guest(&fresh, "dee").await;
     wait_within(&a, HANDOVER, |s| s.members.len() == 5).await;
-    h.intent(Intent::SetMode(mosh_core::room::ModeKind::Queue));
+    h.intent(Intent::SetModeLock(true));
     let ev = tokio::time::timeout(HANDOVER, async {
         loop {
             if let Some(RoomEvent::Rejected(r)) = h.next_event().await {
