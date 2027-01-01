@@ -5,7 +5,7 @@
 use super::super::live::{assert_no_foreign_capture, tone, tone_wav};
 use super::super::{Sink, snapshot};
 use super::*;
-use crate::capture::{CaptureError, Silence};
+use crate::capture::{CaptureError, Route, Silence};
 
 /// What follows [`CONF`]'s list of modules: two more that WirePlumber needs, and two sinks. `speakers` is the default.
 /// `headset` has no priority, as most virtual sinks have none.
@@ -583,4 +583,126 @@ fn a_pulse_player_that_starts_while_parked_plays() {
         assert!(heard > -7.0);
         stop(&mut player);
     }
+}
+
+fn value(key: &str, node: u32) -> Option<String> {
+    let all = output("pw-metadata", &[&node.to_string(), key]);
+    Some(all.split_once("value:'")?.1.split_once('\'')?.0.to_owned())
+}
+
+/// Moves a pulse stream until `done`. Now and then pactl reports success and the metadata shows no
+/// write at all, so this asks again.
+fn mixer_moves(input: &str, to: &str, mut done: impl FnMut() -> bool) {
+    let mut asked = None;
+    until(&format!("the move to {to} is seen"), || {
+        if asked.is_none_or(|at: Instant| at.elapsed() > Duration::from_secs(1)) {
+            output("pactl", &["move-sink-input", input, to]);
+            asked = Some(Instant::now());
+        }
+        done()
+    });
+}
+
+/// Each move with a desktop mixer, which writes `target.node` and then `target.object`, counts
+/// once and becomes the route. The move that ends silencing stands.
+#[test]
+#[ignore]
+fn a_user_who_keeps_moving_a_parked_player_wins() {
+    let Some(mut rig) = rig("a_user_who_keeps_moving_a_parked_player_wins") else {
+        return;
+    };
+    rig.children.push(start("pipewire-pulse", &[]));
+    until("pipewire-pulse answers", || {
+        output("pactl", &["info"]).contains("Default Sink: speakers")
+    });
+    rig.children.push(play(APP, "player", HZ, ""));
+    until_on("player", "speakers");
+    let g = snapshot().unwrap();
+    let node = g.apps()[0].node;
+    let headset = g.sinks.values().find(|s| s.name == "headset").unwrap();
+    let headset = headset.serial.clone().unwrap();
+    let inputs = output("pactl", &["list", "short", "sink-inputs"]);
+    let input = inputs.split_whitespace().next().unwrap();
+    let cap = share();
+    cap.set_silenced(true).unwrap();
+    until_on("player", "audiomosh-park");
+    for i in 0..8 {
+        // The default output goes by -1.
+        let (to, target) = [("headset", headset.as_str()), ("speakers", "-1")][i % 2];
+        let mut route = Route::default();
+        mixer_moves(input, to, || {
+            let Silence::On(streams) = cap.silence() else {
+                panic!("move {i} ended silencing: {:?}", cap.silence());
+            };
+            route = streams[0].route.clone();
+            route.object.as_ref().is_some_and(|o| o.value == target)
+        });
+        // Long enough for the echoes of AudioMosh's own writes.
+        std::thread::sleep(Duration::from_millis(300));
+        let Silence::On(streams) = cap.silence() else {
+            panic!("move {i} ended silencing: {:?}", cap.silence());
+        };
+        println!("move {i} to {to}: {route:?}");
+        assert_eq!(streams[0].route, route, "an echo became the route");
+        let kind = route.node.unwrap().kind;
+        assert_eq!(kind.as_deref(), Some("Spa:Id"), "not the mixer's write");
+        until_on("player", "audiomosh-park");
+    }
+    mixer_moves(input, "headset", || {
+        matches!(cap.silence(), Silence::Off(Some(_)))
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    let object = value("target.object", node);
+    println!(
+        "the last move: {:?}, target.object {object:?}, plays on {:?}",
+        cap.silence(),
+        plays_on("player")
+    );
+    assert_eq!(object, Some(headset));
+    assert_eq!(plays_on("player"), ["headset"]);
+}
+
+/// A killed AudioMosh leaves its park sink's name on the streams it held. That is no route to
+/// give back, and no later park sink has that name, so the streams stay where they are.
+#[test]
+#[ignore]
+fn what_a_killed_capture_left_behind_is_no_route() {
+    let Some(mut rig) = rig("what_a_killed_capture_left_behind_is_no_route") else {
+        return;
+    };
+    rig.children.push(play(APP, "player", HZ, ""));
+    until_on("player", "speakers");
+    let node = snapshot().unwrap().apps()[0].node;
+    let mut holder = holder();
+    until_on("player", "audiomosh-park");
+    stop(&mut holder);
+    until_on("player", "speakers");
+    let left = value("target.object", node).unwrap();
+    assert!(left.starts_with("audiomosh-park-"), "{left}");
+
+    // Another app, left behind by a process that had this one's pid.
+    rig.children
+        .push(play("mosh-test-other", "other", 660.0, ""));
+    until_on("other", "speakers");
+    let apps = snapshot().unwrap().apps();
+    let other = apps.iter().find(|a| a.node != node).unwrap().node;
+    let reused = format!("audiomosh-park-{}-0", std::process::id());
+    let other = other.to_string();
+    output(
+        "pw-metadata",
+        &[&other, "target.object", &reused, "Spa:String"],
+    );
+
+    let cap = share();
+    cap.set_silenced(true).unwrap();
+    until_on("player", "audiomosh-park");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(plays_on("other"), ["speakers"], "another app was silenced");
+    println!("parked after a crash: {:?}", cap.silence());
+    cap.set_silenced(false).unwrap();
+    until_on("player", "speakers");
+    std::thread::sleep(Duration::from_millis(500));
+    let object = value("target.object", node);
+    println!("left behind: {left}; after the next capture: {object:?}");
+    assert_eq!(object, None);
 }

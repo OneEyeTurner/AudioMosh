@@ -28,6 +28,7 @@ use rtrb::Producer;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::hash::{BuildHasher, RandomState};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -592,7 +593,6 @@ impl State {
     /// Silences the captured apps, or gives them back to their outputs. Changes nothing when that
     /// is how things are. The sink has no `object.linger`, so it dies with this connection.
     fn set_silenced(&mut self, on: bool) -> Result<(), CaptureError> {
-        static SEQ: AtomicU32 = AtomicU32::new(0);
         if !on {
             self.unpark(None);
             return Ok(());
@@ -608,10 +608,13 @@ impl State {
         if let Some(why) = self.graph.blocked(&self.captured()) {
             return Err(CaptureError::CannotSilence(why));
         }
+        // Random, because a crash leaves its sink's name on the streams, and a later sink of that
+        // name would silence them.
         let name = format!(
-            "audiomosh-park-{}-{}",
+            "{}{}-{:016x}",
+            park::SINK_NAME,
             self.graph.own_pid,
-            SEQ.fetch_add(1, Ordering::Relaxed)
+            RandomState::new().hash_one(())
         );
         let sink = self.core.create_object(
             "adapter",
@@ -639,16 +642,17 @@ impl State {
         let blocked = self.graph.blocked(&captured);
         let (park, _) = self.park.as_mut().expect("checked above");
         let g = &mut self.graph;
+        let mut writes = vec![];
         let plan = match blocked {
             Some(why) => Err(why),
-            None => park.follow(&captured, &mut g.routes, &g.sinks),
+            None => park.follow(&captured, &mut g.routes, &g.sinks, &mut writes),
         };
-        match plan {
-            Ok(writes) => {
-                *self.silence.lock().unwrap() = Silence::On(park.streams());
-                self.write(&writes);
-            }
-            Err(why) => self.unpark(Some(why)),
+        if plan.is_ok() {
+            *self.silence.lock().unwrap() = Silence::On(park.streams());
+        }
+        self.write(&writes);
+        if let Err(why) = plan {
+            self.unpark(Some(why));
         }
     }
 
@@ -1217,7 +1221,13 @@ impl Handle {
     }
 
     pub fn silence(&self) -> Silence {
-        self.silence.lock().unwrap().clone()
+        // Read first: a loop that ends after this is one that still ran.
+        let running = self.is_running();
+        match self.silence.lock().unwrap().clone() {
+            // The loop panicked, and the sink went with its connection.
+            Silence::On(_) if !running => Silence::Off(Some("the capture has stopped".into())),
+            silence => silence,
+        }
     }
 
     pub fn set_silenced(&self, on: bool) -> Result<(), CaptureError> {
@@ -1346,6 +1356,20 @@ mod tests {
         g.remove(4);
         g.remove(3);
         assert!(why(&g).contains("session manager"));
+    }
+
+    #[test]
+    fn a_loop_that_panicked_silences_nothing() {
+        let silence = Arc::new(Mutex::new(Silence::On(vec![])));
+        let handle = Handle {
+            commands: pw::channel::channel().0,
+            silence,
+            thread: Some(std::thread::spawn(|| panic!("on purpose"))),
+        };
+        while handle.is_running() {
+            std::thread::yield_now();
+        }
+        assert!(matches!(handle.silence(), Silence::Off(Some(_))));
     }
 
     #[test]
