@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use iroh::{Endpoint, EndpointAddr};
 use mosh_core::friend::{ALPN, Heard, HostTag, Invite, Msg, Seen, hear_invite};
-use mosh_core::friend_invite::{Inbox, Pending};
+use mosh_core::friend_invite::{Inbox, Pending, Via};
 use mosh_core::ids::{PeerAddr, PeerId};
 use mosh_core::pass::DiscordId;
 use tokio::sync::watch;
@@ -155,7 +155,7 @@ impl FriendLink {
         let is_friend = |id| self.0.book.borrow().knows(id);
         let (who, invite) = hear_invite(frame, &peer, &self.0.keys, is_friend, unix_ms()).ok()?;
         self.learn(who.discord(), peer);
-        self.with_inbox(|inbox, now| inbox.receive(&who, invite, now))
+        self.with_inbox(|inbox, now| inbox.receive(&who, invite, Via::Host, now))
             .ok()?;
         self.0.invites.expiring.call_once(|| {
             tokio::spawn(expire(Arc::downgrade(&self.0), self.invites()));

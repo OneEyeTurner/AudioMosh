@@ -1,7 +1,7 @@
 //! What the invite panel lists, what the lobby's cards say, and both over real loopback links.
 
 use mosh_core::friend::{HostTag, Invite, SeenRoom};
-use mosh_core::friend_invite::{INVITE_TTL_MS, Pending};
+use mosh_core::friend_invite::{INVITE_TTL_MS, Pending, Via};
 use mosh_core::invite::InvitePolicy;
 use tokio::sync::mpsc;
 
@@ -55,6 +55,7 @@ fn a_card_names_its_sender_from_the_list_and_a_stranger_has_none() {
             headcount: 5,
             capacity: 16,
         },
+        via: Via::Host,
         expires_at_ms: 7,
     };
     let pending = [invite(EVE), invite(BIX)];
