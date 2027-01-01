@@ -760,7 +760,7 @@ async fn an_invite_is_withdrawn_once_its_host_answers_with_no_room() {
 }
 
 #[tokio::test]
-async fn only_a_signed_in_host_invites_a_friend() {
+async fn a_guest_with_no_code_and_an_unsigned_host_invite_nobody() {
     let (ada, bix, cy) = (person(ADA), person(BIX), person(CY));
     let (room, _) = hosted_by(&bix).await;
     let (_, ticket) = room.invite(InvitePolicy::OPEN, None).await.unwrap();
@@ -774,7 +774,8 @@ async fn only_a_signed_in_host_invites_a_friend() {
     let invites = ada.link.invites();
 
     let refused = guest.invite_friend(id(&ada)).await.unwrap_err();
-    assert!(refused.to_string().contains("only the host"), "{refused}");
+    let why = "the host has not let members invite friends";
+    assert_eq!(refused.to_string(), why);
     let (unsigned, _) = host().await;
     assert!(unsigned.friends_seen().is_none());
     assert!(unsigned.invite_friend(id(&ada)).await.is_err());

@@ -461,7 +461,7 @@ async fn dial(
 /// Watches over `conn` when the device's app picked the watch, or asks, and checks the answer.
 /// `None` for no answer, or one that does not count. Only a watch takes `place`. The link is held
 /// only to read it, never across a wait.
-async fn talk(
+pub(super) async fn talk(
     link: &Weak<Inner>,
     conn: Connection,
     place: &mut Option<OwnedSemaphorePermit>,

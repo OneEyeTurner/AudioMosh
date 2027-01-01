@@ -12,6 +12,7 @@ use std::str::FromStr;
 
 use data_encoding::BASE32_NOPAD;
 use iroh::{EndpointAddr, TransportAddr};
+use mosh_core::friend::MemberCode;
 use mosh_core::invite::InviteToken;
 use thiserror::Error;
 
@@ -110,6 +111,15 @@ impl RoomTicket {
         let mut ticket = RoomTicket::on_key(host)?;
         ticket.invite = mosh_core::invite::ASKING;
         Some(ticket)
+    }
+
+    /// What a friend dials with the code a member gave them: [`RoomTicket::on_key`] of the
+    /// host, with the member invite's token.
+    pub fn of_member_code(code: MemberCode) -> Option<RoomTicket> {
+        Some(RoomTicket {
+            invite: code.token,
+            ..RoomTicket::on_key(code.host)?
+        })
     }
 
     /// The join code a host hands Discord as its join secret: this ticket with no addresses, so

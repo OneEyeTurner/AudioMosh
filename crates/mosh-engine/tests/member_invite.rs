@@ -3,26 +3,40 @@
 mod common;
 
 use std::net::Ipv4Addr;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::freeze::Peer;
 use common::*;
 use iroh::endpoint::{ConnectOptions, RecvStream, SendStream, presets};
 use iroh::{EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
 use mosh_core::avatar::Avatar;
-use mosh_core::friend::{ALPN, HostTag, Msg, RoomNow, Seen, WATCH_ALPN, WalkIn, WatchMsg};
+use mosh_core::friend::{
+    ALPN, HostTag, MemberCode, Msg, RoomNow, Seen, WATCH_ALPN, WalkIn, WatchMsg,
+};
+use mosh_core::friend_invite::{Pending, Via};
 use mosh_core::ids::{PeerAddr, PeerId};
-use mosh_core::invite::InviteToken;
-use mosh_core::pass::{KeyId, Pass, ServiceKey};
-use mosh_core::room::Profile;
-use mosh_core::wire::{ALPN_35, HostMsg, ProfileJoinCode, encode_frame};
+use mosh_core::invite::{InviteId, InvitePolicy, InviteToken};
+use mosh_core::pass::{DiscordId, KeyId, Pass, ServiceKey};
+use mosh_core::room::{Profile, Reject};
+use mosh_core::wire::{ALPN_35, HostMsg, MAX_MEMBERS, ProfileJoinCode, encode_frame};
 use mosh_engine::{
     Endpoint, FriendBook, FriendLink, Lobby, Relays, Room, RoomTicket, bind, test_pass,
 };
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
 const ADA: u64 = 80_351_110_224_678_912;
 const BIX: u64 = 80_351_110_224_678_913;
+const CY: u64 = 80_351_110_224_678_914;
+const NOVA: u64 = 80_351_110_224_678_915;
+
+/// The policy the app and `mosh` give the invite they share with members: everyone knocks.
+const MEMBER: InvitePolicy = InvitePolicy {
+    ttl_ms: Some(15 * 60_000),
+    max_uses: None,
+    approval: true,
+    always_ask: true,
+    shared_knocks: true,
+};
 
 fn service() -> SecretKey {
     SecretKey::from_bytes(&[7; 32])
@@ -369,4 +383,405 @@ async fn an_old_app_that_watches_is_served_as_before() {
     assert_eq!(Msg::parse(&read_frame(&mut recv).await), Ok(answer));
     let beat = read_frame(&mut recv).await;
     assert_eq!(WatchMsg::parse(&beat), Ok(WatchMsg::Now { room: None }));
+}
+
+/// The person's Discord id, as their checked pass names it.
+fn id(who: &Person) -> DiscordId {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let checked = who
+        .pass
+        .verify(&pinned(), &who.device, now.as_millis() as u64);
+    checked.unwrap().discord()
+}
+
+async fn invites_when(
+    invites: &mut watch::Receiver<Vec<Pending>>,
+    within: Duration,
+    pred: impl Fn(&[Pending]) -> bool,
+) -> Vec<Pending> {
+    let found = invites.wait_for(|i| pred(i));
+    tokio::time::timeout(within, found)
+        .await
+        .expect("the invites matched in time")
+        .unwrap()
+        .clone()
+}
+
+/// One frame on the friend link as a peer that writes the bytes itself. `None` when the peer
+/// took the connection and sent nothing back. A dial that fails is the test's own failure.
+async fn raw_ask(endpoint: &Endpoint, to: EndpointAddr, frame: &[u8]) -> Option<Vec<u8>> {
+    let conn = endpoint.connect(to, ALPN).await.expect("the dial");
+    let (mut send, mut recv) = conn.open_bi().await.expect("a stream");
+    let len = (frame.len() as u16).to_be_bytes();
+    send.write_all(&len).await.ok()?;
+    send.write_all(frame).await.ok()?;
+    send.finish().ok()?;
+    let read = tokio::time::timeout(WAIT, recv.read_to_end(1024));
+    let bytes = read.await.expect("the peer closes in time").ok()?;
+    (!bytes.is_empty()).then(|| bytes[2..].to_vec())
+}
+
+fn fetch(who: &Person) -> Vec<u8> {
+    Msg::Fetch { pass: who.pass }.to_bytes()
+}
+
+/// Ada's room with an invite for her members' friends, and Bix in it as her guest. Ada and Nova
+/// are not friends unless a test says so.
+struct Rig {
+    host: Room,
+    host_at: PeerAddr,
+    member: Room,
+    member_at: PeerAddr,
+    /// The invite behind the code.
+    offer: InviteId,
+    code: String,
+    /// What Bix joined on, which lets anyone in at once.
+    open: RoomTicket,
+}
+
+impl Rig {
+    async fn new(ada: &Person, bix: &Person) -> Rig {
+        let endpoint = ada.endpoint().await;
+        let host_at = hint(&endpoint);
+        let host = Room::host(endpoint, "ada".into()).await.unwrap();
+        let (_, open) = host.invite(InvitePolicy::OPEN, None).await.unwrap();
+        let endpoint = bix.endpoint().await;
+        let member_at = hint(&endpoint);
+        let member = Room::join(endpoint, &open, "bix".into()).await.unwrap();
+        let (offer, ticket) = host.invite(MEMBER, None).await.unwrap();
+        Rig {
+            host,
+            host_at,
+            member,
+            member_at,
+            offer,
+            code: ticket.join_code(),
+            open,
+        }
+    }
+
+    /// Lets members invite, and waits until Bix holds the code.
+    async fn share(&self) {
+        self.host
+            .set_member_invite(Some(self.code.clone()))
+            .unwrap();
+        wait_code(&self.member, Some(&self.code)).await;
+    }
+
+    /// Nova's lobby, with Bix and Nova friends who can dial each other, and Bix's invite in her
+    /// inbox.
+    async fn invited(&self, bix: &Person, nova: &Person) -> (Lobby, Pending) {
+        let lobby = nova.lobby().await;
+        bix.knows(&[(nova, lobby.hint())]);
+        nova.knows(&[(bix, self.member_at.clone())]);
+        self.member.invite_friend(id(nova)).await.unwrap();
+        let shown = invites_when(&mut nova.link.invites(), WAIT, |i| !i.is_empty()).await;
+        (lobby, shown[0])
+    }
+}
+
+/// The ticket a friend dials with `code`, at `at`, which loopback has no lookup to find.
+fn knock_ticket(code: MemberCode, at: &PeerAddr) -> RoomTicket {
+    let mut ticket = RoomTicket::of_member_code(code).unwrap();
+    ticket.addr = dial(code.host, at);
+    ticket
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_members_friend_knocks_at_the_host_and_is_admitted() {
+    let (ada, bix, nova) = (person(ADA), person(BIX), person(NOVA));
+    let rig = Rig::new(&ada, &bix).await;
+    rig.share().await;
+    let (lobby, invite) = rig.invited(&bix, &nova).await;
+    assert_eq!(rig.member.sent_invites(), [id(&nova)]);
+    assert_eq!((invite.from, invite.host), (id(&bix), bix.device));
+    assert_eq!(
+        (invite.invite.headcount, invite.invite.capacity),
+        (2, MAX_MEMBERS as u8)
+    );
+    let tag = HostTag::of(ada.device, nova.device);
+    assert_eq!(invite.via, Via::Member { tag });
+
+    let code = lobby.fetch_code(&invite).await.expect("a code");
+    assert_eq!(code.host, ada.device);
+    let ticket = knock_ticket(code, &rig.host_at);
+    assert!(ticket.join_code() == rig.code, "the host's own code");
+    lobby.close().await;
+
+    let (knocking, knocked) = oneshot::channel();
+    let endpoint = nova.endpoint().await;
+    let join = tokio::spawn(async move {
+        Room::join_knocking(endpoint, &ticket, "nova".into(), Some(knocking)).await
+    });
+    tokio::time::timeout(WAIT, knocked).await.unwrap().unwrap();
+    let mut gate = rig.host.gate_watch();
+    let waiting = gate.wait_for(|g| !g.knocks.is_empty());
+    let waiting = tokio::time::timeout(WAIT, waiting).await.unwrap().unwrap();
+    let knock = (waiting.knocks[0].id, waiting.knocks[0].via.invite());
+    drop(waiting);
+    assert_eq!(knock.1, Some(rig.offer));
+    rig.host.admit(knock.0).unwrap();
+    let joined = join.await.unwrap().unwrap();
+    wait_state(&rig.host, |s| s.members.len() == 3).await;
+    assert!(!joined.is_host());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_friend_who_was_never_invited_may_fetch_and_nobody_else_gets_a_frame() {
+    let (ada, bix, nova, cy) = (person(ADA), person(BIX), person(NOVA), person(CY));
+    let rig = Rig::new(&ada, &bix).await;
+    ada.knows(&[(&nova, PeerAddr::default())]);
+    bix.knows(&[(&nova, PeerAddr::default())]);
+    let to_bix = dial(bix.device, &rig.member_at);
+    let novas = nova.endpoint().await;
+    let cys = cy.endpoint().await;
+
+    // The host never set a code.
+    assert_eq!(raw_ask(&novas, to_bix.clone(), &fetch(&nova)).await, None);
+
+    rig.share().await;
+    let reply = raw_ask(&novas, to_bix.clone(), &fetch(&nova)).await;
+    let code = MemberCode {
+        host: ada.device,
+        token: mosh_engine::parse_join_code(&rig.code).unwrap().invite,
+    };
+    let told = Msg::Code {
+        pass: bix.pass,
+        code,
+    };
+    assert_eq!(Msg::parse(&reply.expect("a code")), Ok(told));
+
+    // Nova's pass from Cy's device, and Cy's own, who is no friend of Bix's.
+    for frame in [fetch(&nova), fetch(&cy)] {
+        assert_eq!(raw_ask(&cys, to_bix.clone(), &frame).await, None);
+    }
+    // The host counts Nova as a friend and holds no code to give: it is no guest.
+    let to_ada = dial(ada.device, &rig.host_at);
+    assert_eq!(raw_ask(&novas, to_ada, &fetch(&nova)).await, None);
+
+    rig.host.set_member_invite(None).unwrap();
+    wait_code(&rig.member, None).await;
+    assert_eq!(raw_ask(&novas, to_bix.clone(), &fetch(&nova)).await, None);
+
+    rig.share().await;
+    // Signed out, a guest takes no connection at all.
+    bix.link.revoke();
+    assert!(novas.connect(to_bix, ALPN).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kicked_members_code_admits_nobody_once_its_invite_is_retired() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let rig = Rig::new(&ada, &bix).await;
+    rig.share().await;
+    rig.host.kick(rig.member.me()).unwrap();
+    rig.host.retire_invite(rig.offer).unwrap();
+    let (_, fresh) = rig.host.invite(MEMBER, None).await.unwrap();
+    rig.host.set_member_invite(Some(fresh.join_code())).unwrap();
+    wait_code(&rig.member, None).await;
+
+    let mut old = mosh_engine::parse_join_code(&rig.code).unwrap();
+    old.addr = dial(ada.device, &rig.host_at);
+    let joined = Room::join(endpoint().await, &old, "late".into()).await;
+    let refused = joined.err().expect("the old code is dead");
+    assert_eq!(refused.downcast_ref(), Some(&Reject::InviteExpired));
+    assert!(rig.host.gate_watch().borrow().knocks.is_empty());
+    // The kicked member was sent neither.
+    assert!(rig.member.member_invite().borrow().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_invites_only_while_it_holds_the_code_and_lists_whom_it_invited() {
+    let (ada, bix, nova, cy) = (person(ADA), person(BIX), person(NOVA), person(CY));
+    let rig = Rig::new(&ada, &bix).await;
+    let lobby = nova.lobby().await;
+    let cys = cy.endpoint().await;
+    let cy_in = Room::join(cys, &rig.open, "cy".into()).await.unwrap();
+    bix.knows(&[(&nova, lobby.hint()), (&cy, PeerAddr::default())]);
+    nova.knows(&[(&bix, PeerAddr::default())]);
+    let refused = async |who: &Person| {
+        let refused = rig.member.invite_friend(id(who)).await;
+        refused.expect_err("refused").to_string()
+    };
+
+    let why = refused(&nova).await;
+    assert_eq!(why, "the host has not let members invite friends");
+    rig.share().await;
+    wait_state(&rig.member, |s| s.members.len() == 3).await;
+    assert_eq!(refused(&cy).await, "this friend is already in the room");
+    assert!(nova.link.invites().borrow().is_empty());
+    assert!(cy_in.sent_invites().is_empty());
+
+    rig.member.invite_friend(id(&nova)).await.unwrap();
+    assert_eq!(rig.member.sent_invites(), [id(&nova)]);
+    // A send that reaches no device notes nothing new.
+    bix.knows(&[(&nova, PeerAddr::default()), (&ada, PeerAddr::default())]);
+    assert_eq!(refused(&ada).await, "this friend is already in the room");
+    lobby.close().await;
+    assert_eq!(refused(&nova).await, "could not reach this friend");
+    assert_eq!(rig.member.sent_invites(), [id(&nova)]);
+
+    // Taking over the room ends the list with the code.
+    rig.host.transfer(rig.member.me()).await.unwrap();
+    wait_state(&rig.member, |s| s.host == rig.member.me()).await;
+    assert!(rig.member.sent_invites().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_with_no_friend_link_cannot_invite_or_fetch() {
+    let (ada, bix, nova) = (person(ADA), person(BIX), person(NOVA));
+    let rig = Rig::new(&ada, &bix).await;
+    rig.share().await;
+    let stranger = guest(&rig.open, "dee").await;
+    wait_code(&stranger, Some(&rig.code)).await;
+    let refused = stranger.invite_friend(id(&nova)).await.unwrap_err();
+    assert!(refused.to_string().contains("sign in"), "{refused}");
+    let invite = Pending {
+        from: id(&bix),
+        host: bix.device,
+        invite: mosh_core::friend::Invite {
+            headcount: 2,
+            capacity: 16,
+        },
+        via: Via::Member {
+            tag: HostTag::of(ada.device, nova.device),
+        },
+        expires_at_ms: 0,
+    };
+    assert_eq!(stranger.fetch_code(&invite).await, None);
+    assert!(!stranger.host_invite_stands(&invite).await);
+}
+
+/// The prompt named one host, by its tag, so a code for another is not taken up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fetched_code_must_name_the_host_the_invite_named() {
+    let (ada, bix, nova) = (person(ADA), person(BIX), person(NOVA));
+    let rig = Rig::new(&ada, &bix).await;
+    rig.share().await;
+    let heir = guest(&rig.open, "cy").await;
+    let (lobby, invite) = rig.invited(&bix, &nova).await;
+    assert_eq!(nova.link.take_invite(invite.from), Some(invite));
+
+    rig.host.transfer(heir.me()).await.unwrap();
+    wait_state(&heir, |s| s.host == heir.me()).await;
+    let theirs = code(heir.peer(), 7);
+    heir.set_member_invite(Some(theirs.clone())).unwrap();
+    wait_code(&rig.member, Some(&theirs)).await;
+
+    assert_eq!(lobby.fetch_code(&invite).await, None);
+    // The member does give it, to a fetch that holds it to no invite.
+    let at = dial(bix.device, &rig.member_at);
+    let endpoint = nova.endpoint().await;
+    let given = nova.link.fetch_code(&endpoint, at, invite.from).await;
+    assert_eq!(given.map(|c| c.host), Some(heir.peer()));
+    // And only as the account that invited.
+    let at = dial(bix.device, &rig.member_at);
+    assert_eq!(nova.link.fetch_code(&endpoint, at, id(&ada)).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_members_invite_goes_when_it_leaves_and_a_hosts_stays() {
+    let (ada, bix, nova) = (person(ADA), person(BIX), person(NOVA));
+    let rig = Rig::new(&ada, &bix).await;
+    rig.share().await;
+    let lobby = nova.lobby().await;
+    ada.knows(&[(&nova, lobby.hint())]);
+    bix.knows(&[(&nova, lobby.hint())]);
+    // With no address for either, Nova's lobby hears nothing until the test gives one.
+    nova.knows(&[(&ada, PeerAddr::default()), (&bix, PeerAddr::default())]);
+    rig.member.invite_friend(id(&nova)).await.unwrap();
+    rig.host.invite_friend(id(&nova)).await.unwrap();
+    let mut invites = nova.link.invites();
+    invites_when(&mut invites, WAIT, |i| i.len() == 2).await;
+
+    rig.member.leave().await;
+    let bix_lobby = bix.lobby().await;
+    nova.knows(&[(&ada, PeerAddr::default()), (&bix, bix_lobby.hint())]);
+    let left = invites_when(&mut invites, WAIT, |i| i.len() < 2).await;
+    assert_eq!(left.len(), 1);
+    assert_eq!((left[0].from, left[0].via), (id(&ada), Via::Host));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_members_invite_goes_when_the_room_changes_host() {
+    let (ada, bix, nova) = (person(ADA), person(BIX), person(NOVA));
+    let rig = Rig::new(&ada, &bix).await;
+    rig.share().await;
+    let heir = guest(&rig.open, "cy").await;
+    let (lobby, _) = rig.invited(&bix, &nova).await;
+    // Bix's answers, which name the room invited into, leave the invite standing.
+    seen_when(&mut lobby.seen(), |s| s.iter().any(|f| f.room.is_some())).await;
+    assert_eq!(nova.link.invites().borrow().len(), 1);
+
+    rig.host.transfer(heir.me()).await.unwrap();
+    invites_when(&mut nova.link.invites(), WAIT, |i| i.is_empty()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recorded_member_invite_is_refused_from_another_device() {
+    let (ada, bix, nova, cy) = (person(ADA), person(BIX), person(NOVA), person(CY));
+    let rig = Rig::new(&ada, &bix).await;
+    rig.share().await;
+    // An app on Nova's key that only keeps what it is sent.
+    let recorder = old_app(nova.secret.clone()).await;
+    bix.knows(&[(&nova, hint(&recorder))]);
+    let record = tokio::spawn(async move {
+        let conn = recorder.accept().await.unwrap().accept().unwrap().await;
+        let conn = conn.unwrap();
+        let (_send, mut recv) = conn.accept_bi().await.unwrap();
+        let frame = read_frame(&mut recv).await;
+        conn.close(0u32.into(), b"");
+        recorder.close().await;
+        frame
+    });
+    rig.member.invite_friend(id(&nova)).await.unwrap();
+    let frame = record.await.unwrap();
+    assert!(matches!(Msg::parse(&frame), Ok(Msg::MemberInvite { .. })));
+
+    let lobby = nova.lobby().await;
+    nova.knows(&[(&bix, PeerAddr::default())]);
+    let to = dial(nova.device, &lobby.hint());
+    let invites = nova.link.invites();
+    assert_eq!(
+        raw_ask(&cy.endpoint().await, to.clone(), &frame).await,
+        None
+    );
+    assert!(invites.borrow().is_empty());
+    // The same bytes from Bix's own device are a good invite.
+    assert_eq!(raw_ask(&bix.endpoint().await, to, &frame).await, None);
+    assert_eq!(invites.borrow().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hosts_invite_stands_while_its_host_hosts() {
+    let (ada, nova) = (person(ADA), person(NOVA));
+    let endpoint = ada.endpoint().await;
+    let room_at = hint(&endpoint);
+    let room = Room::host(endpoint, "ada".into()).await.unwrap();
+    let lobby = nova.lobby().await;
+    ada.knows(&[(&nova, lobby.hint())]);
+    nova.knows(&[(&ada, room_at)]);
+    room.invite_friend(id(&nova)).await.unwrap();
+    invites_when(&mut nova.link.invites(), WAIT, |i| !i.is_empty()).await;
+    let invite = nova.link.take_invite(id(&ada)).unwrap();
+
+    assert!(lobby.host_invite_stands(&invite).await);
+    assert_eq!(lobby.fetch_code(&invite).await, None, "no member to ask");
+    let tag = HostTag::of(ada.device, nova.device);
+    let members = Pending {
+        via: Via::Member { tag },
+        ..invite
+    };
+    assert!(!lobby.host_invite_stands(&members).await);
+    // A member of another room asks from its room's endpoint.
+    lobby.close().await;
+    let own = Room::host(nova.endpoint().await, "nova".into())
+        .await
+        .unwrap();
+    assert!(own.host_invite_stands(&invite).await);
+
+    room.end().await;
+    let back = ada.lobby().await;
+    nova.knows(&[(&ada, back.hint())]);
+    assert!(!own.host_invite_stands(&invite).await);
 }

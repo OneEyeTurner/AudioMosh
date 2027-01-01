@@ -5,7 +5,7 @@
 //! A [`FriendLink`] is this device's side of the link: its pass, the keys it pins and its friends.
 //! While one is alive, every endpoint of this device answers asks: a [`Lobby`]'s own endpoint, and
 //! a room's, whose accept paths hand friend-link connections to [`sort`]. A room says what it is
-//! through [`in_room`].
+//! through [`in_room`], and hands over the code a guest's friends may fetch.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -16,19 +16,22 @@ use anyhow::{Context, Result, bail, ensure};
 use iroh::endpoint::{Accepting, Connection, RecvStream, SendStream};
 use iroh::{Endpoint, SecretKey};
 use mosh_core::friend::{
-    ALPN, ASK_EVERY_MS, AskLimiter, Heard, MAX_FRAME, Msg, Seen, WATCH_ALPN, WATCH2_ALPN, hear_ask,
-    room_now, settle,
+    ALPN, ASK_EVERY_MS, AskLimiter, Heard, MAX_FRAME, MemberCode, Msg, Seen, WATCH_ALPN,
+    WATCH2_ALPN, hear_ask, hear_fetch, room_now, settle,
 };
+use mosh_core::friend_invite::Pending;
 use mosh_core::friends::Friend;
 use mosh_core::ids::{PeerAddr, PeerId};
 use mosh_core::pass::{DiscordId, Pass, PassError, ServiceKey};
 use mosh_core::room::RoomState;
+use mosh_core::wire::ProfileJoinCode;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::host::Slots;
 use crate::net::{self, Relays};
 use crate::room::Shared;
+use crate::ticket::parse_join_code;
 
 mod invite;
 // Not named `watch`: that is the tokio channel here.
@@ -216,7 +219,15 @@ struct Inner {
 #[derive(Default)]
 struct Local {
     link: Weak<Inner>,
-    room: Option<(watch::Receiver<RoomState>, Arc<Shared>)>,
+    room: Option<Here>,
+}
+
+/// A room this device is in, as its friend link reads it.
+struct Here {
+    state: watch::Receiver<RoomState>,
+    shared: Arc<Shared>,
+    /// The host's code for this member's friends, while this member is its guest.
+    member_invite: watch::Receiver<Option<ProfileJoinCode>>,
 }
 
 static LOCAL: LazyLock<Mutex<HashMap<PeerId, Local>>> = LazyLock::new(Mutex::default);
@@ -259,7 +270,7 @@ impl FriendLink {
     }
 
     /// Stops this link for good, at once: no endpoint of this device answers on it again, and it
-    /// writes its pass nowhere again, in an answer, an ask or an invite. The watches it holds end
+    /// writes its pass nowhere again, in an answer, an ask, an invite or a fetch. The watches it holds end
     /// at once, and those held on it within a second. The app calls it when the account signs out
     /// or its pass is replaced or runs out.
     pub fn revoke(&self) {
@@ -360,21 +371,37 @@ impl FriendLink {
         if self.revoked() {
             return None;
         }
-        if let Ok(Msg::Invite { .. }) = Msg::parse(frame) {
+        let msg = Msg::parse(frame).ok()?;
+        if matches!(msg, Msg::Invite { .. } | Msg::MemberInvite { .. }) {
             return self.receive_invite(frame, peer);
         }
         let _slot = self.answer_slot(peer)?;
         let is_friend = |id| self.0.book.borrow().knows(id);
-        let asker = hear_ask(frame, &peer, &self.0.keys, is_friend, unix_ms()).ok()?;
+        let reply = match msg {
+            // A fetch changes nothing here, so it does not teach the link the asker's device.
+            Msg::Fetch { .. } => {
+                hear_fetch(frame, &peer, &self.0.keys, is_friend, unix_ms()).ok()?;
+                Msg::Code {
+                    pass: self.0.pass,
+                    code: self.member_code()?,
+                }
+            }
+            _ => {
+                let asker = hear_ask(frame, &peer, &self.0.keys, is_friend, unix_ms()).ok()?;
+                if self.revoked() {
+                    return None;
+                }
+                self.learn(asker.discord(), peer);
+                Msg::Answer {
+                    pass: self.0.pass,
+                    room: self.room(peer),
+                }
+            }
+        };
         if self.revoked() {
             return None;
         }
-        self.learn(asker.discord(), peer);
-        let answer = Msg::Answer {
-            pass: self.0.pass,
-            room: self.room(peer),
-        };
-        write_frame(&mut send, &answer.to_bytes()).await?;
+        write_frame(&mut send, &reply.to_bytes()).await?;
         let _ = tokio::time::timeout(CLOSE_WAIT, conn.closed()).await;
         Some(())
     }
@@ -390,8 +417,20 @@ impl FriendLink {
     fn room(&self, asker: PeerId) -> Option<mosh_core::friend::RoomNow> {
         let open = self.0.walk_in_open.load(Relaxed);
         local(self.0.device, |l| {
-            let (state, shared) = l.room.as_ref()?;
-            room_now(&state.borrow(), shared.me(), asker, open)
+            let here = l.room.as_ref()?;
+            room_now(&here.state.borrow(), here.shared.me(), asker, open)
+        })
+    }
+
+    /// The code of the room this device is a guest in, while its host shares one.
+    fn member_code(&self) -> Option<MemberCode> {
+        local(self.0.device, |l| {
+            let here = l.room.as_ref()?;
+            // A member that takes over is the state's host a moment before its old code goes.
+            if here.state.borrow().host == here.shared.me() {
+                return None;
+            }
+            code_of(&here.member_invite.borrow())
         })
     }
 
@@ -412,6 +451,15 @@ impl Drop for Inner {
     }
 }
 
+/// The join code a guest holds, as a Code frame carries it.
+pub(crate) fn code_of(code: &Option<ProfileJoinCode>) -> Option<MemberCode> {
+    let ticket = parse_join_code(code.as_ref()?.as_str()).ok()?;
+    Some(MemberCode {
+        host: PeerId(*ticket.addr.id.as_bytes()),
+        token: ticket.invite,
+    })
+}
+
 /// Holds a room's place in what this device answers. Dropping it ends that.
 pub(crate) struct InRoom(PeerId, Arc<Shared>);
 
@@ -420,8 +468,14 @@ pub(crate) fn in_room(
     device: PeerId,
     state: watch::Receiver<RoomState>,
     shared: Arc<Shared>,
+    member_invite: watch::Receiver<Option<ProfileJoinCode>>,
 ) -> InRoom {
-    local(device, |l| l.room = Some((state, shared.clone())));
+    let here = Here {
+        state,
+        shared: shared.clone(),
+        member_invite,
+    };
+    local(device, |l| l.room = Some(here));
     InRoom(device, shared)
 }
 
@@ -431,7 +485,7 @@ impl Drop for InRoom {
         local(self.0, |l| {
             if l.room
                 .as_ref()
-                .is_some_and(|(_, s)| Arc::ptr_eq(s, &self.1))
+                .is_some_and(|here| Arc::ptr_eq(&here.shared, &self.1))
             {
                 l.room = None;
             }
@@ -496,6 +550,7 @@ pub(crate) fn answer_or_refuse(endpoint: &Endpoint, incoming: iroh::endpoint::In
 /// each friend's device every [`POLL_EVERY`], unless it holds a watch on it. Close it before a room
 /// binds this device's key.
 pub struct Lobby {
+    link: FriendLink,
     endpoint: Endpoint,
     seen: watch::Receiver<Vec<Seen>>,
     tasks: [JoinHandle<()>; 2],
@@ -516,6 +571,7 @@ impl Lobby {
             tokio::spawn(poll(endpoint.clone(), Arc::downgrade(&link.0), seen_tx)),
         ];
         Ok(Lobby {
+            link,
             endpoint,
             seen,
             tasks,
@@ -526,6 +582,20 @@ impl Lobby {
     /// goes within seconds, and one who is only asked with the second ask in a row they miss.
     pub fn seen(&self) -> watch::Receiver<Vec<Seen>> {
         self.seen.clone()
+    }
+
+    /// The code a member's `invite` needs, fetched from that member. As [`Room::fetch_code`].
+    ///
+    /// [`Room::fetch_code`]: crate::Room::fetch_code
+    pub async fn fetch_code(&self, invite: &Pending) -> Option<MemberCode> {
+        self.link.fetch_for(&self.endpoint, invite).await
+    }
+
+    /// Whether a host's `invite` still stands. As [`Room::host_invite_stands`].
+    ///
+    /// [`Room::host_invite_stands`]: crate::Room::host_invite_stands
+    pub async fn host_invite_stands(&self, invite: &Pending) -> bool {
+        self.link.host_invite_stands(&self.endpoint, invite).await
     }
 
     /// Where a relay-less test dials this lobby.
@@ -704,7 +774,8 @@ fn unix_ms() -> u64 {
     since.map_or(0, |d| d.as_millis() as u64)
 }
 
-fn mono_ms() -> u64 {
+/// The clock of the invites, made and held: this process's monotonic one.
+pub(crate) fn mono_ms() -> u64 {
     crate::process_start().elapsed().as_millis() as u64
 }
 
