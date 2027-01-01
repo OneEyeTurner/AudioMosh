@@ -74,7 +74,7 @@ impl<F: FnMut(bool)> Drop for Told<F> {
 }
 
 /// `walk_in_open` hears `true` exactly while this member hosts and its gate holds a friends list.
-async fn follow_room(
+pub(crate) async fn follow_room(
     room: &Room,
     mut walk_in: watch::Receiver<bool>,
     mut friends: watch::Receiver<Option<Arc<[u64]>>>,

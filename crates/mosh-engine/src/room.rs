@@ -596,6 +596,17 @@ impl Room {
         Room::start_host(endpoint, me, [], wall_clock(), SERVICE_KEYS).await
     }
 
+    /// [`Room::host`] for a host that believes the passes of a test service and not the real
+    /// one's. Only tests reach it.
+    #[cfg(any(test, feature = "test-stub"))]
+    pub async fn host_believing(
+        endpoint: Endpoint,
+        me: Profile,
+        keys: Vec<ServiceKey>,
+    ) -> Result<Room> {
+        Room::start_host(endpoint, me, [], wall_clock(), keys.leak()).await
+    }
+
     /// [`Room::host`] on the gate's `clock`, with the `vouched` devices let in on their keys
     /// alone, as a host that took over a room lets in its members. It believes a pass that one
     /// of `keys` signed, its own included.
