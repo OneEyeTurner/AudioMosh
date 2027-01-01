@@ -1,8 +1,9 @@
 //! Room tickets and invite links.
 //!
 //! A ticket is the host's address plus one invite token, as `mosh2` and lowercase base32. A link
-//! carries a ticket: `https://oneeyeturner.github.io/AudioMosh/join/#mosh2...` for Discord, which
-//! the page turns into `audiomosh://join/mosh2...`. [`parse_invite`] takes any of the three. A
+//! carries a ticket: `https://audiomosh.party/join/#mosh2...` for Discord, which the page turns
+//! into `audiomosh://join/mosh2...`. [`parse_invite`] takes any of the three, and the page link
+//! at its first address, `https://oneeyeturner.github.io/AudioMosh/join/`, for good. A
 //! ticket decides what the friend's computer dials, so its address is bounded.
 
 use std::fmt;
@@ -26,9 +27,10 @@ const MAX_RELAY_CHARS: usize = 256;
 const MAX_HOST_IPS: usize = 12;
 
 /// The invite page. Links put the ticket in the fragment, which browsers never send.
-pub const JOIN_PAGE: &str = "https://oneeyeturner.github.io/AudioMosh/join/";
+pub const JOIN_PAGE: &str = "https://audiomosh.party/join/";
 /// The sites whose pages may carry a ticket in the fragment, as an origin and the folder a page
-/// must be under. The second is where the invite page moves; links are not written for it yet.
+/// must be under. Links are written for the second. Builds through 0.5.0 wrote the first, and
+/// those links stay in chat history, so it is never removed.
 const SITES: [(&str, &str); 2] = [
     ("https://oneeyeturner.github.io", "/AudioMosh/"),
     ("https://audiomosh.party", "/join/"),
@@ -343,15 +345,24 @@ mod tests {
             let parsed = parse_invite(&input).unwrap_or_else(|e| panic!("{e}: {input}"));
             assert_eq!(parsed.invite, InviteToken([9; 16]));
         }
-        // New links still point at the GitHub address.
+    }
+
+    #[test]
+    fn a_new_link_is_on_audiomosh_party_with_the_ticket_only_in_the_fragment() {
+        let t = ticket().to_string();
         assert_eq!(
             ticket().page_link(false),
-            format!("https://oneeyeturner.github.io/AudioMosh/join/#{t}")
+            format!("https://audiomosh.party/join/#{t}")
         );
         assert_eq!(
             ticket().page_link(true),
-            format!("https://oneeyeturner.github.io/AudioMosh/join/?dev#{t}")
+            format!("https://audiomosh.party/join/?dev#{t}")
         );
+        for link in [ticket().page_link(false), ticket().page_link(true)] {
+            let (before, fragment) = link.split_once('#').unwrap();
+            assert_eq!(fragment, t);
+            assert!(!before.contains("mosh2"), "a server would see the ticket");
+        }
     }
 
     #[test]

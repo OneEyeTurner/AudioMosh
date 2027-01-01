@@ -134,7 +134,7 @@ Step 2 shows the room as text: who hosts and who is on stage. The aliens come wi
 
 ## The ticket
 
-The page already holds the ticket: `https://oneeyeturner.github.io/AudioMosh/join/#<ticket>`. The fragment never reaches a server, and today's script already checks it, removes it from the address bar and keeps it in memory. The listener takes it from there. It decodes the ticket with `ticket.rs` compiled to WebAssembly, the same parser the app uses, with the same limits.
+The page already holds the ticket: `https://audiomosh.party/join/#<ticket>`. The fragment never reaches a server, and today's script already checks it, removes it from the address bar and keeps it in memory. The listener takes it from there. It decodes the ticket with `ticket.rs` compiled to WebAssembly, the same parser the app uses, with the same limits.
 
 The ticket and the invite token never leave the page except inside the QUIC handshake to the host, which the relay cannot read. The page never logs or stores them.
 
