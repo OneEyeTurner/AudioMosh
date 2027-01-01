@@ -5,14 +5,15 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
-use mosh_core::friend::Seen;
-use mosh_core::friend_invite::Pending;
+use mosh_core::friend::{MemberCode, Seen};
+use mosh_core::friend_invite::{Pending, Via};
 use mosh_core::friends::Friends;
 use mosh_core::ids::PeerId;
 use mosh_core::pass::DiscordId;
 use mosh_core::wire::MAX_MEMBERS;
-use mosh_engine::{FriendLink, Room, Session};
+use mosh_engine::{FriendLink, Room, RoomTicket, Session};
 use serde::Serialize;
 use tauri::async_runtime::spawn;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -21,6 +22,14 @@ use tokio::sync::watch;
 use super::view::{self, FriendSeen, FriendsView, face_key, name_of};
 use super::{BoxFuture, Rail, World};
 use crate::commands::{AppState, Res, current_session, err};
+
+/// A join or a check for a card that is gone.
+pub const NO_INVITE: &str = "That invite is no longer there.";
+/// An invite that gets nobody in any more.
+pub const DEAD_INVITE: &str = "That invite is no longer good. Ask for a new one.";
+/// How long a join on a member's invite waits for the lobby, which opens again a moment after
+/// this member leaves a room.
+const LOBBY_WAIT: Duration = Duration::from_secs(12);
 
 /// A friend the host can invite: they have AudioMosh open and are not in the room.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -84,6 +93,29 @@ impl Rail {
         standing.into_iter().find(|p| p.from == from)
     }
 
+    /// Removes `invite`'s card, unless a newer invite has taken its place.
+    pub fn drop_invite(&self, invite: &Pending) {
+        if let Some(link) = self.link()
+            && link.invites().borrow().contains(invite)
+        {
+            link.dismiss_invite(invite.from);
+        }
+    }
+
+    /// The code a member's `invite` needs, fetched from that member by the lobby, once it is
+    /// open. `None` when it does not open in time, `Some(None)` when the member gives no code.
+    async fn lobby_fetch(&self, invite: &Pending) -> Option<Option<MemberCode>> {
+        let fetched = async {
+            loop {
+                if let Some(open) = &self.0.state.lock().await.lobby {
+                    return open.lobby.fetch_code(invite).await;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::time::timeout(LOBBY_WAIT, fetched).await.ok()
+    }
+
     /// Uses up `from`'s invite, once this member is in that room.
     pub fn take_invite(&self, from: DiscordId) {
         if let Some(link) = self.link() {
@@ -97,6 +129,48 @@ impl Rail {
             link.dismiss_invite(invite.from);
         }
     }
+}
+
+/// What a join on `invite` dials: a host's on the host's key, a member's with the code that
+/// member gives now. An invite with nothing to dial drops its card.
+pub async fn invite_ticket(rail: &Rail, invite: &Pending) -> Res<RoomTicket> {
+    let ticket = match invite.via {
+        Via::Host => RoomTicket::on_key(invite.host),
+        Via::Member { .. } => rail
+            .lobby_fetch(invite)
+            .await
+            .ok_or("Could not reach this friend. Try again in a moment.")?
+            .and_then(RoomTicket::of_member_code),
+    };
+    ticket.ok_or_else(|| {
+        rail.drop_invite(invite);
+        DEAD_INVITE.into()
+    })
+}
+
+/// Whether the invite on the card of the friend `key` still stands, asked from `room` before
+/// this member leaves it. One that does not drops its card, so nobody leaves a room for it.
+pub(super) async fn check_invite(rail: &Rail, room: &Room, key: &str) -> Res<()> {
+    let invite = rail.invite(key).ok_or(NO_INVITE)?;
+    let stands = match invite.via {
+        Via::Host => room.host_invite_stands(&invite).await,
+        Via::Member { .. } => room.fetch_code(&invite).await.is_some(),
+    };
+    if !stands {
+        rail.drop_invite(&invite);
+        return Err(DEAD_INVITE.into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn check_friend_invite(
+    state: State<'_, AppState>,
+    rail: State<'_, Rail>,
+    id: String,
+) -> Res<()> {
+    let session = current_session(&state).await?;
+    check_invite(&rail, session.room(), &id).await
 }
 
 /// The pictures of the friends a list shows, loaded one at a time, each asked for once.

@@ -7,10 +7,11 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::friends::invites::{
-    FriendInviteView, InvitableFriend, InviteFriendsView, Said, cards, follow_invitable,
-    follow_invites, invitable, keep_invitable, send_invite,
+    FriendInviteView, InvitableFriend, InviteFriendsView, Said, cards, check_invite,
+    follow_invitable, follow_invites, invitable, invite_ticket, keep_invitable, send_invite,
 };
 use crate::friends::view::face_key;
+use crate::presence::offer::POLICY;
 
 const EVE: u64 = 66;
 
@@ -405,4 +406,197 @@ async fn a_host_that_hands_the_room_off_stops_asking_its_friends() {
         () = follow => panic!("the follow runs while the room does"),
         () = script => {}
     }
+}
+
+/// A friend of the app under test as the engine makes one: a device key and a friend link.
+struct Pal {
+    key: SecretKey,
+    link: FriendLink,
+}
+
+impl Pal {
+    fn new(discord: u64) -> Pal {
+        let key = SecretKey::generate();
+        let device = device_of(&key);
+        let link = FriendLink::new(pinned(), pass_for(discord, device), device).unwrap();
+        Pal { key, link }
+    }
+
+    fn device(&self) -> PeerId {
+        device_of(&self.key)
+    }
+
+    /// Lists each friend at the address given.
+    fn knows(&self, friends: &[(u64, PeerId, PeerAddr)]) {
+        let mut book = FriendBook::default();
+        for (discord, device, at) in friends {
+            book.note_device(*discord, *device, at.clone());
+        }
+        self.link.set_book(book);
+    }
+}
+
+/// Cy hosts a room with members' invites on, and Bix is a member of it, a friend of the app
+/// under test. `code` is what the host handed its members.
+struct Rig {
+    cy: Pal,
+    bix: Pal,
+    host: Room,
+    host_at: PeerAddr,
+    member: Room,
+    member_at: PeerAddr,
+    code: String,
+}
+
+impl Rig {
+    async fn new() -> Rig {
+        let (cy, bix) = (Pal::new(CY), Pal::new(BIX));
+        let host_end = endpoint(&cy.key).await;
+        let host_at = hint(&host_end);
+        let host = Room::host(host_end, "cy".into()).await.unwrap();
+        let (_, open) = host.invite(InvitePolicy::OPEN, None).await.unwrap();
+        let member_end = endpoint(&bix.key).await;
+        let member_at = hint(&member_end);
+        let member = Room::join(member_end, &open, "bix".into()).await.unwrap();
+        let (_, offer) = host
+            .invite(POLICY, Some("Member invite".into()))
+            .await
+            .unwrap();
+        let code = offer.join_code();
+        host.set_member_invite(Some(code.clone())).unwrap();
+        let rig = Rig {
+            cy,
+            bix,
+            host,
+            host_at,
+            member,
+            member_at,
+            code,
+        };
+        rig.member_holds(true).await;
+        rig
+    }
+
+    /// The host turns members' invites off, or on again.
+    async fn share(&self, on: bool) {
+        self.host
+            .set_member_invite(on.then(|| self.code.clone()))
+            .unwrap();
+        self.member_holds(on).await;
+    }
+
+    async fn member_holds(&self, code: bool) {
+        let mut held = self.member.member_invite();
+        let held = held.wait_for(|c| c.is_some() == code);
+        tokio::time::timeout(WAIT, held).await.unwrap().unwrap();
+    }
+
+    /// Bix invites the app, which hears at `at`, and the app's rail shows the card.
+    async fn bix_invites(&self, me: &Me, at: PeerAddr) -> String {
+        self.bix.knows(&[(ADA, me.device(), at)]);
+        self.member.invite_friend(account(ADA)).await.unwrap();
+        card_of(me, account(BIX)).await
+    }
+}
+
+/// The face key of `from`'s card, once the app holds their invite.
+async fn card_of(me: &Me, from: DiscordId) -> String {
+    let mut standing = me.rail.link().expect("signed in").invites();
+    let arrived = standing.wait_for(|p| p.iter().any(|p| p.from == from));
+    tokio::time::timeout(WAIT, arrived).await.unwrap().unwrap();
+    face_key(from)
+}
+
+/// The app signed in with Bix and Cy on its list, Bix at his room's endpoint.
+async fn with_friends(rig: &Rig) -> Me {
+    let me = Me::new();
+    me.told.hints.lock().unwrap().extend([
+        (rig.bix.device(), rig.member_at.clone()),
+        (rig.cy.device(), rig.host_at.clone()),
+    ]);
+    me.sign_in().await;
+    me.befriend(&[
+        (BIX, "Bix", &[rig.bix.device()]),
+        (CY, "Cy", &[rig.cy.device()]),
+    ])
+    .await;
+    me
+}
+
+#[tokio::test]
+async fn a_members_invite_dials_the_host_with_the_code_the_member_gives_then() {
+    let rig = Rig::new().await;
+    let me = with_friends(&rig).await;
+    let card = rig.bix_invites(&me, me.opens().await).await;
+    let invite = me.rail.invite(&card).unwrap();
+
+    let mut ticket = invite_ticket(&me.rail, &invite).await.unwrap();
+    assert!(ticket.join_code() == rig.code, "the host's own code");
+    assert!(
+        me.rail.invite(&card).is_some(),
+        "the card stays until let in"
+    );
+
+    // The app joins on it, and the host has it knock.
+    ticket.addr = dial(rig.cy.device(), &rig.host_at);
+    let mine = endpoint(&me.key).await;
+    let _hold = me.rail.hold().await;
+    let mut gate = rig.host.gate_watch();
+    let joining = tokio::spawn(async move { Room::join(mine, &ticket, "ada".into()).await });
+    let knocked = gate.wait_for(|g| !g.knocks.is_empty());
+    let knock = tokio::time::timeout(WAIT, knocked)
+        .await
+        .unwrap()
+        .unwrap()
+        .knocks[0]
+        .id;
+    rig.host.admit(knock).unwrap();
+    joining.await.unwrap().expect("admitted");
+}
+
+#[tokio::test]
+async fn a_members_invite_with_no_code_left_says_so_and_drops_its_card() {
+    let rig = Rig::new().await;
+    let me = with_friends(&rig).await;
+    let card = rig.bix_invites(&me, me.opens().await).await;
+    let invite = me.rail.invite(&card).unwrap();
+    rig.share(false).await;
+    assert_eq!(
+        invite_ticket(&me.rail, &invite).await.unwrap_err(),
+        "That invite is no longer good. Ask for a new one."
+    );
+    assert_eq!(me.rail.invite(&card), None);
+}
+
+#[tokio::test]
+async fn a_room_is_left_for_an_invite_only_while_the_invite_still_stands() {
+    let rig = Rig::new().await;
+    let me = with_friends(&rig).await;
+    // Bix invites from Cy's room, and Cy invites the app to it as its host.
+    rig.bix_invites(&me, me.opens().await).await;
+    let cys = face_key(account(CY));
+    rig.cy.knows(&[(ADA, me.device(), me.opens().await)]);
+    rig.host.invite_friend(account(ADA)).await.unwrap();
+    card_of(&me, account(CY)).await;
+    let bixs = face_key(account(BIX));
+
+    // The app is in a room of its own.
+    let _hold = me.rail.hold().await;
+    let room = Room::host(endpoint(&me.key).await, "ada".into())
+        .await
+        .unwrap();
+    check_invite(&me.rail, &room, &bixs).await.unwrap();
+    check_invite(&me.rail, &room, &cys).await.unwrap();
+
+    let dead = Err("That invite is no longer good. Ask for a new one.".to_owned());
+    rig.share(false).await;
+    assert_eq!(check_invite(&me.rail, &room, &bixs).await, dead);
+    assert_eq!(me.rail.invite(&bixs), None);
+    rig.host.end().await;
+    assert_eq!(check_invite(&me.rail, &room, &cys).await, dead);
+    assert_eq!(me.rail.invite(&cys), None);
+    assert_eq!(
+        check_invite(&me.rail, &room, &cys).await,
+        Err("That invite is no longer there.".to_owned())
+    );
 }

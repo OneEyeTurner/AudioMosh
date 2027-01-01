@@ -80,6 +80,8 @@ class RoomStore {
   linkSettings = $state<LinkSettings>({ ...DEFAULT_LINK_SETTINGS });
   invitePanel = $state(false);
   inviteFriendsOpen = $state(false);
+  /** A Join from a room is asking whether its invite still stands. */
+  checkingInvite = $state(false);
   /** The lobby is connecting to join a room, not to host one. */
   joining = $state(false);
   /** While a join waits for the host: this device's code, which the host compares. */
@@ -859,13 +861,23 @@ class RoomStore {
     }
   }
   /** Joins the room of the friend who invited me. Never called without a click. Like the link
-   * card, it ignores a click just after the cards moved. From a room it leaves first, as Leave
-   * does, so a host's room goes on with the next member: the card asks before that. */
+   * card, it ignores a click just after the cards moved. From a room it first asks whether the
+   * invite still stands, then leaves as Leave does, so a host's room goes on with the next member:
+   * the card asks before that. */
   async joinFriendInvite(id: string) {
-    if (tooSoon(this.#friendInvitesAt, Date.now())) return;
+    if (tooSoon(this.#friendInvitesAt, Date.now()) || this.checkingInvite) return;
     if (this.phase === "room") {
       // In a room the knock cards sit above the invite cards, and move them.
       if (tooSoon(this.#cardsAt, Date.now())) return;
+      this.checkingInvite = true;
+      try {
+        await api.checkFriendInvite(id);
+      } catch (e) {
+        this.#fail(e);
+        return;
+      } finally {
+        this.checkingInvite = false;
+      }
       await this.leave();
     }
     await this.#enter((out) => api.joinFriendInvite(id, this.name.trim(), out), false);

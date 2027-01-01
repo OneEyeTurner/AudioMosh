@@ -67,6 +67,7 @@ macro_rules! handler {
             friends::invites::invitable_friends,
             friends::invites::invite_friend,
             friends::invites::dismiss_friend_invite,
+            friends::invites::check_friend_invite,
             invites::copy_invite,
             invites::copy_invite_again,
             invites::revoke_invite,

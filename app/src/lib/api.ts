@@ -333,6 +333,9 @@ export const copyMemberLink = () => call<void>("copy_member_link");
 export const muteFriendInvites = (id: string) => call<void>("mute_friend_invites", { id });
 /** What `friends://invites` last said, for a page that loaded after it. */
 export const friendInvites = () => call<FriendInviteView[]>("friend_invites");
+/** Rejects when the invite of the friend `id` no longer stands, and drops its card. Ask before
+ * leaving a room for it. */
+export const checkFriendInvite = (id: string) => call<void>("check_friend_invite", { id });
 /** Joins the room `id`, the friend who invited me, invited me to. */
 export const joinFriendInvite = (id: string, name: string, output: string | null) =>
   callJoin("join_friend_invite", { id, name, output });

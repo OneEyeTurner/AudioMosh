@@ -153,6 +153,7 @@ const commands: Record<string, (args: Args) => unknown> = {
   invite_friends_open: () => {},
   copy_member_link: () => {},
   mute_friend_invites: ({ id }) => dropFriendInvite(id),
+  check_friend_invite: () => {},
   join_friend_invite: ({ id }) => {
     dropFriendInvite(id);
     return opened();

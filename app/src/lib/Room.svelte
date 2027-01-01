@@ -28,7 +28,7 @@
   <KnockCards />
   {#if store.friendInvites.length}
     <section class="invites" aria-label="Invites from friends" data-testid="room-invites">
-      {#each store.friendInvites as invite (invite.from.key)}<FriendInviteCard {invite} busy={store.leaving} />{/each}
+      {#each store.friendInvites as invite (invite.from.key)}<FriendInviteCard {invite} busy={store.leaving || store.checkingInvite} />{/each}
     </section>
   {/if}
   <div class="body">
