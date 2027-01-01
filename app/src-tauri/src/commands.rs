@@ -685,8 +685,8 @@ pub async fn join_friend_room(
     let name = self::name(&name)?;
     // Read before the join takes its hold, which shuts the lobby.
     let ticket = rail
-        .door_to_ask(&room)
-        .and_then(mosh_engine::RoomTicket::asking)
+        .ticket_to_ask(&room)
+        .await
         .ok_or_else(|| String::from(SHUT_ROOM))?;
     join(&app, &state, &joining, Door::Friend(&ticket), name, output).await
 }

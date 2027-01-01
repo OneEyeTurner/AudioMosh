@@ -623,7 +623,10 @@ async fn a_friends_open_room_shows_and_the_rail_names_the_door_to_it() {
     assert_eq!(open, Vec::<FriendSeen>::new());
     assert_eq!(rooms[0].host_name.as_deref(), Some("Bix"));
     assert!(rooms[0].can_join);
-    assert_eq!(me.rail.door(&rooms[0].key), Some(device_of(&bix)));
+    assert_eq!(
+        me.rail.door(&rooms[0].key),
+        Some(Door::Host(device_of(&bix)))
+    );
     assert_eq!(
         me.rail
             .door(&device_of(&bix).0.map(|b| format!("{b:02x}")).concat()),
@@ -632,17 +635,19 @@ async fn a_friends_open_room_shows_and_the_rail_names_the_door_to_it() {
 
     // A join the person asked for shuts the lobby. Asking again names the same host, and no
     // other room does.
-    assert_eq!(me.rail.door_to_ask(&rooms[0].key), Some(device_of(&bix)));
+    let asks = async |key: &str| me.rail.ticket_to_ask(key).await.map(|t| t.addr.id);
+    let host = Some(EndpointId::from_bytes(&device_of(&bix).0).unwrap());
+    assert_eq!(asks(&rooms[0].key).await, host);
     let hold = me.rail.hold().await;
     drop(hold);
     me.opens().await;
-    assert_eq!(me.rail.door_to_ask(&rooms[0].key), Some(device_of(&bix)));
-    assert_eq!(me.rail.door_to_ask("00"), None);
+    assert_eq!(asks(&rooms[0].key).await, host);
+    assert_eq!(asks("00").await, None);
 
     *me.told.pass.lock().unwrap() = None;
     me.rail.reconcile().await;
     assert_eq!(me.rail.door(&rooms[0].key), None);
-    assert_eq!(me.rail.door_to_ask(&rooms[0].key), None);
+    assert!(me.rail.ticket_to_ask(&rooms[0].key).await.is_none());
 }
 
 #[tokio::test]

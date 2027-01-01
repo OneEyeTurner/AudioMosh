@@ -22,14 +22,14 @@ use mosh_core::friend::Seen;
 use mosh_core::friends::{FriendId, Friends};
 use mosh_core::ids::{PeerAddr, PeerId};
 use mosh_core::pass::{DiscordId, Pass, ServiceKey};
-use mosh_engine::{FriendBook, FriendLink, Lobby, Relays, SecretKey};
+use mosh_engine::{FriendBook, FriendLink, Lobby, Relays, RoomTicket, SecretKey};
 use tauri::async_runtime::{JoinHandle, spawn, spawn_blocking};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::watch;
 
-pub use view::FriendsView;
 pub(crate) use view::name_of;
+pub use view::{Door, FriendsView};
 
 use crate::discord::{DiscordStore, unix_ms};
 
@@ -140,9 +140,10 @@ struct Now {
     /// The room whose word `walk_in` is. A room that hosted before it has no say any more.
     walk_in_room: u64,
     rooms: u64,
-    /// The last room this member asked to join from the rail, and its host. Joining shuts the
-    /// lobby, so a knock that timed out is sent again before the rail shows the room again.
-    asked: Option<(String, PeerId)>,
+    /// The last room this member asked to join from the rail, and the ticket it asked with.
+    /// Joining shuts the lobby, so a knock that timed out is sent again before the rail shows
+    /// the room again.
+    asked: Option<(String, RoomTicket)>,
 }
 
 /// What [`Rail::reconcile`] moves, one caller at a time.
@@ -267,24 +268,36 @@ impl Rail {
         self.0.view.borrow().clone()
     }
 
-    /// The host to dial for the room the rail shows as `key`. See [`view::door`].
-    pub fn door(&self, key: &str) -> Option<PeerId> {
+    /// The way to the host of the room the rail shows as `key`. See [`view::door`].
+    pub fn door(&self, key: &str) -> Option<Door> {
         view::door(&self.0.seen.borrow(), &self.0.friends.borrow(), key)
     }
 
-    /// [`Self::door`] for a join the person asked for. While the lobby has heard from nobody
-    /// since it opened again, the room asked last still names its host, so Knock again works
-    /// right after a knock timed out. A link that ended names no host.
-    pub fn door_to_ask(&self, key: &str) -> Option<PeerId> {
-        let mut now = self.now();
-        now.link.borrow().as_ref()?;
-        if let Some(host) = self.door(key) {
-            now.asked = Some((key.to_owned(), host));
-            return Some(host);
-        }
-        let unheard = self.0.seen.borrow().is_empty();
-        let (asked, host) = now.asked.as_ref()?;
-        (unheard && asked == key).then_some(*host)
+    /// What to dial for a join of the room `key` that the person asked for: the host's key
+    /// with the asking token when the host is a friend who answers, and else the code that a
+    /// friend in the room gives, fetched now through the open lobby. While the lobby has heard
+    /// from nobody since it opened again, the room asked last still has its ticket, so Knock
+    /// again works right after a knock timed out. A link that ended gives none. Call it before
+    /// the join takes its hold, which shuts the lobby.
+    pub async fn ticket_to_ask(&self, key: &str) -> Option<RoomTicket> {
+        self.link()?;
+        let ticket = match self.door(key) {
+            Some(Door::Host(host)) => RoomTicket::asking(host),
+            Some(Door::Through(friend)) => {
+                let held = self.0.state.lock().await;
+                let code = held.lobby.as_ref()?.lobby.fetch_seen(&friend).await?;
+                RoomTicket::of_member_code(code)
+            }
+            None => {
+                let unheard = self.0.seen.borrow().is_empty();
+                let asked = self.now().asked.clone();
+                return asked
+                    .filter(|(room, _)| unheard && room == key)
+                    .map(|a| a.1);
+            }
+        }?;
+        self.now().asked = Some((key.to_owned(), ticket.clone()));
+        Some(ticket)
     }
 
     /// This device, once its key has loaded, which every link needs.

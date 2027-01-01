@@ -206,9 +206,30 @@ impl FriendLink {
         let Via::Member { tag } = invite.via else {
             return None;
         };
-        let addr = self.addr_of(endpoint, invite.host)?;
-        let code = self.fetch_code(endpoint, addr, invite.from).await?;
-        // The prompt named the host by this tag, so the friend knocks there or nowhere.
+        self.fetch_tagged(endpoint, invite.host, invite.from, tag)
+            .await
+    }
+
+    /// The code of the room a friend who answered is a guest in, when their app gives codes.
+    /// `None` for a friend in no room, and for a code that names another host than their answer
+    /// did.
+    pub(crate) async fn fetch_seen(&self, endpoint: &Endpoint, seen: &Seen) -> Option<MemberCode> {
+        let room = seen.room.filter(|_| seen.member_invites)?;
+        self.fetch_tagged(endpoint, seen.device, seen.discord, room.tag)
+            .await
+    }
+
+    /// The code the member `from` gives on `device`, held to the host `tag` names for this
+    /// device: the friend knocks at the host it was shown, or nowhere.
+    async fn fetch_tagged(
+        &self,
+        endpoint: &Endpoint,
+        device: PeerId,
+        from: DiscordId,
+        tag: HostTag,
+    ) -> Option<MemberCode> {
+        let addr = self.addr_of(endpoint, device)?;
+        let code = self.fetch_code(endpoint, addr, from).await?;
         (HostTag::of(code.host, self.0.device) == tag).then_some(code)
     }
 
