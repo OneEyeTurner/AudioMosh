@@ -165,7 +165,7 @@ Yes: works with no setup. Partial: works for some installs or with a caveat. No:
 | Linux | Everything | partial | no | Pauses every playing player but AudioMosh's and Discord's. |
 | Windows | Spotify | partial | partial | SMTC, matched by AUMID. Mute through `ISimpleAudioVolume`, which Windows remembers per app. |
 | Windows | Cider | no | partial | Cider for Windows is a .NET app, and its SMTC support is not documented. Its REST API needs a token the user creates. |
-| Windows | Apple Music, iTunes | partial | partial | SMTC, AUMID not confirmed. |
+| Windows | Apple Music, iTunes | partial | partial | SMTC. The Apple Music app's audio session belongs to its helper `AMPLibraryAgent.exe` (seen on a friend's PC, 2027-01-01), so its session `AppleInc.AppleMusicWin_…!App` is matched by package family, and the share is named "Apple Music" from the package. iTunes from the Store matches the same way, iTunes from Apple's installer by `iTunes.exe`. The ids are inferred, not yet read on a PC: see the hand check below. |
 | Windows | Chrome, Edge, Firefox | partial | partial | SMTC. Firefox's AUMID is a hash, so match it through the registry list. |
 | Windows | Everything | partial | no | Pause every playing SMTC session. |
 | macOS 14.2+ | Spotify | partial | partial | AppleScript, after an Automation prompt. Mute through the tap's mute behavior. |
@@ -243,3 +243,25 @@ On Windows and macOS: Spotify, as in 1 to 3, plus a crash test for the mute. On 
 
 - Windows, in PowerShell: `$env:MOSH_TEST_TONE=1; cargo test -p mosh-audio --lib control::windows::tests::live -- --ignored --test-threads=1 --nocapture`. It mutes a tone's sessions and prints the captured level muted and unmuted, then pauses, resumes and plays a media session that PowerShell opens.
 - macOS, in a terminal, with Spotify or Music playing: `MOSH_TEST_TONE=1 cargo test -p mosh-audio --lib control::macos::tests::live -- --ignored --test-threads=1 --nocapture`. It mutes a tone's tap (listen: it goes quiet for 4 s), checks the share still hears it, then pauses, resumes and plays the player. The first run asks to let the terminal control the player: allow it and run again.
+
+### Apple Music on Windows
+
+A friend with Windows 11 and the Apple Music app from the Microsoft Store runs this, on a dev build that has **Show log** (Settings, About). Nobody on the team has such a PC, so the rules for it were written from Microsoft's documents and one screenshot.
+
+What to do:
+
+1. Start Apple Music and play a song of at least five minutes. Join a room with one other person.
+2. Press **Share**, then **Apps**. The list should say "Apple Music", not "AMPLibraryAgent". Tick it. **Show what's playing** should already be on. Share.
+3. Look at the stage. Within a few seconds it should show the song's title, artist and cover, and how far it has played.
+4. Skip to the next song in Apple Music. The stage should follow within a few seconds.
+5. With **When off stage** set to *Pause*, have the other person take the stage. Apple Music should pause within about a second, not go on playing muted. Take the stage back: it should play on from where it stopped.
+6. In a round-robin room on song slots, let one song play to its end. The turn should end when the song does, not after four minutes.
+7. Close the browser, click a link inside any Store app so the browser opens, share the browser, and play something in it. The stage must not show Apple Music's song.
+
+What to send back, whatever happened:
+
+- For each step, what you saw, and a screenshot of the share sheet and of the stage.
+- The log: **Settings**, **About**, **Show log**, then send `audiomosh.log` (and `audiomosh.1.log` if it is there). It holds the apps and devices you shared, the media players Windows lists and whether each matched, and capture and hand-off steps and errors. It holds no room link, sign-in token or song title.
+- Your Windows version (**Settings**, **System**, **About**, "OS build").
+
+What the log settles. The `playing` lines name each media session and its verdict. `matched: Aumid` or `matched: Family` beside `AppleInc.AppleMusicWin_…!App` means the match works. `unmatched` with `families none` means the helper carries no package identity, and the match needs another rule. A `handoff` line `Pause failed: Unable` followed by `Mute` means the pause found no player. In step 7, a browser process listed with a Store app's family means Windows handed it that app's identity, and a share must then trust a family only for a process inside the package's folder.
