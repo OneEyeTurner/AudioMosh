@@ -16,7 +16,7 @@ The owner, 2027-01-01: "we don't have an 'invite friends' modal in the room for 
 | Rate limit | `Inbox`: one invite per friend, 3 in 10 minutes, 5 minutes each, 256 friends | Built |
 | A per-friend mute | | Missing |
 | A member invites | | Missing: a guest has no token to give, and never asks its friends who is open |
-| The CLI | `mosh host --invite-friend`, `tests/friends.rs` | Host only |
+| The CLI | `mosh friends` sits in the lobby with a pass it signs itself, and `--friend` on a room | It lists who answers. It sends no invite and shows none. `mosh-engine/tests/friends.rs` covers the host's invite between real endpoints |
 | Storybook | `Screens/Room` "Invite friends" stories, `fixtures/friendInvites.ts` | The host's section and the lobby card |
 
 So a host can already invite, but the door to it is the third item of a menu behind a chevron, under the title "Invite links". A member has nothing.
@@ -181,6 +181,6 @@ One PR, in commits that each pass the three checks:
 
 1. This document and the Storybook stories, on mock data.
 2. `mosh-core`: the three frames, `Pending::via`, `Sent`, `HostMsg::MemberInvite` and `audiomosh/36`, `audiomosh/37`.
-3. `mosh-engine`: the code's path host to member, `Room::invite_friend` on a guest, the fetch, the watch's second name. `mosh`: `--invite-friend` on `join`.
+3. `mosh-engine`: the code's path host to member, `Room::invite_friend` on a guest, the fetch, the watch's second name. `mosh`: `--invite-friend` on `host` and `join`, and `mosh friends` prints and joins an invite.
 4. `app/src-tauri`: the `Member invite` offer, the setting, the views, the mute.
 5. The page: the header button, the modal, the prompt in the room.
