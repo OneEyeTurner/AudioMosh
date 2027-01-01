@@ -259,6 +259,12 @@ mod tests {
             assert_eq!(line, format!("2027-01-01T16:20:03Z test {want}"));
         }
 
+        // Each rule by its own mark, so a narrower token rule cannot hide a broken one.
+        let ticket = &secrets()[0];
+        assert_eq!(scrub(ticket), "[ticket]");
+        assert_eq!(scrub(&format!("audiomosh://join/{ticket} x")), "[link] x");
+        assert_eq!(scrub("id 123456789012345678."), "id [id].");
+
         let report = "apps [(a name), AMPLibraryAgent]; sessions: \
              AppleInc.AppleMusicWin_nzyj5cx40ttqa!App matched: Family, \
              Contoso.AMusicPlayerWithALongName_8wekyb3d8bbwe!App unmatched, \

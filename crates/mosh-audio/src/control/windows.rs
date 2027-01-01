@@ -408,7 +408,13 @@ pub(crate) fn idents(ms: &[AppMatch]) -> Vec<Ident> {
         Err(e) => format!("the apps with sound did not list: {e}"),
     });
     let playing = playing.unwrap_or_default();
-    let procs = capture::windows::processes().unwrap_or_default();
+    let procs = capture::windows::processes();
+    if let Err(e) = &procs {
+        log::changed("capture", "processes", || {
+            format!("the process list did not read: {e}")
+        });
+    }
+    let procs = procs.unwrap_or_default();
     aumid::idents(&playing, ms, &procs, std::process::id(), package)
 }
 

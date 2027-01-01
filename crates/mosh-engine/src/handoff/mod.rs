@@ -639,9 +639,10 @@ async fn run(mut r: Run) {
         let sleep_until = match h.next(t) {
             Step::Act(action) => {
                 let outcome = act(action, &r, &mut holding).await;
-                // A held share is checked every few seconds, and `failed` notes why one failed.
+                // A held share is checked every few seconds, and `failed` notes why one failed. An
+                // action tried again every 2 s with the same outcome is noted once.
                 if action != Action::Check || outcome == Outcome::Nothing {
-                    log::note("handoff", || {
+                    log::changed("handoff", &format!("{:?}", r.source), || {
                         format!("{}: {action:?}: {outcome:?}", r.target.for_log())
                     });
                 }
@@ -779,11 +780,8 @@ fn failed<T: std::fmt::Debug>(action: Action, result: Option<Result<T, ControlEr
         Some(Err(e)) => format!("{action:?} failed: {e}"),
         None => format!("{action:?} failed: it took too long or panicked"),
     };
-    if action == Action::Check {
-        log::changed("handoff", "check", why);
-    } else {
-        log::note("handoff", why);
-    }
+    // A check repeats every few seconds, and a failed unmute is tried again without end.
+    log::changed("handoff", "failed", why);
     Outcome::Failed
 }
 

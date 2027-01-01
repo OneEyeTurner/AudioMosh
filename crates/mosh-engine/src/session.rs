@@ -778,6 +778,7 @@ impl Session {
                     .await
                     .context("the capture thread died")
                     .and_then(|opened| Ok(opened?));
+                log::fresh();
                 log::note("capture", || match &cap {
                     Ok(_) => format!("source {}: opened {what}", source.0),
                     Err(e) => format!("source {}: {what} did not open: {e:#}", source.0),

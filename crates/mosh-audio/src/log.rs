@@ -28,6 +28,12 @@ pub fn note(area: &'static str, text: impl FnOnce() -> String) {
     }
 }
 
+/// Forgets what [`changed`] wrote, so a share that starts says again what it finds, even when that
+/// is what the share before it found.
+pub fn fresh() {
+    *LAST.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
 /// Notes `text` when it differs from the last one under `key`, for what is read every few seconds.
 pub fn changed(area: &'static str, key: &str, text: impl FnOnce() -> String) {
     let Some(sink) = SINK.get() else { return };
@@ -81,5 +87,10 @@ mod tests {
         took();
         changed("test", "1", || "late".into());
         assert_eq!(took(), ["late"], "a full map starts again");
+
+        changed("test", "1", || "late".into());
+        fresh();
+        changed("test", "1", || "late".into());
+        assert_eq!(took(), ["late"], "and so does a fresh one");
     }
 }
