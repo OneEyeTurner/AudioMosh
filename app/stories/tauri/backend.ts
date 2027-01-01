@@ -153,6 +153,8 @@ const commands: Record<string, (args: Args) => unknown> = {
   invite_friends_open: () => {},
   copy_member_link: () => {},
   mute_friend_invites: ({ id }) => dropFriendInvite(id),
+  muted_invites: () => world.muted,
+  unmute_friend_invites: ({ id }) => void (world.muted = world.muted.filter((f) => f.key !== id)),
   check_friend_invite: () => {},
   join_friend_invite: ({ id }) => {
     dropFriendInvite(id);

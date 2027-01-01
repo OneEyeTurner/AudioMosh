@@ -183,11 +183,51 @@ impl Rail {
             .find(|&id| face_key(id) == key && friends.get(id).is_some())
     }
 
-    /// The invite that stands from the friend the page names `key`. It stays standing.
+    /// The invite that stands from the friend the page names `key`, unless this user muted them:
+    /// that one has no card. It stays standing.
     pub fn invite(&self, key: &str) -> Option<Pending> {
         let standing = self.link()?.invites().borrow().clone();
         let from = self.friend(key, standing.iter().map(|p| p.from))?;
+        if self.0.friends.borrow().get(from)?.invites_muted() {
+            return None;
+        }
         standing.into_iter().find(|p| p.from == from)
+    }
+
+    /// Mutes the invites of the friend the page names `key`, or shows them again. A mute also
+    /// drops the invite that stands. False when no friend goes by that key.
+    pub async fn set_muted(&self, key: &str, muted: bool) -> bool {
+        let friends = self.0.world.friends().unwrap_or_default();
+        let Some(friend) = friends.iter().find(|f| listed_key(f.id) == key) else {
+            return false;
+        };
+        if muted {
+            self.dismiss_invite(key);
+        }
+        self.0.world.mute_invites(friend.id, muted);
+        // The cards follow the list the rail holds.
+        self.reconcile().await;
+        true
+    }
+
+    /// The friends whose invites are muted, by name, with their pictures.
+    pub async fn muted(&self) -> Vec<FriendSeen> {
+        let friends = self.0.world.friends().unwrap_or_default();
+        let mut faces = Vec::new();
+        for friend in friends.iter().filter(|f| f.invites_muted()) {
+            let picture = match friend.avatar {
+                Some(_) => self.0.world.picture(friend.id).await,
+                None => None,
+            };
+            faces.push(FriendSeen {
+                key: listed_key(friend.id),
+                name: name_of(Some(friend)),
+                handle: String::new(),
+                picture,
+            });
+        }
+        faces.sort_by_cached_key(|f| (f.name.to_lowercase(), f.key.clone()));
+        faces
     }
 
     /// Removes `invite`'s card, unless a newer invite has taken its place.
@@ -429,7 +469,7 @@ pub(super) fn invitable(
 
 /// The cards for `pending`, each with the wall-clock time `ends_ms` gives it. `host_named` names
 /// the host a member's invite tags, when that host is a friend who answered. A sender who is not
-/// on the list has no card.
+/// on the list, or whose invites this user muted, has no card.
 pub(super) fn cards(
     pending: &[Pending],
     friends: &Friends,
@@ -440,7 +480,7 @@ pub(super) fn cards(
     pending
         .iter()
         .filter_map(|p| {
-            let friend = friends.get(p.from)?;
+            let friend = friends.get(p.from).filter(|f| !f.invites_muted())?;
             Some(FriendInviteView {
                 from: FriendSeen {
                     key: face_key(p.from),
@@ -741,6 +781,29 @@ pub fn invite_friends_open(said: State<'_, Said>, open: bool) {
 #[tauri::command]
 pub fn dismiss_friend_invite(rail: State<'_, Rail>, id: String) {
     rail.dismiss_invite(&id);
+}
+
+/// **Mute invites from** on a card.
+#[tauri::command]
+pub async fn mute_friend_invites(rail: State<'_, Rail>, id: String) -> Res<()> {
+    match rail.set_muted(&id, true).await {
+        true => Ok(()),
+        false => Err("That friend is no longer on your list.".into()),
+    }
+}
+
+#[tauri::command]
+pub async fn muted_invites(rail: State<'_, Rail>) -> Res<Vec<FriendSeen>> {
+    Ok(rail.muted().await)
+}
+
+/// **Unmute** in Settings.
+#[tauri::command]
+pub async fn unmute_friend_invites(rail: State<'_, Rail>, id: String) -> Res<()> {
+    match rail.set_muted(&id, false).await {
+        true => Ok(()),
+        false => Err("That friend is no longer on your list.".into()),
+    }
 }
 
 #[tauri::command]

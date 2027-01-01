@@ -90,6 +90,12 @@ impl World for Fake {
         }
     }
 
+    fn mute_invites(&self, friend: FriendId, muted: bool) {
+        if let Some(friends) = &mut *self.told.friends.lock().unwrap() {
+            friends.mute_invites(friend, muted);
+        }
+    }
+
     fn hint(&self, device: PeerId) -> PeerAddr {
         let hints = self.told.hints.lock().unwrap();
         hints.get(&device).cloned().unwrap_or_default()

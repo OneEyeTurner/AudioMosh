@@ -48,6 +48,8 @@ pub trait World: Send + Sync + 'static {
     fn device(&self) -> Option<SecretKey>;
     /// Keeps a device a friend proved by asking. It vouches for nothing.
     fn note_heard(&self, discord: DiscordId, device: PeerId);
+    /// Keeps whether this user muted a friend's invites.
+    fn mute_invites(&self, friend: FriendId, muted: bool);
     /// A friend's picture as a `data:` URL.
     fn picture(&self, friend: FriendId) -> BoxFuture<Option<String>>;
     /// The view changed.
@@ -83,6 +85,12 @@ impl World for App {
     fn note_heard(&self, discord: DiscordId, device: PeerId) {
         if let Some(store) = self.0.try_state::<DiscordStore>() {
             store.note_heard(discord, device);
+        }
+    }
+
+    fn mute_invites(&self, friend: FriendId, muted: bool) {
+        if let Some(store) = self.0.try_state::<DiscordStore>() {
+            store.mute_invites(friend, muted);
         }
     }
 

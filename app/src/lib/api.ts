@@ -17,7 +17,7 @@ import type { Loved } from "./notice";
 import type { MediaKey, PressedEvent } from "./presses";
 import type { LibraryView } from "./library";
 import type { MenuName } from "./lasers";
-import type { FriendsView } from "./friends";
+import type { FriendSeen, FriendsView } from "./friends";
 import type { FriendInviteView, InviteFriendsView } from "./friendInvites";
 
 export type SourceKind = "apps" | "system" | "device" | "file";
@@ -331,6 +331,9 @@ export const inviteFriendsOpen = (open: boolean) => call<void>("invite_friends_o
 export const copyMemberLink = () => call<void>("copy_member_link");
 /** Shows no more invites from the friend `id`. */
 export const muteFriendInvites = (id: string) => call<void>("mute_friend_invites", { id });
+/** The friends whose invites are muted. */
+export const mutedInvites = () => call<FriendSeen[]>("muted_invites");
+export const unmuteFriendInvites = (id: string) => call<void>("unmute_friend_invites", { id });
 /** What `friends://invites` last said, for a page that loaded after it. */
 export const friendInvites = () => call<FriendInviteView[]>("friend_invites");
 /** Rejects when the invite of the friend `id` no longer stands, and drops its card. Ask before

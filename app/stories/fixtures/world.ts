@@ -3,7 +3,7 @@
 import type { DiscordAccount } from "../../src/lib/account";
 import type { AppEntry, AppInfo, Joined, Resumed } from "../../src/lib/api";
 import type { FavoriteView } from "../../src/lib/favorites";
-import type { FriendsView } from "../../src/lib/friends";
+import type { FriendSeen, FriendsView } from "../../src/lib/friends";
 import { EMPTY_INBOX, type InboxView } from "../../src/lib/invite";
 import { EMPTY_GATE, type GateUi } from "../../src/lib/invites";
 import { EMPTY_LIBRARY, type LibraryEntry, type LibraryView } from "../../src/lib/library";
@@ -28,6 +28,8 @@ export interface World {
   inbox: InboxView;
   recent: RecentRoom[];
   friends: FriendsView;
+  /** The friends whose invites are muted. */
+  muted: FriendSeen[];
   favorites: FavoriteView[];
   covers: Record<string, string>;
   library: LibraryView;
@@ -66,6 +68,7 @@ export function defaultWorld(): World {
     inbox: EMPTY_INBOX,
     recent: [],
     friends: { kind: "off" },
+    muted: [],
     favorites: [],
     covers: {},
     library: EMPTY_LIBRARY,

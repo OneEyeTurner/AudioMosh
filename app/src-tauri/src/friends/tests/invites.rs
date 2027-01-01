@@ -849,3 +849,35 @@ async fn a_room_is_left_for_an_invite_only_while_the_invite_still_stands() {
         Err("That invite is no longer there.".to_owned())
     );
 }
+
+#[tokio::test]
+async fn a_muted_friends_invite_has_no_card_until_the_friend_is_unmuted() {
+    let rig = Rig::new().await;
+    let me = with_friends(&rig).await;
+    let (tx, mut said) = mpsc::unbounded_channel::<Vec<FriendInviteView>>();
+    let follow = spawn(follow_invites(me.rail.clone(), move |cards| {
+        let _ = tx.send(cards.clone());
+    }));
+    let card = rig.bix_invites(&me, me.opens().await).await;
+    until(&mut said, |c| c.len() == 1).await;
+
+    assert!(me.rail.set_muted(&card, true).await);
+    until(&mut said, Vec::is_empty).await;
+    assert_eq!(me.rail.invite(&card), None);
+    let muted = me.rail.muted().await;
+    let names: Vec<&str> = muted.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!((names, muted[0].key.clone()), (vec!["Bix"], card.clone()));
+
+    // Bix tries again: the app takes the invite and shows nothing.
+    rig.member.invite_friend(account(ADA)).await.unwrap();
+    card_of(&me, account(BIX)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(said.try_recv().is_err(), "no card");
+    assert_eq!(me.rail.invite(&card), None);
+
+    assert!(me.rail.set_muted(&card, false).await);
+    assert_eq!(me.rail.muted().await, []);
+    until(&mut said, |c| c.len() == 1).await;
+    assert!(!me.rail.set_muted("00", true).await, "no such friend");
+    follow.abort();
+}

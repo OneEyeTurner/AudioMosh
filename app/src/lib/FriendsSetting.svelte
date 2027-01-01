@@ -1,5 +1,6 @@
 <script lang="ts">
   import { store } from "./store.svelte";
+  import MutedInvites from "./MutedInvites.svelte";
 </script>
 
 <!-- The Friends group of the Discord category in Settings.svelte. -->
@@ -17,6 +18,7 @@
       <span class="help">A Discord friend joins your room without asking while it has space. Everyone else still knocks. Off: a friend who sees your room asks first, and you let them in.</span>
     </span>
   </label>
+  <MutedInvites />
 </div>
 
 <style>

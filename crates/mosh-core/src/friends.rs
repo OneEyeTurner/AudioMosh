@@ -13,13 +13,13 @@
 //! {
 //!   "fetchedAtMs": 1800000000000,
 //!   "friends": [
-//!     { "id": "80351110224678912", "name": "Ada", "avatar": "0123456789abcdef0123456789abcdef", "devices": [], "heard": [], "listed": [] }
+//!     { "id": "80351110224678912", "name": "Ada", "avatar": "0123456789abcdef0123456789abcdef", "devices": [], "heard": [], "listed": [], "mutedInvites": true }
 //!   ]
 //! }
 //! ```
 //!
-//! `avatar` is left out when the friend has no picture, and `heard` and `listed` when they hold
-//! no key. The file is read entry by entry, so a bad entry costs only itself, and unknown fields
+//! `avatar` is left out when the friend has no picture, `heard` and `listed` when they hold no
+//! key, and `mutedInvites` unless this user muted the friend's invites. The file is read entry by entry, so a bad entry costs only itself, and unknown fields
 //! are ignored. Persisted formats only add fields (ARCHITECTURE.md, Persisted files): a new fact
 //! about a friend is a new field.
 //!
@@ -116,6 +116,8 @@ pub struct Friend {
     heard: Vec<PeerId>,
     /// See [`Friend::listed`]. No key here is in `devices` or `heard` too.
     listed: Vec<PeerId>,
+    /// See [`Friend::invites_muted`].
+    muted_invites: bool,
 }
 
 impl Friend {
@@ -135,6 +137,11 @@ impl Friend {
     /// say where to ask, and vouch for nothing.
     pub fn listed(&self) -> &[PeerId] {
         &self.listed
+    }
+
+    /// This user muted this friend's invites, so the app shows none. It goes with the friend.
+    pub fn invites_muted(&self) -> bool {
+        self.muted_invites
     }
 }
 
@@ -267,6 +274,7 @@ impl Friends {
                 let devices = distinct(keys(entry, "devices"), MAX_DEVICES, &[]);
                 let heard = distinct(keys(entry, "heard"), MAX_DEVICES, &[&devices]);
                 let listed = distinct(keys(entry, "listed"), MAX_LISTED, &[&devices, &heard]);
+                let muted = entry.get("mutedInvites").and_then(Value::as_bool);
                 Some(Friend {
                     id,
                     name,
@@ -274,6 +282,7 @@ impl Friends {
                     devices,
                     heard,
                     listed,
+                    muted_invites: muted.unwrap_or(false),
                 })
             })
             .collect();
@@ -308,6 +317,9 @@ impl Friends {
                     let listed: Vec<String> = f.listed.iter().map(hex).collect();
                     entry.insert("listed".into(), json!(listed));
                 }
+                if f.muted_invites {
+                    entry.insert("mutedInvites".into(), json!(true));
+                }
                 Value::Object(entry)
             })
             .collect();
@@ -318,8 +330,8 @@ impl Friends {
     }
 
     /// The list after Discord gave `seen` at `now_ms`: exactly the people in `seen`, with their
-    /// new names and pictures. Someone who was already a friend keeps their device keys, and
-    /// someone no longer in Discord's list is gone, device keys and all.
+    /// new names and pictures. Someone who was already a friend keeps their device keys and a
+    /// mute, and someone no longer in Discord's list is gone with both.
     pub fn refreshed(&self, mut seen: Vec<Seen>, now_ms: u64) -> Self {
         seen.sort_by_key(|s| s.id);
         seen.dedup_by_key(|s| s.id);
@@ -336,6 +348,7 @@ impl Friends {
                     devices: kept.map(|f| f.devices.clone()).unwrap_or_default(),
                     heard: kept.map(|f| f.heard.clone()).unwrap_or_default(),
                     listed: kept.map(|f| f.listed.clone()).unwrap_or_default(),
+                    muted_invites: kept.is_some_and(|f| f.muted_invites),
                 }
             })
             .collect();
@@ -361,6 +374,14 @@ impl Friends {
         let id = FriendId(discord.get());
         let i = self.list.binary_search_by_key(&id, |f| f.id).ok()?;
         Some(&mut self.list[i])
+    }
+
+    /// Mutes `friend`'s invites, or shows them again. True when that changed anything.
+    pub fn mute_invites(&mut self, friend: FriendId, muted: bool) -> bool {
+        let Ok(at) = self.list.binary_search_by_key(&friend, |f| f.id) else {
+            return false;
+        };
+        std::mem::replace(&mut self.list[at].muted_invites, muted) != muted
     }
 
     /// Takes the friend directory's `answer` in place of every friend's [`Friend::listed`]. A
@@ -454,6 +475,7 @@ pub fn fixture() -> Friends {
     friends.list[0].devices = vec![PeerId([1; 32]), PeerId([2; 32])];
     friends.list[0].heard = vec![PeerId([3; 32])];
     friends.list[0].listed = vec![PeerId([4; 32])];
+    friends.list[0].muted_invites = true;
     friends
 }
 
@@ -484,7 +506,7 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                r#"{{"fetchedAtMs":1800000000000,"friends":[{{"avatar":"a_{HASH}","devices":["{}","{}"],"heard":["{}"],"id":"80351110224678912","listed":["{}"],"name":"Ada"}},{{"devices":[],"id":"18446744073709551615","name":""}}]}}"#,
+                r#"{{"fetchedAtMs":1800000000000,"friends":[{{"avatar":"a_{HASH}","devices":["{}","{}"],"heard":["{}"],"id":"80351110224678912","listed":["{}"],"mutedInvites":true,"name":"Ada"}},{{"devices":[],"id":"18446744073709551615","name":""}}]}}"#,
                 "01".repeat(32),
                 "02".repeat(32),
                 "03".repeat(32),
@@ -649,6 +671,29 @@ mod tests {
         let names: Vec<_> = friends.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["Ada", "", ""]);
         assert_eq!(Friends::parse(&friends.to_json()), Some(friends));
+    }
+
+    #[test]
+    fn a_mute_stays_in_the_file_and_through_a_refresh_and_goes_with_the_friend() {
+        let mut friends = Friends::default().refreshed(vec![seen(1, "Ada"), seen(2, "Bix")], 10);
+        let muted = |f: &Friends, id: u64| f.get(discord(id)).map(Friend::invites_muted);
+        assert!(!friends.to_json().contains("mutedInvites"), "left out");
+        assert!(friends.mute_invites(FriendId(1), true));
+        assert!(!friends.mute_invites(FriendId(1), true), "muted already");
+        assert!(!friends.mute_invites(FriendId(9), true), "not a friend");
+        assert_eq!(Friends::parse(&friends.to_json()), Some(friends.clone()));
+        let next = friends.refreshed(vec![seen(1, "Ada"), seen(2, "Bix")], 20);
+        assert_eq!(
+            (muted(&next, 1), muted(&next, 2)),
+            (Some(true), Some(false))
+        );
+        // Unfriended and back, the mute is forgotten.
+        let gone = next.refreshed(vec![seen(2, "Bix")], 30);
+        let back = gone.refreshed(vec![seen(1, "Ada")], 40);
+        assert_eq!(muted(&back, 1), Some(false));
+        let mut friends = next;
+        assert!(friends.mute_invites(FriendId(1), false));
+        assert_eq!(muted(&friends, 1), Some(false));
     }
 
     #[test]

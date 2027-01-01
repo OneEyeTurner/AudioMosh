@@ -352,6 +352,15 @@ impl DiscordStore {
         }
     }
 
+    /// Shows no more invites from `friend`, or shows them again, and saves the list.
+    pub fn mute_invites(&self, friend: FriendId, muted: bool) {
+        let mut inner = self.lock();
+        let listed = inner.state.held().is_some_and(|s| s.friends_listed);
+        if listed && inner.friends.mute_invites(friend, muted) {
+            self.files.save_friends(&inner.friends);
+        }
+    }
+
     /// What a call to a server needs of the signed-in account, with the epoch it was read in.
     fn read<T>(&self, read: impl FnOnce(&SignedIn) -> Option<T>) -> Option<(u64, T)> {
         let inner = self.lock();
