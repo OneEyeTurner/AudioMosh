@@ -8,12 +8,15 @@
 // runs at most 5 macOS jobs at once, so ci.yml tests a PR on macOS only then, or when the PR has
 // the `mac` label (docs/releasing.md, When CI waits for a runner). Main's run tests every push on
 // macOS, and `rust (macos-latest)` is not a required check, so a miss here costs a red main and
-// no more. A path is macOS code when one of its parts names the OS: macos, apple, darwin, osa,
-// or a .plist file. Add a word here when a macOS module gets a name without one.
+// no more. A changed Rust or Cargo file is macOS code when it holds `target_os = "macos"`, on
+// the base branch or in the PR: the changes job lists those files with git grep. So is a path when one of its
+// parts names the OS: macos, apple, darwin, osa, or a .plist file. A macOS module with neither,
+// gated only by its parent's `mod` line, is invisible here: give it `#![cfg(target_os = "macos")]`.
 //
-//   node changes.cjs <changed files>
+//   node changes.cjs <changed files> [<macOS files>]
 //     The changes job (.github/workflows/ci.yml). The changed files are NUL-separated, as
-//     `git diff -z --name-only --no-renames` writes them. Prints `code=true` or `code=false`, then
+//     `git diff -z --name-only --no-renames` writes them. The macOS files are NUL-separated
+//     too, each as `<commit>:<path>`, as `git grep -lz <pattern> <commit>...` writes them. Prints `code=true` or `code=false`, then
 //     `mac=true` or `mac=false`.
 "use strict";
 
@@ -22,12 +25,17 @@ const fs = require("node:fs");
 const designOnly = (paths) => paths.length > 0 && paths.every((p) => p.startsWith("docs/design/"));
 
 const MAC_WORD = /(^|[^a-z])(macos|apple|darwin|osa)([^a-z]|$)|\.plist$/i;
-const touchesMac = (paths) => paths.some((p) => MAC_WORD.test(p));
+const touchesMac = (paths, macFiles = []) => {
+  const mac = new Set(macFiles);
+  return paths.some((p) => MAC_WORD.test(p) || mac.has(p));
+};
+const list = (file) => fs.readFileSync(file, "utf8").split("\0").filter(Boolean);
 
 if (require.main === module) {
-  const paths = fs.readFileSync(process.argv[2], "utf8").split("\0").filter(Boolean);
+  const paths = list(process.argv[2]);
+  const macFiles = process.argv[3] ? list(process.argv[3]).map((f) => f.slice(f.indexOf(":") + 1)) : [];
   console.log(`code=${!designOnly(paths)}`);
-  console.log(`mac=${touchesMac(paths)}`);
+  console.log(`mac=${touchesMac(paths, macFiles)}`);
 }
 
 module.exports = { designOnly, touchesMac };

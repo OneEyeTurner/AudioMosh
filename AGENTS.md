@@ -52,7 +52,7 @@ node app/stories/smoke.mjs              # after a build: every story in Chromium
 
 ## Platforms
 
-Linux is tested on the development machine. The owner tests macOS. Windows is built in CI and tested by friends. CI tests a PR on Linux and Windows. It tests macOS on each push to `main`, and on a PR only with the `mac` label or a diff that changes macOS-only paths, because the account gets 5 macOS runners. So a macOS break shows on `main` after the merge: when you change macOS code that sits in a shared file, add the label before you push. Code for one OS lives behind `cfg(target_os = ...)` in its own module.
+Linux is tested on the development machine. The owner tests macOS. Windows is built in CI and tested by friends. CI tests a PR on Linux and Windows. It tests macOS on each push to `main`, and on a PR only with the `mac` label or a diff that changes a file with macOS-only code (a Rust or Cargo file that holds `target_os = "macos"`, or a macOS path), because the account gets 5 macOS runners. Any other macOS break shows on `main` after the merge: when you change something macOS code depends on from another file, add the label before you push. Code for one OS lives behind `cfg(target_os = ...)` in its own module.
 
 ## Workflow
 

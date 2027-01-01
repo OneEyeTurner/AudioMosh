@@ -1,4 +1,7 @@
 //! macOS: the main thread's run loop, which a command-line program must run itself.
+// lib.rs gates this module too. The cfg is here as well so CI sees that a change to this file
+// needs a macOS run (.github/scripts/changes.cjs).
+#![cfg(target_os = "macos")]
 
 use std::sync::mpsc::{self, TryRecvError};
 use std::time::{Duration, Instant};

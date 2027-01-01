@@ -57,7 +57,10 @@ jobs:
           git show HEAD^1:.github/scripts/changes.cjs >"$RUNNER_TEMP/changes.cjs"
           # A rename lists its old path too, so moving a file into docs/design/ still runs every job.
           git -c core.quotePath=false diff -z --name-only --no-renames HEAD^1 HEAD >"$RUNNER_TEMP/changed.txt"
-          node "$RUNNER_TEMP/changes.cjs" "$RUNNER_TEMP/changed.txt" >>"$GITHUB_OUTPUT"
+          # The Rust and Cargo files that hold macOS-only code, before or after the PR. Docs and
+          # scripts that only mention the cfg do not count. git grep exits 1 when it finds none.
+          git grep -lzE 'target_os *= *"macos"' HEAD^1 HEAD -- '*.rs' '*.toml' >"$RUNNER_TEMP/mac.txt" || [ $? = 1 ]
+          node "$RUNNER_TEMP/changes.cjs" "$RUNNER_TEMP/changed.txt" "$RUNNER_TEMP/mac.txt" >>"$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
   rust:
@@ -74,8 +77,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # A PR runs macOS only when it asks: the `mac` label, or a diff that changes code only
-        # macOS builds (changes.cjs). The account runs at most 5 macOS jobs at once, and on
+        # A PR runs macOS only when it asks: the `mac` label, or a diff that changes a file with
+        # macOS-only code (changes.cjs). The account runs at most 5 macOS jobs at once, and on
         # 2026-12-29 PR pushes held them all while main's dev build waited 15 minutes for a Mac
         # and was cancelled. Main and a manual run test every OS, so main's run is where a
         # macOS break shows; `rust (macos-latest)` is not a required check. A PR whose changes

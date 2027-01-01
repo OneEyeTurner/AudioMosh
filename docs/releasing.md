@@ -82,9 +82,9 @@ Of the 20, at most 5 may be macOS jobs ([GitHub's limits](https://docs.github.co
 So a PR runs `rust (macos-latest)` only when it asks:
 
 - it has the `mac` label when the push arrives (`gh api -X POST repos/OneEyeTurner/AudioMosh/issues/<PR>/labels -f 'labels[]=mac'`), or
-- its diff changes code that only macOS builds: a path with `macos`, `apple`, `darwin` or `osa` as a word, or a `.plist` (`touchesMac` in `.github/scripts/changes.cjs`, the base branch's copy).
+- its diff changes a file with macOS-only code: a `.rs` or `.toml` file that holds `target_os = "macos"` on the base branch or in the PR, or a path with `macos`, `apple`, `darwin` or `osa` as a word, or a `.plist` (`touchesMac` in `.github/scripts/changes.cjs`, the base branch's copy).
 
-Adding the label starts no run. It counts from the next push. For the commit that is already there, run `gh workflow run ci.yml --ref <branch> -f os=macos-latest`. A PR into another PR's branch has no `changes` job, so only the label asks for macOS there. Ask when a change has macOS code the path rule cannot see, such as a `cfg(target_os = "macos")` block in a shared file.
+Adding the label starts no run. It counts from the next push. For the commit that is already there, run `gh workflow run ci.yml --ref <branch> -f os=macos-latest`. A PR into another PR's branch has no `changes` job, so only the label asks for macOS there. Ask when a change can break macOS from a file the rule cannot see, such as a shared type that macOS code uses.
 
 A push to `main` and a manual run test every OS. So a macOS break now shows on `main`, in the `ci` run of the merged commit, and in the Mac half of that push's dev build. GitHub mails the failed run to whoever merged the PR, and the commit gets a red mark on `main`. `rust (macos-latest)` was never a required check, so nothing about merging changes: the required checks are `rust (ubuntu-latest)`, `rust (windows-latest)`, `build app (ubuntu-latest)` and `pr-title`, and every PR still reports them. A release is the backstop: `release.yml` needs all three platforms to build.
 
