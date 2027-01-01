@@ -13,7 +13,7 @@
 //!
 //! Nothing here comes from a peer: the ids, the families and the process list are this machine's.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::Target;
 use crate::capture::{AppInfo, AppMatch};
@@ -174,6 +174,45 @@ pub fn wanted(target: &Target, aumid: &str, procs: &[Ident]) -> bool {
         Target::Apps(ms) => belongs(aumid, procs, ms).is_some(),
         Target::Everything { except } => belongs(aumid, procs, except).is_none(),
     }
+}
+
+/// What the log says of a share's match: each media session's AUMID with the rule that took it, then
+/// the processes it was matched against. The same for the same sessions and processes in any order.
+pub fn report(target: &Target, aumids: &[String], procs: &[Ident]) -> String {
+    fn list(rows: impl Iterator<Item = String>) -> String {
+        let rows: BTreeSet<String> = rows.collect();
+        if rows.is_empty() {
+            return "none".into();
+        }
+        rows.into_iter().collect::<Vec<_>>().join(", ")
+    }
+    let sessions = aumids.iter().filter(|id| !id.trim().is_empty()).map(|id| {
+        let verdict = match target {
+            Target::Apps(ms) => match belongs(id, procs, ms) {
+                Some(why) => format!("matched: {why:?}"),
+                None => "unmatched".into(),
+            },
+            Target::Everything { except } => match belongs(id, procs, except) {
+                Some(why) => format!("excluded: {why:?}"),
+                None => "kept".into(),
+            },
+        };
+        format!("{id} {verdict}")
+    });
+    let processes = procs.iter().map(|p| {
+        format!(
+            "{} (AUMID {}, families {})",
+            p.binary.as_deref().unwrap_or("unnamed"),
+            p.packaged.as_deref().unwrap_or("none"),
+            list(p.families.iter().cloned()),
+        )
+    });
+    format!(
+        "{}; sessions: {}; processes: {}",
+        target.for_log(),
+        list(sessions),
+        list(processes)
+    )
 }
 
 #[cfg(test)]
@@ -468,5 +507,40 @@ mod tests {
         };
         assert!(!wanted(&everything, APPLE_MUSIC, &ids));
         assert!(wanted(&everything, SPOTIFY, &ids));
+    }
+
+    #[test]
+    fn a_report_names_each_session_with_its_rule_and_the_processes() {
+        let ms = [
+            AppMatch::Name("A song's title".into()),
+            AppMatch::Binary("AMPLibraryAgent".into()),
+        ];
+        let sessions = [SPOTIFY, "", APPLE_MUSIC, APPLE_MUSIC].map(String::from);
+        let read = |ms: &[AppMatch]| idents(&[], ms, &procs(MACHINE), 90, |p| package(MACHINE, p));
+        let found = read(&ms);
+        let share = Target::Apps(ms.to_vec());
+        let want = "apps [(a name), AMPLibraryAgent]; sessions: \
+             AppleInc.AppleMusicWin_nzyj5cx40ttqa!App matched: Family, \
+             SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify unmatched; processes: \
+             AMPLibraryAgent (AUMID none, families AppleInc.AppleMusicWin_nzyj5cx40ttqa)";
+        assert_eq!(report(&share, &sessions, &found), want);
+        let mut turned = sessions.clone();
+        turned.reverse();
+        assert_eq!(report(&share, &turned, &found), want, "in any order");
+
+        let except = [AppMatch::Binary("Spotify".into())];
+        let everything = Target::Everything {
+            except: except.to_vec(),
+        };
+        let said = report(&everything, &sessions, &read(&except));
+        assert!(said.starts_with(
+            "everything except [Spotify]; sessions: \
+             AppleInc.AppleMusicWin_nzyj5cx40ttqa!App kept, \
+             SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify excluded: Aumid; processes: Spotify ("
+        ));
+        assert_eq!(
+            report(&apps(&["foobar2000"]), &[], &[]),
+            "apps [foobar2000]; sessions: none; processes: none"
+        );
     }
 }

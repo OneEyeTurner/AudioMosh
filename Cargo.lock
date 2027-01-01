@@ -436,6 +436,7 @@ dependencies = [
  "mosh-core",
  "mosh-engine",
  "rand",
+ "regex",
  "rustix",
  "semver",
  "serde",

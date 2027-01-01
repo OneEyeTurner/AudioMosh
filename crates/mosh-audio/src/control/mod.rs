@@ -81,6 +81,21 @@ impl Target {
             CaptureTarget::Device(_) => None,
         }
     }
+
+    /// The target for the log. It leaves out the names apps give themselves: on Windows mpv puts
+    /// its song's title there.
+    pub fn for_log(&self) -> String {
+        let (kind, ms) = match self {
+            Target::Apps(ms) => ("apps", ms),
+            Target::Everything { except } => ("everything except", except),
+        };
+        let app = |m: &AppMatch| match m {
+            AppMatch::Binary(b) => b.clone(),
+            AppMatch::Name(_) => "(a name)".into(),
+        };
+        let apps: Vec<String> = ms.iter().map(app).collect();
+        format!("{kind} [{}]", apps.join(", "))
+    }
 }
 
 /// A media player AudioMosh paused: its bus name, and the connection that owned the name then,

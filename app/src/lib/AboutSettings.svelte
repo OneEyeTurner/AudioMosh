@@ -11,9 +11,9 @@
   let resetBtn = $state<HTMLButtonElement>();
   let cancelBtn = $state<HTMLButtonElement>();
 
-  async function open(page: "releases" | "repo") {
+  async function open(what: () => Promise<void>) {
     try {
-      await api.openPage(page);
+      await what();
     } catch (e) {
       store.toast(e instanceof Error ? e.message : String(e));
     }
@@ -57,12 +57,21 @@
 </dl>
 
 <div class="actions">
-  <button type="button" class="btn btn-sm" data-testid="settings-releases" onclick={() => void open("releases")}>
+  <button type="button" class="btn btn-sm" data-testid="settings-releases" onclick={() => void open(() => api.openPage("releases"))}>
     <Icon name="external" size={14} />Releases
   </button>
-  <button type="button" class="btn btn-sm" data-testid="settings-repo" onclick={() => void open("repo")}>
+  <button type="button" class="btn btn-sm" data-testid="settings-repo" onclick={() => void open(() => api.openPage("repo"))}>
     <Icon name="external" size={14} />Source code
   </button>
+</div>
+
+<div class="log">
+  <div class="actions">
+    <button type="button" class="btn btn-sm" data-testid="settings-show-log" aria-describedby="settings-log-help" onclick={() => void open(api.showLog)}>Show log</button>
+  </div>
+  <p class="help" id="settings-log-help">
+    If a share or the stage hand-off goes wrong, send this file to whoever is helping you. It holds the apps and devices you share, other apps with sound, the media players Windows lists and whether they matched, and capture and hand-off steps and errors. It never holds room links, sign-in tokens or song titles. Nothing is sent anywhere unless you send the file.
+  </p>
 </div>
 
 {#if confirming}
@@ -86,6 +95,8 @@
   dt { color: var(--muted); }
   dd { margin: 0; overflow-wrap: anywhere; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .log { display: flex; flex-direction: column; gap: 6px; }
+  .log p { margin: 0; }
   .confirm {
     display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; font-size: 13px;
     border: 1px solid var(--red); border-radius: var(--radius-sm); background: var(--surface-2);

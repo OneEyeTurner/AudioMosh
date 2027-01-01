@@ -225,6 +225,7 @@ const commands: Record<string, (args: Args) => unknown> = {
   set_settings: ({ settings }) => (world.settings = settings),
   reset_settings: () => (world.settings = defaultWorld().settings),
   open_page: () => {},
+  show_log: () => {},
   say: () => {},
   temper_preview: () => ({ shares: { excited: 0.4, chill: 0.3, smug: 0.2, weird: 0.1 }, line: { text: "New song! Recalibrating my antennae.", feeling: "excited" } }),
   react: () => {},

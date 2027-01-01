@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use mosh_audio::capture::{self, Capture, CaptureTarget};
 use mosh_audio::codec::FRAME_LEN;
+use mosh_audio::control::Target;
 use mosh_audio::levels::{Analyzer, BANDS, CarriedBeats, Levels, Meter, Reading};
+use mosh_audio::log;
 use mosh_audio::playback::{Playback, PlaybackHandle};
 use mosh_audio::receive::{Measured, Mixer, SeatLevels, StreamStats, TARGET_FRAMES};
 use mosh_audio::send::Sender;
@@ -625,6 +627,9 @@ fn run_source(
                     return;
                 }
                 if !cap.is_running() {
+                    log::note("capture", || {
+                        format!("source {}: the capture stopped", source.0)
+                    });
                     // It reads nothing more, and a listed source would hold the stage in silence.
                     room.intent(Intent::Unpublish(source));
                     let _ = stopped.send(SourceStopped {
@@ -765,10 +770,20 @@ impl Session {
                 Running::Tone(hz)
             }
             SourceInput::Capture(target) => {
+                let what = match Target::of(&target) {
+                    Some(apps) => apps.for_log(),
+                    None => format!("{target:?}"),
+                };
                 let cap = tokio::task::spawn_blocking(move || capture::open(target))
                     .await
-                    .context("the capture thread died")??;
-                Running::Feed(Box::new(cap))
+                    .context("the capture thread died")
+                    .and_then(|opened| Ok(opened?));
+                log::fresh();
+                log::note("capture", || match &cap {
+                    Ok(_) => format!("source {}: opened {what}", source.0),
+                    Err(e) => format!("source {}: {what} did not open: {e:#}", source.0),
+                });
+                Running::Feed(Box::new(cap?))
             }
         };
         self.publish_running(source, info, running).await
