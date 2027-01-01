@@ -192,7 +192,7 @@ pub struct DiscordId(u64);                                   // only inside a Ve
 pub fn request_message(device: &PeerId, timestamp_ms: u64) -> [u8; REQUEST_LEN]   // what a device signs to ask for a pass
 ```
 
-Only the host changes the mode. A guest's `SetMode` gets `NotHost`, because leaving Queue mode stops the playing track and Open lets anyone take the stage. Only the host sets the heir, and only to another member who is not away and does not only listen, or `BadHeir`.
+Any member changes the mode until the host locks it. The owner asked for this on 2027-01-01: "add a lock on the mode select so where anyone in the room can change the mode host can chose to lock it and then only they can change, default unlocked." `RoomState.mode_locked` is the lock, `false` in a new room. Only the host sets it, with `SetModeLock(bool)`; a guest's gets `NotHost`. While it is set, a guest's `SetMode` or `SetTurns` gets `ModeLocked`, and the host's still passes. The lock is part of the state, so it follows the room to a new host, who is then the one member it lets through. The check is in the reducer on the host, never in the app alone. Before `audiomosh/38` only the host changed the mode, because leaving Queue mode stops the playing track and Open lets anyone take the stage: a room on such a host reads as locked to every member (Peers on several versions). Only the host sets the heir, and only to another member who is not away and does not only listen, or `BadHeir`.
 
 Mode rules:
 
