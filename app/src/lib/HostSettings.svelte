@@ -160,7 +160,7 @@
   <span>
     <span class="setting-label">Members' friends can ask to join</span>
     <span class="help">While you host, your members can invite their Discord friends. Each one knocks, and you choose Admit or Deny, unless they are your Discord friend and Friends can walk in is on.</span>
-    <span class="help">It gives this computer's AudioMosh ID to your members' friends, whom you may not know, which can reveal its network address.</span>
+    <span class="help">While it is on, a friend of anyone in the room can learn this device's key, and the key does not expire when the setting is turned off. The key can reveal your network address.</span>
   </span>
 </label>
 

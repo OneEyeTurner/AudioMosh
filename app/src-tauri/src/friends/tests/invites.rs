@@ -1,6 +1,10 @@
 //! What the invite friends modal lists, what the invite cards say, and both over real loopback
 //! links.
 
+use std::net::Ipv4Addr;
+
+use iroh::RelayMode;
+use iroh::endpoint::presets;
 use mosh_core::friend::{HostTag, Invite, SeenRoom};
 use mosh_core::friend_invite::{INVITE_TTL_MS, Pending, Via};
 use mosh_core::invite::InvitePolicy;
@@ -347,6 +351,45 @@ fn blocked(view: &InviteFriendsView) -> Option<Blocked> {
     }
 }
 
+/// A friend on a build before members could invite: it answers an ask and takes no watch.
+async fn on_an_older_app(me: &Me, discord: u64) -> Pal {
+    let pal = Pal::new(discord);
+    let endpoint = iroh::Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .clear_ip_transports()
+        .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .secret_key(pal.key.clone())
+        .alpns(vec![ALPN.to_vec()])
+        .bind()
+        .await
+        .unwrap();
+    me.told
+        .hints
+        .lock()
+        .unwrap()
+        .insert(pal.device(), hint(&endpoint));
+    let pass = pass_for(discord, pal.device());
+    let answer = Msg::Answer { pass, room: None }.to_bytes();
+    tokio::spawn(async move {
+        while let Some(incoming) = endpoint.accept().await {
+            let Ok(accepting) = incoming.accept() else {
+                continue;
+            };
+            let Ok(conn) = accepting.await else { continue };
+            let Ok((mut send, _asked)) = conn.accept_bi().await else {
+                continue;
+            };
+            let len = (answer.len() as u16).to_be_bytes();
+            let _ = send.write_all(&len).await;
+            let _ = send.write_all(&answer).await;
+            let _ = send.finish();
+            conn.closed().await;
+        }
+    });
+    pal
+}
+
 /// A friend with the app open in the lobby, which lists the app under test back.
 async fn in_the_lobby(me: &Me, discord: u64) -> (Pal, Lobby) {
     let pal = Pal::new(discord);
@@ -427,12 +470,14 @@ async fn a_member_invites_a_friend_while_its_modal_shows_and_stops_asking_a_whil
         .await
         .unwrap();
     let (nova, lobby) = in_the_lobby(&me, BIX).await;
+    let echo = on_an_older_app(&me, 91).await;
     me.told.hints.lock().unwrap().insert(cy.device(), host_at);
     me.sign_in().await;
     me.befriend(&[
         (BIX, "Nova", &[nova.device()]),
         (CY, "Cy", &[cy.device()]),
         (90, "Pax", &[]),
+        (91, "Echo", &[echo.device()]),
     ])
     .await;
     let _hold = me.rail.hold().await;
@@ -455,7 +500,8 @@ async fn a_member_invites_a_friend_while_its_modal_shows_and_stops_asking_a_whil
         assert_eq!(online(&view), [], "nobody is asked with the modal shut");
         host.set_member_invite(Some(offer.join_code())).unwrap();
         page.send_modify(|p| p.open = true);
-        let view = until(&mut said, |v| blocked(v).is_none() && !online(v).is_empty()).await;
+        let both = |v: &InviteFriendsView| blocked(v).is_none() && online(v).len() == 2;
+        let view = until(&mut said, both).await;
         let InviteFriendsView::Friends {
             online: rows,
             offline,
@@ -465,18 +511,26 @@ async fn a_member_invites_a_friend_while_its_modal_shows_and_stops_asking_a_whil
             panic!("signed in");
         };
         // Cy is in the room, so it is in neither list.
-        let names: Vec<&str> = rows.iter().map(|f| f.face.name.as_str()).collect();
-        assert_eq!((names, rows[0].offer), (vec!["Nova"], Offer::Invite));
+        let shown: Vec<(&str, Offer)> = rows
+            .iter()
+            .map(|f| (f.face.name.as_str(), f.offer))
+            .collect();
+        assert_eq!(shown, [("Echo", Offer::Update), ("Nova", Offer::Invite)]);
         let off: Vec<&str> = offline.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(off, ["Pax"]);
 
         let mut asking = room.friends_seen().expect("signed in");
-        send_invite(&me.rail, &room, &rows[0].face.key)
+        // The older app would show nothing, so nothing is sent and the member hears why.
+        assert_eq!(
+            send_invite(&me.rail, &room, &rows[0].face.key).await,
+            Err("This friend's AudioMosh needs an update to take your invite.".to_owned())
+        );
+        send_invite(&me.rail, &room, &rows[1].face.key)
             .await
             .unwrap();
         page.send_modify(|p| p.sent += 1);
         until(&mut said, |v| {
-            online(v).first().is_some_and(|f| f.offer == Offer::Invited)
+            online(v).get(1).is_some_and(|f| f.offer == Offer::Invited)
         })
         .await;
         let mut pending = nova.link.invites();

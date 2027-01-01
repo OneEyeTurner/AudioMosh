@@ -28,6 +28,8 @@ use crate::presence::sleep_until_some;
 
 /// A join or a check for a card that is gone.
 pub const NO_INVITE: &str = "That invite is no longer there.";
+/// A member's invite to a friend whose app would show nothing of it.
+pub const NEEDS_UPDATE: &str = "This friend's AudioMosh needs an update to take your invite.";
 /// An invite that gets nobody in any more.
 pub const DEAD_INVITE: &str = "That invite is no longer good. Ask for a new one.";
 /// How long a join on a member's invite waits for the lobby, which opens again a moment after
@@ -325,6 +327,12 @@ pub(super) struct Inside<'a> {
     pub invited: &'a [DiscordId],
 }
 
+/// Whether any device of `friend` that answered runs an app that reads a member's invite.
+fn reads_member_invites(seen: &[Seen], friend: u64) -> bool {
+    seen.iter()
+        .any(|s| s.discord.get() == friend && s.member_invites)
+}
+
 /// Whom the member in `room` can invite: the friends who answered and are not in it, and the rest
 /// of its list. `looking` says an answer may still come.
 pub(super) fn invitable(
@@ -357,7 +365,7 @@ pub(super) fn invitable(
     let offer = |id: FriendId| {
         let theirs = |d: &DiscordId| d.get() == id.get();
         // A host's invite is read by any app that takes invites at all.
-        let reads = room.hosting || seen.iter().any(|s| theirs(&s.discord) && s.member_invites);
+        let reads = room.hosting || reads_member_invites(seen, id.get());
         match (reads, room.invited.iter().any(theirs)) {
             (false, _) => Offer::Update,
             (true, true) => Offer::Invited,
@@ -700,10 +708,14 @@ pub(super) async fn send_invite(rail: &Rail, room: &Room, key: &str) -> Res<()> 
     let seen = room
         .friends_seen()
         .ok_or("sign in with Discord to invite a friend")?;
-    let answered: Vec<DiscordId> = seen.borrow().iter().map(|s| s.discord).collect();
+    let answered = seen.borrow().clone();
     let friend = rail
-        .friend(key, answered)
+        .friend(key, answered.iter().map(|s| s.discord))
         .ok_or("could not reach this friend")?;
+    // The send would succeed, and an older app would drop the frame without a word.
+    if !room.is_host() && !reads_member_invites(&answered, friend.get()) {
+        return Err(NEEDS_UPDATE.into());
+    }
     room.invite_friend(friend).await.map_err(err)
 }
 
