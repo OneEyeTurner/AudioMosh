@@ -1,6 +1,6 @@
 # Invite friends: a modal in the room, for the host and for members
 
-Status: design, 2027-01-01. Not built. The Storybook stories under `Screens/Room` ("Invite friends: …", "Invite prompt: …") and `Screens/Lobby` draw the modal and the prompt from mock data, so the owner can look before the engine lands.
+Status: built, 2027-01-01. The Storybook stories under `Screens/Room` ("Invite friends: …", "Invite prompt: …") and `Screens/Lobby` draw the modal and the prompt from mock data.
 
 ## The problem
 
@@ -26,7 +26,7 @@ So a host can already invite, but the door to it is the third item of a menu beh
 Goals:
 
 1. One button in the room's header, **Invite friends**, for the host and for every member. It opens a modal that lists their own Discord friends: those with AudioMosh open first, with what room they are in, then everyone else with **Copy link**.
-2. A member's invite gets its friend to the host's door and no further. The friend knocks, unless they are the host's own Discord friend, who walks in. This is the rule of Join on a member's Discord profile (`invites.md`, decision 10).
+2. A member's invite gets its friend to the host's door and no further. The friend knocks, unless they are the host's own Discord friend and the host's **Friends can walk in** is on, when they walk in. This is the rule of Join on a member's Discord profile (`invites.md`, decision 10).
 3. The friend sees a prompt wherever they are in the app, in the lobby or in another room, with Join and Not now. It takes no focus and touches no audio.
 4. A friend can mute one friend's invites.
 5. No server carries an invite. The friend directory never sees a token.
@@ -53,7 +53,7 @@ sequenceDiagram
   F->>M: Fetch: pass (Nova pressed Join)
   M->>F: Code: pass, the host's key, the token
   F->>H: Hello with the token and Nova's pass
-  alt Nova is the host's Discord friend
+  alt Nova is the host's Discord friend and Friends can walk in is on
     H->>F: Welcome
   else
     H->>F: Knocking (the host sees a card: Nova, "Member invite")
@@ -69,16 +69,16 @@ Why fetch at Join, and not put the code in the invite:
 ### The host's side
 
 - A new setting, **Members' friends can ask to join** (`memberInvites` in `settings.json`, a new field, on by default). It does not need Discord presence, which is off by default, so it cannot ride on `discordJoinMembers`: an older member would put the code on its Discord profile when the host only meant it for invites. That is why the code gets a message of its own.
-- While the setting is on and this member hosts, the app keeps one invite labelled `Member invite`, by the rules the Discord code already has (`presence/offer.rs`, `Offers`): approval on, `always_ask`, `shared_knocks`, 15 minutes, a fresh one every 10 minutes, the old one retired once the gate lists the fresh one, a fresh one at once after a kick or when the setting goes off and on. `shared_knocks` puts its knocks in the same 4 places the Discord knocks share, so member invites cannot fill the room's 8 places. The panel hides it as it hides `Discord`, and link settings refuse the label.
-- The host sends it in `HostMsg::MemberInvite(Option<code>)`, the whole value, latest wins, after `Welcome` and on each change, to members that hold a seat and speak `audiomosh/36`. Not to one who only listens. It is `ProfileJoin`'s path with another name.
+- While the setting is on and this member hosts, the app keeps one invite labelled `Member invite`, by the rules the Discord code already has (`presence/offer.rs`, `Offers`, run for both by `Kept`): approval on, `always_ask`, `shared_knocks`, 15 minutes, a fresh one every 10 minutes, the old one retired once the gate lists the fresh one, a fresh one at once after a kick or when the setting goes off and on. `shared_knocks` puts its knocks in the same 4 places the Discord knocks share, so member invites cannot fill the room's 8 places. The panel hides it as it hides `Discord`, and link settings refuse the label.
+- The host sends it in `HostMsg::MemberInvite(Option<code>)`, the whole value, latest wins, after `Welcome` and on each change, to members that hold a seat and speak `audiomosh/36`. Not to one who only listens. It is `ProfileJoin`'s path with another name. The host shares only a code whose invite has approval and `always_ask`, and no command turns approval off on such an invite.
 - **Turn off all links** revokes it, and the follower makes no new one until the setting is toggled, as for Discord.
 - A host who invites a friend itself keeps the path it has (kind 3, `Invited`): that friend walks in.
 
 ### The member's side
 
 - The guest task believes a code only when it parses and the key inside is the connection's own (`conn.remote_id()`), as for `ProfileJoin`. It keeps the key and the token, never the host's string. The code never shows in `Debug`.
-- The room asks its friends who is open (`Room::friends_seen`) for any signed-in member while the modal is open, and for a minute after. Today only a host's room asks.
-- `Room::invite_friend` on a guest: refuses with no code ("The host has turned member invites off"), in a full room, and for a friend already here. Otherwise it notes the friend in `Sent` (the Discord id, for 5 minutes, at most 64, the oldest pushed out) and sends the invite frame to each of the friend's devices.
+- The room asks its friends who is open (`Room::friends_seen`) for any signed-in member while the modal is open, and for a minute after. A host's room asks all along.
+- `Room::invite_friend` on a guest: refuses with no code ("The host has not let members invite friends"), in a full room, and for a friend already here. The app also refuses a friend whose app would show nothing of it. Otherwise it notes the friend in `Sent` (the Discord id, for 5 minutes, at most 64, the oldest pushed out) and sends the invite frame to each of the friend's devices.
 - A fetch is answered only while all of these hold: the pass verifies against the connection's key, the account is on the member's friends list, and the member holds a code now. Anything else is the link's silent close. The member need not have invited the friend first (decided 2027-01-01, the owner: "people who can see you can join your room"): a friend who sees the member's room in their lobby can ask for the code too, which is what **Ask to join** on that row uses (#328's follow-up). `Sent` only draws the row's Invited chip. The link's per-device limiter (4, then one every 15 s) bounds fetches, and a fetch changes nothing on the member.
 - Leaving the room, a lost host, or becoming the host drops `Sent` and the code.
 
@@ -120,10 +120,10 @@ The friend on the older build sees nothing, which is why the row says so and sen
 - **Where.** `friends://invites` already reaches every page. The lobby keeps its cards. In a room the same card shows in the band under the header where knock cards show, under them.
 - **What it says.** The friend's picture and name from this device's own list, then "invited you to their room · 3/16" for a host, "invited you to Ada's room · 3/16" for a member whose host is a friend who answers, and "invited you to a room · 3/16" otherwise. Under a member's invite for a host who is not a friend: "You may need to wait for the host to let you in."
 - **Buttons.** **Join**, **Not now**, and a small menu with **Mute invites from Bix**.
-- **Join from a room.** Joining leaves the room the friend is in, as **Leave** does. A member leaves at once. A host with others in the room gets one more press: "Join and hand your room to Bix?", or "Join and end your room for 2 others?" when nobody can take it over. Before the leave, the app checks that the invite still stands: for a member's invite it fetches the code, and for a host's it asks the host over the friend link. A dead invite then costs nothing. A knock the new host denies still leaves the friend in the lobby.
-- **No focus, no sound.** The card is `role="status"`, which a screen reader reads when it is idle. Nothing moves focus to it, it opens no window and plays no sound, so audio keeps playing. The window asks for attention in the taskbar or dock, at most once every 30 seconds, as a knock does; that raises nothing.
+- **Join from a room.** Joining leaves the room the friend is in, as **Leave** does (`check_friend_invite` asks first, then the page leaves). A member leaves at once. A host with others in the room gets one more press: "Join and hand your room to Bix?", or "Join and end your room for 2 others?" when nobody can take it over. Before the leave, the app checks that the invite still stands: for a member's invite it fetches the code, and for a host's it asks the host over the friend link. A dead invite then costs nothing. A knock the new host denies still leaves the friend in the lobby.
+- **No focus, no sound.** The card is `role="status"`, which a screen reader reads when it is idle. Nothing moves focus to it, it opens no window and plays no sound, so audio keeps playing. The window asks for attention in the taskbar or dock, at most once every 30 seconds for invites, counted apart from knocks; that raises nothing.
 - **Limits.** One invite per friend, 3 from one friend in 10 minutes, 5 minutes each (`Inbox`, unchanged). Each invite connection first passes the link's per-device limiter.
-- **Mute.** `mutedInvites` in `friends.json` beside the friend, a new field. A muted friend's invite is still counted by the inbox and never shown. The sender is not told: their row reads Invited either way. Settings, Discord, lists the muted friends with **Unmute** (`muted_invites` gives the page their faces, `unmute_friend_invites` takes a face key). Unfriending forgets the mute.
+- **Mute.** `mutedInvites` in `friends.json` beside the friend, a new field. A muted friend's invite is still counted by the inbox and never shown, and muting drops the one that stands. The sender is not told: their row reads Invited either way. Settings, Discord, lists the muted friends with **Unmute** (`muted_invites` gives the page their faces, `unmute_friend_invites` takes a face key). Unfriending forgets the mute.
 - **An invite ends** after 5 minutes, when its room closes, when the host changes, when the inviter leaves, and on Not now. A Join the room turns away says "That invite is no longer good."
 
 ## The modal
@@ -137,7 +137,7 @@ Opened by **Invite friends** in the header, for everyone. The host's chevron men
 | **Not online** | Every other friend on the list, by name | Copy link |
 
 - **Search** at the top filters both sections by name and handle. Past 8 rows a section folds into "Show 12 more".
-- **Copy link** copies the `audiomosh.party` link: the host's own link as the header's button makes it, and for a member the link of the member code. A member's link makes everyone knock. The footer has one **Copy link** for anyone who is not on the list.
+- **Copy link** copies the `audiomosh.party` link: the host's own link as the header's button makes it, and for a member the link of the member code. A member's link makes everyone knock, the host's own friend aside while **Friends can walk in** is on. The code in it is replaced every 10 minutes and the old one stops at once, so a member's link works for at most 10 minutes, and the toast says so. The footer has one **Copy link** for anyone who is not on the list.
 - **A member whose host turned member invites off**, or whose host runs an older app, sees the list with every button off and "The host has not let members invite friends."
 - **A full room**: "Room is full. You can invite a friend when someone leaves."
 - **Keyboard and names.** A `<dialog>` opened with `showModal`, labelled by its title. Focus starts in the search box and Escape closes. Each button names its friend ("Invite Echo", "Copy a link for Pax"). The list is a `<ul>`, each section a labelled region, and the count of results is a polite live region.
@@ -151,7 +151,7 @@ Opened by **Invite friends** in the header, for everyone. The host's chevron men
 | Can an invite be forged in a friend's name? | Only with that friend's pass and device key |
 | Can an invite be replayed? | A recorded frame is useless on another connection: the pass names one device key and QUIC proves the connection's. The sender itself can resend, inside the rate |
 | Can a fetch be forged or replayed? | Same rule. Any verified friend of the member may fetch while the host's setting is on, invited or not. It gets them to the host's door, where the gate decides |
-| Can a member's invite skip the host's gate? | No. The member holds one token, and its invite is `always_ask`: every device knocks, a known one too. Only the gate's friend rule lets someone walk in, and it reads the host's own list |
+| Can a member's invite skip the host's gate? | No. The member holds one token, and its invite is `always_ask`: every device knocks, a known one too. The host shares no code whose invite would skip the knock. Only the gate's friend rule lets someone walk in, while **Friends can walk in** is on or the host has invited them, and it reads the host's own list |
 | What does the friend of a member learn? | The host's device key and a knock-only token that dies within 15 minutes, whenever they ask while the member is in the room. That is what Join on a member's profile gives anyone who can see it on Discord, here given only to the member's verified friends. The setting's help text says what that exposes: while it is on, a friend of anyone in the room can learn this device's key, and the key does not expire when the setting is turned off |
 | Can a kicked member keep inviting? | A kick rotates the code at once and the kicked member is sent nothing (`Router::holds`), as for `ProfileJoin` |
 | Can a member flood the host with knocks? | At most 4 knocks wait through all shared invites together, a denied device waits 10 minutes, and the host can turn the setting off |
@@ -165,7 +165,7 @@ Nothing logs a code, a token or a pass.
 |---|---|
 | New host, older member | The member is sent no `MemberInvite`. It has no modal |
 | Older host, new member | No code arrives. The modal says the host has not let members invite |
-| New member, older friend | The watch settles on 34 or 33. The row says "Needs an update" |
+| New member, older friend | The watch settles on 34 or 33. The row says "Needs an update", and `invite_friend` refuses |
 | Older host or member, new friend | Kind 3 as today. The new prompt shows it |
 | New build writes `memberInvites`, `mutedInvites`; v0.4.0 reads | Unknown fields, ignored |
 
