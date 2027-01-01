@@ -58,6 +58,9 @@ pub enum Cmd {
         /// Examples: `in-turn`, `snake:2`, `in-turn,time:30,cut`. Not with `--mode`.
         #[arg(long, value_name = "SPEC", value_parser = parse_turns, conflicts_with = "mode")]
         turns: Option<TurnRule>,
+        /// Lock the mode once hosting, so only this host changes it. By default any member may.
+        #[arg(long)]
+        lock_mode: bool,
         /// The invite admits new people for this many minutes, 1 to 10080. By default it lasts
         /// as long as the room.
         #[arg(long, value_name = "MINUTES", value_parser = clap::value_parser!(u64).range(1..=10_080))]
@@ -152,8 +155,10 @@ pub struct Common {
     /// default its first share, else its queue), `leave-stage [<source>|queue]` frees it
     /// (by default this member's own seat), `seat-level <member> <source> <0-100>` sets any seat's
     /// level for the whole room. In any mode, `stage-level <0-200>`
-    /// sets this member's own level for the stage, which no one else hears. With `join -`, the
-    /// ticket's line comes first.
+    /// sets this member's own level for the stage, which no one else hears.
+    /// `mode open|elected|queue|multi|rr:<secs>` asks for a mode, and the host's `lock-mode` and
+    /// `unlock-mode` say whether only the host may. With `join -`, the ticket's line comes
+    /// first.
     #[arg(long)]
     pub keys_from_stdin: bool,
     /// Favorite each song that goes on stage, once, so the host tells its owner, and say so to the
@@ -642,6 +647,8 @@ pub enum Command {
     LeaveStage(Option<SourceId>),
     SeatLevel { key: StreamKey, level: u8 },
     StageLevel { gain: f32 },
+    Mode(ModeKind),
+    LockMode(bool),
 }
 
 fn parse_source(s: &str) -> Result<SourceId> {
@@ -682,12 +689,16 @@ pub fn parse_command(line: &str) -> Result<Command> {
         ["stage-level", level] => Command::StageLevel {
             gain: f32::from(parse_percent(level, 200)?) / 100.0,
         },
+        ["mode", mode] => Command::Mode(parse_mode(mode)?),
+        ["lock-mode"] => Command::LockMode(true),
+        ["unlock-mode"] => Command::LockMode(false),
         _ => match parse_key(line) {
             Ok(key) => Command::Press(key),
             Err(_) => bail!(
                 "a command is next, previous, play-pause, join-stage [<source>|queue], \
-                 leave-stage [<source>|queue], seat-level <member> <source> <0-100> or \
-                 stage-level <0-200>"
+                 leave-stage [<source>|queue], seat-level <member> <source> <0-100>, \
+                 stage-level <0-200>, mode open|elected|queue|multi|rr:<secs>, lock-mode or \
+                 unlock-mode"
             ),
         },
     })
@@ -777,6 +788,13 @@ mod tests {
             ),
             ("stage-level 150", Command::StageLevel { gain: 1.5 }),
             ("stage-level 0", Command::StageLevel { gain: 0.0 }),
+            ("mode queue", Command::Mode(ModeKind::Queue)),
+            (
+                "mode rr:20",
+                Command::Mode(ModeKind::RoundRobin { turn_ms: 20_000 }),
+            ),
+            ("lock-mode", Command::LockMode(true)),
+            ("unlock-mode", Command::LockMode(false)),
         ] {
             assert_eq!(parse_command(line).unwrap(), want, "{line}");
         }
@@ -791,6 +809,10 @@ mod tests {
             "stage-level 201",
             "stage-level",
             "leave",
+            "mode",
+            "mode disco",
+            "mode rr:1",
+            "lock-mode now",
         ] {
             assert!(parse_command(bad).is_err(), "{bad:?}");
         }
@@ -1312,6 +1334,13 @@ mod tests {
             ]
         );
         assert!(!common.play_queue);
+        for (flags, want) in [(&[][..], false), (&["--lock-mode"][..], true)] {
+            let c = Cli::try_parse_from(["mosh", "host"].iter().chain(flags)).unwrap();
+            let Cmd::Host { lock_mode, .. } = c.cmd else {
+                panic!()
+            };
+            assert_eq!(lock_mode, want, "{flags:?}");
+        }
         let c = Cli::try_parse_from([
             "mosh",
             "join",

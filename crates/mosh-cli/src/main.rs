@@ -105,6 +105,7 @@ async fn cli() -> Result<()> {
         Cmd::Host {
             mode,
             turns,
+            lock_mode,
             invite_expires,
             invite_uses,
             member_invites,
@@ -131,6 +132,9 @@ async fn cli() -> Result<()> {
             }
             if let Some(rule) = turns {
                 room.set_turns(rule);
+            }
+            if lock_mode {
+                room.intent(Intent::SetModeLock(true));
             }
             run(room, common, says, Duration::ZERO).await?;
         }
@@ -288,8 +292,9 @@ fn describe(s: &RoomState) -> String {
         seats.join(",")
     };
     let host = host_name(s);
+    let locked = if s.mode_locked { " (locked)" } else { "" };
     format!(
-        "host {host:?}, members {members:?}, mode {:?}, stage {stage}",
+        "host {host:?}, members {members:?}, mode {:?}{locked}, stage {stage}",
         s.mode
     )
 }
@@ -815,6 +820,15 @@ fn command(session: &Session, line: &str) {
         Command::StageLevel { gain } => {
             session.set_stage_gain(gain);
             eprintln!("stage level {}%", (session.stage_gain() * 100.0).round());
+        }
+        Command::Mode(kind) => {
+            room.intent(Intent::SetMode(kind));
+            eprintln!("asked for mode {kind:?}");
+        }
+        Command::LockMode(locked) => {
+            room.intent(Intent::SetModeLock(locked));
+            let ask = if locked { "lock" } else { "unlock" };
+            eprintln!("asked to {ask} the mode");
         }
     }
 }
@@ -1372,6 +1386,12 @@ mod tests {
         s.mode = Mode::Multi;
         assert!(
             describe(&s).ends_with(r#"mode Multi, stage ada:0@100%,bo:0@35% by "ada""#),
+            "{}",
+            describe(&s)
+        );
+        s.mode_locked = true;
+        assert!(
+            describe(&s).contains("mode Multi (locked), stage ada:0@100%"),
             "{}",
             describe(&s)
         );
