@@ -178,7 +178,8 @@ jobs:
   downgrade:
     name: last stable reads our files
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    # A manual run of one OS is only the rust job on that runner, so it stays cheap.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (inputs.os || 'all') == 'all' }}
     runs-on: ubuntu-latest
     # Slowest passing: 16.3 minutes. Its apt install can stall as the rust job's did.
     timeout-minutes: 60
@@ -208,7 +209,8 @@ jobs:
   build-app:
     name: build app (ubuntu-latest)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    # A manual run of one OS is only the rust job on that runner, so it stays cheap.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (inputs.os || 'all') == 'all' }}
     runs-on: ubuntu-latest
     # Slowest passing: 39.3 minutes, 35.4 of them in the apt install.
     timeout-minutes: 60
