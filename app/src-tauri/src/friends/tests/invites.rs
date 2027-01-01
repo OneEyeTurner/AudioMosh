@@ -993,13 +993,14 @@ async fn a_join_and_the_cards_never_wait_on_each_other() {
     rig.bix_invites(&me, me.opens().await).await;
     let follow = spawn(follow_invites(me.rail.clone(), |_, _| {}));
     let (tx, done) = std::sync::mpsc::channel();
+    let runtime = tokio::runtime::Handle::current();
     for n in 0..3 {
-        let (rail, tx) = (me.rail.clone(), tx.clone());
+        let (rail, tx, runtime) = (me.rail.clone(), tx.clone(), runtime.clone());
         std::thread::spawn(move || {
             for _ in 0..300_000 {
                 match n {
                     0 => drop(rail.0.seen.send_replace(Vec::new())),
-                    _ => drop(rail.door_to_ask("00")),
+                    _ => drop(runtime.block_on(rail.ticket_to_ask("00"))),
                 }
             }
             let _ = tx.send(());

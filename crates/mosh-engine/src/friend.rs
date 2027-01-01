@@ -594,9 +594,15 @@ impl Lobby {
     /// The code to knock with at the host of the room `seen` is a guest in, fetched from that
     /// friend with no invite from them, for a person who asked to join the room the lobby shows.
     /// `None` when the friend's app gives no code, or gives one for another host than the one
-    /// its answer named.
-    pub async fn fetch_seen(&self, seen: &Seen) -> Option<MemberCode> {
-        self.link.fetch_seen(&self.endpoint, seen).await
+    /// its answer named. The fetch borrows nothing of the lobby, so a caller need not keep the
+    /// lobby from closing while it runs: a lobby that closes, or a link that is revoked, ends it
+    /// with `None`.
+    pub fn fetch_seen(
+        &self,
+        seen: &Seen,
+    ) -> impl Future<Output = Option<MemberCode>> + Send + 'static {
+        let (link, endpoint, seen) = (self.link.clone(), self.endpoint.clone(), *seen);
+        async move { link.fetch_seen(&endpoint, &seen).await }
     }
 
     /// Whether a host's `invite` still stands. As [`Room::host_invite_stands`].

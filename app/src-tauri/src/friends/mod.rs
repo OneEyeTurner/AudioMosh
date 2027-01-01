@@ -146,6 +146,17 @@ struct Now {
     asked: Option<(String, RoomTicket)>,
 }
 
+/// What the rail finds for a room someone asked to join, read while the lobby is held.
+enum Found {
+    Ticket(Option<RoomTicket>),
+    /// The code a friend in the room gives, still to be fetched.
+    Fetch(BoxFuture<Option<mosh_core::friend::MemberCode>>),
+    /// The open lobby shows no such room.
+    Gone,
+    /// The lobby is shut or has heard from nobody yet: only the room asked last has a ticket.
+    Asked,
+}
+
 /// What [`Rail::reconcile`] moves, one caller at a time.
 #[derive(Default)]
 struct Held {
@@ -275,27 +286,36 @@ impl Rail {
 
     /// What to dial for a join of the room `key` that the person asked for: the host's key
     /// with the asking token when the host is a friend who answers, and else the code that a
-    /// friend in the room gives, fetched now through the open lobby. While the lobby has heard
-    /// from nobody since it opened again, the room asked last still has its ticket, so Knock
-    /// again works right after a knock timed out. A link that ended gives none. Call it before
-    /// the join takes its hold, which shuts the lobby.
+    /// friend in the room gives, fetched now through the open lobby. While the lobby is shut, or
+    /// has heard from nobody since it opened again, the room asked last still has its ticket, so
+    /// Knock again works right after a knock timed out. A link that ended gives none, and
+    /// forgets that ticket. Call it before the join takes its hold, which shuts the lobby. The
+    /// fetch runs with nothing of the rail held, so it delays no sign-out, Host or Join.
     pub async fn ticket_to_ask(&self, key: &str) -> Option<RoomTicket> {
         self.link()?;
-        let ticket = match self.door(key) {
-            Some(Door::Host(host)) => RoomTicket::asking(host),
-            Some(Door::Through(friend)) => {
-                let held = self.0.state.lock().await;
-                let code = held.lobby.as_ref()?.lobby.fetch_seen(&friend).await?;
-                RoomTicket::of_member_code(code)
+        let found = {
+            let held = self.0.state.lock().await;
+            // What a shut lobby last saw is stale, and one just opened has seen nobody yet.
+            match (&held.lobby, self.door(key)) {
+                (Some(_), Some(Door::Host(host))) => Found::Ticket(RoomTicket::asking(host)),
+                (Some(open), Some(Door::Through(friend))) => {
+                    Found::Fetch(Box::pin(open.lobby.fetch_seen(&friend)))
+                }
+                (Some(_), None) if !self.0.seen.borrow().is_empty() => Found::Gone,
+                _ => Found::Asked,
             }
-            None => {
-                let unheard = self.0.seen.borrow().is_empty();
+        };
+        let ticket = match found {
+            Found::Ticket(ticket) => ticket,
+            Found::Fetch(code) => code.await.and_then(RoomTicket::of_member_code),
+            Found::Gone => None,
+            Found::Asked => {
                 let asked = self.now().asked.clone();
-                return asked
-                    .filter(|(room, _)| unheard && room == key)
-                    .map(|a| a.1);
+                return asked.filter(|(room, _)| room == key).map(|a| a.1);
             }
         }?;
+        // Signed out while the friend answered: the ticket is nobody's now.
+        self.link()?;
         self.now().asked = Some((key.to_owned(), ticket.clone()));
         Some(ticket)
     }
@@ -346,9 +366,12 @@ impl Rail {
     async fn unlink(&self, held: &mut Held) {
         // Before the wait for the lobby to close: a signed-out app answers nobody and shows
         // no rail from this moment.
-        self.now()
-            .link
-            .send_if_modified(|link| link.take().is_some());
+        {
+            let mut now = self.now();
+            now.link.send_if_modified(|link| link.take().is_some());
+            // A ticket asked with under this account is not the next one's to use.
+            now.asked = None;
+        }
         if let Some(linked) = held.linked.take() {
             linked.link.revoke();
             linked.learning.abort();

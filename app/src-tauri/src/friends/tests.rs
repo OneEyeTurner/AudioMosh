@@ -639,6 +639,8 @@ async fn a_friends_open_room_shows_and_the_rail_names_the_door_to_it() {
     let host = Some(EndpointId::from_bytes(&device_of(&bix).0).unwrap());
     assert_eq!(asks(&rooms[0].key).await, host);
     let hold = me.rail.hold().await;
+    assert_eq!(asks(&rooms[0].key).await, host, "while the lobby is shut");
+    assert_eq!(asks("00").await, None);
     drop(hold);
     me.opens().await;
     assert_eq!(asks(&rooms[0].key).await, host);
@@ -648,6 +650,12 @@ async fn a_friends_open_room_shows_and_the_rail_names_the_door_to_it() {
     me.rail.reconcile().await;
     assert_eq!(me.rail.door(&rooms[0].key), None);
     assert!(me.rail.ticket_to_ask(&rooms[0].key).await.is_none());
+    // Signed in again, before the lobby has heard from anyone: the old ticket is forgotten.
+    *me.told.pass.lock().unwrap() = Some(pass_for(ADA, me.device()));
+    me.rail.reconcile().await;
+    if me.rail.door(&rooms[0].key).is_none() {
+        assert!(me.rail.ticket_to_ask(&rooms[0].key).await.is_none());
+    }
 }
 
 #[tokio::test]
