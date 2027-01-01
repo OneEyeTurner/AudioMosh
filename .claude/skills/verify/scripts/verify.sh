@@ -583,7 +583,7 @@ for path in sys.argv[1:]:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(48000); w.writeframes(x.tobytes())
 PY
   launch_mosh none /dev/null "$OUT/b-host.fifo" "$OUT/b-host.err" \
-    host --name h --publish tone:440 --queue "$OUT/b-host-track.wav" --relays disabled --identity "$SECRET/b-host.key" --duration 60
+    host --name h --publish tone:440 --lock-mode --queue "$OUT/b-host-track.wav" --relays disabled --identity "$SECRET/b-host.key" --duration 60
   local host=$LAUNCHED
   wait_for 30 has_file "$SECRET/b.ticket"; check "B mosh host ready (ticket issued)" $?
   [ -s "$SECRET/b.ticket" ] || return
@@ -604,11 +604,11 @@ PY
   check "B app exit 0" "$rc" "exit $rc"
   grep -q '^E2E MASKED type=password$' "$log"; check "B the ticket field masks the pasted ticket" $?
   grep -q '^E2E JOINED' "$log"; check "B app joined the room" $?
-  grep -q '^E2E MODE locked=true why=.' "$log"; check "B a guest sees the mode locked, with the reason" $? "$(grep '^E2E MODE ' "$log")"
-  grep -q '^E2E RULE expanded=true rule=..* who=The host sets the mode\.$' "$log"
-  check "B a guest's mode chip opens the room's rule, and says the host sets the mode" $? "$(grep '^E2E RULE ' "$log")"
-  grep -q '^E2E MODE_REFUSED toasts=.*Only the host can do that\..* mode=open$' "$log"
-  check "B the host refuses a guest's mode change" $? "$(grep '^E2E MODE_REFUSED' "$log")"
+  grep -q '^E2E MODE locked=true why=.' "$log"; check "B a guest of a host that locked the mode sees it locked, with the reason" $? "$(grep '^E2E MODE ' "$log")"
+  grep -q '^E2E RULE expanded=true rule=..* who=Only the host can change the mode\.$' "$log"
+  check "B a guest's mode chip opens the room's rule, and says only the host can change the mode" $? "$(grep '^E2E RULE ' "$log")"
+  grep -q '^E2E MODE_REFUSED toasts=.*The host locked the mode\..* mode=open$' "$log"
+  check "B the host that locked the mode refuses a guest's mode change" $? "$(grep '^E2E MODE_REFUSED' "$log")"
   grep -q '^E2E MY_QUEUE failed=0 mine=Your queue|b-my-track host=Queue|b-host-track panel=b-my-track$' "$log"
   check "B in Open mode the app's queue lists only its own track, and the host's waits on the host's row" $? "$(grep '^E2E MY_QUEUE' "$log")"
   local st; st=$(grep '^E2E STATS' "$log")
@@ -1756,9 +1756,9 @@ run_app_hands_over() {
   check "M Make host now opens the confirm, and the focus moves to Make guest host" $? "$(grep '^E2E CONFIRM' "$log")"
   grep -q '^"ada" handed the room to "guest"\.$' "$peer_err"; check "M the guest prints that ada handed the room to it" $? "$(grep 'handed the room' "$peer_err")"
   [ -s "$SECRET/m-new.ticket" ]; check "M the new host makes an invite of its own" $?
-  local want='host=guest me=0:ada share=live copyInvite=false modeChip=false why="The host sets the mode" hostMenu=false next=0:"You host the room when guest leaves"'
+  local want='host=guest me=0:ada share=live copyInvite=false modeChip=true why=none hostMenu=false next=0:"You host the room when guest leaves"'
   [ "$(sed -n 's/^E2E HANDED \(.*\) stage=.*/\1/p' "$log")" = "$want" ] && [ "$(sed -n 's/^E2E STILL \(.*\) stage=.*/\1/p' "$log")" = "$want" ]
-  check "M the app's view names the guest as host, itself at index 0 and Next host, its 523 Hz share live, with no Copy invite link, no host menus, and a mode chip that only shows the mode" $? "$(grep -E '^E2E (HANDED|STILL)' "$log" | cut -c1-200)"
+  check "M the app's view names the guest as host, itself at index 0 and Next host, its 523 Hz share live, with no Copy invite link, no host menus, and a mode chip that still picks the mode, since the new host did not lock it" $? "$(grep -E '^E2E (HANDED|STILL)' "$log" | cut -c1-200)"
   grep -q '^E2E HANDED .* confirm=false toasts=\["guest is the host now\. You are still in the room\."\]$' "$log"
   check "M the toast reads: guest is the host now. You are still in the room." $? "$(grep '^E2E HANDED' "$log" | sed 's/.* toasts=/toasts=/')"
   grep -q '^E2E STILL .* rx=true tx=true$' "$log"; check "M the app still sent and received packets" $? "$(grep '^E2E STILL' "$log" | sed 's/.* rx=/rx=/')"

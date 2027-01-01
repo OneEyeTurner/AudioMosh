@@ -151,7 +151,7 @@ SHOTS=(
   "A a-elected-other Elected, the guest on stage, and its queue with a vote button"
   "A a-elected-me Elected, the app's own share on stage"
   "A a-queue-other Queue, the guest's queued track on stage"
-  "B b-rule a guest's mode chip, opened: the room's rule in one sentence, and that the host sets the mode"
+  "B b-rule a guest's mode chip, opened: the room's rule in one sentence, and that only the host can change the mode, in a room whose host locked it"
   "B b-visual the stage card of a new install while mosh host plays 440 Hz: Halo + Ribbons, the default look"
   "B b-bars the stage card while mosh host plays 440 Hz: the bars stand at the tone's band, not a canned animation"
   "C c-move the queue dropdown after the host moved the guest's song above its own next one, with the grip on every song but the one that plays, and the refusal of a move of that song"
