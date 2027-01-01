@@ -331,7 +331,7 @@ mod tests {
     fn exe(b: &str) -> Ident {
         Ident {
             binary: Some(b.into()),
-            packaged: None,
+            ..Ident::default()
         }
     }
 
@@ -364,6 +364,7 @@ mod tests {
         let store = Ident {
             binary: Some("Spotify".into()),
             packaged: Some(STORE.into()),
+            families: Vec::new(),
         };
         assert_eq!(
             names(players(&spotify, &sessions, &[store], &own)),

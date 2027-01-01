@@ -27,7 +27,7 @@ use super::{
     Answer, ArtRef, Found, MAX_ART_SOURCE, Meta, Now, PlayingError, Target, Timeline,
     first_playing, found, shows_paused, smtc_timeline, winrt_ticks,
 };
-use crate::control::windows::{ident, idents, own_binary};
+use crate::control::windows::{idents, own_ident};
 use crate::winrt::{Mta, wait};
 
 /// One SMTC call.
@@ -54,7 +54,7 @@ pub fn read(target: &Target) -> Result<Option<Now>, PlayingError> {
         // AudioMosh's own sessions are never a share's.
         Target::Everything { except } => {
             let mut procs = idents(except);
-            procs.push(ident(std::process::id(), own_binary()));
+            procs.push(own_ident());
             procs
         }
     };
