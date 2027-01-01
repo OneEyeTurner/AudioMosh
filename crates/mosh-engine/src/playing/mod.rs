@@ -18,6 +18,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use mosh_audio::log;
 use mosh_audio::playing as reader;
 use mosh_core::ids::SourceId;
 use mosh_core::playing::{self, Art, Playing};
@@ -221,8 +222,8 @@ impl Switch {
 enum Read {
     Song(Now),
     Nothing,
-    /// It failed or took too long: what shows stays.
-    Failed,
+    /// It failed or took too long, and why: what shows stays.
+    Failed(String),
 }
 
 /// What one round found: the song, and where it stood when the player was asked.
@@ -282,7 +283,16 @@ async fn watch_share(
         let heard = if *switch.show.borrow_and_update() {
             let work = async {
                 let at = Instant::now();
-                match read(&reader, &target, &mut pending).await {
+                let read = read(&reader, &target, &mut pending).await;
+                log::changed("playing", &source.0.to_string(), || {
+                    let found = match &read {
+                        Read::Song(_) => "has a song",
+                        Read::Nothing => "has no song",
+                        Read::Failed(why) => why,
+                    };
+                    format!("source {}, {}: {found}", source.0, target.for_log())
+                });
+                match read {
                     Read::Song(now) => {
                         let paused = now.song.paused;
                         let song = song(now.song, &reader, &mut cache).await;
@@ -297,7 +307,7 @@ async fn watch_share(
                         Some(Heard { song, progress, at })
                     }
                     Read::Nothing => Some(Heard::nothing()),
-                    Read::Failed => None,
+                    Read::Failed(_) => None,
                 }
             };
             tokio::select! {
@@ -356,19 +366,20 @@ async fn read(
     pending: &mut Option<JoinHandle<Result<Option<Now>, PlayingError>>>,
 ) -> Read {
     if pending.as_ref().is_some_and(|h| !h.is_finished()) {
-        return Read::Failed;
+        return Read::Failed("an earlier read still hangs".into());
     }
     let (reader, target) = (reader.clone(), target.clone());
     let handle = pending.insert(tokio::task::spawn_blocking(move || reader.now(&target)));
     let Ok(done) = tokio::time::timeout(READ_TIMEOUT, handle).await else {
-        return Read::Failed;
+        return Read::Failed("the read took too long".into());
     };
     *pending = None;
     match done {
         Ok(Ok(Some(now))) => Read::Song(now),
         // A system that cannot tell shows nothing.
         Ok(Ok(None) | Err(PlayingError::Unsupported)) => Read::Nothing,
-        Ok(Err(PlayingError::Backend(_))) | Err(_) => Read::Failed,
+        Ok(Err(PlayingError::Backend(why))) => Read::Failed(why),
+        Err(_) => Read::Failed("the read panicked".into()),
     }
 }
 

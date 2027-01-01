@@ -28,6 +28,7 @@ use super::{
     first_playing, found, shows_paused, smtc_timeline, winrt_ticks,
 };
 use crate::control::windows::{idents, own_ident};
+use crate::log;
 use crate::winrt::{Mta, wait};
 
 /// One SMTC call.
@@ -94,12 +95,22 @@ fn sessions() -> Result<impl Iterator<Item = (Session, String)>, PlayingError> {
     }))
 }
 
+/// Notes which media sessions are the share's, when that changes. `procs` holds AudioMosh's own
+/// process for a share of everything, so the song's read and the hand-off note the same text.
+pub(crate) fn log_sessions(target: &Target, aumids: impl Iterator<Item = String>, procs: &[Ident]) {
+    log::changed("playing", &format!("{target:?}"), || {
+        aumid::report(target, &aumids.collect::<Vec<_>>(), procs)
+    });
+}
+
 fn read_on_mta(target: &Target, procs: &[Ident]) -> Result<Option<Now>, PlayingError> {
     let _mta = Mta::init().map_err(backend)?;
     let paused_shows = shows_paused(target);
     let deadline = Instant::now() + BUDGET;
+    let sessions: Vec<(Session, String)> = sessions()?.collect();
+    log_sessions(target, sessions.iter().map(|(_, id)| id.clone()), procs);
     // A session that does not say which app it is cannot be told to be the share's.
-    let shared = sessions()?.filter_map(|(session, id)| {
+    let shared = sessions.into_iter().filter_map(|(session, id)| {
         aumid::wanted(target, &id, procs).then(|| ask(&session, id, paused_shows, deadline))
     });
     first_playing(shared)

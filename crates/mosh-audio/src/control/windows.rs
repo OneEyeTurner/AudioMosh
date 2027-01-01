@@ -13,7 +13,7 @@
 //! Windows control is in this file.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Once;
 use std::time::Duration;
 
@@ -40,6 +40,8 @@ use super::{
 };
 use crate::capture::windows::PackageString;
 use crate::capture::{self, AppInfo, AppMatch, CaptureTarget, loopback, selected};
+use crate::log;
+use crate::playing;
 use crate::playing::aumid::{self, Ident, Package};
 use crate::winrt::{Mta, wait};
 
@@ -117,13 +119,18 @@ impl Smtc {
 
     /// The share's players among the sessions there are now.
     fn players(&self, target: &Target) -> Result<Vec<PlayerRef>, ControlError> {
-        let procs = match target {
+        let mut procs = match target {
             Target::Apps(ms) => idents(ms),
             Target::Everything { except } => idents(except),
         };
         let own = own_ident();
         let aumids: Vec<String> = self.sessions()?.into_iter().map(|(id, _)| id).collect();
-        Ok(smtc::players(target, &aumids, &procs, &own))
+        let players = smtc::players(target, &aumids, &procs, &own);
+        if let Target::Everything { .. } = target {
+            procs.push(own);
+        }
+        playing::windows::log_sessions(target, aumids.into_iter(), &procs);
+        Ok(players)
     }
 
     /// The sessions as players for the shared rules.
@@ -392,7 +399,15 @@ pub fn unmute(muted: &Muted) -> Result<Unmuted, ControlError> {
 
 /// The processes of the apps `ms` picks: those that play, and those `ms` names that run.
 pub(crate) fn idents(ms: &[AppMatch]) -> Vec<Ident> {
-    let playing = capture::list_apps().unwrap_or_default();
+    let playing = capture::list_apps();
+    log::changed("capture", "apps", || match &playing {
+        Ok(apps) => {
+            let apps: BTreeSet<&str> = apps.iter().filter_map(|a| a.binary.as_deref()).collect();
+            format!("apps with sound: {}", Vec::from_iter(apps).join(", "))
+        }
+        Err(e) => format!("the apps with sound did not list: {e}"),
+    });
+    let playing = playing.unwrap_or_default();
     let procs = capture::windows::processes().unwrap_or_default();
     aumid::idents(&playing, ms, &procs, std::process::id(), package)
 }

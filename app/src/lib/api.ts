@@ -462,6 +462,8 @@ export const saveSettings = (settings: Settings) => call<Settings>("set_settings
 export const resetSettings = () => call<Settings>("reset_settings");
 /** Opens a page in the browser. The app knows the URLs: `releases` is this channel's. */
 export const openPage = (page: "releases" | "repo") => call<void>("open_page", { page });
+/** Shows the log file in the file manager. */
+export const showLog = () => call<void>("show_log");
 /** Has this member's alien say `text`. The host shows it unless this member typed less than 5 s
  * ago. */
 export const say = (text: string, feeling: FeelingName) => call<void>("say", { text, feeling });

@@ -433,7 +433,7 @@ Guest:
 
 ## The rules, kept
 
-- **Never log a token, a ticket or a link.** `InviteToken` and `RoomTicket` print without their secret. The parser's errors quote no input. The CLI prints a ticket only on its one stdout line, as today. The app installs no log subscriber, and the single-instance plugin logs no arguments. The verify skill's leak check matches `mosh1` and `mosh2` tickets and `audiomosh://` links.
+- **Never log a token, a ticket or a link.** `InviteToken` and `RoomTicket` print without their secret. The parser's errors quote no input. The CLI prints a ticket only on its one stdout line, as today. The app installs no log subscriber: its own log file holds only what AudioMosh notes about shares, and takes tickets and links out of every line (ARCHITECTURE.md, The log). The single-instance plugin logs no arguments. The verify skill's leak check matches `mosh1` and `mosh2` tickets and `audiomosh://` links.
 - **Mask in the UI.** The UI shows invite metadata, never a link or token. Links from the app go straight to the clipboard from Rust.
 - **Never accept a file path from a peer.** Nothing here carries a path. The deep link carries only a ticket and only fills the join form.
 - **Parse at the boundary.** `Hello`'s token is a fixed 16 bytes. `Knocking` has no fields. The deep link and the join box go through one length-capped parser that also bounds the address. The CLI's `--invite-*` flags go through the core's range checks. The host never trusts a guest's claim about which invite it used: the token decides.

@@ -18,6 +18,7 @@ mod latency;
 mod levels;
 mod library;
 mod links;
+mod log;
 mod playing;
 mod presence;
 mod progress;
@@ -124,6 +125,7 @@ macro_rules! handler {
             favorites::undo_remove_favorites,
             favorites::forget_removed_favorites,
             links::open_page,
+            log::show_log,
             discord::commands::discord_account,
             discord::commands::discord_sign_in,
             discord::commands::discord_cancel_sign_in,
@@ -174,6 +176,7 @@ fn main() {
         // Discord application id. Managed here, before any command can ask for it.
         .manage(presence::Presence::start())
         .setup(|app| {
+            log::setup(app.handle());
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());

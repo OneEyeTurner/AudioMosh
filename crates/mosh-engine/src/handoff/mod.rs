@@ -29,6 +29,7 @@ use mosh_audio::control::{
     self, Can, ControlError, MediaAction, Muted, PauseResult, Paused, PlayResult, PressResult,
     ResumeResult, SongStart, SongWatch, Target, Unmuted,
 };
+use mosh_audio::log;
 use mosh_core::handoff::{self as core, Action, Outcome, Stage, Step};
 use mosh_core::ids::{PeerId, SourceId, StreamKey};
 use mosh_core::remote::MediaResult;
@@ -638,6 +639,12 @@ async fn run(mut r: Run) {
         let sleep_until = match h.next(t) {
             Step::Act(action) => {
                 let outcome = act(action, &r, &mut holding).await;
+                // A held share is checked every few seconds, and `failed` notes why one failed.
+                if action != Action::Check || outcome == Outcome::Nothing {
+                    log::note("handoff", || {
+                        format!("{}: {action:?}: {outcome:?}", r.target.for_log())
+                    });
+                }
                 h.outcome(outcome, now(r.clock));
                 settle(&h, &mut held, &mut holding, &r);
                 continue;
@@ -765,30 +772,44 @@ async fn sleep_to(at: Option<Instant>) {
     }
 }
 
+/// Notes why `action` failed, which its outcome does not say.
+fn failed<T: std::fmt::Debug>(action: Action, result: Option<Result<T, ControlError>>) -> Outcome {
+    let why = || match &result {
+        Some(Ok(answer)) => format!("{action:?} failed: {answer:?}"),
+        Some(Err(e)) => format!("{action:?} failed: {e}"),
+        None => format!("{action:?} failed: it took too long or panicked"),
+    };
+    if action == Action::Check {
+        log::changed("handoff", "check", why);
+    } else {
+        log::note("handoff", why);
+    }
+    Outcome::Failed
+}
+
 /// Runs one action of the state machine and reports how it went.
 async fn act(action: Action, r: &Run, holding: &mut Holding) -> Outcome {
     let c = r.control.clone();
     match action {
         Action::Pause => {
             let target = r.target.clone();
-            paused(to_the_end(move || c.pause(&target)).await, holding)
+            let result = to_the_end(move || c.pause(&target)).await;
+            paused(action, result, holding)
         }
         Action::PauseAtStart => {
             let Some(start) = holding.start.clone() else {
                 return Outcome::Nothing;
             };
             let target = r.target.clone();
-            paused(
-                to_the_end(move || c.pause_at_start(&target, &start)).await,
-                holding,
-            )
+            let result = to_the_end(move || c.pause_at_start(&target, &start)).await;
+            paused(action, result, holding)
         }
         Action::Play => {
             let target = r.target.clone();
             match to_the_end(move || c.play(&target)).await {
                 Some(Ok(PlayResult::Played)) => Outcome::Done,
                 Some(Ok(PlayResult::Nothing)) => Outcome::Nothing,
-                _ => Outcome::Failed,
+                other => failed(action, other),
             }
         }
         Action::Resume => {
@@ -801,12 +822,12 @@ async fn act(action: Action, r: &Run, holding: &mut Holding) -> Outcome {
                 Some(Ok(ResumeResult::Nothing)) => Outcome::Nothing,
                 // Only the players still paused are tried again.
                 Some(Ok(ResumeResult::Failed(rest))) => {
-                    holding.paused = Some(rest);
-                    Outcome::Failed
+                    holding.paused = Some(rest.clone());
+                    failed(action, Some(Ok(ResumeResult::Failed(rest))))
                 }
-                _ => {
+                other => {
                     holding.paused = Some(paused);
-                    Outcome::Failed
+                    failed(action, other)
                 }
             }
         }
@@ -840,12 +861,12 @@ async fn act(action: Action, r: &Run, holding: &mut Holding) -> Outcome {
                     let _ = blocking(move || c.unmute(&m)).await;
                     Outcome::Failed
                 }
-                (_, id) => {
+                (other, id) => {
                     // Part of it may have happened: repair undoes it.
                     if let Some(id) = id {
                         r.journal.orphan(id);
                     }
-                    Outcome::Failed
+                    failed(action, other)
                 }
             }
         }
@@ -872,9 +893,9 @@ async fn act(action: Action, r: &Run, holding: &mut Holding) -> Outcome {
                     r.journal.orphan(id);
                     Outcome::Done
                 }
-                _ => {
+                other => {
                     holding.muted = Some((muted, id));
-                    Outcome::Failed
+                    failed(action, other)
                 }
             }
         }
@@ -883,14 +904,18 @@ async fn act(action: Action, r: &Run, holding: &mut Holding) -> Outcome {
     }
 }
 
-fn paused(result: Option<Result<PauseResult, ControlError>>, holding: &mut Holding) -> Outcome {
+fn paused(
+    action: Action,
+    result: Option<Result<PauseResult, ControlError>>,
+    holding: &mut Holding,
+) -> Outcome {
     match result {
         Some(Ok(PauseResult::Paused(p))) => {
             holding.paused = Some(p);
             Outcome::Done
         }
         Some(Ok(PauseResult::NotPlaying)) => Outcome::Nothing,
-        _ => Outcome::Failed,
+        other => failed(action, other),
     }
 }
 
@@ -909,9 +934,9 @@ async fn check(c: Arc<dyn Control>, r: &Run, holding: &mut Holding) -> Outcome {
             }
             // Resumed by hand, stopped or quit: nothing is left to resume.
             Some((_, Ok(false))) => Outcome::Nothing,
-            _ => {
+            other => {
                 holding.paused = Some(paused);
-                Outcome::Failed
+                failed(Action::Check, other.map(|(_, r)| r))
             }
         };
     }
@@ -932,9 +957,9 @@ async fn check(c: Arc<dyn Control>, r: &Run, holding: &mut Holding) -> Outcome {
                     Outcome::Nothing
                 }
             }
-            _ => {
+            other => {
                 holding.muted = Some((muted, id));
-                Outcome::Failed
+                failed(Action::Check, other.map(|(_, r)| r))
             }
         };
     }

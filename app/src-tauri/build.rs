@@ -88,6 +88,7 @@ const COMMANDS: &[&str] = &[
     "undo_remove_favorites",
     "forget_removed_favorites",
     "open_page",
+    "show_log",
     "discord_account",
     "discord_sign_in",
     "discord_cancel_sign_in",

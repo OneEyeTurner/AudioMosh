@@ -25,7 +25,7 @@ pub(crate) mod osa;
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 mod unsupported;
 #[cfg(target_os = "windows")]
-mod windows;
+pub(crate) mod windows;
 
 #[cfg(target_os = "windows")]
 use self::windows as sys;
