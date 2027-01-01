@@ -2,12 +2,49 @@
 // syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { inRoomLine, settleFriendCards } from "./friendInvites.ts";
+import { closeRoomLabel, countLine, foldRows, inviteSentence, moreRowsLabel, search, settleFriendCards, whereLine } from "./friendInvites.ts";
 
-const invite = (id, expiresMs) => ({ from: { key: id, name: id, handle: id, picture: null }, count: 2, cap: 16, expiresMs });
+const friend = (name, handle = name) => ({ key: name, name, handle, picture: null });
+const invite = (id, expiresMs) => ({ from: friend(id), to: { kind: "own" }, count: 2, cap: 16, expiresMs });
 
-test("a friend in another room shows whose it is, with the name isolated", () => {
-  assert.equal(inRoomLine("Miro"), "In \u2068Miro\u2069's room");
+test("a row says where the friend is, with a host's name isolated", () => {
+  assert.equal(whereLine({ kind: "open" }), "AudioMosh open");
+  assert.equal(whereLine({ kind: "room", host: "Miro" }), "In \u2068Miro\u2069's room");
+  assert.equal(whereLine({ kind: "room", host: null }), "In a room");
+});
+
+test("a search keeps the friends whose name or handle holds it, in order", () => {
+  const list = [friend("Echo", "echo.fm"), friend("Juno", "junebug"), friend("Pax", "TECHNO")];
+  assert.deepEqual(search(list, " EC ").map((f) => f.name), ["Echo", "Pax"]);
+  assert.deepEqual(search(list, "bug").map((f) => f.name), ["Juno"]);
+  assert.deepEqual(search(list, "zz"), []);
+  assert.deepEqual(search(list, "  "), list);
+  assert.equal(countLine(0), "No friends found");
+  assert.equal(countLine(1), "1 friend found");
+  assert.equal(countLine(3), "3 friends found");
+});
+
+test("a section shows eight rows until it is opened", () => {
+  const rows = Array.from({ length: 11 }, (_, i) => i);
+  assert.deepEqual(foldRows(rows.slice(0, 8), false), { shown: rows.slice(0, 8), hidden: 0 });
+  assert.deepEqual(foldRows(rows, false), { shown: rows.slice(0, 8), hidden: 3 });
+  assert.deepEqual(foldRows(rows, true), { shown: rows, hidden: 0 });
+  assert.equal(moreRowsLabel(3), "Show 3 more");
+});
+
+test("an invite says whose room it is to, and warns of a wait only when the host is a stranger", () => {
+  const said = (to) => {
+    const s = inviteSentence(to);
+    return [`${s.before}${s.host ?? ""}${s.after}`, s.mayWait];
+  };
+  assert.deepEqual(said({ kind: "own" }), ["invited you to their room", false]);
+  assert.deepEqual(said({ kind: "member", host: "Ada" }), ["invited you to Ada's room", false]);
+  assert.deepEqual(said({ kind: "member", host: null }), ["invited you to a room", true]);
+});
+
+test("a host's second press says how many it closes the room for", () => {
+  assert.equal(closeRoomLabel(1), "Join and close your room for 1 other?");
+  assert.equal(closeRoomLabel(2), "Join and close your room for 2 others?");
 });
 
 const keys = (cards) => cards.map((i) => i.from.key);

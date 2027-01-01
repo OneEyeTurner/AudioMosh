@@ -15,15 +15,16 @@ export function screen(world: () => World, play?: ScreenStory["play"]): ScreenSt
   return { parameters: { world }, play };
 }
 
-type Page = ReturnType<typeof within>;
+export type Page = ReturnType<typeof within>;
+export type User = typeof userEvent;
 
 /** A play function that drives the page as a user would. Dialogs can sit outside the story's root. */
-export function drive(steps: (page: Page, user: typeof userEvent) => Promise<void>): ScreenStory["play"] {
+export function drive(steps: (page: Page, user: User) => Promise<void>): ScreenStory["play"] {
   return ({ canvasElement }) => steps(within(canvasElement.ownerDocument.body), userEvent);
 }
 
 /** Waits for each test id in turn and clicks it. */
-export async function press(page: Page, user: typeof userEvent, ids: string[]) {
+export async function press(page: Page, user: User, ids: string[]) {
   for (const id of ids) await user.click(await page.findByTestId(id, {}, { timeout: 5000 }));
 }
 
