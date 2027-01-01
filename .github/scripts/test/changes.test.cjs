@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { designOnly } = require("../changes.cjs");
+const { designOnly, touchesMac } = require("../changes.cjs");
 
 const SCRIPT = path.join(__dirname, "..", "changes.cjs");
 const CI = path.join(__dirname, "..", "..", "workflows", "ci.yml");
@@ -85,6 +85,27 @@ test("only a PR whose every file is under docs/design/ skips the heavy jobs", ()
   for (const paths of code) assert.equal(designOnly(paths), false, JSON.stringify(paths));
 });
 
+test("a PR is tested on macOS when it changes code only macOS builds", () => {
+  const mac = [
+    "crates/mosh-audio/src/capture/macos/hal.rs",
+    "crates/mosh-audio/src/control/macos.rs",
+    "crates/mosh-audio/src/control/apple.rs",
+    "crates/mosh-audio/src/playing/osa.rs",
+    "app/src-tauri/Info.plist",
+    "app/src-tauri/tauri.macos.conf.json",
+  ];
+  for (const p of mac) assert.equal(touchesMac(["docs/releasing.md", p]), true, p);
+  const other = [
+    "crates/mosh-audio/src/capture/windows.rs",
+    "crates/mosh-audio/src/control/mod.rs",
+    "crates/mosh-core/src/mosaic.rs",
+    "app/src/lib/Pineapple.svelte",
+    ".github/workflows/ci.yml",
+  ];
+  for (const p of other) assert.equal(touchesMac([p]), false, p);
+  assert.equal(touchesMac([]), false);
+});
+
 test("the CLI reads the NUL-separated list that git diff -z writes", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "changes-"));
   const run = (paths) => {
@@ -92,9 +113,9 @@ test("the CLI reads the NUL-separated list that git diff -z writes", () => {
     fs.writeFileSync(file, paths.map((p) => `${p}\0`).join(""));
     return spawnSync(process.execPath, [SCRIPT, file], { encoding: "utf8" });
   };
-  assert.equal(run(["docs/design/a.md", "docs/design/b c.md"]).stdout, "code=false\n");
-  assert.equal(run(["docs/design/a.md", "crates/mosh-core/src/room.rs"]).stdout, "code=true\n");
-  assert.equal(run([]).stdout, "code=true\n");
+  assert.equal(run(["docs/design/a.md", "docs/design/b c.md"]).stdout, "code=false\nmac=false\n");
+  assert.equal(run(["docs/design/a.md", "crates/mosh-core/src/room.rs"]).stdout, "code=true\nmac=false\n");
+  assert.equal(run([]).stdout, "code=true\nmac=false\n");
   const missing = spawnSync(process.execPath, [SCRIPT, path.join(dir, "none.txt")], { encoding: "utf8" });
   fs.rmSync(dir, { recursive: true, force: true });
   assert.equal(missing.status, 1);
@@ -105,11 +126,11 @@ test("the changes job decides by the base branch's rule, not the PR's", () => {
   const rule = { ".github/scripts/changes.cjs": fs.readFileSync(SCRIPT, "utf8") };
   // A PR that rewrites the rule to skip everything, and changes code beside it, runs every job.
   const skip = { ".github/scripts/changes.cjs": 'console.log("code=false");\n', "crates/x.rs": "fn x() {}\n" };
-  assert.deepEqual(changesJob(rule, skip), { status: 0, output: "code=true\n" });
+  assert.deepEqual(changesJob(rule, skip), { status: 0, output: "code=true\nmac=false\n" });
   // So does a PR that edits only the rule: its edit decides from the next PR on.
-  assert.deepEqual(changesJob(rule, { ".github/scripts/changes.cjs": skip[".github/scripts/changes.cjs"] }), { status: 0, output: "code=true\n" });
+  assert.deepEqual(changesJob(rule, { ".github/scripts/changes.cjs": skip[".github/scripts/changes.cjs"] }), { status: 0, output: "code=true\nmac=false\n" });
   // A PR that changes only docs/design/ still skips the heavy jobs.
-  assert.deepEqual(changesJob(rule, { "docs/design/a.md": "a\n" }), { status: 0, output: "code=false\n" });
+  assert.deepEqual(changesJob(rule, { "docs/design/a.md": "a\n" }), { status: 0, output: "code=false\nmac=false\n" });
   // A base with no rule fails the job, so every job runs.
   const none = changesJob({}, { "docs/design/a.md": "a\n", ...rule });
   assert.notEqual(none.status, 0);

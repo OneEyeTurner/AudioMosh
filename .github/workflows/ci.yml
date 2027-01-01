@@ -40,6 +40,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      mac: ${{ steps.diff.outputs.mac }}
     steps:
       # The merge commit and its two parents: the base branch and the PR's head.
       - uses: actions/checkout@v4
@@ -73,8 +74,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Every OS on every PR. While PRs skipped macOS, macOS-only test failures reached main (#11).
-        os: ${{ (github.event_name == 'workflow_dispatch' && inputs.os != 'all') && fromJSON(format('["{0}"]', inputs.os)) || fromJSON('["ubuntu-latest","macos-latest","windows-latest"]') }}
+        # A PR runs macOS only when it asks: the `mac` label, or a diff that changes code only
+        # macOS builds (changes.cjs). The account runs at most 5 macOS jobs at once, and on
+        # 2026-12-29 PR pushes held them all while main's dev build waited 15 minutes for a Mac
+        # and was cancelled. Main and a manual run test every OS, so main's run is where a
+        # macOS break shows; `rust (macos-latest)` is not a required check. A PR whose changes
+        # job failed runs macOS too. One into another PR's branch has no changes job, so only
+        # the label asks for it (docs/releasing.md, When CI waits for a runner).
+        os: >-
+          ${{ fromJSON(
+            (github.event_name == 'workflow_dispatch' && inputs.os != 'all') && format('["{0}"]', inputs.os)
+            || (github.event_name == 'pull_request'
+                && !contains(github.event.pull_request.labels.*.name, 'mac')
+                && needs.changes.outputs.mac != 'true'
+                && needs.changes.result != 'failure') && '["ubuntu-latest","windows-latest"]'
+            || '["ubuntu-latest","macos-latest","windows-latest"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
