@@ -1411,3 +1411,46 @@ async fn a_members_friend_who_is_also_the_hosts_walks_in_with_no_knock() {
     assert!(knocked.try_recv().is_err(), "no knock");
     wait_state(&room, |s| s.members.len() == 3).await;
 }
+
+/// FINDING: a member answers a fetch with `ASKING`, and the fetcher, a friend of the host,
+/// knocks as a friend who asked. The host shares no member code at all.
+#[tokio::test]
+async fn a_member_cannot_make_its_friend_ask_the_host_with_a_code_it_made_up() {
+    use mosh_core::friend::{MemberCode, Msg};
+    use mosh_core::invite::{ASKING, Via};
+    let service = Service::new();
+    let (ada, bix, nova) = (
+        Friend::new(&service, 1),
+        Friend::new(&service, 2),
+        Friend::new(&service, 3),
+    );
+    let (room, at) = adas_room(&service, &ada).await;
+    room.set_friends(FriendsDoor::Knock(vec![3])).await.unwrap();
+    let code = MemberCode {
+        host: peer(&ada.key),
+        token: ASKING,
+    };
+    let frame = Msg::Code {
+        pass: bix.pass,
+        code,
+    }
+    .to_bytes();
+    let Ok(code) = mosh_core::friend::hear_code(
+        &frame,
+        &peer(&bix.key),
+        service.pinned(),
+        id(&service, &bix),
+        wall_clock()(),
+    ) else {
+        return;
+    };
+    let mut ticket = RoomTicket::of_member_code(code).unwrap();
+    ticket.addr = at;
+    let _k = knock_as(&room, &nova.key, &ticket, signed_in("nova", nova.pass)).await;
+    let knock = room.gate().unwrap().borrow().knocks[0].via;
+    assert_ne!(
+        knock,
+        Via::Friend(id(&service, &nova)),
+        "knocks as a friend"
+    );
+}

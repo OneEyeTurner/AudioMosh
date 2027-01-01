@@ -788,3 +788,338 @@ async fn a_hosts_invite_stands_while_its_host_hosts() {
     nova.knows(&[(&ada, back.hint())]);
     assert!(!own.host_invite_stands(&invite).await);
 }
+
+/// A member's app that answers each fetch with the next of `replies`, bytes and all.
+async fn lying_member(ep: Endpoint, replies: Vec<Vec<u8>>) {
+    for reply in replies {
+        let conn = ep.accept().await.unwrap().accept().unwrap().await.unwrap();
+        let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+        let asked = read_frame(&mut recv).await;
+        assert!(matches!(Msg::parse(&asked), Ok(Msg::Fetch { .. })));
+        let _ = send.write_all(&reply).await;
+        let _ = send.finish();
+        let _ = tokio::time::timeout(WAIT, conn.closed()).await;
+    }
+}
+
+fn framed(frame: &[u8]) -> Vec<u8> {
+    [&(frame.len() as u16).to_be_bytes()[..], frame].concat()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_friend_takes_no_forged_or_malformed_code() {
+    let (ada, bix, nova, cy) = (person(ADA), person(BIX), person(NOVA), person(CY));
+    let bix_laptop = person(BIX);
+    let good = MemberCode {
+        host: ada.device,
+        token: InviteToken([9; 16]),
+    };
+    let told = |pass, code| Msg::Code { pass, code }.to_bytes();
+    let frame = told(bix.pass, good);
+    let mut zero = frame.clone();
+    zero[175..].fill(0);
+    let mut long = frame.clone();
+    long.push(0);
+    let mut kind = frame.clone();
+    kind[0] = 9;
+    let other_host = MemberCode {
+        host: cy.device,
+        ..good
+    };
+    let bad: Vec<(&str, Vec<u8>)> = vec![
+        ("another account's pass", framed(&told(cy.pass, good))),
+        (
+            "his pass for another device",
+            framed(&told(bix_laptop.pass, good)),
+        ),
+        ("another host", framed(&told(bix.pass, other_host))),
+        ("a token of zeros", framed(&zero)),
+        ("a byte short", framed(&frame[..190])),
+        ("a byte long", framed(&long)),
+        ("an unknown kind", framed(&kind)),
+        (
+            "an answer",
+            framed(
+                &Msg::Answer {
+                    pass: bix.pass,
+                    room: None,
+                }
+                .to_bytes(),
+            ),
+        ),
+        ("an empty frame", framed(&[])),
+        ("no frame", vec![]),
+        ("an oversize frame", framed(&[8; 257])),
+        ("a frame cut off", framed(&frame)[..100].to_vec()),
+    ];
+    let bixs = bix.endpoint().await;
+    let lobby = nova.lobby().await;
+    nova.knows(&[(&bix, PeerAddr::default())]);
+    let invite = Pending {
+        from: id(&bix),
+        host: bix.device,
+        invite: mosh_core::friend::Invite {
+            headcount: 2,
+            capacity: 16,
+        },
+        via: Via::Member {
+            tag: HostTag::of(ada.device, nova.device),
+        },
+        expires_at_ms: 0,
+    };
+    let at = hint(&bixs);
+    let mut replies: Vec<_> = bad.iter().map(|(_, bytes)| bytes.clone()).collect();
+    replies.push(framed(&frame));
+    tokio::spawn(lying_member(bixs, replies));
+    // Nova's lobby would ask Bix too, and take the replies meant for her fetches.
+    lobby.close().await;
+    nova.link.keep(id(&bix), bix.device, at.clone());
+    let novas = Room::host(nova.endpoint().await, "nova".into())
+        .await
+        .unwrap();
+    let mut book = FriendBook::default();
+    book.note_device(bix.discord, bix.device, at);
+    nova.link.set_book(book);
+    for (what, _) in &bad {
+        assert_eq!(novas.fetch_code(&invite).await, None, "{what}");
+    }
+    assert_eq!(novas.fetch_code(&invite).await, Some(good), "the real one");
+}
+
+/// A pass for `who`'s device that `signer` signed, over by `ended_ms`.
+fn bad_pass(signer: &SecretKey, who: &Person, ended_ms: u64) -> Pass {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let end = now.as_millis() as u64 - ended_ms + 60_000;
+    let start = end - 120_000;
+    let signed = Pass::sign_with(KeyId(1), who.discord, who.device, start, end, |m| {
+        signer.sign(m).to_bytes()
+    });
+    signed.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_answers_no_malformed_expired_or_self_signed_fetch() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let rig = Rig::new(&ada, &bix).await;
+    rig.share().await;
+    let to_bix = dial(bix.device, &rig.member_at);
+    let service = service();
+    let forger = SecretKey::generate();
+    type Write = Box<dyn Fn(&Person) -> Vec<u8>>;
+    let cases: Vec<(&str, bool, Write)> = vec![
+        ("good", true, Box::new(fetch)),
+        (
+            "in date, signed here",
+            true,
+            Box::new({
+                let service = service.clone();
+                move |p| {
+                    Msg::Fetch {
+                        pass: bad_pass(&service, p, 0),
+                    }
+                    .to_bytes()
+                }
+            }),
+        ),
+        (
+            "expired",
+            false,
+            Box::new(move |p| {
+                Msg::Fetch {
+                    pass: bad_pass(&service, p, 86_400_000),
+                }
+                .to_bytes()
+            }),
+        ),
+        (
+            "self-signed",
+            false,
+            Box::new(move |p| {
+                Msg::Fetch {
+                    pass: bad_pass(&forger, p, 0),
+                }
+                .to_bytes()
+            }),
+        ),
+        ("long", false, Box::new(|p| [fetch(p), vec![0]].concat())),
+        ("short", false, Box::new(|p| fetch(p)[..142].to_vec())),
+        (
+            "unknown kind",
+            false,
+            Box::new(|p| [vec![9], fetch(p)[1..].to_vec()].concat()),
+        ),
+        (
+            "a watch off its protocol",
+            false,
+            Box::new(|p| WatchMsg::Watch { pass: p.pass }.to_bytes()),
+        ),
+        (
+            "a code sent in",
+            false,
+            Box::new(move |p| {
+                let code = MemberCode {
+                    host: p.device,
+                    token: InviteToken([1; 16]),
+                };
+                Msg::Code { pass: p.pass, code }.to_bytes()
+            }),
+        ),
+    ];
+    for (what, answered, write) in cases {
+        // A device of its own each, so no limiter answers for the rule under test.
+        let nova = person(NOVA);
+        bix.knows(&[(&nova, PeerAddr::default())]);
+        let reply = raw_ask(&nova.endpoint().await, to_bix.clone(), &write(&nova)).await;
+        assert_eq!(reply.is_some(), answered, "{what}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_friends_fifth_fetch_in_a_row_gets_silence() {
+    let (ada, bix, nova) = (person(ADA), person(BIX), person(NOVA));
+    let rig = Rig::new(&ada, &bix).await;
+    rig.share().await;
+    bix.knows(&[(&nova, PeerAddr::default())]);
+    let to_bix = dial(bix.device, &rig.member_at);
+    let novas = nova.endpoint().await;
+    let mut answered = Vec::new();
+    for _ in 0..6 {
+        let conn = novas.connect(to_bix.clone(), ALPN).await.unwrap();
+        let reply = async {
+            let (mut send, mut recv) = conn.open_bi().await.ok()?;
+            let frame = framed(&fetch(&nova));
+            send.write_all(&frame).await.ok()?;
+            let bytes = recv.read_to_end(1024).await.ok()?;
+            (!bytes.is_empty()).then_some(())
+        };
+        answered.push(reply.await.is_some());
+    }
+    assert_eq!(answered, [true, true, true, true, false, false]);
+}
+
+/// Prints how long a stranger waits for the silent close, by where the member is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement"]
+async fn a_strangers_fetch_takes_as_long_in_a_room_as_in_the_lobby() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let spread = async |to: EndpointAddr| {
+        let mut took = Vec::new();
+        for _ in 0..60 {
+            let cy = person(CY);
+            let ep = cy.endpoint().await;
+            let conn = ep.connect(to.clone(), ALPN).await.unwrap();
+            let (mut send, _recv) = conn.open_bi().await.unwrap();
+            let start = std::time::Instant::now();
+            send_frame(&mut send, &fetch(&cy)).await;
+            let why = conn.closed().await;
+            took.push((start.elapsed().as_micros(), format!("{why:?}")));
+        }
+        took.sort();
+        let why: std::collections::BTreeSet<_> = took.iter().map(|t| t.1.clone()).collect();
+        (took[6].0, took[30].0, took[54].0, why)
+    };
+    let lobby = bix.lobby().await;
+    let in_lobby = spread(dial(bix.device, &lobby.hint())).await;
+    lobby.close().await;
+    let rig = Rig::new(&ada, &bix).await;
+    let no_code = spread(dial(bix.device, &rig.member_at)).await;
+    rig.share().await;
+    let with_code = spread(dial(bix.device, &rig.member_at)).await;
+    println!(
+        "p10 p50 p90 us, close\nlobby     {in_lobby:?}\nroom      {no_code:?}\nwith code {with_code:?}"
+    );
+}
+
+/// Taking the code back from the members ends no token a friend already fetched: that is the
+/// invite's own end, which the caller makes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fetched_code_knocks_until_its_invite_is_retired() {
+    let (ada, bix, nova) = (person(ADA), person(BIX), person(NOVA));
+    let rig = Rig::new(&ada, &bix).await;
+    rig.share().await;
+    let (lobby, invite) = rig.invited(&bix, &nova).await;
+    let ticket = knock_ticket(lobby.fetch_code(&invite).await.unwrap(), &rig.host_at);
+    rig.host.set_member_invite(None).unwrap();
+    wait_code(&rig.member, None).await;
+    rig.member.leave().await;
+
+    let (tx, knocked) = oneshot::channel();
+    let (ep, again) = (endpoint().await, ticket.clone());
+    let knocking =
+        tokio::spawn(async move { Room::join_knocking(ep, &again, "x".into(), Some(tx)).await });
+    tokio::time::timeout(WAIT, knocked).await.unwrap().unwrap();
+    knocking.abort();
+
+    rig.host.revoke_invite(rig.offer).unwrap();
+    let late = Room::join(endpoint().await, &ticket, "x".into()).await;
+    let refused = late.err().expect("the code is dead");
+    assert_eq!(refused.downcast_ref(), Some(&Reject::InviteRevoked));
+}
+
+/// Turning off every link kills the invite, and leaves the dead code with the members until the
+/// caller of `set_member_invite` takes it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn turning_off_all_links_kills_the_token_and_not_the_shared_code() {
+    let (ada, bix) = (person(ADA), person(BIX));
+    let rig = Rig::new(&ada, &bix).await;
+    rig.share().await;
+    rig.host.revoke_all_invites().unwrap();
+    let mut ticket = mosh_engine::parse_join_code(&rig.code).unwrap();
+    ticket.addr = dial(ada.device, &rig.host_at);
+    let refused = Room::join(endpoint().await, &ticket, "x".into()).await;
+    assert_eq!(
+        refused.err().unwrap().downcast_ref(),
+        Some(&Reject::InviteRevoked)
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(rig.member.member_invite().borrow().is_some());
+}
+
+/// FINDING: whether a device nobody knows gets into `rig`'s room with the code Bix's friend
+/// fetches, with no word from the host.
+async fn a_stranger_walks_in(rig: &Rig, bix: &Person, nova: &Person) -> bool {
+    let mut held = rig.member.member_invite();
+    let shared = held.wait_for(Option::is_some);
+    if tokio::time::timeout(Duration::from_secs(1), shared)
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    let (lobby, invite) = rig.invited(bix, nova).await;
+    let Some(code) = lobby.fetch_code(&invite).await else {
+        return false;
+    };
+    let ticket = knock_ticket(code, &rig.host_at);
+    // Not even Nova: the token is all it takes.
+    let join = Room::join(endpoint().await, &ticket, "mallory".into());
+    matches!(
+        tokio::time::timeout(Duration::from_secs(2), join).await,
+        Ok(Ok(_))
+    )
+}
+
+/// FINDING: the engine shares the code of an invite that lets everyone in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_code_of_an_open_invite_is_not_shared_with_members() {
+    let (ada, bix, nova) = (person(ADA), person(BIX), person(NOVA));
+    let rig = Rig::new(&ada, &bix).await;
+    let _ = rig.host.set_member_invite(Some(rig.open.join_code()));
+    assert!(
+        !a_stranger_walks_in(&rig, &bix, &nova).await,
+        "a stranger is in the room and the host never saw a knock"
+    );
+}
+
+/// FINDING: approval can be turned off on the invite the members share.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn approval_stays_on_for_the_invite_members_share() {
+    let (ada, bix, nova) = (person(ADA), person(BIX), person(NOVA));
+    let rig = Rig::new(&ada, &bix).await;
+    rig.share().await;
+    let _ = rig.host.set_invite_approval(rig.offer, false);
+    assert!(
+        !a_stranger_walks_in(&rig, &bix, &nova).await,
+        "a stranger is in the room and the host never saw a knock"
+    );
+}

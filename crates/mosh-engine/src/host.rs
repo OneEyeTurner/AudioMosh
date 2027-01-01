@@ -1268,6 +1268,11 @@ impl Actor {
                     .send_if_modified(|shared| replace_if_changed(shared, code));
             }
             HostCmd::SetMemberInvite(code) => {
+                // Whoever gets the code from a member must still meet the host's Admit.
+                let code = code.filter(|code| {
+                    crate::ticket::parse_join_code(code.as_str())
+                        .is_ok_and(|ticket| !self.gate.skips_the_knock(&ticket.invite))
+                });
                 self.router
                     .member_invite
                     .send_if_modified(|shared| replace_if_changed(shared, code));

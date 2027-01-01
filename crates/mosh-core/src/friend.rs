@@ -103,7 +103,7 @@ use std::collections::HashMap;
 use sha2::{Digest, Sha256};
 
 use crate::ids::{MemberIdx, PeerId};
-use crate::invite::InviteToken;
+use crate::invite::{ASKING, InviteToken};
 use crate::pass::{DiscordId, PASS_LEN, Pass, PassError, ServiceKey, VerifiedPass};
 use crate::room::RoomState;
 use crate::wire::{MAX_MEMBERS, ON_KEY};
@@ -274,7 +274,7 @@ pub enum FrameError {
     Headcount { headcount: u8, capacity: u8 },
     #[error("unknown walk-in byte {0}")]
     WalkIn(u8),
-    #[error("an invite token of all zeros")]
+    #[error("a token no invite has")]
     ZeroToken,
 }
 
@@ -484,7 +484,8 @@ fn parse_member_invite(bytes: &[u8]) -> Result<MemberInvite, FrameError> {
 fn parse_code(bytes: &[u8]) -> Result<MemberCode, FrameError> {
     let (host, token) = bytes.split_at(32);
     let token = InviteToken(token.try_into().expect("16 bytes of the fixed layout"));
-    if token == ON_KEY {
+    // Neither is an invite's: the first dials on a key, and the second asks as a friend.
+    if token == ON_KEY || token == ASKING {
         return Err(FrameError::ZeroToken);
     }
     Ok(MemberCode {
