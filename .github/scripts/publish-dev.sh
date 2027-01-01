@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Puts a dev build, or one half of it, on the rolling `dev` prerelease. AudioMosh with Get dev
-# builds on fetches https://github.com/<repo>/releases/download/dev/update.json.
+# builds on fetches its platform's manifest from https://github.com/<repo>/releases/download/dev/,
+# and update.json there when that is missing.
 #
 # A dev build comes in two halves, so a macOS runner that never arrives holds nothing up: Linux and
 # Windows, which move the channel to a new version, and the Mac build, which comes when it can.
@@ -237,11 +238,15 @@ main() {
     own=""
     if cut -d' ' -f2- <<< "$assets" | grep -qxF "update-$key.json"; then
       own=$(gh release download dev --repo "$repo" --pattern "update-$key.json" --output - | jq -ce 'select(.version)') ||
-        fail "the dev release has an update-$key.json that cannot be read. Run this job again."
-      if newer "$(jq -r .version <<< "$own")" "$version"; then
-        echo "::notice::$key already has $(jq -r .version <<< "$own"), newer than this build, $version, so its files are left out."
-        continue
-      fi
+        fail "the dev release has an update-$key.json that cannot be read. Run this job again. If it fails again, delete that file from the dev release by hand and run the newest dev build's publish jobs."
+    fi
+    # update.json counts too: where it names this platform at a newer version, the cleanup
+    # below must not take that file away.
+    served=$(jq -r --arg key "$key" 'select(.platforms[$key]) | .version' <<< "${live:-$none}")
+    [ -z "$own" ] || served=$(printf '%s\n' "$served" "$(jq -r .version <<< "$own")" | sort -V | tail -n 1)
+    if [ -n "$served" ] && newer "$served" "$version"; then
+      echo "::notice::$key already has $served, newer than this build, $version, so its files are left out."
+      continue
     fi
     bring=$(jq -c --argjson wanted "$wanted" '. + $wanted.platforms' <<< "$bring")
     if [ -n "$own" ] && [ "$(jq -cS '{version, platforms}' <<< "$own")" = "$(jq -cS '{version, platforms}' <<< "$wanted")" ]; then
@@ -304,17 +309,21 @@ main() {
   [ "$latest" != dev ] || fail "the dev prerelease became the latest release. Mark the newest vX.Y.Z release as the latest."
   gh release download dev --repo "$repo" --pattern "$FROZEN" --output - | frozen_files "$repo" > /dev/null
   # GitHub's download redirect can lag, so a stale answer only warns: the upload itself succeeded.
-  served=""
-  for _ in $(seq 12); do
-    served=$(curl -fsSL "https://github.com/$repo/releases/download/dev/$MANIFEST" | jq -c .platforms) || served=""
-    [ "$served" = "$(jq -c .platforms <<< "$next")" ] && break
-    sleep "${SERVED_WAIT:-10}"
+  # Each platform this publish brought is read from its own manifest, as the app reads it.
+  for key in $(jq -r 'keys[]' <<< "$bring"); do
+    served=""
+    for _ in $(seq 12); do
+      served=$(curl -fsSL "https://github.com/$repo/releases/download/dev/update-$key.json" | jq -c --arg key "$key" '.platforms[$key]') || served=""
+      [ "$served" = "$(jq -c --arg key "$key" '.[$key]' <<< "$bring")" ] && break
+      sleep "${SERVED_WAIT:-10}"
+    done
+    if [ "$served" = "$(jq -c --arg key "$key" '.[$key]' <<< "$bring")" ]; then
+      echo "AudioMosh $version is live on the dev channel for $key."
+    else
+      echo "::warning::releases/download/dev/update-$key.json does not serve this build yet. It should catch up within minutes."
+    fi
   done
-  if [ "$served" = "$(jq -c .platforms <<< "$next")" ]; then
-    echo "AudioMosh $version is live on the dev channel for $(jq -r '.platforms | keys | join(", ")' <<< "$next"). The latest release is ${latest:-none}."
-  else
-    echo "::warning::releases/download/dev/$MANIFEST does not serve this build's entries yet. It should catch up within minutes."
-  fi
+  echo "$MANIFEST serves $(jq -r '"\(.version) for \(.platforms | keys | join(", "))"' <<< "$next"). The latest release is ${latest:-none}."
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

@@ -192,6 +192,14 @@ expect "Mac arriving late: no Windows or Linux file is replaced" "" \
   "$(tail -n +$((log + 1)) "$FAKE_RELEASE/log" | grep -e setup.exe -e AppImage || true)"
 expect "Mac arriving late: the notes name no older Mac build" none "$(mac_note)"
 old_mac "Mac arriving late" 0.3.1-dev.51 "updates to 0.3.1-dev.53"
+cp "$FAKE_RELEASE/ids" "$work/kept.ids"
+mv "$FAKE_RELEASE/assets/update-darwin-aarch64.json" "$work/kept.json"
+sed -i '/ update-darwin-aarch64.json$/d' "$FAKE_RELEASE/ids"
+before=$(snapshot)
+out=$(publish m52) || bad "a Mac build older than update.json's Mac entry stops the job: $out"
+expect "with no manifest of its own, a Mac build older than update.json's Mac entry is left out" "$before" "$(snapshot)"
+mv "$work/kept.json" "$FAKE_RELEASE/assets/update-darwin-aarch64.json"
+cp "$work/kept.ids" "$FAKE_RELEASE/ids"
 before=$(snapshot)
 out=$(publish m52) || bad "a Mac build older than the Mac's own manifest stops the job: $out"
 expect "a Mac build older than the Mac's own manifest is left out" "$before" "$(snapshot)"

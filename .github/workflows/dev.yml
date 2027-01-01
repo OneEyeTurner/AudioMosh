@@ -93,8 +93,8 @@ jobs:
           .github/scripts/publish-dev.sh dist/*/
 
   # The Mac build joins the version the job above published. If it was there already, this
-  # changes nothing. If a later push has published meanwhile, it is left out, and that push's own
-  # Mac build joins instead. A Mac build that fails, is cancelled or never gets a runner skips
+  # changes nothing. If a later push has published meanwhile, it goes into the Mac's own manifest
+  # alone, and that push's Mac build joins update.json instead. A Mac build that fails, is cancelled or never gets a runner skips
   # this job: the release then says its Mac files are from an older build (publish-dev.sh).
   publish-mac:
     if: github.ref == 'refs/heads/main' && (inputs.os || 'all') == 'all'
