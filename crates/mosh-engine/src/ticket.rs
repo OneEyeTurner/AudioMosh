@@ -29,7 +29,7 @@ const MAX_HOST_IPS: usize = 12;
 /// The invite page. Links put the ticket in the fragment, which browsers never send.
 pub const JOIN_PAGE: &str = "https://audiomosh.party/join/";
 /// The sites whose pages may carry a ticket in the fragment, as an origin and the folder a page
-/// must be under. Links are written for the second. Builds through 0.5.0 wrote the first, and
+/// must be under. Links are written for the second. Builds through 0.5.1 wrote the first, and
 /// those links stay in chat history, so it is never removed.
 const SITES: [(&str, &str); 2] = [
     ("https://oneeyeturner.github.io", "/AudioMosh/"),

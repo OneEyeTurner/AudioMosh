@@ -468,7 +468,7 @@ The app writes `https://audiomosh.party/join/#<ticket>` into new links. The owne
 
 What was to be true first, and where each stood on 2027-01-01:
 
-- [ ] A stable release that contains #278 has been the latest for two weeks. Not met: 0.5.0, the latest, is older than #278. So a friend on 0.5.0 or older who pastes a new link into the join box gets "That is not a valid AudioMosh invite." Clicking the link works, because the page hands the app `audiomosh://join/<ticket>`, and the page's copy says so. The next stable release closes this through the updater.
+- [ ] A stable release that contains #278 has been the latest for two weeks. Not met: 0.5.0, the latest release, is older than #278, and so is every build numbered 0.5.1. So a friend on 0.5.1 or older who pastes a new link into the join box gets "That is not a valid AudioMosh invite." Clicking the link works, because the page hands the app `audiomosh://join/<ticket>`, and the page's copy says so. The next stable release closes this through the updater.
 - [x] `node site/test/served.cjs https://audiomosh.party` passes, and the last `site-cloudflare` run on `main` is green (run on `fcb8727`).
 - [ ] The zone is hardened: Always Use HTTPS, minimum TLS 1.2, SSL Full (strict), DNSSEC, and Rocket Loader, Email Address Obfuscation, Web Analytics injection and Bot Fight Mode off. The domain renews by itself and the registrar and Cloudflare accounts use two-factor sign-in. Owner's check: not verified by the PR.
 - [ ] The owner has closed or accepted the Cloudflare token risk in the design ("Residual risks the domain adds"). Owner's call.

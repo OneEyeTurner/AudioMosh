@@ -169,7 +169,7 @@ A link looks like this:
 https://audiomosh.party/join/#mosh2<base32>
 ```
 
-Builds through 0.5.0 wrote `https://oneeyeturner.github.io/AudioMosh/join/#mosh2<base32>`, which works for good (see "The page on audiomosh.party"). The page is a static file, served by Cloudflare Pages on the domain and by GitHub Pages at the first address. The invite is in the fragment, after `#`. Browsers never send the fragment in a request, so neither GitHub nor Discord's preview crawler fetches it. The page reads it in the browser and opens:
+Builds through 0.5.1 wrote `https://oneeyeturner.github.io/AudioMosh/join/#mosh2<base32>`, which works for good (see "The page on audiomosh.party"). The page is a static file, served by Cloudflare Pages on the domain and by GitHub Pages at the first address. The invite is in the fragment, after `#`. Browsers never send the fragment in a request, so neither GitHub nor Discord's preview crawler fetches it. The page reads it in the browser and opens:
 
 ```
 audiomosh://join/mosh2<base32>
@@ -248,7 +248,7 @@ One parser in `mosh-engine` (`ticket::parse_invite`) handles every input. It tri
 - a bare ticket: `mosh2...`;
 - a deep link: `audiomosh://join/<ticket>` or `audiomosh-dev://join/<ticket>`, with one optional trailing `/`;
 - a page link, as the app writes it: `https://audiomosh.party/join/` followed by any path and query, and `#<ticket>` as the fragment. No subdomain counts, and no page outside `/join/`;
-- a page link at the first address, which builds through 0.5.0 wrote: `https://oneeyeturner.github.io/AudioMosh/` followed by any path and query, and `#<ticket>` as the fragment. The page is served at both addresses (see "The page on audiomosh.party").
+- a page link at the first address, which builds through 0.5.1 wrote: `https://oneeyeturner.github.io/AudioMosh/` followed by any path and query, and `#<ticket>` as the fragment. The page is served at both addresses (see "The page on audiomosh.party").
 
 Scheme and host compare case-insensitively. Anything else, including any other host, a `mosh1` ticket, a ticket with trailing bytes or an address over the bounds above, or a URL with credentials or a port, is refused with a fixed message that quotes no part of the input. The app's join box, the deep-link handler and `mosh join` all use it.
 
@@ -390,7 +390,7 @@ A service worker registered on `https://audiomosh.party` with scope `/` or `/joi
 
 ### When links moved
 
-`JOIN_PAGE` in `crates/mosh-engine/src/ticket.rs` names `https://audiomosh.party/join/`. The owner moved links on 2027-01-01, before a stable release that accepts the domain had been out for the two weeks the plan asked for. So a friend on 0.5.0 or older, or on a dev build from before 2026-12-27, who pastes a new link into the join box gets "That is not a valid AudioMosh invite." A clicked link works in any build from 0.3, because the page hands the app a bare `audiomosh://join/` link, and the page tells a friend whose paste was refused to press **Open AudioMosh** or update. The updater moves a friend on the stable channel once a release with the domain is out. The GitHub address is never retired: `pages.yml` keeps publishing, and `parse_invite` keeps accepting both.
+`JOIN_PAGE` in `crates/mosh-engine/src/ticket.rs` names `https://audiomosh.party/join/`. The owner moved links on 2027-01-01, before a stable release that accepts the domain had been out for the two weeks the plan asked for. So a friend on 0.5.1 or older, which covers every stable release so far, or on a dev build from before 2026-12-27, who pastes a new link into the join box gets "That is not a valid AudioMosh invite." A clicked link works in any build from 0.3, because the page hands the app a bare `audiomosh://join/` link, and the page tells a friend whose paste was refused to press **Open AudioMosh** or update. The updater moves a friend on the stable channel once a release with the domain is out. The GitHub address is never retired: `pages.yml` keeps publishing, and `parse_invite` keeps accepting both.
 
 ## Deep links on each OS
 
@@ -543,7 +543,7 @@ Host migration (`host-migration.md`, section Invites) also changes the wire, twi
 - **Limit the `github-pages` environment to `main`**: Settings, Environments, `github-pages`, Deployment branches and tags: Selected branches and tags, with only `main`. GitHub usually sets this up when Pages deploys from Actions; confirm it.
 - **Consider branch protection** on `main` that requires the code owner's review, so the `CODEOWNERS` entry for `site/` binds. Optional, and a repo setting.
 - **Keep `audiomosh.party`**: auto-renew on, a registrar lock, and two-factor sign-in at the registrar and on Cloudflare. Never put a Worker route, a rule or Cloudflare Access on the apex (see "One origin, one publisher").
-- **Decide about the Cloudflare token** before links move to the domain (see "Residual risks the domain adds").
+- **Decide about the Cloudflare token**. Links moved to the domain on 2027-01-01 with this still open (see "Residual risks the domain adds").
 - **Try a link on each OS**: click a link from Discord with the app closed and again with it open, on Linux (AppImage), macOS (app in Applications) and Windows (installed). Each should open the app with the join form filled and wait for a click.
 
 ## Later

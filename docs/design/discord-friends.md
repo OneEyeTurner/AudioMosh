@@ -300,7 +300,7 @@ Zone settings to change before anything is served: Always Use HTTPS on (off toda
 
 Each step is one PR and is useful alone.
 
-1. **Accept `audiomosh.party` invite links** beside the GitHub address (`ticket.rs`). Must ship a release before any link uses the domain.
+1. **Accept `audiomosh.party` invite links** beside the GitHub address (`ticket.rs`). It was to ship in a release before any link used the domain; links moved first (`docs/design/invites.md`, "When links moved").
 2. **The pass service**: a Worker in `services/api/`, its tests, the pinned deploy workflow, `api.audiomosh.party`.
 3. **Sign in with Discord** in Settings: PKCE, loopback redirect, the pass stored beside `identity.key`, the friends list read into `friends.json`. Shows your Discord name and picture. No behavior change yet.
 4. **`audiomosh/32`**: the pass in `Hello`, checked in `mosh-core`. The room sees a verified mark on signed-in members.
