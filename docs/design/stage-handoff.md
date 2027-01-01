@@ -255,8 +255,8 @@ What to do:
 3. Look at the stage. Within a few seconds it should show the song's title, artist and cover, and how far it has played.
 4. Skip to the next song in Apple Music. The stage should follow within a few seconds.
 5. Have the other person take the stage. Apple Music should pause within about a second, not go on playing muted. Take the stage back: it should play on from where it stopped.
-6. The host sets the room's mode to **Round robin**, with **Slots** set to **Songs**. On your turn, let one song play to its end. The turn should end when the song does. If AudioMosh cannot see the song, the turn ends after four minutes instead, in the middle of it.
-7. Go back to Open mode and stop sharing Apple Music, but leave its song playing. Close every browser window. In Apple Music, click something that opens a web page. Share that browser, tick **Show what's playing**, and put it on stage. The stage must not show Apple Music's song.
+6. The host picks **Round robin** from the mode chip. Under **Ready to play**, **Sequence** should have **Slots** set to **Songs**, as it is at first. On your turn, let one song play to its end. The turn should end when the song does. If AudioMosh cannot see the song, the turn ends after four minutes instead, in the middle of it.
+7. Go back to Open mode and stop sharing Apple Music, but leave its song playing. Close every browser window, and end the browser in Task Manager if it is still listed. In Apple Music, click something that opens a web page. In that browser, play something with sound, such as a video. Press **Share**, then **Apps**, and **Refresh** if the browser is missing. Untick Apple Music, which is ticked from last time, and tick only the browser. Tick **Show what's playing**, share, and put it on stage. The stage must not show Apple Music's song.
 
 What to send back, whatever happened:
 
