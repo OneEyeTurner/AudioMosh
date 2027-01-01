@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use mosh_core::friend::{HostTag, Seen, SeenRoom};
-use mosh_core::friends::{Friend, Friends};
+use mosh_core::friends::{Friend, FriendId, Friends};
 use mosh_core::ids::PeerId;
 use mosh_core::pass::DiscordId;
 use serde::Serialize;
@@ -127,13 +127,28 @@ fn hex(bytes: &[u8]) -> String {
 
 /// A face's key: a hash of the Discord id with a salt of this run, so the page holds nothing it
 /// could turn back into the id.
-pub(super) fn face_key(discord: DiscordId) -> String {
+fn key_of(discord: u64) -> String {
     static SALT: LazyLock<[u8; 32]> = LazyLock::new(rand::random);
     let hash = Sha256::new()
         .chain_update(*SALT)
-        .chain_update(discord.get().to_be_bytes())
+        .chain_update(discord.to_be_bytes())
         .finalize();
     hex(&hash[..8])
+}
+
+/// The key of the account a checked pass names.
+pub(super) fn face_key(discord: DiscordId) -> String {
+    key_of(discord.get())
+}
+
+/// The key of a friend as the list has them, answered or not: the same one [`face_key`] gives.
+pub(super) fn listed_key(friend: FriendId) -> String {
+    key_of(friend.get())
+}
+
+/// The key a room goes by on the rail: the tag its host has for this device.
+pub(super) fn room_key(tag: HostTag) -> String {
+    hex(&tag.0)
 }
 
 /// The name the list gives, or a stand-in when Discord's was unreadable.
@@ -168,7 +183,7 @@ pub fn view(
     let mut rooms: Vec<FriendRoom> = rooms
         .iter()
         .map(|r| FriendRoom {
-            key: hex(&r.tag.0),
+            key: room_key(r.tag),
             host_name: r.host.map(|(_, id)| name_of(friends.get(id))),
             count: r.count,
             cap: r.cap,
@@ -193,7 +208,7 @@ pub fn view(
 /// names a room and never a device.
 pub fn door(seen: &[Seen], friends: &Friends, key: &str) -> Option<PeerId> {
     let (rooms, _) = place(seen, friends);
-    let room = rooms.iter().find(|r| hex(&r.tag.0) == key)?;
+    let room = rooms.iter().find(|r| room_key(r.tag) == key)?;
     room.host.map(|(device, _)| device)
 }
 

@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use mosh_core::friend::Seen;
-use mosh_core::friends::Friends;
+use mosh_core::friends::{FriendId, Friends};
 use mosh_core::ids::{PeerAddr, PeerId};
 use mosh_core::pass::{DiscordId, Pass, ServiceKey};
 use mosh_engine::{FriendBook, FriendLink, Lobby, Relays, SecretKey};
@@ -49,7 +49,7 @@ pub trait World: Send + Sync + 'static {
     /// Keeps a device a friend proved by asking. It vouches for nothing.
     fn note_heard(&self, discord: DiscordId, device: PeerId);
     /// A friend's picture as a `data:` URL.
-    fn picture(&self, friend: DiscordId) -> BoxFuture<Option<String>>;
+    fn picture(&self, friend: FriendId) -> BoxFuture<Option<String>>;
     /// The view changed.
     fn show(&self, view: &FriendsView);
 
@@ -86,7 +86,7 @@ impl World for App {
         }
     }
 
-    fn picture(&self, friend: DiscordId) -> BoxFuture<Option<String>> {
+    fn picture(&self, friend: FriendId) -> BoxFuture<Option<String>> {
         let app = self.0.clone();
         Box::pin(async move {
             app.try_state::<DiscordStore>()?
@@ -126,6 +126,8 @@ struct Shared {
 #[derive(Default)]
 struct Now {
     link: watch::Sender<Option<FriendLink>>,
+    /// This device, once its key has loaded.
+    me: Option<PeerId>,
     walk_in: bool,
     /// The room whose word `walk_in` is. A room that hosted before it has no say any more.
     walk_in_room: u64,
@@ -277,6 +279,11 @@ impl Rail {
         (unheard && asked == key).then_some(*host)
     }
 
+    /// This device, once its key has loaded, which every link needs.
+    fn me(&self) -> Option<PeerId> {
+        self.now().me
+    }
+
     fn now(&self) -> MutexGuard<'_, Now> {
         self.0.now.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -343,7 +350,9 @@ impl Rail {
                 .flatten();
         }
         let key = held.device.as_ref()?;
-        Some(PeerId(*key.public().as_bytes()))
+        let me = PeerId(*key.public().as_bytes());
+        self.now().me = Some(me);
+        Some(me)
     }
 
     /// Gives the link the friends list when it says something new: a new book starts a round of
@@ -480,11 +489,13 @@ async fn show_lobby(rail: Weak<Shared>, mut seen: watch::Receiver<Vec<Seen>>) {
             let now = seen.borrow_and_update().clone();
             let list = friends.borrow_and_update().clone();
             if loading.is_none() {
-                let next = now.iter().map(|s| s.discord).find(|id| {
-                    !asked.contains(id) && list.get(*id).is_some_and(|f| f.avatar.is_some())
+                let next = now.iter().find_map(|s| {
+                    let friend = list.get(s.discord)?;
+                    let due = !asked.contains(&s.discord) && friend.avatar.is_some();
+                    due.then_some((s.discord, friend.id))
                 });
-                loading = next.map(|id| (id, rail.world.picture(id)));
-                asked.extend(next);
+                loading = next.map(|(discord, id)| (discord, rail.world.picture(id)));
+                asked.extend(next.map(|(discord, _)| discord));
             }
             rail.seen.send_replace(now.clone());
             rail.show(view::view(&now, &list, &pictures));

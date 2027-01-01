@@ -27,6 +27,8 @@ const COMMANDS: &[&str] = &[
     "join_friend_invite",
     "dismiss_friend_invite",
     "check_friend_invite",
+    "invite_friends_open",
+    "copy_member_link",
     "copy_invite",
     "copy_invite_again",
     "revoke_invite",

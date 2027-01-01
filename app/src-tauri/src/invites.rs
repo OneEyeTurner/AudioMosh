@@ -14,7 +14,7 @@ use mosh_core::invite::{
     InviteId, InvitePolicy, InviteStatus, KnockId, MAX_DEVICES, MAX_LABEL_CHARS, Via, fingerprint,
 };
 use mosh_core::wire::same_name;
-use mosh_engine::{GateView, Room, RoomTicket, Session};
+use mosh_engine::{GateView, Room, RoomTicket, Session, parse_invite};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType};
 use tauri_plugin_clipboard_manager::ClipboardExt;
@@ -619,6 +619,26 @@ pub async fn copy_invite_again(
         .map_err(|e| format!("{e:#}"))?
         .ok_or("That link no longer works.")?;
     copy(&app, room, InviteId(id), &ticket, discord).await
+}
+
+/// What a member's **Copy link** puts on the clipboard: the page link of the code its host keeps
+/// for members' friends, which makes whoever uses it knock, the host's own friend aside.
+fn member_link(room: &Room) -> Res<String> {
+    const OFF: &str = "The host has not let members invite friends.";
+    let code = room.member_invite().borrow().clone().ok_or(OFF)?;
+    let ticket = parse_invite(code.as_str()).map_err(|_| OFF)?;
+    Ok(link_text(&ticket, false))
+}
+
+/// **Copy link** on a member's invite friends modal. The link goes to the clipboard alone, never
+/// to the page or a log.
+#[tauri::command]
+pub async fn copy_member_link(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
+    let session = current_session(&state).await?;
+    let link = member_link(session.room())?;
+    app.clipboard()
+        .write_text(link)
+        .map_err(|_| "Could not copy the link to the clipboard.".to_string())
 }
 
 /// **Turn off**: the link admits nobody new, and its knocks are turned away.

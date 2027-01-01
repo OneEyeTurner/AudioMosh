@@ -95,7 +95,7 @@ class RoomStore {
   #gateEvents = 0;
   /** Invite links the OS handed the app, without their tickets. */
   inbox = $state<InboxView>(EMPTY_INBOX);
-  /** The friends the invite panel can invite, or null when not signed in with Discord. */
+  /** What the invite friends modal lists, or null until Rust says. */
   inviteFriends = $state<InviteFriendsView | null>(null);
   /** The invites friends sent this lobby whose cards show: the ones not yet run out. */
   friendInvites = $state<FriendInviteView[]>([]);
@@ -909,7 +909,8 @@ class RoomStore {
     if (this.view?.me === this.view?.host) return this.copyInvite();
     try {
       await api.copyMemberLink();
-      this.toast("Link copied. Whoever uses it may wait for the host to let them in.", "info");
+      // The code in it is replaced every 10 minutes.
+      this.toast("Link copied. It works for up to 10 minutes, and the host may have to let them in.", "info");
     } catch (e) {
       this.#fail(e);
     }

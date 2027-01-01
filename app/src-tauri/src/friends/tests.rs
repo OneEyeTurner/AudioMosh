@@ -95,7 +95,7 @@ impl World for Fake {
         hints.get(&device).cloned().unwrap_or_default()
     }
 
-    fn picture(&self, friend: DiscordId) -> BoxFuture<Option<String>> {
+    fn picture(&self, friend: FriendId) -> BoxFuture<Option<String>> {
         let told = self.told.clone();
         Box::pin(async move {
             told.pictures_asked.lock().unwrap().push(friend.get());

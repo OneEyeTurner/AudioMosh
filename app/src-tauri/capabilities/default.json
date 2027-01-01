@@ -36,6 +36,8 @@
     "allow-join-friend-invite",
     "allow-dismiss-friend-invite",
     "allow-check-friend-invite",
+    "allow-invite-friends-open",
+    "allow-copy-member-link",
     "allow-copy-invite",
     "allow-copy-invite-again",
     "allow-revoke-invite",
