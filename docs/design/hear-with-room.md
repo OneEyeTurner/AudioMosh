@@ -162,7 +162,7 @@ A reviewer patched a copy of `receive.rs` to test this, and found what the buffe
 Guests could each add delay up to the slowest member, within a cap, so the whole room hears the music at one instant.
 
 - Benefit: every pair of friends would hear each other late by Discord's delay alone. Without it each pair is also off by the difference of their paths and devices.
-- Cost: everyone's music gets later, so a skip or a pause feels slower. Each guest's reported figure would include the added delay, so the wire needs the natural figure beside it and the host's own row, or the alignment feeds on itself as the sharer's rule would have. That is a wire change, `audiomosh/36`, the next free number on main and on the pinned issue today. And it aligns only what AudioMosh can see: a friend on unreported Bluetooth stays late whatever the room does.
+- Cost: everyone's music gets later, so a skip or a pause feels slower. Each guest's reported figure would include the added delay, so the wire needs the natural figure beside it and the host's own row, or the alignment feeds on itself as the sharer's rule would have. That is a wire change, and it would take the next free ALPN number on the pinned issue when it starts (`audiomosh/38` today: main is at 35 and another PR claims 37). And it aligns only what AudioMosh can see: a friend on unreported Bluetooth stays late whatever the room does.
 - Verdict: not in this series. The listener's own nudge (below) gives any one friend the same result for their own ears with no wire change. Revisit once friends have used the switch and the readout shows their spread.
 
 ## 3. Accuracy
