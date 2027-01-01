@@ -18,6 +18,8 @@ pub(crate) mod linux;
 pub(crate) mod loopback;
 #[cfg(target_os = "linux")]
 use linux as sys;
+#[cfg(target_os = "linux")]
+pub use linux::park::{Meta, ParkedStream, Route};
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 // Pure, so tests on every OS build it and Linux CI runs its tests.
@@ -42,6 +44,8 @@ pub enum CaptureError {
     OsTooOld(&'static str),
     #[error("no input device named {0:?}")]
     DeviceNotFound(String),
+    #[error("the app cannot be silenced: {0}")]
+    CannotSilence(String),
     #[error("audio backend: {0}")]
     Backend(String),
 }
@@ -174,6 +178,17 @@ impl Handle {
     }
 }
 
+/// Whether the captured apps are silent at the sharer's speakers.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Silence {
+    /// With the reason when the capture turned it off itself, as it does when a Discord screen
+    /// share with audio starts.
+    Off(Option<String>),
+    /// The streams silenced so far, each with the route it gets back.
+    On(Vec<ParkedStream>),
+}
+
 /// A running capture. Dropping it stops the capture and removes every link it made.
 pub struct Capture {
     rx: rtrb::Consumer<f32>,
@@ -201,6 +216,26 @@ impl Capture {
     /// A stopped capture reads nothing more. Open a new one to go on.
     pub fn is_running(&self) -> bool {
         self.handle.is_running()
+    }
+
+    /// Silences the captured apps at the sharer's speakers while the capture still hears them, or
+    /// gives them their sound back. Apps that start later follow. Only for `CaptureTarget::Apps`,
+    /// and only on Linux so far. Waits up to 2 s for the audio server.
+    #[cfg_attr(not(target_os = "linux"), expect(unused_variables))]
+    pub fn set_silenced(&self, on: bool) -> Result<(), CaptureError> {
+        #[cfg(target_os = "linux")]
+        {
+            let Handle::Sys(h) = &self.handle;
+            h.set_silenced(on)
+        }
+        #[cfg(not(target_os = "linux"))]
+        Err(CaptureError::Unsupported)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn silence(&self) -> Silence {
+        let Handle::Sys(h) = &self.handle;
+        h.silence()
     }
 
     /// Samples (not frames) discarded because the ring was full or a resample failed.

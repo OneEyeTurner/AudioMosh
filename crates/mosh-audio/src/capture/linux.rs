@@ -7,11 +7,15 @@
 //! app's volume, read from the node's `Props`, and mixes the slots. The link set follows the
 //! registry as apps start and stop. Devices: a plain autoconnected stereo capture stream.
 
+pub(super) mod park;
+
 use super::gain;
-use super::{AppInfo, CaptureError, CaptureTarget, selected};
+use super::{AppInfo, CaptureError, CaptureTarget, Silence, selected};
+use park::{Meta, Park, Routes, Sink};
 use pipewire as pw;
 use pw::client::ClientChangeMask;
 use pw::link::Link;
+use pw::metadata::Metadata;
 use pw::node::NodeChangeMask;
 use pw::properties::properties;
 use pw::spa::param::ParamType;
@@ -26,11 +30,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 pub(crate) const APP_CLASS: &str = "Stream/Output/Audio";
 const SOURCE_CLASS: &str = "Audio/Source";
+const SINK_CLASS: &str = "Audio/Sink";
 
 /// Stereo slots of the app capture stream. Each captured app stream gets one of its own, so its
 /// volume can be undone apart from the others: PipeWire sums every link into an input port, and
@@ -44,6 +50,11 @@ const CHANNELS: usize = 2 * SLOTS;
 /// The highest volume PipeWire's audioconvert applies when a stream does not set its own
 /// `channelmix.max-volume`.
 const MAX_VOLUME: f32 = 10.0;
+/// The park sink's `priority.session` and `priority.driver`. WirePlumber makes the sink with the
+/// highest priority the default and counts a sink without one, as most virtual sinks are, as -1.
+const PARK_PRIORITY: &str = "-10000";
+/// How long `set_silenced` waits for the server.
+const ANSWER: Duration = Duration::from_secs(2);
 
 impl From<pw::Error> for CaptureError {
     fn from(e: pw::Error) -> Self {
@@ -73,6 +84,8 @@ struct Stream {
     client: Option<u32>,
     name: String,
     node_name: String,
+    /// WirePlumber does not move it to another output.
+    fixed: bool,
 }
 
 /// The process behind a PipeWire client.
@@ -224,6 +237,12 @@ pub(crate) struct Graph {
     own_binary: Option<String>,
     /// Discord's screen share with audio makes one `discord_capture` node per output stream.
     discord_capture: BTreeSet<u32>,
+    /// Outputs, by node.
+    sinks: HashMap<u32, Sink>,
+    /// The session manager's `default` metadata and its global id. Only a capture binds it.
+    metadata: Option<(u32, Rc<Metadata>)>,
+    /// Mirror of the streams' routes in `metadata`.
+    routes: Routes,
 }
 
 impl Graph {
@@ -241,6 +260,11 @@ impl Graph {
                     Some(APP_CLASS) => return true,
                     Some(SOURCE_CLASS) => {
                         self.sources.insert(id, node_name);
+                    }
+                    Some(SINK_CLASS) => {
+                        let serial = props.get("object.serial").map(str::to_owned);
+                        let name = node_name;
+                        self.sinks.insert(id, Sink { serial, name });
                     }
                     _ if !self.own_name.is_empty() && node_name == self.own_name => {
                         self.own = Some(id)
@@ -321,14 +345,28 @@ impl Graph {
             .unwrap_or(&node_name)
             .to_owned();
         let client = props.get("client.id").and_then(|c| c.parse().ok());
+        let is = |key| matches!(props.get(key), Some("true" | "1"));
         self.streams.insert(
             id,
             Stream {
                 client,
                 name,
                 node_name,
+                fixed: is("node.dont-reconnect") || !is("node.autoconnect"),
             },
         );
+    }
+
+    /// Records a change of the `default` metadata. No key means that all of `subject`'s are gone.
+    fn metadata_changed(&mut self, subject: u32, key: Option<&str>, value: Option<Meta>) {
+        match key {
+            None => {
+                self.routes.remove(&subject);
+            }
+            Some(park::OBJECT) => self.routes.entry(subject).or_default().object = value,
+            Some(park::NODE) => self.routes.entry(subject).or_default().node = value,
+            Some(_) => {}
+        }
     }
 
     /// App streams whose node info and client info have both arrived, AudioMosh's own left out.
@@ -358,6 +396,19 @@ impl Graph {
         self.volumes.insert(id, v.clone()) != Some(v)
     }
 
+    /// Why the `captured` apps cannot be silenced now, if they cannot. Discord's nodes link to
+    /// parked streams too, so its viewers would hear the app and AudioMosh's copy of it.
+    fn blocked(&self, captured: &[AppInfo]) -> Option<String> {
+        if !self.discord_capture.is_empty() {
+            return Some("a Discord screen share with audio is on".into());
+        }
+        if let Some(fixed) = captured.iter().find(|a| self.streams[&a.node].fixed) {
+            return Some(format!("{} cannot be moved to another output", fixed.name));
+        }
+        let missing = self.metadata.is_none();
+        missing.then(|| "no session manager is running".into())
+    }
+
     fn remove(&mut self, id: u32) {
         self.streams.remove(&id);
         self.volumes.remove(&id);
@@ -365,6 +416,12 @@ impl Graph {
         self.sources.remove(&id);
         self.ports.remove(&id);
         self.discord_capture.remove(&id);
+        self.sinks.remove(&id);
+        self.routes.remove(&id);
+        if self.metadata.as_ref().is_some_and(|m| m.0 == id) {
+            self.metadata = None;
+            self.routes.clear();
+        }
         if self.own == Some(id) {
             self.own = None;
         }
@@ -471,6 +528,10 @@ struct State {
     gains: Arc<Gains>,
     // Declared before `core`: proxies go before the connection they belong to.
     links: HashMap<(u32, u32), Link>,
+    /// The plan and the sink itself, while the captured apps are silenced.
+    park: Option<(Park, pw::node::Node)>,
+    /// What [`Capture::silence`](super::Capture::silence) reads.
+    silence: Arc<Mutex<Silence>>,
     core: pw::core::CoreRc,
     target: CaptureTarget,
 }
@@ -480,6 +541,7 @@ impl State {
     /// first, so a new link never delivers at the gain of the slot's last app. Errors are
     /// ignored: the next registry event retries.
     fn sync(&mut self) {
+        self.sync_park();
         let Some(own) = self.graph.own else { return };
         let apps = self.graph.apps();
         self.slots
@@ -517,6 +579,109 @@ impl State {
     fn clear(&mut self) {
         for (_, link) in self.links.drain() {
             let _ = self.core.destroy_object(link);
+        }
+    }
+
+    fn captured(&self) -> Vec<AppInfo> {
+        let mut apps = self.graph.apps();
+        let ids = selected(&apps, &self.target, self.graph.own_pid);
+        apps.retain(|a| ids.contains(&a.node));
+        apps
+    }
+
+    /// Silences the captured apps, or gives them back to their outputs. Changes nothing when that
+    /// is how things are. The sink has no `object.linger`, so it dies with this connection.
+    fn set_silenced(&mut self, on: bool) -> Result<(), CaptureError> {
+        static SEQ: AtomicU32 = AtomicU32::new(0);
+        if !on {
+            self.unpark(None);
+            return Ok(());
+        }
+        if self.park.is_some() {
+            return Ok(());
+        }
+        if !matches!(self.target, CaptureTarget::Apps(_)) {
+            return Err(CaptureError::CannotSilence(
+                "it is not a share of apps".into(),
+            ));
+        }
+        if let Some(why) = self.graph.blocked(&self.captured()) {
+            return Err(CaptureError::CannotSilence(why));
+        }
+        let name = format!(
+            "audiomosh-park-{}-{}",
+            self.graph.own_pid,
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        );
+        let sink = self.core.create_object(
+            "adapter",
+            &properties! {
+                "factory.name" => "support.null-audio-sink",
+                "media.class" => SINK_CLASS,
+                "node.name" => name.as_str(),
+                "node.description" => "AudioMosh (silenced player)",
+                "audio.position" => "[FL FR]",
+                "priority.session" => PARK_PRIORITY,
+                "priority.driver" => PARK_PRIORITY,
+            },
+        )?;
+        self.park = Some((Park::new(name), sink));
+        // The streams move once the registry shows the sink.
+        self.sync_park();
+        Ok(())
+    }
+
+    fn sync_park(&mut self) {
+        if self.park.is_none() {
+            return;
+        }
+        let captured = self.captured();
+        let blocked = self.graph.blocked(&captured);
+        let (park, _) = self.park.as_mut().expect("checked above");
+        let g = &mut self.graph;
+        let plan = match blocked {
+            Some(why) => Err(why),
+            None => park.follow(&captured, &mut g.routes, &g.sinks),
+        };
+        match plan {
+            Ok(writes) => {
+                *self.silence.lock().unwrap() = Silence::On(park.streams());
+                self.write(&writes);
+            }
+            Err(why) => self.unpark(Some(why)),
+        }
+    }
+
+    /// Gives every parked stream its own route back, then destroys the sink.
+    fn unpark(&mut self, why: Option<String>) {
+        let Some((park, sink)) = self.park.take() else {
+            return;
+        };
+        let writes = park.restore(&mut self.graph.routes);
+        self.write(&writes);
+        let _ = self.core.destroy_object(sink);
+        *self.silence.lock().unwrap() = Silence::Off(why);
+    }
+
+    fn write(&self, writes: &[park::Write]) {
+        let Some((_, metadata)) = &self.graph.metadata else {
+            return;
+        };
+        for w in writes {
+            let (kind, value) = match &w.value {
+                Some(m) => (m.kind.as_deref(), Some(m.value.as_str())),
+                None => (None, None),
+            };
+            metadata.set_property(w.node, w.key, kind, value);
+        }
+    }
+
+    /// Ends silencing when the server answered but never made the sink.
+    fn check_sink(&mut self) {
+        if let Some((park, _)) = &self.park
+            && !park.made(&self.graph.sinks)
+        {
+            self.unpark(Some("PipeWire made no silent output".into()));
         }
     }
 }
@@ -622,7 +787,8 @@ impl Conn {
 
 /// What a registry watch feeds: the graph, and a hook run after each change.
 pub(crate) trait Mirror {
-    /// Whether the watch subscribes to each app stream's `Props`, for its volume.
+    /// Whether the watch subscribes to each app stream's `Props`, for its volume, and binds the
+    /// `default` metadata, for its route.
     const PROPS: bool = false;
     fn graph(&mut self) -> &mut Graph;
     fn changed(&mut self) {}
@@ -676,6 +842,30 @@ pub(crate) fn watch<S: Mirror + 'static>(
             let (state, bound, registry) = (state.clone(), bound.clone(), registry.clone());
             move |g| {
                 let Some(props) = g.props else { return };
+                if S::PROPS
+                    && g.type_ == ObjectType::Metadata
+                    && props.get("metadata.name") == Some("default")
+                    && let Ok(m) = registry.bind::<Metadata, _>(g)
+                {
+                    let m = Rc::new(m);
+                    let l = m.add_listener_local().property({
+                        let state = state.clone();
+                        move |subject, key, kind, value| {
+                            let value = value.map(|v| Meta {
+                                kind: kind.map(str::to_owned),
+                                value: v.to_owned(),
+                            });
+                            let mut s = state.borrow_mut();
+                            s.graph().metadata_changed(subject, key, value);
+                            s.changed();
+                            0
+                        }
+                    });
+                    let l = l.register();
+                    bound.borrow_mut().insert(g.id, Box::new((l, m.clone())));
+                    state.borrow_mut().graph().metadata = Some((g.id, m));
+                    return;
+                }
                 if !state.borrow_mut().graph().add(g.id, &g.type_, props) {
                     state.borrow_mut().changed();
                     return;
@@ -867,11 +1057,19 @@ fn on_process(stream: &pw::stream::Stream, ring: &mut Ring) {
     }
 }
 
+enum Command {
+    Quit,
+    /// Silences or restores the apps when it says so, then replies once the server has answered
+    /// everything sent so far.
+    Ask(Option<bool>, mpsc::Sender<Result<(), CaptureError>>),
+}
+
 fn run(
     target: CaptureTarget,
     producer: Producer<f32>,
     dropped: Arc<AtomicU64>,
-    quit: pw::channel::Receiver<()>,
+    silence: Arc<Mutex<Silence>>,
+    commands: pw::channel::Receiver<Command>,
     ready: &mpsc::Sender<Result<(), CaptureError>>,
 ) -> Result<(), CaptureError> {
     static SEQ: AtomicU32 = AtomicU32::new(0);
@@ -883,11 +1081,6 @@ fn run(
 
     let conn = Conn::new()?;
     let core = &conn.core;
-    let _quit = quit.attach(conn.mainloop.loop_(), {
-        let mainloop = conn.mainloop.clone();
-        move |()| mainloop.quit()
-    });
-
     let mut props = properties! {
         "media.type" => "Audio",
         "media.category" => "Capture",
@@ -955,9 +1148,41 @@ fn run(
         slots: Slots::default(),
         gains,
         links: HashMap::new(),
+        park: None,
+        silence,
         core: core.clone(),
         target,
     }));
+    // The sync each reply waits for.
+    let waiting = Rc::new(RefCell::new(vec![]));
+    let _commands = commands.attach(conn.mainloop.loop_(), {
+        let (mainloop, state, waiting) = (conn.mainloop.clone(), state.clone(), waiting.clone());
+        move |command| {
+            let (on, reply) = match command {
+                Command::Quit => return mainloop.quit(),
+                Command::Ask(on, reply) => (on, reply),
+            };
+            let mut s = state.borrow_mut();
+            let done = on.map_or(Ok(()), |on| s.set_silenced(on));
+            match done.and_then(|()| Ok(s.core.sync(0)?)) {
+                Ok(seq) => waiting.borrow_mut().push((seq, reply)),
+                Err(e) => drop(reply.send(Err(e))),
+            }
+        }
+    });
+    let _done = core
+        .add_listener_local()
+        .done({
+            let state = state.clone();
+            move |_, seq| {
+                let mut waiting = waiting.borrow_mut();
+                if let Some(i) = waiting.iter().position(|(s, _)| *s == seq) {
+                    state.borrow_mut().check_sink();
+                    let _ = waiting.remove(i).1.send(Ok(()));
+                }
+            }
+        })
+        .register();
     let registry = if device {
         None
     } else {
@@ -971,12 +1196,16 @@ fn run(
     // Stop following the registry first, or the removal of each link below re-syncs and makes
     // it again. Links must be gone on the server before `Capture::drop` returns.
     drop(registry);
-    state.borrow_mut().clear();
+    let mut state = state.borrow_mut();
+    state.unpark(None);
+    state.clear();
+    drop(state);
     conn.roundtrip()
 }
 
 pub struct Handle {
-    quit: pw::channel::Sender<()>,
+    commands: pw::channel::Sender<Command>,
+    silence: Arc<Mutex<Silence>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -986,11 +1215,57 @@ impl Handle {
     pub fn is_running(&self) -> bool {
         self.thread.as_ref().is_some_and(|t| !t.is_finished())
     }
+
+    pub fn silence(&self) -> Silence {
+        self.silence.lock().unwrap().clone()
+    }
+
+    pub fn set_silenced(&self, on: bool) -> Result<(), CaptureError> {
+        if !self.is_running() {
+            // The loop restored everything when it ended.
+            return if on {
+                Err(CaptureError::Backend("the capture has stopped".into()))
+            } else {
+                Ok(())
+            };
+        }
+        let until = Instant::now() + ANSWER;
+        if !on {
+            return self.ask(Some(false), until);
+        }
+        // The first two answers bring the globals, then the info of those the watch bound. A
+        // capture that just opened knows its apps and a Discord share only then.
+        let asked = self
+            .ask(None, until)
+            .and_then(|()| self.ask(None, until))
+            .and_then(|()| self.ask(Some(true), until))
+            .and_then(|()| self.ask(None, until));
+        if asked.is_err() {
+            // A late answer must not leave the app silent after this reported a failure.
+            let _ = self
+                .commands
+                .send(Command::Ask(Some(false), mpsc::channel().0));
+            return asked;
+        }
+        match self.silence() {
+            Silence::On(_) => Ok(()),
+            Silence::Off(why) => Err(CaptureError::CannotSilence(why.unwrap_or_default())),
+        }
+    }
+
+    fn ask(&self, on: Option<bool>, until: Instant) -> Result<(), CaptureError> {
+        let (tx, rx) = mpsc::channel();
+        let _ = self.commands.send(Command::Ask(on, tx));
+        rx.recv_timeout(until.saturating_duration_since(Instant::now()))
+            .map_err(|_| {
+                CaptureError::Backend("the PipeWire server did not answer in time".into())
+            })?
+    }
 }
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        let _ = self.quit.send(());
+        let _ = self.commands.send(Command::Quit);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -1007,18 +1282,23 @@ pub fn open(
     {
         return Err(CaptureError::DeviceNotFound(name.clone()));
     }
-    let (quit, quit_rx) = pw::channel::channel();
+    let (commands, commands_rx) = pw::channel::channel();
+    let silence = Arc::new(Mutex::new(Silence::Off(None)));
     let (ready_tx, ready_rx) = mpsc::channel();
     let thread = std::thread::Builder::new()
         .name("mosh-capture".into())
-        .spawn(move || {
-            if let Err(e) = run(target, producer, dropped, quit_rx, &ready_tx) {
-                let _ = ready_tx.send(Err(e));
+        .spawn({
+            let silence = silence.clone();
+            move || {
+                if let Err(e) = run(target, producer, dropped, silence, commands_rx, &ready_tx) {
+                    let _ = ready_tx.send(Err(e));
+                }
             }
         })
         .map_err(|e| CaptureError::Backend(e.to_string()))?;
     let handle = Handle {
-        quit,
+        commands,
+        silence,
         thread: Some(thread),
     };
     ready_rx
@@ -1040,6 +1320,32 @@ mod tests {
             ports,
             ..Graph::default()
         }
+    }
+
+    #[test]
+    fn silencing_is_refused_for_a_discord_share_or_a_fixed_stream() {
+        let (client, stream) = (ObjectType::Client, ObjectType::Node);
+        let mut g = Graph::default();
+        assert!(g.add(1, &client, properties! { "x" => "x" }.dict()));
+        g.client_info(1, properties! { "pipewire.sec.pid" => "7" }.dict());
+        let movable = properties! { "client.id" => "1", "node.autoconnect" => "true" };
+        g.node_info(2, movable.dict());
+        // Nothing but the session manager, which a unit test has not, stands in the way.
+        let why = |g: &Graph| g.blocked(&g.apps()).unwrap();
+        assert!(why(&g).contains("session manager"));
+        let mut fixed = movable.clone();
+        fixed.insert("node.dont-reconnect", "true");
+        g.node_info(3, fixed.dict());
+        assert!(why(&g).contains("cannot be moved"));
+        g.add(
+            4,
+            &stream,
+            properties! { "node.name" => "discord_capture" }.dict(),
+        );
+        assert!(why(&g).contains("Discord"));
+        g.remove(4);
+        g.remove(3);
+        assert!(why(&g).contains("session manager"));
     }
 
     #[test]
@@ -1601,6 +1907,32 @@ mod live {
     const SINK: &str = "mosh_test_p5b";
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
+    /// A file with 30 s of a stereo tone of amplitude 0.5.
+    pub(super) fn tone_wav(name: &str, hz: f32) -> std::path::PathBuf {
+        let wav = std::env::temp_dir().join(format!("{name}-{hz}.wav"));
+        let mut bytes = Vec::new();
+        let frames = 48_000u32 * 30;
+        let data_len = frames * 4;
+        bytes.extend(b"RIFF");
+        bytes.extend((36 + data_len).to_le_bytes());
+        bytes.extend(b"WAVEfmt ");
+        bytes.extend(16u32.to_le_bytes());
+        bytes.extend([1, 0, 2, 0]); // PCM, stereo
+        bytes.extend(48_000u32.to_le_bytes());
+        bytes.extend((48_000u32 * 4).to_le_bytes());
+        bytes.extend([4, 0, 16, 0]);
+        bytes.extend(b"data");
+        bytes.extend(data_len.to_le_bytes());
+        for i in 0..frames {
+            let s =
+                ((i as f32 * hz * std::f32::consts::TAU / 48_000.0).sin() * 0.5 * 32767.0) as i16;
+            bytes.extend(s.to_le_bytes());
+            bytes.extend(s.to_le_bytes());
+        }
+        std::fs::write(&wav, bytes).unwrap();
+        wav
+    }
+
     /// Null sink and tone players, torn down on drop even when a test fails.
     struct Rig {
         module: String,
@@ -1645,27 +1977,7 @@ mod live {
         }
 
         fn play(&mut self, app: &str, hz: f32) {
-            let wav = std::env::temp_dir().join(format!("{app}-{hz}.wav"));
-            let mut bytes = Vec::new();
-            let frames = 48_000u32 * 30;
-            let data_len = frames * 4;
-            bytes.extend(b"RIFF");
-            bytes.extend((36 + data_len).to_le_bytes());
-            bytes.extend(b"WAVEfmt ");
-            bytes.extend(16u32.to_le_bytes());
-            bytes.extend([1, 0, 2, 0]); // PCM, stereo
-            bytes.extend(48_000u32.to_le_bytes());
-            bytes.extend((48_000u32 * 4).to_le_bytes());
-            bytes.extend([4, 0, 16, 0]);
-            bytes.extend(b"data");
-            bytes.extend(data_len.to_le_bytes());
-            for i in 0..frames {
-                let s = ((i as f32 * hz * std::f32::consts::TAU / 48_000.0).sin() * 0.5 * 32767.0)
-                    as i16;
-                bytes.extend(s.to_le_bytes());
-                bytes.extend(s.to_le_bytes());
-            }
-            std::fs::write(&wav, bytes).unwrap();
+            let wav = tone_wav(app, hz);
             let child = Command::new("pw-play")
                 .args([
                     "--target",
@@ -1700,7 +2012,7 @@ mod live {
     }
 
     /// Amplitude of the `hz` component, by the Goertzel recurrence.
-    fn tone(samples: &[f32], hz: f32) -> f32 {
+    pub(super) fn tone(samples: &[f32], hz: f32) -> f32 {
         let w = std::f32::consts::TAU * hz / 48_000.0;
         let c = 2.0 * w.cos();
         let (mut s1, mut s2) = (0.0f32, 0.0f32);
@@ -1990,6 +2302,7 @@ mod private {
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
@@ -2036,7 +2349,10 @@ mod private {
     /// passed, and returns `None`. In that child: returns the dir.
     fn private_dir(test: &str) -> Option<PathBuf> {
         let Some(dir) = std::env::var_os(DIR_VAR).map(PathBuf::from) else {
-            let dir = std::env::temp_dir().join(format!("mosh-pw-{}-{test}", std::process::id()));
+            // Short: a socket's path holds 107 bytes.
+            static DIRS: AtomicU32 = AtomicU32::new(0);
+            let n = DIRS.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("mosh-pw-{}-{n}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             let status = Command::new(std::env::current_exe().unwrap())
                 .args(only(test))
@@ -2044,6 +2360,17 @@ mod private {
                 .env("XDG_RUNTIME_DIR", &dir)
                 .env("PIPEWIRE_RUNTIME_DIR", &dir)
                 .env("PIPEWIRE_REMOTE", "pipewire-0")
+                .env("XDG_CONFIG_HOME", &dir)
+                .env("XDG_STATE_HOME", &dir)
+                .env("TMPDIR", &dir)
+                .env(
+                    "PULSE_SERVER",
+                    format!("unix:{}/pulse/native", dir.display()),
+                )
+                .env(
+                    "DBUS_SESSION_BUS_ADDRESS",
+                    format!("unix:path={}/bus", dir.display()),
+                )
                 .env_remove("PIPEWIRE_CORE")
                 .env_remove("PIPEWIRE_CONFIG_DIR")
                 .status()
@@ -2064,9 +2391,12 @@ mod private {
 
     /// Like `private_dir`, and in the child starts the daemon in the dir and returns it.
     fn private_daemon(test: &str) -> Option<Daemon> {
-        let dir = private_dir(test)?;
+        Some(daemon(private_dir(test)?, CONF))
+    }
+
+    fn daemon(dir: PathBuf, config: &str) -> Daemon {
         let conf = dir.join("private.conf");
-        std::fs::write(&conf, CONF).unwrap();
+        std::fs::write(&conf, config).unwrap();
         let child = Command::new("pipewire")
             .arg("-c")
             .arg(&conf)
@@ -2078,8 +2408,10 @@ mod private {
         until("the private daemon listens", || {
             UnixStream::connect(daemon.dir.join("pipewire-0")).is_ok()
         });
-        Some(daemon)
+        daemon
     }
+
+    mod park;
 
     fn until(what: &str, mut done: impl FnMut() -> bool) {
         let end = Instant::now() + Duration::from_secs(5);
