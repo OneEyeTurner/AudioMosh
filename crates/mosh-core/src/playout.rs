@@ -79,6 +79,18 @@ impl JitterBuffer {
         self.stats
     }
 
+    /// Moves the target delay, in frames. A run of excess counted against the old one starts again.
+    pub fn set_max_delay(&mut self, max_delay: u32) {
+        assert!(
+            (REORDER_WINDOW + 1..=CAPACITY as u32).contains(&max_delay),
+            "max_delay {max_delay} must exceed the reorder window and fit the buffer"
+        );
+        if max_delay != self.max_delay {
+            self.max_delay = max_delay;
+            self.excess_run = 0;
+        }
+    }
+
     /// Sequence numbers from the expected one to the newest, held or still awaited.
     pub fn pending(&self) -> u32 {
         if !self.started {
@@ -244,9 +256,27 @@ impl DriftController {
             self.primed = true;
         }
         let err_s = (self.smoothed - self.target) / self.rate;
-        self.integral =
+        let integral =
             (self.integral + Self::KI * Self::BLOCK_S * err_s).clamp(-Self::MAX_DEV, Self::MAX_DEV);
+        // While the ratio is pinned at its limit, as on the way to a moved target, the integral
+        // only grows toward zero: what it gathered meanwhile would carry the fill past the target.
+        if (Self::KP * err_s + integral).abs() <= Self::MAX_DEV
+            || integral.abs() < self.integral.abs()
+        {
+            self.integral = integral;
+        }
         (1.0 - (Self::KP * err_s + self.integral)).clamp(1.0 - Self::MAX_DEV, 1.0 + Self::MAX_DEV)
+    }
+
+    /// Steers to a new target from the next update on. The fill gets there at the ratio's limit,
+    /// 5 ms per second, and the clock offset learned so far is kept.
+    pub fn retarget(&mut self, target_samples: usize) {
+        self.target = target_samples as f64;
+    }
+
+    /// The smoothed fill, in samples per channel.
+    pub fn smoothed(&self) -> f64 {
+        self.smoothed
     }
 
     /// Smoothed fill minus target, in milliseconds. Positive means too full.
@@ -837,6 +867,51 @@ mod tests {
                 "{faster} s faster: delay {worst} ms, underruns at {:?} s",
                 run.underruns
             );
+        }
+    }
+
+    /// Runs the controller for `seconds` against a queue that gains one block each 10 ms and
+    /// loses what the ratio plays, with the sender's clock `clock` fast. Returns the fill in ms
+    /// after each block, from `fill_ms`.
+    fn steer(c: &mut DriftController, fill_ms: f64, clock: f64, seconds: f64) -> Vec<f64> {
+        let block = 48_000.0 * DriftController::BLOCK_S;
+        let mut fill = fill_ms * 48.0;
+        (0..(seconds / DriftController::BLOCK_S) as usize)
+            .map(|_| {
+                let ratio = c.update(fill.round() as usize);
+                assert!((0.995..=1.005).contains(&ratio), "ratio {ratio}");
+                fill += block * (1.0 + clock) - block / ratio;
+                fill / 48.0
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_moved_target_is_reached_at_the_ratio_limit_and_not_passed() {
+        for (from, to) in [(200.0, 300.0), (300.0, 200.0), (200.0, 700.0)] {
+            for clock in [-0.001, 0.0, 0.001] {
+                let mut c = DriftController::new((from * 48.0) as usize, 48_000);
+                let settled = *steer(&mut c, from, clock, 60.0).last().unwrap();
+                assert!(
+                    (settled - from).abs() < 2.0,
+                    "{from} ms at clock {clock}: {settled}"
+                );
+                c.retarget((to * 48.0) as usize);
+                // 5 ms a second is the limit, less what a clock offset takes of it.
+                let limit = (to - from).abs() / (5.0 - 1000.0 * clock.abs());
+                let fills = steer(&mut c, settled, clock, limit * 1.5 + 20.0);
+                let near = |f: &f64| (f - to).abs() < 5.0;
+                let arrived = fills.iter().position(near).expect("arrives");
+                let secs = arrived as f64 * DriftController::BLOCK_S;
+                assert!(secs < limit + 2.0, "{from} to {to} at {clock}: {secs} s");
+                assert!(fills[arrived..].iter().all(near), "leaves again");
+                let past = fills.iter().map(|f| (f - to) * (to - from).signum());
+                let past = past.fold(0.0, f64::max);
+                assert!(
+                    past < 4.0,
+                    "{from} to {to} at {clock}: {past} ms past the target"
+                );
+            }
         }
     }
 }

@@ -20,7 +20,15 @@ use crate::resample::{RATE_RANGE, SINC};
 
 /// Steady buffer: 200 ms at 48 kHz.
 pub const TARGET_FRAMES: usize = SAMPLE_RATE as usize / 5;
-const TARGET_PACKETS: u32 = (TARGET_FRAMES / FRAME_SAMPLES) as u32;
+/// The least and the most a stream's buffer target can be: 100 ms and 1200 ms. The jitter buffer
+/// needs more than its reorder window, and holds 64 packets.
+pub const MIN_TARGET_FRAMES: usize = SAMPLE_RATE as usize / 10;
+pub const MAX_TARGET_FRAMES: usize = SAMPLE_RATE as usize * 6 / 5;
+
+/// `frames` in whole 20 ms packets, rounded up.
+fn whole_packets(frames: usize) -> u32 {
+    frames.div_ceil(FRAME_SAMPLES) as u32
+}
 /// A gain change takes this long to arrive, so a slider dragged by hand does not click.
 pub const GAIN_RAMP_MS: u32 = 20;
 const MIX_CEILING: f32 = 1.0;
@@ -83,7 +91,7 @@ pub enum ReceiveError {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct StreamStats {
     pub jitter: JitterStats,
-    /// Smoothed buffer fill minus the 200 ms target. Positive means too full.
+    /// Smoothed buffer fill minus the stream's target. Positive means too full.
     pub error_ms: f64,
     /// Times the PCM queue ran dry after playback started.
     pub underruns: u64,
@@ -96,6 +104,11 @@ pub struct StreamPlayer {
     queue: VecDeque<f32>,
     drift: DriftController,
     resampler: Async<f32>,
+    /// The fill the drift controller steers to, in frames.
+    target: usize,
+    /// The delay, in packets, that the decoder fills to and the jitter buffer trims to. It is the
+    /// target rounded up, except while the fill comes down to a lowered target: see `set_target`.
+    cap: u32,
     /// `device_rate / 48000`, before the drift ratio.
     base_ratio: f64,
     block_frames: usize,
@@ -124,10 +137,12 @@ impl StreamPlayer {
             FixedAsync::Output,
         )?;
         Ok(Self {
-            jitter: JitterBuffer::new(TARGET_PACKETS),
+            jitter: JitterBuffer::new(whole_packets(TARGET_FRAMES)),
             decoder: OpusDecoder::new()?,
             queue: VecDeque::with_capacity((TARGET_FRAMES + 2 * FRAME_SAMPLES) * CHANNELS),
             drift: DriftController::new(TARGET_FRAMES, SAMPLE_RATE),
+            target: TARGET_FRAMES,
+            cap: whole_packets(TARGET_FRAMES),
             base_ratio,
             block_frames,
             gain: GainRamp::new(device_rate),
@@ -154,6 +169,43 @@ impl StreamPlayer {
         }
     }
 
+    /// Moves the buffer target to `frames`, within [`MIN_TARGET_FRAMES`] and [`MAX_TARGET_FRAMES`].
+    /// A stream that sounds gets there without a jump: the drift controller plays it up to 0.5%
+    /// slow or fast, 5 ms a second. The cap follows a raised target at once, since a fill on its
+    /// way up would otherwise be trimmed as a backlog, and a lowered one only as the fill comes
+    /// down, since the audio still queued would otherwise be skipped. A silent stream starts at
+    /// the new target.
+    pub fn set_target(&mut self, frames: usize) {
+        let target = frames.clamp(MIN_TARGET_FRAMES, MAX_TARGET_FRAMES);
+        if target == self.target {
+            return;
+        }
+        self.target = target;
+        self.drift.retarget(target);
+        let cap = whole_packets(target);
+        if cap > self.cap || !self.playing {
+            self.set_cap(cap);
+        }
+    }
+
+    pub fn target(&self) -> usize {
+        self.target
+    }
+
+    fn set_cap(&mut self, cap: u32) {
+        self.cap = cap;
+        self.jitter.set_max_delay(cap);
+    }
+
+    /// Lets a cap above the target down as far as the smoothed fill has come.
+    fn settle_cap(&mut self) {
+        let floor = whole_packets(self.target);
+        if self.cap > floor {
+            let fill = whole_packets(self.drift.smoothed().ceil() as usize);
+            self.set_cap(self.cap.min(fill).max(floor));
+        }
+    }
+
     pub fn stats(&self) -> StreamStats {
         StreamStats {
             jitter: self.jitter.stats(),
@@ -162,9 +214,9 @@ impl StreamPlayer {
         }
     }
 
-    /// Decodes until the queue holds the target plus one frame, or the jitter buffer has nothing ready.
+    /// Decodes until the queue holds the cap plus one frame, or the jitter buffer has nothing ready.
     fn decode_ahead(&mut self) {
-        while self.queue.len() / CHANNELS < TARGET_FRAMES + FRAME_SAMPLES {
+        while self.queue.len() / CHANNELS < (self.cap as usize + 1) * FRAME_SAMPLES {
             let queued = (self.queue.len() / CHANNELS / FRAME_SAMPLES) as u32;
             let decoded = match self.jitter.pop(queued) {
                 Next::NotYet => break,
@@ -189,26 +241,28 @@ impl StreamPlayer {
     /// Adds nothing until the queue first reaches the target, and again after an underrun. Then starts at the target.
     pub fn render(&mut self, out: &mut [f32]) -> Option<&[f32]> {
         assert_eq!(out.len(), self.block_frames * CHANNELS, "wrong block size");
+        self.settle_cap();
         self.decode_ahead();
         let mut queued = self.queue.len() / CHANNELS;
         if !self.playing {
-            if queued < TARGET_FRAMES {
+            if queued < self.target {
                 return None;
             }
             // Packets that came late and together leave more than the target buffered, and drift correction removes
             // only 5 ms of it per second. Drop the oldest audio instead, which no one has heard.
             let pending = self.jitter.pending() as usize * FRAME_SAMPLES;
-            let excess = (queued + pending - TARGET_FRAMES).min(queued);
+            let excess = (queued + pending - self.target).min(queued);
             self.queue.drain(..excess * CHANNELS);
             self.decode_ahead();
             queued = self.queue.len() / CHANNELS;
             // Count pending sequences here too: one still in flight holds no audio yet, and waiting for the queue
             // alone would trim again from each newer packet and never start.
-            if queued + self.jitter.pending() as usize * FRAME_SAMPLES < TARGET_FRAMES {
+            if queued + self.jitter.pending() as usize * FRAME_SAMPLES < self.target {
                 return None;
             }
+            self.set_cap(whole_packets(self.target));
             self.playing = true;
-            self.drift = DriftController::new(TARGET_FRAMES, SAMPLE_RATE);
+            self.drift = DriftController::new(self.target, SAMPLE_RATE);
             self.resampler.reset();
         }
         let ratio = self.base_ratio * self.drift.update(queued);
@@ -275,13 +329,21 @@ fn gauge_gain(stream: Option<StreamKey>) -> f32 {
     }
 }
 
+/// What a subscribed stream plays at, kept while it has no player yet.
+#[derive(Clone, Copy)]
+struct Wanted {
+    gain: f32,
+    /// Buffer target, in frames at 48 kHz.
+    target: usize,
+}
+
 /// Mixes every subscribed stream into one output block, and measures the band levels of up to
 /// [`MAX_STAGE`] of them, one per seat, for the stage visualizer.
 pub struct Mixer {
     device_rate: u32,
     players: HashMap<StreamKey, StreamPlayer>,
     /// The streams to play and their gains. Packets for any other stream are dropped.
-    subscribed: HashMap<StreamKey, f32>,
+    subscribed: HashMap<StreamKey, Wanted>,
     gauges: [Gauge; MAX_STAGE],
     levels: Arc<SeatLevels>,
     limiter: Limiter,
@@ -313,7 +375,7 @@ impl Mixer {
 
     /// Creates a subscribed stream's player on its first packet. Drops packets for other streams and oversized payloads.
     pub fn push_packet(&mut self, stream: StreamKey, seq: u32, payload: Vec<u8>) {
-        let Some(&gain) = self.subscribed.get(&stream) else {
+        let Some(&Wanted { gain, target }) = self.subscribed.get(&stream) else {
             return;
         };
         if payload.len() > MAX_OPUS_PAYLOAD {
@@ -322,6 +384,7 @@ impl Mixer {
         let player = self.players.entry(stream).or_insert_with(|| {
             let mut p = StreamPlayer::new(self.device_rate).expect("rate validated by Mixer::new");
             p.set_gain(gain);
+            p.set_target(target);
             p
         });
         player.push_packet(seq, payload);
@@ -331,21 +394,36 @@ impl Mixer {
     /// sounds, and applies at once while it does not (its first packet has yet to come, its
     /// buffer is still filling, or it ran dry). Ignored for other streams.
     pub fn set_gain(&mut self, stream: StreamKey, gain: f32) {
-        if let Some(g) = self.subscribed.get_mut(&stream) {
-            *g = gain;
+        if let Some(w) = self.subscribed.get_mut(&stream) {
+            w.gain = gain;
             if let Some(p) = self.players.get_mut(&stream) {
                 p.set_gain(gain);
             }
         }
     }
 
+    /// Sets a subscribed stream's buffer target, in frames at 48 kHz: see
+    /// [`StreamPlayer::set_target`]. Ignored for other streams.
+    pub fn set_target(&mut self, stream: StreamKey, frames: usize) {
+        if let Some(w) = self.subscribed.get_mut(&stream) {
+            w.target = frames;
+            if let Some(p) = self.players.get_mut(&stream) {
+                p.set_target(frames);
+            }
+        }
+    }
+
     /// Plays only `streams`, the first `MAX_SUBSCRIPTIONS` of them. Frees the players and gains of streams left out.
-    /// A newly subscribed stream is at gain 1 until [`Mixer::set_gain`].
+    /// A newly subscribed stream is at gain 1 until [`Mixer::set_gain`] and at the 200 ms target until
+    /// [`Mixer::set_target`].
     pub fn subscribe(&mut self, streams: &[StreamKey]) {
         let keep = &streams[..streams.len().min(MAX_SUBSCRIPTIONS)];
         self.subscribed.retain(|k, _| keep.contains(k));
         for &k in keep {
-            self.subscribed.entry(k).or_insert(1.0);
+            self.subscribed.entry(k).or_insert(Wanted {
+                gain: 1.0,
+                target: TARGET_FRAMES,
+            });
         }
         self.players.retain(|k, _| keep.contains(k));
     }
@@ -463,9 +541,20 @@ mod tests {
 
     /// Feeds `pkts` by arrival time and renders `blocks` 10 ms blocks. Returns the left channel.
     fn run(mixer: &mut Mixer, pkts: &[(f64, u32, Vec<u8>)], blocks: usize) -> Vec<f32> {
+        run_from(mixer, pkts, 0, 0, blocks)
+    }
+
+    /// `run` for the packets from index `from` on, over the blocks `first..last`.
+    fn run_from(
+        mixer: &mut Mixer,
+        pkts: &[(f64, u32, Vec<u8>)],
+        from: usize,
+        first: usize,
+        last: usize,
+    ) -> Vec<f32> {
         let mut block = vec![0.0; mixer.block_frames() * CHANNELS];
-        let (mut next, mut left) = (0, Vec::new());
-        for b in 0..blocks {
+        let (mut next, mut left) = (from, Vec::new());
+        for b in first..last {
             let now = (b + 1) as f64 * 10.0;
             while next < pkts.len() && pkts[next].0 <= now {
                 mixer.push_packet(KEY, pkts[next].1, pkts[next].2.clone());
@@ -1165,5 +1254,85 @@ mod tests {
         let out = play(&mut quiet, &[(KEY, rest)], 300);
         let peak = out.iter().fold(0.0f32, |a, s| a.max(s.abs()));
         assert!(peak < 1e-6, "a stream at gain 0 sounded at {peak}");
+    }
+
+    /// 100 ms over the default target, in frames.
+    const RAISED: usize = TARGET_FRAMES * 3 / 2;
+
+    fn stream_stats(mixer: &Mixer) -> StreamStats {
+        mixer.stats()[0].1
+    }
+
+    /// The largest step between neighbours, which a skipped or repeated stretch of a sine shows.
+    fn largest_step(x: &[f32]) -> f32 {
+        x.windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max)
+    }
+
+    /// Plays 10 s at `from`, moves the target to `to` and plays 40 s more.
+    fn move_target(from: usize, to: usize, seed: u64) {
+        let mut mixer = keyed_mixer();
+        mixer.set_target(KEY, from);
+        let pkts = packets(2500, 0.0, 0.0, seed);
+        let before = run_from(&mut mixer, &pkts, 0, 0, 1000);
+        assert!(stream_stats(&mixer).error_ms.abs() < 5.0);
+        mixer.set_target(KEY, to);
+        let sent = pkts.partition_point(|p| p.0 <= 10_000.0);
+        let after = run_from(&mut mixer, &pkts, sent, 1000, 5000);
+        let stats = stream_stats(&mixer);
+        assert_eq!(
+            (stats.jitter.lost, stats.jitter.late, stats.underruns),
+            (0, 0, 0)
+        );
+        assert!(stats.error_ms.abs() < 5.0, "{} ms off", stats.error_ms);
+        assert_eq!(longest_zero_run(&after), 0);
+        let steady = largest_step(&before[before.len() / 2..]);
+        assert!(largest_step(&after) < steady * 1.2, "a jump in the sine");
+    }
+
+    #[test]
+    fn a_raised_target_is_reached_without_a_skip_or_a_gap() {
+        move_target(TARGET_FRAMES, RAISED, 1);
+    }
+
+    #[test]
+    fn a_lowered_target_is_reached_without_a_skip_or_a_gap() {
+        move_target(RAISED, TARGET_FRAMES, 2);
+    }
+
+    #[test]
+    fn a_raised_target_under_jitter_drops_no_packet() {
+        let mut mixer = keyed_mixer();
+        mixer.set_target(KEY, RAISED);
+        run(&mut mixer, &packets(6000, 0.0, 40.0, 3), 12_000);
+        let stats = stream_stats(&mixer);
+        assert_eq!(
+            (stats.jitter.lost, stats.jitter.late, stats.underruns),
+            (0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn a_silent_stream_starts_at_the_target_it_was_given() {
+        let mut mixer = keyed_mixer();
+        mixer.set_target(KEY, RAISED);
+        let out = run(&mut mixer, &packets(100, 0.0, 0.0, 4), 100);
+        let first = out.iter().position(|&s| s != 0.0).expect("audio played");
+        // The 15th packet fills 300 ms and arrives in the block that ends at 300 ms: sample 12 789 at
+        // 44.1 kHz. The default target starts near 8 400.
+        assert!(
+            (12_300..13_700).contains(&first),
+            "started at sample {first}"
+        );
+    }
+
+    #[test]
+    fn a_target_is_kept_within_its_bounds() {
+        let mut player = StreamPlayer::new(RATE).unwrap();
+        player.set_target(0);
+        assert_eq!(player.target(), MIN_TARGET_FRAMES);
+        player.set_target(usize::MAX);
+        assert_eq!(player.target(), MAX_TARGET_FRAMES);
     }
 }
