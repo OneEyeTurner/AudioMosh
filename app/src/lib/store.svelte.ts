@@ -878,7 +878,8 @@ class RoomStore {
       } finally {
         this.checkingInvite = false;
       }
-      await this.leave();
+      // The room can end while Rust asks, and then the lobby already says why.
+      if (this.phase === "room") await this.leave();
     }
     await this.#enter((out) => api.joinFriendInvite(id, this.name.trim(), out), false);
   }
