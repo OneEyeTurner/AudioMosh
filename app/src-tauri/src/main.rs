@@ -19,6 +19,7 @@ mod levels;
 mod library;
 mod links;
 mod log;
+mod member_invite;
 mod playing;
 mod presence;
 mod progress;
@@ -168,6 +169,7 @@ fn main() {
         .manage(commands::Joining::default())
         .manage(invites::ForgetKnown::default())
         .manage(friends_door::FriendsDoor::default())
+        .manage(member_invite::MemberInvites::default())
         .manage(levels::Wanted::default())
         .manage(lasers::OpenMenu::default())
         .manage(search::Searches::default())
@@ -187,6 +189,8 @@ fn main() {
                 let s = store.get();
                 app.state::<friends_door::FriendsDoor>()
                     .set_walk_in(s.friends_walk_in);
+                app.state::<member_invite::MemberInvites>()
+                    .set(s.member_invites);
             }
             app.manage(store);
             // The account is not loaded yet; `discord::commands::setup` syncs again once it is.

@@ -11,8 +11,18 @@
 //! still gets back in on its key, and a knock waiting on it still waits for the host. Turning the
 //! setting off, turning presence off and losing the host role turn every Discord invite off at
 //! once, with the knocks waiting on any of them.
+//!
+//! The invite a member's friends knock with (`member_invite`) is kept by the same rules under its
+//! own label. [`Offers`] holds the rules and [`Kept`] runs them on a room.
+
+use std::time::Duration;
 
 use mosh_core::invite::{InviteId, InviteInfo, InvitePolicy, InviteStatus, Knock};
+use mosh_engine::{GateView, Room};
+use tokio::sync::watch;
+use tokio::time::{Instant, timeout};
+
+use super::Offering;
 
 /// The label of the invites this module makes.
 pub const DISCORD_LABEL: &str = "Discord";
@@ -20,8 +30,9 @@ pub const DISCORD_LABEL: &str = "Discord";
 pub const TTL_MS: u64 = 15 * 60_000;
 /// How long until a fresh invite replaces the one Discord shows.
 pub const ROTATE_MS: u64 = 10 * 60_000;
-/// Every Discord invite: anyone who uses it knocks, a device the host knows from another room
-/// too, and all of them together hold one invite's share of the room's knock slots.
+/// Every Discord invite, and every member invite: anyone who uses it knocks, a device the host
+/// knows from another room too, and all of them together hold one invite's share of the room's
+/// knock slots.
 pub const POLICY: InvitePolicy = InvitePolicy {
     ttl_ms: Some(TTL_MS),
     max_uses: None,
@@ -30,14 +41,15 @@ pub const POLICY: InvitePolicy = InvitePolicy {
     shared_knocks: true,
 };
 
-/// Whether `label` is the one kept for Discord's invites, in any case and with spaces around it.
-pub fn is_discord_label(label: &str) -> bool {
-    label.trim().eq_ignore_ascii_case(DISCORD_LABEL)
+/// Whether `label` is `kept`, a label the app keeps for itself, in any case and with spaces
+/// around it.
+pub fn is_label(label: &str, kept: &str) -> bool {
+    label.trim().eq_ignore_ascii_case(kept)
 }
 
-/// Whether `invite` is one of the Discord invites.
-pub fn is_discord(invite: &InviteInfo) -> bool {
-    invite.label.as_deref().is_some_and(is_discord_label)
+/// Whether `invite` is one of those the app keeps under `kept`.
+pub fn labelled(invite: &InviteInfo, kept: &str) -> bool {
+    invite.label.as_deref().is_some_and(|l| is_label(l, kept))
 }
 
 /// What the follower does next.
@@ -55,10 +67,13 @@ pub enum Step {
     Wait(Option<u64>),
 }
 
-/// The Discord invites of one room, as plain rules over `now_ms`, the follower's monotonic clock.
-#[derive(Debug, Default)]
+/// The invites of one label in one room, as plain rules over `now_ms`, the follower's monotonic
+/// clock.
+#[derive(Debug)]
 pub struct Offers {
-    /// The invite whose code Discord shows, and when it was made.
+    /// What marks these invites: [`DISCORD_LABEL`] or the member invite's.
+    label: &'static str,
+    /// The invite whose code is handed out, and when it was made.
     current: Option<(InviteId, u64)>,
     /// That invite must go now: people hold its code who should not.
     due: bool,
@@ -67,8 +82,17 @@ pub struct Offers {
 }
 
 impl Offers {
-    /// The next step, given whether to offer a code now (the setting is on, presence is on and
-    /// this member hosts), the host's invites and its knocks.
+    pub fn new(label: &'static str) -> Self {
+        Offers {
+            label,
+            current: None,
+            due: false,
+            stopped: false,
+        }
+    }
+
+    /// The next step, given whether to offer a code now (the setting is on and this member hosts),
+    /// the host's invites and its knocks.
     pub fn step(
         &mut self,
         want: bool,
@@ -83,7 +107,7 @@ impl Offers {
         let open = || {
             invites
                 .iter()
-                .filter(|i| is_discord(i) && open(i))
+                .filter(|i| labelled(i, self.label) && open(i))
                 .map(|i| i.id)
                 .collect::<Vec<_>>()
         };
@@ -103,7 +127,9 @@ impl Offers {
             return Step::Mint;
         };
         let rotate_at = made.saturating_add(rotate_ms);
-        let shown = invites.iter().find(|i| i.id == id && is_discord(i));
+        let shown = invites
+            .iter()
+            .find(|i| i.id == id && labelled(i, self.label));
         match shown.map(|i| i.status) {
             Some(InviteStatus::Revoked) => {
                 self.current = None;
@@ -115,7 +141,9 @@ impl Offers {
                 // The gate lists the shown invite, so the code works: older ones go.
                 let older: Vec<InviteId> = invites
                     .iter()
-                    .filter(|i| is_discord(i) && i.status == InviteStatus::Live && i.id != id)
+                    .filter(|i| {
+                        labelled(i, self.label) && i.status == InviteStatus::Live && i.id != id
+                    })
                     .map(|i| i.id)
                     .collect();
                 match older.is_empty() {
@@ -150,10 +178,135 @@ impl Offers {
         self.current.filter(|_| due).map(|(id, _)| id)
     }
 
-    /// The invite `id` was made at `now_ms`, and Discord shows its code from now on.
+    /// The invite `id` was made at `now_ms`, and its code is the one handed out from now on.
     pub fn minted(&mut self, id: InviteId, now_ms: u64) {
         self.current = Some((id, now_ms));
         self.due = false;
+    }
+}
+
+/// One invite a hosting room keeps by [`Offers`]' rules, with its code: the one Discord shows, and
+/// the one for members' friends.
+pub struct Kept {
+    label: &'static str,
+    offers: Offers,
+    offering: Offering,
+    /// What [`Offers`] counts its time from.
+    start: Instant,
+    /// Set after the room would not make an invite: not asked again before this.
+    retry_at: Option<Instant>,
+    generation: u64,
+    code: Option<String>,
+}
+
+impl Kept {
+    /// `generation` counts the times the offer stopped and started, as the caller has it now.
+    pub fn new(label: &'static str, offering: Offering, generation: u64) -> Self {
+        Kept {
+            label,
+            offers: Offers::new(label),
+            offering,
+            start: Instant::now(),
+            retry_at: None,
+            generation,
+            code: None,
+        }
+    }
+
+    /// The code to hand the room's members while `sharing`: only one that works.
+    pub fn shared(&self, invites: &[InviteInfo], sharing: bool) -> Option<String> {
+        self.code
+            .clone()
+            .filter(|_| sharing && self.offers.live(invites))
+    }
+
+    /// Replaces the code at the next step: people hold it who should not.
+    pub fn rotate_now(&mut self) {
+        self.offers.rotate_now();
+        self.retry_at = None;
+    }
+
+    /// Does on `room` what the rules say now. `want` is whether to keep a code at all, and a new
+    /// `generation` that the offer stopped and started since the last step. `show` hears each
+    /// change of the code. Gives when to step again at the latest.
+    pub async fn step(
+        &mut self,
+        room: &Room,
+        gate: &mut watch::Receiver<GateView>,
+        want: bool,
+        generation: u64,
+        view: &GateView,
+        mut show: impl FnMut(Option<&str>),
+    ) -> Option<Instant> {
+        let (invites, knocks) = (&view.invites, &view.knocks);
+        let now = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let rotate = self.offering.rotate_ms;
+        let mut steps = Vec::with_capacity(2);
+        // The offer went off and on again since the last look: end the old one first.
+        if generation != self.generation {
+            self.generation = generation;
+            self.retry_at = None;
+            steps.push(self.offers.step(false, invites, knocks, now, rotate));
+        }
+        // After a failed invite, wait before the next try. Stopping never waits.
+        if !want || self.retry_at.is_none_or(|t| Instant::now() >= t) {
+            self.retry_at = None;
+            steps.push(self.offers.step(want, invites, knocks, now, rotate));
+        }
+        let mut wake = None;
+        for step in steps {
+            match step {
+                Step::Withdraw(ids) => {
+                    self.code = None;
+                    show(None);
+                    for id in ids {
+                        // Only fails once this member no longer hosts, and the invite died then.
+                        let _ = room.revoke_invite(id);
+                    }
+                }
+                Step::Retire(ids) => {
+                    // Not revoked: the friends let in through an old code still get back in.
+                    for id in ids {
+                        let _ = room.retire_invite(id);
+                    }
+                }
+                Step::Mint => match room.invite(POLICY, Some(self.label.into())).await {
+                    Ok((id, ticket)) => {
+                        self.offers.minted(id, now);
+                        self.code = Some(ticket.join_code());
+                        show(self.code.as_deref());
+                        // The host answers before it publishes the gate. Until the gate lists
+                        // the new invite, the rules would think it gone and make another.
+                        let listed = gate.wait_for(|g| g.invites.iter().any(|i| i.id == id));
+                        let _ = timeout(Duration::from_secs(2), listed).await;
+                        wake = Some(Instant::now());
+                    }
+                    // A code already handed out keeps working until its invite expires, and goes
+                    // once it does. One that had to go now goes now, and the place it leaves in
+                    // the gate may be the one a fresh invite needs, so that one is asked for as
+                    // soon as the gate shows it gone.
+                    Err(_) => match self.offers.mint_failed() {
+                        Some(id) => {
+                            show(None);
+                            let _ = room.retire_invite(id);
+                        }
+                        None => {
+                            if !self.offers.live(invites) {
+                                show(None);
+                            }
+                            self.retry_at = Some(
+                                Instant::now() + Duration::from_millis(self.offering.retry_ms),
+                            );
+                        }
+                    },
+                },
+                Step::Wait(at) => {
+                    let at = at.map(|ms| self.start + Duration::from_millis(ms));
+                    wake = wake.or(at);
+                }
+            }
+        }
+        wake.or(self.retry_at)
     }
 }
 
@@ -190,21 +343,22 @@ mod tests {
     }
 
     #[test]
-    fn the_discord_label_is_known_in_any_case() {
+    fn a_kept_label_is_known_in_any_case() {
         for l in ["Discord", "discord", " DISCORD ", "Discord\n"] {
-            assert!(is_discord_label(l), "{l:?}");
+            assert!(is_label(l, DISCORD_LABEL), "{l:?}");
         }
         for l in ["", "Discord friends", "Disc ord", "My Discord"] {
-            assert!(!is_discord_label(l), "{l:?}");
+            assert!(!is_label(l, DISCORD_LABEL), "{l:?}");
         }
-        assert!(is_discord(&discord(1, InviteStatus::Live)));
-        assert!(!is_discord(&invite(1, None, InviteStatus::Live)));
-        assert!(!is_discord(&invite(1, Some("Raid"), InviteStatus::Live)));
+        let kept = |i| labelled(&i, DISCORD_LABEL);
+        assert!(kept(discord(1, InviteStatus::Live)));
+        assert!(!kept(invite(1, None, InviteStatus::Live)));
+        assert!(!kept(invite(1, Some("Raid"), InviteStatus::Live)));
     }
 
     #[test]
     fn it_mints_when_asked_and_rotates_after_the_period() {
-        let mut o = Offers::default();
+        let mut o = Offers::new(DISCORD_LABEL);
         assert_eq!(o.step(false, &[], &[], 0, ROTATE), Step::Wait(None));
         assert_eq!(o.step(true, &[], &[], 0, ROTATE), Step::Mint);
         o.minted(InviteId(1), 10);
@@ -242,7 +396,7 @@ mod tests {
 
     #[test]
     fn stopping_the_offer_takes_the_code_away_and_turns_off_every_discord_invite() {
-        let mut o = Offers::default();
+        let mut o = Offers::new(DISCORD_LABEL);
         assert_eq!(o.step(true, &[], &[], 0, ROTATE), Step::Mint);
         o.minted(InviteId(2), 0);
         let mixed = [
@@ -267,7 +421,7 @@ mod tests {
 
     #[test]
     fn a_rotation_due_now_mints_at_once_and_retires_the_old_code() {
-        let mut o = Offers::default();
+        let mut o = Offers::new(DISCORD_LABEL);
         o.rotate_now();
         assert_eq!(o.step(true, &[], &[], 0, ROTATE), Step::Mint);
         o.minted(InviteId(1), 0);
@@ -299,7 +453,7 @@ mod tests {
 
     #[test]
     fn a_code_that_had_to_go_goes_when_no_fresh_one_can_be_made() {
-        let mut o = Offers::default();
+        let mut o = Offers::new(DISCORD_LABEL);
         o.minted(InviteId(1), 0);
         assert_eq!(o.mint_failed(), None, "a timed rotation keeps the old code");
         o.rotate_now();
@@ -312,7 +466,7 @@ mod tests {
 
     #[test]
     fn stopping_the_offer_forgets_a_rotation_that_was_due() {
-        let mut o = Offers::default();
+        let mut o = Offers::new(DISCORD_LABEL);
         o.minted(InviteId(1), 0);
         o.rotate_now();
         let live = [discord(1, InviteStatus::Live)];
@@ -342,7 +496,7 @@ mod tests {
 
     #[test]
     fn stopping_the_offer_also_turns_off_dead_discord_invites_that_knocks_wait_on() {
-        let mut o = Offers::default();
+        let mut o = Offers::new(DISCORD_LABEL);
         assert_eq!(o.step(true, &[], &[], 0, ROTATE), Step::Mint);
         o.minted(InviteId(2), 0);
         let invites = [
@@ -372,7 +526,7 @@ mod tests {
 
     #[test]
     fn a_discord_invite_the_host_turned_off_stays_off_until_the_offer_restarts() {
-        let mut o = Offers::default();
+        let mut o = Offers::new(DISCORD_LABEL);
         assert_eq!(o.step(true, &[], &[], 0, ROTATE), Step::Mint);
         o.minted(InviteId(1), 0);
         let off = [discord(1, InviteStatus::Revoked)];
@@ -388,7 +542,7 @@ mod tests {
 
     #[test]
     fn a_discord_invite_that_expired_or_was_pruned_is_replaced() {
-        let mut o = Offers::default();
+        let mut o = Offers::new(DISCORD_LABEL);
         assert_eq!(o.step(true, &[], &[], 0, ROTATE), Step::Mint);
         o.minted(InviteId(1), 0);
         // A computer that slept past the expiry.

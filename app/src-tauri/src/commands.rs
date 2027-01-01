@@ -1507,7 +1507,10 @@ fn forward(
         app.clone(),
         session.clone(),
     ));
-    vec![state, events, stopped, gate, friends, levels, invitable]
+    let members = spawn(crate::member_invite::follow(app.clone(), session.clone()));
+    vec![
+        state, events, stopped, gate, friends, levels, invitable, members,
+    ]
 }
 
 #[derive(Deserialize)]

@@ -81,6 +81,9 @@ export interface Settings {
   /** Members can put Join on their profiles too, while I host. On by default. `joinMembers` says
    * when it applies. */
   discordJoinMembers: boolean;
+  /** "Members' friends can ask to join": while I host, my members can invite their Discord
+   * friends, who knock. On by default. */
+  memberInvites: boolean;
   /** A Discord friend joins the room without a knock while it has space. On by default. */
   friendsWalkIn: boolean;
   /** "List this device for Discord friends": while signed in, AudioMosh's sign-in service keeps this
@@ -173,6 +176,7 @@ export const DEFAULT_SETTINGS: Settings = {
   discordJoin: false,
   discordJoinSet: false,
   discordJoinMembers: true,
+  memberInvites: true,
   friendsWalkIn: true,
   friendsFindMe: true,
   // The Rust side always sends a saved avatar; this stands in only until settings load. It is

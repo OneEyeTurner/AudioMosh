@@ -27,7 +27,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 
 use activity::{Activity, InRoom, JoinCode};
 use ipc::{Conn, Event, Failure};
-use offer::{Offers, Step};
+use offer::Kept;
 
 use crate::discord::DiscordStore;
 use crate::settings::SettingsStore;
@@ -62,7 +62,7 @@ pub const TIMING: Timing = Timing {
     listen: Duration::from_secs(60),
 };
 
-/// How often a host's Discord invite is replaced, and how long to wait after the room would not
+/// How often a host's Discord invite, and its member invite, is replaced, and how long to wait after the room would not
 /// make one (as when the host already has the most live links), on the follower's clock.
 #[derive(Clone, Copy, Debug)]
 pub struct Offering {
@@ -280,13 +280,7 @@ async fn follow_room(room: &Room, presence: &Presence, offering: Offering) {
     let mut inputs = presence.tx.subscribe();
     let mut gate = room.gate_watch();
     let mut host_code = room.profile_join();
-    let start = Instant::now();
-    let now_ms = || u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let mut offers = Offers::default();
-    let mut seen_gen = inputs.borrow().offer_gen;
-    let mut retry_at: Option<Instant> = None;
-    // The code of the invite `offers` shows, as members get it.
-    let mut own_code: Option<String> = None;
+    let mut offer = Kept::new(offer::DISCORD_LABEL, offering, inputs.borrow().offer_gen);
     let mut was_sharing = false;
     let mut seen_kicks = gate.borrow().kicks;
     loop {
@@ -296,99 +290,26 @@ async fn follow_room(room: &Room, presence: &Presence, offering: Offering) {
             let i = inputs.borrow_and_update();
             (i.offering(), i.members, i.offer_gen)
         };
-        let (invites, knocks, kicks, hosting) = {
-            let g = gate.borrow_and_update();
-            (g.invites.clone(), g.knocks.clone(), g.kicks, g.hosting)
-        };
+        let view = gate.borrow_and_update().clone();
         // The state names a new host before the room takes its host commands, and the gate shows
         // `hosting` only after. An invite asked for in between fails, and waits for the retry.
-        let want = offering_on && hosting && room.is_host();
+        let want = offering_on && view.hosting && room.is_host();
         let sharing = want && members;
         // Members hold the code, and taking it back does not end it. Neither a member that was
         // kicked nor any member after the host stops sharing may keep one that works. A code
         // that was never shared stays.
-        if was_sharing && (!sharing || kicks > seen_kicks) {
-            offers.rotate_now();
-            retry_at = None;
+        if was_sharing && (!sharing || view.kicks > seen_kicks) {
+            offer.rotate_now();
         }
         was_sharing = sharing;
-        seen_kicks = kicks;
-        // Before the steps, so a code is out of the members' hands before the next is made. The
+        seen_kicks = view.kicks;
+        // Before the step, so a code is out of the members' hands before the next is made. The
         // room sends on only a change. A guest has none to share, and the room says so.
-        let shared = own_code
-            .clone()
-            .filter(|_| sharing && offers.live(&invites));
-        let _ = room.set_profile_join(shared);
-        let now = now_ms();
-        let mut steps = Vec::with_capacity(2);
-        // The offer went off and on again since the last look: end the old one first.
-        if generation != seen_gen {
-            seen_gen = generation;
-            retry_at = None;
-            steps.push(offers.step(false, &invites, &knocks, now, offering.rotate_ms));
-        }
-        // After a failed invite, wait before the next try. Stopping never waits.
-        if !want || retry_at.is_none_or(|t| Instant::now() >= t) {
-            retry_at = None;
-            steps.push(offers.step(want, &invites, &knocks, now, offering.rotate_ms));
-        }
-        let mut wake = None;
-        for step in steps {
-            match step {
-                Step::Withdraw(ids) => {
-                    own_code = None;
-                    guard.set_join(None);
-                    for id in ids {
-                        // Only fails once this member no longer hosts, and the invite died then.
-                        let _ = room.revoke_invite(id);
-                    }
-                }
-                Step::Retire(ids) => {
-                    // Not revoked: the friends let in through an old code still get back in.
-                    for id in ids {
-                        let _ = room.retire_invite(id);
-                    }
-                }
-                Step::Mint => {
-                    match room
-                        .invite(offer::POLICY, Some(offer::DISCORD_LABEL.into()))
-                        .await
-                    {
-                        Ok((id, ticket)) => {
-                            offers.minted(id, now);
-                            own_code = Some(ticket.join_code());
-                            guard.set_join(own_code.clone());
-                            // The host answers before it publishes the gate. Until the gate lists
-                            // the new invite, the rules would think it gone and make another.
-                            let listed = gate.wait_for(|g| g.invites.iter().any(|i| i.id == id));
-                            let _ = timeout(Duration::from_secs(2), listed).await;
-                            wake = Some(Instant::now());
-                        }
-                        // A code already shown keeps working until its invite expires, and goes
-                        // once it does. One that had to go now goes now, and the place it leaves
-                        // in the gate may be the one a fresh invite needs, so that one is asked
-                        // for as soon as the gate shows it gone.
-                        Err(_) => match offers.mint_failed() {
-                            Some(id) => {
-                                guard.set_join(None);
-                                let _ = room.retire_invite(id);
-                            }
-                            None => {
-                                if !offers.live(&invites) {
-                                    guard.set_join(None);
-                                }
-                                retry_at =
-                                    Some(Instant::now() + Duration::from_millis(offering.retry_ms))
-                            }
-                        },
-                    }
-                }
-                Step::Wait(at) => {
-                    let at = at.map(|ms| start + Duration::from_millis(ms));
-                    wake = wake.or(at);
-                }
-            }
-        }
+        let _ = room.set_profile_join(offer.shared(&view.invites, sharing));
+        let show = |code: Option<&str>| guard.set_join(code.map(str::to_owned));
+        let wake = offer
+            .step(room, &mut gate, want, generation, &view, show)
+            .await;
         tokio::select! {
             changed = state.changed() => match changed {
                 // The room stores a new index before the snapshot that names it.
@@ -398,7 +319,7 @@ async fn follow_room(room: &Room, presence: &Presence, offering: Offering) {
             changed = inputs.changed() => if changed.is_err() { break },
             changed = gate.changed() => if changed.is_err() { break },
             changed = host_code.changed() => if changed.is_err() { break },
-            () = sleep_until_some(wake.or(retry_at)) => {}
+            () = sleep_until_some(wake) => {}
         }
     }
 }
@@ -670,7 +591,7 @@ impl<A: Fn() -> Vec<PathBuf>> Discord<A> {
     }
 }
 
-async fn sleep_until_some(at: Option<Instant>) {
+pub(crate) async fn sleep_until_some(at: Option<Instant>) {
     match at {
         Some(at) => sleep_until(at).await,
         None => std::future::pending().await,
@@ -1281,7 +1202,7 @@ mod tests {
         let v = g.borrow();
         v.invites
             .iter()
-            .filter(|i| offer::is_discord(i))
+            .filter(|i| offer::labelled(i, offer::DISCORD_LABEL))
             .cloned()
             .collect()
     }
