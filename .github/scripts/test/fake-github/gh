@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# A stand-in for gh in test-dev-publish.sh: the `dev` release of o/r as a folder, FAKE_RELEASE.
+# It answers only the calls publish-dev.sh makes and fails on any other, so a new call there
+# shows up here. assets/ holds the files, ids their "<id> <name>" lines, body the notes, tag the
+# commit the dev tag names, and log each change in order.
+set -euo pipefail
+r=$FAKE_RELEASE
+mkdir -p "$r/assets"
+touch "$r/ids" "$r/log"
+
+put() { # put <file>: an upload with --clobber, which gives the asset a new id
+  local name id
+  name=$(basename "$1")
+  cp "$1" "$r/assets/$name"
+  id=$(($(wc -l < "$r/log") + 1000))
+  grep -v " $name\$" "$r/ids" > "$r/ids.new" || true
+  echo "$id $name" >> "$r/ids.new"
+  mv "$r/ids.new" "$r/ids"
+  echo "upload $name" >> "$r/log"
+}
+
+case "$*" in
+  "release download dev --repo o/r --pattern "*" --output -")
+    cat "$r/assets/$7"
+    ;;
+  "release upload dev "*" --repo o/r --clobber")
+    shift 3
+    while [ "$1" != --repo ]; do
+      put "$1"
+      shift
+    done
+    ;;
+  "api -X PATCH repos/o/r/git/refs/tags/dev -f sha="*" -F force=true")
+    echo "${6#sha=}" > "$r/tag"
+    echo "tag ${6#sha=}" >> "$r/log"
+    ;;
+  "api repos/o/r/releases/tags/dev --jq .id") echo 1 ;;
+  "api repos/o/r/releases/1/assets?per_page=100 --jq "*) cat "$r/ids" ;;
+  "api -X DELETE repos/o/r/releases/assets/"*)
+    id=${4##*/}
+    name=$(sed -n "s/^$id //p" "$r/ids")
+    [ -n "$name" ] || exit 1
+    rm "$r/assets/$name"
+    sed -i "/^$id /d" "$r/ids"
+    echo "delete $name" >> "$r/log"
+    ;;
+  "api -X PATCH repos/o/r/releases/1 -F draft=false -F prerelease=true -f make_latest=false -f name=AudioMosh dev builds -f body="*)
+    echo "${14#body=}" > "$r/body"
+    echo "notes" >> "$r/log"
+    ;;
+  "api repos/o/r/releases/1 --jq .prerelease") echo true ;;
+  "api repos/o/r/releases/latest --jq .tag_name") echo v0.4.0 ;;
+  *)
+    echo "fake gh: unexpected call: $*" >&2
+    exit 97
+    ;;
+esac

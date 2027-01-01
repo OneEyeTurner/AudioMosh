@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# A stand-in for curl in test-dev-publish.sh: serves a file of the fake dev release by its URL.
+set -euo pipefail
+url=${!#}
+case $url in
+  https://github.com/o/r/releases/download/dev/*) cat "$FAKE_RELEASE/assets/${url##*/}" ;;
+  *)
+    echo "fake curl: unexpected URL: $url" >&2
+    exit 97
+    ;;
+esac

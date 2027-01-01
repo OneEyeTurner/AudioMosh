@@ -1,20 +1,33 @@
 #!/usr/bin/env bash
-# Points the rolling `dev` prerelease at this build. AudioMosh with Get dev builds on fetches
-# https://github.com/<repo>/releases/download/dev/update.json. The order keeps that manifest
-# pointing at files that exist: this build's files go up first, then its update.json, and only
-# then do the last build's files go.
+# Puts a dev build, or one half of it, on the rolling `dev` prerelease. AudioMosh with Get dev
+# builds on fetches https://github.com/<repo>/releases/download/dev/update.json.
+#
+# A dev build comes in two halves, so a macOS runner that never arrives holds nothing up: Linux and
+# Windows, which move the channel to a new version, and the Mac build, which only joins the version
+# the channel already serves. update.json has one version for every platform, and an app refuses a
+# file signed for another version, so it names a platform only when that platform's file is of its
+# version. Without the Mac build it has no darwin entry: a Mac tester's check then fails, finds no
+# update, and they stay on their build until the Mac build joins or the next build brings one. The
+# last Mac build's files stay on the release meanwhile, and the release notes say which build they
+# are from. A Mac build older than what the channel serves is left out.
+#
+# The order keeps the manifest pointing at files that exist: new files go up first, then
+# update.json, and only then do the older files of the same platforms go.
 # The release also keeps AudioMosh Dev's last build: latest.json and the AudioMosh_Dev_ files it
 # names. An AudioMosh Dev install older than that build fetches dev/latest.json and takes it; that
 # build shows the move notice and loads no updater. Nothing here writes latest.json, so an
 # AudioMosh Dev install never gets an AudioMosh build (ARCHITECTURE.md, Channels).
 # A prerelease is never the repo's latest release, so the stable channel never sees a dev build.
 # Needs gh with GH_TOKEN, and GITHUB_REPOSITORY, GITHUB_SHA and GITHUB_REF from Actions.
-# Usage: publish-dev.sh <folder>. Sourced, it only defines its functions, for test-channels.sh.
+# Usage: publish-dev.sh <folder>... Each folder is the signed and verified artifact of one
+# bundle.yml call of the same run. Sourced, it only defines its functions, for test-channels.sh.
 set -euo pipefail
 shopt -s inherit_errexit
 
 MANIFEST=update.json
 FROZEN=latest.json
+# The platforms a new dev version must bring. The Mac build may join later.
+CORE="windows-x86_64 linux-x86_64"
 # AudioMosh Dev's first build with the move notice. dev/latest.json must serve it or a later one
 # before AudioMosh's dev builds go up, or an AudioMosh Dev install would wait for an update that
 # never comes and never hear where dev builds went.
@@ -50,37 +63,148 @@ frozen_files() { # frozen_files <owner/repo>
   done <<< "$urls"
 }
 
-# Checks this build's folder and prints its release files, one per line, the manifest last.
-build_files() { # build_files <folder>
-  local dir=$1 names name
-  [ -f "$dir/$MANIFEST" ] || fail "no $MANIFEST in $dir"
-  [ ! -e "$dir/$FROZEN" ] || fail "$dir holds a $FROZEN. Dev builds write $MANIFEST: $FROZEN stays AudioMosh Dev's"
-  names=$(find "$dir" -maxdepth 1 -type f ! -name "$MANIFEST" -printf '%f\n' | sort)
-  [ -n "$names" ] || fail "no release files in $dir"
-  while read -r name; do
-    [[ $name != AudioMosh_Dev_* ]] || fail "$name would replace a file of AudioMosh Dev's last build"
-    echo "$name"
-  done <<< "$names"
-  echo "$MANIFEST"
+# The updater platform a release file belongs to, by its name. Nothing for any other file.
+platform_of() { # platform_of <file name>
+  case ${1%.sig} in
+    *_x64-setup.exe) echo windows-x86_64 ;;
+    *_amd64.AppImage) echo linux-x86_64 ;;
+    *_aarch64.app.tar.gz | *_aarch64.dmg) echo darwin-aarch64 ;;
+  esac
 }
 
-# Reads the release's assets on stdin, "<id> <name>" per line, and prints those the last build
-# left: everything but this build's files ($1, one name per line), its manifest and AudioMosh Dev's
-# whole last build (latest.json and every AudioMosh_Dev_ file, signatures and dmg included).
-stale_assets() { # stale_assets <names>
-  local keep asset name
-  keep=$(printf '%s\n' "$1" "$MANIFEST" "$FROZEN")
-  while read -r asset name; do
-    [[ $name == AudioMosh_Dev_* ]] && continue
-    grep -qxF "$name" <<< "$keep" || echo "$asset $name"
+# Checks one folder of this build and prints its manifest on one line. The manifest must name
+# only files of the folder, each the right kind for its platform, of the manifest's version and
+# beside the signature the manifest carries. The folder may hold no file of any other platform or
+# version, so everything uploaded is something bundle.yml's sign job verified.
+build_manifest() { # build_manifest <owner/repo> <folder>
+  local repo=$1 dir=$2 json version entries key url signature name
+  [ -f "$dir/$MANIFEST" ] || fail "no $MANIFEST in $dir"
+  [ ! -e "$dir/$FROZEN" ] || fail "$dir holds a $FROZEN. Dev builds write $MANIFEST: $FROZEN stays AudioMosh Dev's"
+  json=$(jq -ce '{version, notes, pub_date, platforms}' "$dir/$MANIFEST") || fail "$dir/$MANIFEST is not a manifest"
+  version=$(jq -re '.version | strings' <<< "$json") || fail "$dir/$MANIFEST has no version"
+  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+-dev\.[0-9]+$ ]] || fail "$dir/$MANIFEST announces $version, not a dev version"
+  entries=$(jq -re '.platforms | to_entries | .[] | [.key, .value.url, .value.signature] | @tsv' <<< "$json") ||
+    fail "$dir/$MANIFEST names no platform"
+  while IFS=$'\t' read -r key url signature; do
+    name=${url#"https://github.com/$repo/releases/download/dev/"}
+    if [ "$name" = "$url" ] || [[ ! $name =~ ^AudioMosh_[A-Za-z0-9._-]+$ ]]; then
+      fail "$MANIFEST points at $url, not an AudioMosh_ file of the dev release"
+    fi
+    [ "$(platform_of "$name")" = "$key" ] || fail "$MANIFEST gives $key the file $name"
+    [ -f "$dir/$name" ] && [ -f "$dir/$name.sig" ] || fail "$dir lacks $name or its .sig, which $MANIFEST names"
+    [ "$(tr -d '[:space:]' < "$dir/$name.sig")" = "$signature" ] || fail "$MANIFEST carries another signature than $name.sig"
+  done <<< "$entries"
+  while read -r name; do
+    [[ $name != AudioMosh_Dev_* ]] || fail "$name would replace a file of AudioMosh Dev's last build"
+    key=$(platform_of "$name")
+    [ -n "$key" ] && jq -e --arg key "$key" '.platforms | has($key)' <<< "$json" > /dev/null ||
+      fail "$name is of a platform that $dir/$MANIFEST does not name"
+    [[ $name == *"_${version}_"* ]] || fail "$name is not a file of $version"
+  done < <(find "$dir" -maxdepth 1 -type f ! -name "$MANIFEST" -printf '%f\n' | sort)
+  echo "$json"
+}
+
+# What update.json becomes, on one line, from what the channel serves ($1, empty when nothing) and
+# this build ($2). A newer build replaces the manifest and must bring Windows and Linux, so a Mac
+# build never moves the channel alone. A build of the served version joins it: that is the Mac
+# build arriving late, or a publish tried again. Prints nothing for a Mac build older than the
+# served version, which has nothing to join. Fails for any other older build.
+next_manifest() { # next_manifest <live json> <build json>
+  local live=$1 build=$2 served version key
+  version=$(jq -r .version <<< "$build")
+  served=""
+  [ -z "$live" ] || served=$(jq -r '.version // ""' <<< "$live")
+  if [ -z "$served" ] || newer "$version" "$served"; then
+    for key in $CORE; do
+      jq -e --arg key "$key" '.platforms | has($key)' <<< "$build" > /dev/null ||
+        fail "this build, $version, has no $key file. A new dev version needs Windows and Linux; only the Mac build may come later."
+    done
+    echo "$build"
+  elif [ "$version" = "$served" ]; then
+    jq -c --argjson build "$build" '.platforms += $build.platforms' <<< "$live"
+  elif [ "$(jq -c '.platforms | keys' <<< "$build")" = '["darwin-aarch64"]' ]; then
+    return 0
+  else
+    fail "the dev channel already serves $served, newer than this run's $version. Run the newest build instead."
+  fi
+}
+
+# This build's files that must go up, one path per line: those of each platform whose entry the
+# channel does not serve yet. A file the served manifest already points at stays as it is, so
+# joining the Mac build, or publishing again, leaves what testers download alone. Only a second
+# attempt of the whole run, which builds the same version again with new signatures, replaces
+# served files; a download in those seconds fails its signature check and the next check retries.
+new_files() { # new_files <live json> <build json> <folder>...
+  local live=$1 build=$2 dir name key
+  shift 2
+  [ -n "$live" ] || live='{}'
+  for dir in "$@"; do
+    while read -r name; do
+      key=$(platform_of "$name")
+      jq -e --arg key "$key" --argjson build "$build" \
+        '.version == $build.version and .platforms[$key] == $build.platforms[$key]' <<< "$live" > /dev/null ||
+        echo "$dir/$name"
+    done < <(find "$dir" -maxdepth 1 -type f ! -name "$MANIFEST" -printf '%f\n' | sort)
   done
 }
 
+# Reads the release's assets on stdin, "<id> <name>" per line, and prints those to delete: older
+# files of the platforms this build brings ($2, its manifest). It keeps this build's files ($1,
+# one name per line), the manifest, the files of a platform this build lacks, which are the last
+# Mac build's until a newer one joins, and AudioMosh Dev's whole last build (latest.json and
+# every AudioMosh_Dev_ file, signatures and dmg included).
+stale_assets() { # stale_assets <names> <build json>
+  local keep build=$2 asset name key
+  keep=$(printf '%s\n' "$1" "$MANIFEST" "$FROZEN")
+  while read -r asset name; do
+    [[ $name == AudioMosh_Dev_* ]] && continue
+    grep -qxF "$name" <<< "$keep" && continue
+    key=$(platform_of "$name")
+    if [ -n "$key" ] && ! jq -e --arg key "$key" '.platforms | has($key)' <<< "$build" > /dev/null; then
+      continue
+    fi
+    echo "$asset $name"
+  done
+}
+
+# The release's notes. They say which build each platform's files are from: all from the served
+# version, or the Mac files from an older build, or no Mac files at all.
+notes() { # notes <manifest json> <asset names> <sha>
+  local version mac text
+  version=$(jq -r .version <<< "$1")
+  text="AudioMosh $version, a dev build of $3 on main. To get dev builds, turn on Get dev builds (from main) in AudioMosh's Settings, About, Updates. Dev builds may not join rooms of friends on stable. Each push to main replaces these files."
+  if jq -e '.platforms | has("darwin-aarch64")' <<< "$1" > /dev/null; then
+    text+=" The Windows, Linux and Mac files are all $version."
+  else
+    mac=$(sed -n '/^AudioMosh_Dev_/d; s/^AudioMosh_\(.*\)_aarch64\.app\.tar\.gz$/\1/p' <<< "$2" | sort -V | tail -n 1)
+    text+=" The Windows and Linux files are $version."
+    if [ -n "$mac" ]; then
+      text+=" The Mac files are from an older build, $mac: the Mac build of $version is not here yet. AudioMosh on a Mac stays on its build, and its update check fails, until the Mac build joins or the next dev build brings one."
+    else
+      text+=" There is no Mac build yet."
+    fi
+  fi
+  echo "$text The AudioMosh_Dev_ files are the last build of AudioMosh Dev, which tells its testers to move."
+}
+
+release_assets() { # release_assets <owner/repo> <release id>: "<id> <name>" per line
+  gh api "repos/$1/releases/$2/assets?per_page=100" --jq '.[] | "\(.id) \(.name)"'
+}
+
 main() {
-  local dir=$1 repo=$GITHUB_REPOSITORY version names frozen live id keep latest served
+  local repo=$GITHUB_REPOSITORY dir json build="" version live next id assets names name latest served work floor
   [ "${GITHUB_REF:-}" = refs/heads/main ] || fail "only main publishes dev builds, not ${GITHUB_REF:-an unknown ref}"
-  names=$(build_files "$dir")
-  version=$(jq -re .version "$dir/$MANIFEST")
+  [ $# -gt 0 ] || fail "no build folder"
+  for dir in "$@"; do
+    json=$(build_manifest "$repo" "$dir")
+    if [ -z "$build" ]; then
+      build=$json
+    else
+      [ "$(jq -r .version <<< "$json")" = "$(jq -r .version <<< "$build")" ] || fail "the folders hold builds of different versions"
+      build=$(jq -c --argjson more "$json" '.platforms += $more.platforms' <<< "$build")
+    fi
+  done
+  version=$(jq -r .version <<< "$build")
   newer "$version" "$FROZEN_MIN" || fail "this build, $version, is not newer than AudioMosh Dev's last build"
 
   # What AudioMosh Dev installs fetch. It must exist, serve a notice build and name only
@@ -88,31 +212,59 @@ main() {
   gh release download dev --repo "$repo" --pattern "$FROZEN" --output - | frozen_files "$repo" > /dev/null
 
   # A re-run of an older run must not put an older build back in front of testers. The same
-  # version again is fine: that retries a publish that failed partway.
-  live=$(gh release download dev --repo "$repo" --pattern "$MANIFEST" --output - 2>/dev/null | jq -r .version) || live=""
-  if [ -n "$live" ] && newer "$live" "$version"; then
-    fail "the dev channel already serves $live, newer than this run's $version. Run the newest build instead."
+  # version again is fine: that joins the Mac build, or retries a publish that failed partway.
+  # A manifest that is there but cannot be read stops the publish: taking it for none would let
+  # an old run through. With none at all, the newest Windows file on the release is the floor.
+  id=$(gh api "repos/$repo/releases/tags/dev" --jq .id)
+  assets=$(release_assets "$repo" "$id")
+  live=""
+  if cut -d' ' -f2- <<< "$assets" | grep -qxF "$MANIFEST"; then
+    live=$(gh release download dev --repo "$repo" --pattern "$MANIFEST" --output - | jq -ce 'select(.version)') ||
+      fail "the dev release has a $MANIFEST that cannot be read. Run this job again."
+  else
+    floor=$(cut -d' ' -f2- <<< "$assets" | sed -n '/^AudioMosh_Dev_/d; s/^AudioMosh_\(.*\)_x64-setup\.exe$/\1/p' | sort -V | tail -n 1)
+    if [ -n "$floor" ] && newer "$floor" "$version"; then
+      fail "the dev release has no $MANIFEST, and holds files of $floor, newer than this run's $version. Run the newest build instead."
+    fi
+  fi
+  next=$(next_manifest "$live" "$build")
+  if [ -z "$next" ]; then
+    echo "::notice::The dev channel already serves $(jq -r .version <<< "$live"), newer than this Mac build, $version, so it is left out. The Mac build of the newest push joins when it finishes."
+    return 0
   fi
 
-  # Move the dev tag to this commit.
-  gh api -X PATCH "repos/$repo/git/refs/tags/dev" -f sha="$GITHUB_SHA" -F force=true > /dev/null
-
-  local notes="AudioMosh $version, a dev build of $GITHUB_SHA on main. To get dev builds, turn on Get dev builds (from main) in AudioMosh's Settings, About, Updates. Dev builds may not join rooms of friends on stable. Each push to main replaces these files. The AudioMosh_Dev_ files are the last build of AudioMosh Dev, which tells its testers to move."
-  id=$(gh api "repos/$repo/releases/tags/dev" --jq .id)
-  gh api -X PATCH "repos/$repo/releases/$id" -F draft=false -F prerelease=true -f make_latest=false \
-    -f name="AudioMosh dev builds" -f body="$notes" > /dev/null
-
   local files=()
-  mapfile -t files < <(grep -vxF "$MANIFEST" <<< "$names" | sed "s|^|$dir/|")
-  gh release upload dev "${files[@]}" --repo "$repo" --clobber
-  gh release upload dev "$dir/$MANIFEST" --repo "$repo" --clobber
+  mapfile -t files < <(new_files "$live" "$build" "$@")
+  if [ "${#files[@]}" -gt 0 ]; then
+    # The dev tag names the commit the files were built from.
+    gh api -X PATCH "repos/$repo/git/refs/tags/dev" -f sha="$GITHUB_SHA" -F force=true > /dev/null
+    gh release upload dev "${files[@]}" --repo "$repo" --clobber
+  fi
 
-  gh api "repos/$repo/releases/$id/assets?per_page=100" --jq '.[] | "\(.id) \(.name)"' |
-    stale_assets "$names" |
+  # The manifest goes up only when every file it names is on the release.
+  assets=$(release_assets "$repo" "$id")
+  while read -r name; do
+    cut -d' ' -f2- <<< "$assets" | grep -qxF "$name" || fail "$MANIFEST would name $name, which is not on the dev release"
+  done < <(jq -r '.platforms[].url | sub(".*/"; "")' <<< "$next")
+  # An upload replaces the asset, and for that moment no check finds it. So the manifest goes up
+  # only when it changes: the Mac build joining a publish that already took it writes nothing.
+  if [ -z "$live" ] || [ "$(jq -cS . <<< "$next")" != "$(jq -cS . <<< "$live")" ]; then
+    work=$(mktemp -d)
+    jq . <<< "$next" > "$work/$MANIFEST"
+    gh release upload dev "$work/$MANIFEST" --repo "$repo" --clobber
+    rm -rf "$work"
+  fi
+
+  names=$(for dir in "$@"; do find "$dir" -maxdepth 1 -type f ! -name "$MANIFEST" -printf '%f\n'; done)
+  stale_assets "$names" "$build" <<< "$assets" |
     while read -r asset name; do
-      echo "removing $name from the last build"
+      echo "removing $name from an older build"
       gh api -X DELETE "repos/$repo/releases/assets/$asset"
     done
+
+  assets=$(release_assets "$repo" "$id")
+  gh api -X PATCH "repos/$repo/releases/$id" -F draft=false -F prerelease=true -f make_latest=false \
+    -f name="AudioMosh dev builds" -f body="$(notes "$next" "$(cut -d' ' -f2- <<< "$assets")" "$GITHUB_SHA")" > /dev/null
 
   # Check what testers now get.
   [ "$(gh api "repos/$repo/releases/$id" --jq .prerelease)" = true ] || fail "the dev release is not a prerelease"
@@ -122,14 +274,14 @@ main() {
   # GitHub's download redirect can lag, so a stale answer only warns: the upload itself succeeded.
   served=""
   for _ in $(seq 12); do
-    served=$(curl -fsSL "https://github.com/$repo/releases/download/dev/$MANIFEST" | jq -r .version) || served=""
-    [ "$served" = "$version" ] && break
-    sleep 10
+    served=$(curl -fsSL "https://github.com/$repo/releases/download/dev/$MANIFEST" | jq -c .platforms) || served=""
+    [ "$served" = "$(jq -c .platforms <<< "$next")" ] && break
+    sleep "${SERVED_WAIT:-10}"
   done
-  if [ "$served" = "$version" ]; then
-    echo "AudioMosh $version is live on the dev channel. The latest release is ${latest:-none}."
+  if [ "$served" = "$(jq -c .platforms <<< "$next")" ]; then
+    echo "AudioMosh $version is live on the dev channel for $(jq -r '.platforms | keys | join(", ")' <<< "$next"). The latest release is ${latest:-none}."
   else
-    echo "::warning::releases/download/dev/$MANIFEST still serves ${served:-nothing}, not $version. It should catch up within minutes."
+    echo "::warning::releases/download/dev/$MANIFEST does not serve this build's entries yet. It should catch up within minutes."
   fi
 }
 

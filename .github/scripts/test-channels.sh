@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests the release scripts' channel rules without GitHub: the version, tag and manifest of each
-# channel, the manifest names updater-manifest.sh accepts, and publish-dev.sh's checks that keep
-# AudioMosh Dev's frozen latest.json and its files. CI runs it. Usage: test-channels.sh
+# channel, what each build set builds, the manifest names updater-manifest.sh accepts, and
+# publish-dev.sh's checks that keep AudioMosh Dev's frozen latest.json and its files. CI runs it. Usage: test-channels.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -48,6 +48,17 @@ expect_fail "dev needs a plain X.Y.Z workspace version" version CHANNEL=dev RUN_
 expect_out "stable builds a release candidate as it is" \
   $'version=0.3.0-rc.1\ntag=v0.3.0-rc.1\nmanifest=latest.json' version CHANNEL=prod
 
+# build-set.sh: what one bundle.yml call builds.
+set_of() { env "$1" "$here/build-set.sh" "$2"; }
+expect_out "a release builds every platform into AudioMosh-prod" \
+  $'runners=["ubuntu-24.04","macos-latest","windows-latest"]\nplatforms=windows linux macos\nartifact=AudioMosh-prod' set_of CHANNEL=prod all
+expect_out "a dev build's first half is Linux and Windows" \
+  $'runners=["ubuntu-24.04","windows-latest"]\nplatforms=windows linux\nartifact=AudioMosh-dev-linux-windows' set_of CHANNEL=dev linux-windows
+expect_out "a dev build's Mac half is its own artifact" \
+  $'runners=["macos-latest"]\nplatforms=macos\nartifact=AudioMosh-dev-macos-latest' set_of CHANNEL=dev macos-latest
+expect_fail "an unknown build set stops" set_of CHANNEL=dev macos
+expect_fail "a build set needs a channel" set_of CHANNEL= all
+
 # updater-manifest.sh writes only the two manifests the apps read.
 expect_fail "the manifest writer refuses another manifest name" \
   "$here/updater-manifest.sh" "$work" o/r 0.3.0 v0.3.0 nightly.json
@@ -83,27 +94,8 @@ expect_fail "a frozen manifest that points at another repository stops the publi
 expect_fail "a frozen manifest without files stops the publish" frozen_files '{"version": "0.3.1-dev.50", "platforms": {}}' o/r
 expect_fail "a missing frozen manifest stops the publish" frozen_files '' o/r
 
-build() { # build <name> <files...>: a build folder with these files
-  rm -rf "${work:?}/$1" && mkdir "$work/$1"
-  local d=$work/$1
-  shift
-  for f in "$@"; do echo x > "$d/$f"; done
-}
-build good AudioMosh_0.3.1-dev.51_x64-setup.exe AudioMosh_0.3.1-dev.51_amd64.AppImage update.json
-expect_out "a dev build publishes its files, then update.json" \
-  $'AudioMosh_0.3.1-dev.51_amd64.AppImage\nAudioMosh_0.3.1-dev.51_x64-setup.exe\nupdate.json' pub build_files "$work/good"
-build stale AudioMosh_0.3.1-dev.51_x64-setup.exe update.json latest.json
-expect_fail "a dev build never publishes latest.json" pub build_files "$work/stale"
-build clash AudioMosh_Dev_0.3.1-dev.50_x64-setup.exe update.json
-expect_fail "a dev build never replaces an AudioMosh Dev file" pub build_files "$work/clash"
-build none AudioMosh_0.3.1-dev.51_x64-setup.exe
-expect_fail "a dev build needs update.json" pub build_files "$work/none"
-build empty update.json
-expect_fail "a dev build needs files" pub build_files "$work/empty"
-assets=$'1 AudioMosh_0.3.1-dev.50_x64-setup.exe\n2 AudioMosh_0.3.1-dev.50_x64-setup.exe.sig\n3 update.json\n4 latest.json\n5 AudioMosh_Dev_0.3.1-dev.49_x64-setup.exe\n6 AudioMosh_Dev_0.3.1-dev.49_x64-setup.exe.sig\n7 AudioMosh_Dev_0.3.1-dev.49_aarch64.dmg\n8 AudioMosh_0.3.1-dev.51_x64-setup.exe'
-expect_out "the cleanup removes only the last AudioMosh build's files" \
-  $'1 AudioMosh_0.3.1-dev.50_x64-setup.exe\n2 AudioMosh_0.3.1-dev.50_x64-setup.exe.sig' \
-  pub stale_assets AudioMosh_0.3.1-dev.51_x64-setup.exe <<< "$assets"
+# A whole publish, with signed files and a stand-in for the release, is test-dev-publish.sh.
+mkdir "$work/good"
 expect_fail "only main publishes" env GITHUB_REF=refs/heads/other GITHUB_REPOSITORY=o/r "$here/publish-dev.sh" "$work/good"
 
 if [ "$failures" -gt 0 ]; then

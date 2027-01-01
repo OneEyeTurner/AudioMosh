@@ -40,6 +40,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      mac: ${{ steps.diff.outputs.mac }}
     steps:
       # The merge commit and its two parents: the base branch and the PR's head.
       - uses: actions/checkout@v4
@@ -73,8 +74,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Every OS on every PR. While PRs skipped macOS, macOS-only test failures reached main (#11).
-        os: ${{ (github.event_name == 'workflow_dispatch' && inputs.os != 'all') && fromJSON(format('["{0}"]', inputs.os)) || fromJSON('["ubuntu-latest","macos-latest","windows-latest"]') }}
+        # A PR runs macOS only when it asks: the `mac` label, or a diff that changes code only
+        # macOS builds (changes.cjs). The account runs at most 5 macOS jobs at once, and on
+        # 2026-12-29 PR pushes held them all while main's dev build waited 15 minutes for a Mac
+        # and was cancelled. Main and a manual run test every OS, so main's run is where a
+        # macOS break shows; `rust (macos-latest)` is not a required check. A PR whose changes
+        # job failed runs macOS too. One into another PR's branch has no changes job, so only
+        # the label asks for it (docs/releasing.md, When CI waits for a runner).
+        os: >-
+          ${{ fromJSON(
+            (github.event_name == 'workflow_dispatch' && inputs.os != 'all') && format('["{0}"]', inputs.os)
+            || (github.event_name == 'pull_request'
+                && !contains(github.event.pull_request.labels.*.name, 'mac')
+                && needs.changes.outputs.mac != 'true'
+                && needs.changes.result != 'failure') && '["ubuntu-latest","windows-latest"]'
+            || '["ubuntu-latest","macos-latest","windows-latest"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -120,10 +134,15 @@ jobs:
       - name: Format
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
-      # The release scripts' channel rules: versions, manifest names and what the dev publish keeps.
-      - name: Test the release channels
+      # The release scripts' channel rules: versions, build sets, manifest names and what the dev
+      # publish keeps. Then a dry run of dev publishes against a stand-in for the release, with
+      # files signed by a throwaway key: with the Mac build, without it, and with it late.
+      - name: Test the release channels and the dev publish
         if: runner.os == 'Linux'
-        run: .github/scripts/test-channels.sh
+        run: |
+          sudo apt-get install -y minisign
+          .github/scripts/test-channels.sh
+          .github/scripts/test-dev-publish.sh
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - uses: taiki-e/install-action@v2
@@ -159,7 +178,8 @@ jobs:
   downgrade:
     name: last stable reads our files
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    # A manual run of one OS is only the rust job on that runner, so it stays cheap.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (inputs.os || 'all') == 'all' }}
     runs-on: ubuntu-latest
     # Slowest passing: 16.3 minutes. Its apt install can stall as the rust job's did.
     timeout-minutes: 60
@@ -189,7 +209,8 @@ jobs:
   build-app:
     name: build app (ubuntu-latest)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    # A manual run of one OS is only the rust job on that runner, so it stays cheap.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (inputs.os || 'all') == 'all' }}
     runs-on: ubuntu-latest
     # Slowest passing: 39.3 minutes, 35.4 of them in the apt install.
     timeout-minutes: 60
