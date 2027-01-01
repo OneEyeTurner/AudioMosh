@@ -47,8 +47,8 @@
   {#if store.invitePanel}<InvitePanel onclose={() => (store.invitePanel = false)} />{/if}
   {#if store.inviteFriendsOpen}<InviteFriendsModal view={store.inviteFriends} />{/if}
   <Sky />
-  <!-- The host's alone: only a host on a build that runs turns has a sequence to edit. -->
-  {#if store.sequencerOpen && store.view?.turns && store.view.host === store.view.me}<Sequencer />{/if}
+  <!-- Only a host on a build that runs turns has a sequence to edit. -->
+  {#if store.sequencerOpen && store.view?.turns && store.canChangeMode}<Sequencer />{/if}
 </div>
 
 <style>

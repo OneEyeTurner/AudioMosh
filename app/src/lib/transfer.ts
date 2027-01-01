@@ -19,7 +19,7 @@ export function nextHostTitle(me: number, host: number, next: number, hostName: 
 
 export function transferConfirmLines(to: string, waiting: string[], askToJoin: boolean): string[] {
   const lines = [
-    `${iso(to)} gets the host's controls: the mode, Kick, invite links and the next host.`,
+    `${iso(to)} gets the host's controls: the mode lock, Kick, invite links and the next host.`,
     `Your invite links stop working. ${iso(to)} makes new ones.`,
   ];
   if (waiting.length === 1) lines.push(`${iso(waiting[0])} is waiting to be let in. ${iso(waiting[0])} will need a new link from ${iso(to)}.`);

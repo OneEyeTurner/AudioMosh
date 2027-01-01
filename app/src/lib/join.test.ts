@@ -9,11 +9,12 @@ const seat = (member, source = 0) => ({ key: { member, source } });
 const view = (over = {}) => ({
   me: 1,
   host: 5,
+  modeBy: 5,
   mode: { kind: "multi" },
   seats: [],
   members: [
-    { idx: 1, sources: [{ id: 0, label: "Cider" }] },
-    ...[2, 3, 4, 5].map((idx) => ({ idx, sources: [{ id: 0, label: "Tone" }] })),
+    { idx: 1, name: "Me", sources: [{ id: 0, label: "Cider" }] },
+    ...[2, 3, 4, 5].map((idx) => ({ idx, name: "Friend", sources: [{ id: 0, label: "Tone" }] })),
   ],
   queue: [],
   ...over,
@@ -58,9 +59,9 @@ test("a seat's number counts from 1 in seat order", () => {
 
 test("the join offer names my share, else my queue, and needs a free seat", () => {
   assert.deepEqual(joinOffer(view()), { source: 0, label: "Cider" });
-  const queueOnly = view({ members: [{ idx: 1, sources: [] }], queue: [{ id: 3, owner: 1, title: "Night Drive" }] });
+  const queueOnly = view({ members: [{ idx: 1, name: "Me", sources: [] }], queue: [{ id: 3, owner: 1, title: "Night Drive" }] });
   assert.deepEqual(joinOffer(queueOnly), { source: Q, label: "your queue" });
-  assert.equal(joinOffer(view({ members: [{ idx: 1, sources: [] }] })), null, "nothing to join with");
+  assert.equal(joinOffer(view({ members: [{ idx: 1, name: "Me", sources: [] }] })), null, "nothing to join with");
   assert.equal(joinOffer(view({ seats: [seat(1)] })), null, "I hold a seat");
   assert.equal(joinOffer(view({ seats: [seat(2), seat(3), seat(4), seat(5)] })), null, "the stage is full");
   assert.equal(joinOffer(view({ mode: { kind: "open" } })), null);
@@ -75,7 +76,7 @@ test("a freed seat is news to members who could join, but not to the one who lef
   assert.equal(seatFreed(view({ mode: { kind: "open" }, seats: [seat(2)] }), view({ seats: [] })), false, "the mode just changed");
   const mineLeft = [view({ seats: [seat(1), seat(3)] }), view({ seats: [seat(3)] })];
   assert.equal(seatFreed(...mineLeft), false, "I left");
-  const noShare = view({ seats: [seat(3)], members: [{ idx: 1, sources: [] }] });
+  const noShare = view({ seats: [seat(3)], members: [{ idx: 1, name: "Me", sources: [] }] });
   assert.equal(seatFreed(before, noShare), false, "I have nothing to join with");
 });
 
@@ -89,19 +90,19 @@ test("Your audio says the seat, or what the hand-off holds and whether the stage
   assert.equal(ownNote({ ...base, taken: 4 }), "Stage full", "Live · Stage full");
 });
 
-test("a mode change tells every member but the host the mode's rule", () => {
+test("someone else's mode change is a toast, and my own is not", () => {
   const open = view({ mode: { kind: "open" } });
-  assert.deepEqual(multiNotice(open, view({ mode: { kind: "queue" } })), { text: "Queue: queued songs play in turn, one each.", offer: null });
-  assert.equal(multiNotice(open, view({ mode: { kind: "queue" }, host: 1 })), null, "the host switched it");
+  assert.match(multiNotice(open, view({ mode: { kind: "queue" } })).text, /changed the mode to Queue\.$/);
+  assert.equal(multiNotice(open, view({ mode: { kind: "queue" }, modeBy: 1 })), null, "I switched it");
   assert.equal(multiNotice(null, view()), null, "a first view is no change");
   assert.equal(multiNotice(view(), view()), null, "nothing changed");
 });
 
 test("switching to Multi offers a seat to a member with something to join with", () => {
   const open = view({ mode: { kind: "open" } });
-  assert.deepEqual(multiNotice(open, view()), { text: "Multi: up to four play at once.", offer: { source: 0, label: "Cider" } });
-  const nothing = view({ members: [{ idx: 1, sources: [] }] });
-  assert.deepEqual(multiNotice(open, nothing), { text: "Multi: up to four play at once.", offer: null });
+  assert.deepEqual(multiNotice(open, view()), { text: "\u2068Friend\u2069 changed the mode to Multi.", offer: { source: 0, label: "Cider" } });
+  const nothing = view({ members: [{ idx: 1, name: "Me", sources: [] }] });
+  assert.equal(multiNotice(open, nothing).offer, null, "nothing to join with");
   const full = view({ seats: [seat(2), seat(3), seat(4), seat(5)] });
   assert.equal(multiNotice(open, full).offer, null, "no free seat");
   const seated = view({ seats: [seat(1)] });
@@ -118,7 +119,7 @@ test("a share with no seat says which seat my queue or my other share holds", ()
   const queued = view({ seats: [seat(2), seat(1, Q)], queue: [{ id: 3, owner: 1, title: "Night Drive" }] });
   assert.deepEqual(otherSeat(queued, 0), { seat: 2, label: "Your queue" });
   assert.equal(otherSeat(queued, Q), null, "the queue's own seat is no other seat");
-  const two = view({ seats: [seat(1, 1)], members: [{ idx: 1, sources: [{ id: 0, label: "Cider" }, { id: 1, label: "Spotify" }] }] });
+  const two = view({ seats: [seat(1, 1)], members: [{ idx: 1, name: "Me", sources: [{ id: 0, label: "Cider" }, { id: 1, label: "Spotify" }] }] });
   assert.deepEqual(otherSeat(two, 0), { seat: 1, label: "Spotify" });
   assert.equal(otherSeat(view({ mode: { kind: "open" }, seats: [seat(1, Q)] }), 0), null, "outside Multi");
   const base = { seat: null, taken: 2, held: "paused", label: "Cider", everything: false };
@@ -147,7 +148,7 @@ test("the host taking my seat away is told, and my own leave, a swap or a stoppe
   assert.deepEqual(takenOff(seated, gone, null), { member: 1, source: 0 });
   assert.equal(takenOff(seated, gone, { member: 1, source: 0 }), null, "I left it myself");
   assert.equal(takenOff(seated, view({ seats: [seat(2), seat(1, Q)] }), null), null, "I swapped my queue in");
-  assert.equal(takenOff(seated, view({ seats: [seat(2)], members: [{ idx: 1, sources: [] }] }), null), null, "my share stopped");
+  assert.equal(takenOff(seated, view({ seats: [seat(2)], members: [{ idx: 1, name: "Me", sources: [] }] }), null), null, "my share stopped");
   assert.equal(takenOff(view({ seats: [seat(1, Q)] }), view({ seats: [] }), null), null, "my queue ran out");
   const queued = [{ id: 3, owner: 1, title: "Night Drive" }];
   assert.deepEqual(takenOff(view({ seats: [seat(1, Q)], queue: queued }), view({ queue: queued }), null), { member: 1, source: Q });

@@ -12,11 +12,28 @@
   const ICON = { open: "stage", elected: "ballot", roundRobin: "repeat", queue: "list", multi: "users" } as const;
   const mode = $derived(store.view!.mode);
   const isHost = $derived(store.view!.me === store.view!.host);
+  const canChange = $derived(store.canChangeMode);
+  const locked = $derived(store.view!.modeLocked);
+  const setBy = $derived(store.view!.modeBy === store.view!.me ? "you" : store.view!.members.find((m) => m.idx === store.view!.modeBy)?.name);
   const turns = $derived(store.view!.turns);
   // A 0.4.0 host sends no turns: its one length.
   const sub = $derived(mode.kind !== "roundRobin" ? "" : turns ? `· ${chipSub(turns)}` : `· ${fmtTurn(mode.turnMs)}`);
   const why = $derived(turns ? ruleSentence(turns, letters(savedRule(turns), turns.order)) : `${MODE_RULE[mode.kind]}.`);
   const open = $derived(pop.open === "mode");
+
+  let chip: HTMLButtonElement;
+
+  // A lock takes the picker away from under the focus. The chip takes it, so the popover keeps the keyboard.
+  function keepFocus(_: HTMLElement) {
+    if (document.activeElement === document.body) chip.focus();
+  }
+
+  // The switch shows what the room says, not the click.
+  function flipLock(e: Event & { currentTarget: HTMLInputElement }) {
+    const wanted = e.currentTarget.checked;
+    e.currentTarget.checked = locked;
+    void store.setModeLock(wanted);
+  }
 
   function pick(kind: ModeKind) {
     pop.close(true);
@@ -24,17 +41,27 @@
   }
 </script>
 
+{#snippet by()}
+  {#if setBy}<p class="who" data-testid="mode-by">Set by <bdi>{setBy}</bdi></p>{/if}
+{/snippet}
+
 {#snippet face()}
   <Icon name={ICON[mode.kind]} size={15} /><span class="sr-only">Room mode: </span>{MODE_LABEL[mode.kind]}{#if sub}{" "}<span class="sub">{sub}</span>{/if}
 {/snippet}
 
 <span class="modebox" use:pop.box={"mode"} data-aim={AIM.mode}>
-  {#if isHost}
-    <button class="modechip" data-pop data-testid="mode-chip" aria-expanded={open} aria-controls="mode-pop" onclick={() => pop.toggle("mode")}>
-      {@render face()}<span class="chev"><Icon name="chevron" size={14} /></span>
-    </button>
-    {#if open}
-      <PopPanel id="mode-pop" label="Room mode" role="group" width={300}>
+  <button bind:this={chip} class="modechip" class:ro={!canChange} data-pop data-testid={canChange ? "mode-chip" : "mode-label"} aria-expanded={open} aria-controls="mode-pop" onclick={() => pop.toggle("mode")}>
+    {@render face()}
+    {#if !canChange}
+      <span class="sr-only" id="mode-why" data-testid="mode-why">Only the host can change the mode</span><span class="glyph"><Icon name="lock" size={13} /></span>
+    {:else}
+      {#if locked}<span class="glyph" data-testid="mode-lock-mark"><Icon name="lock" size={13} /><span class="sr-only">Only you can change it</span></span>{/if}
+      <span class="chev"><Icon name="chevron" size={14} /></span>
+    {/if}
+  </button>
+  {#if open}
+    <PopPanel id="mode-pop" label={canChange ? "Room mode" : "Room mode rule"} role="group" width={canChange ? 300 : 280}>
+      {#if canChange}
         <div class="menu">
           {#each MODE_GROUPS as g (g.id)}
             <div class="mg" role="group" aria-labelledby={`mgroup-${g.id}`} data-testid={`mode-group-${g.id}`}>
@@ -50,18 +77,22 @@
             </div>
           {/each}
         </div>
-      </PopPanel>
-    {/if}
-  {:else}
-    <button class="modechip ro" data-pop data-testid="mode-label" aria-expanded={open} aria-controls="mode-pop" onclick={() => pop.toggle("mode")}>
-      {@render face()}<span class="sr-only" id="mode-why" data-testid="mode-why">The host sets the mode</span><span class="info"><Icon name="info" size={14} /></span>
-    </button>
-    {#if open}
-      <PopPanel id="mode-pop" label="Room mode rule" role="group" width={280}>
-        <p class="why" data-testid="mode-rule">{why}</p>
-        <p class="who">The host sets the mode.</p>
-      </PopPanel>
-    {/if}
+        {#if isHost}
+          <label class="modelock">
+            <span id="mode-lock-name">Only I can change the mode</span>
+            <input type="checkbox" role="switch" data-testid="mode-lock" checked={locked} aria-checked={locked} aria-labelledby="mode-lock-name" aria-describedby="mode-lock-hint" onchange={flipLock} />
+            <span class="hint" id="mode-lock-hint">{locked ? "No one else can change it." : "Anyone in the room can change it."}</span>
+          </label>
+        {:else}
+          <p class="who foot">Anyone in the room can change the mode.</p>
+        {/if}
+        {@render by()}
+      {:else}
+        <p class="why" data-testid="mode-rule" use:keepFocus>{why}</p>
+        <p class="who">Only the host can change the mode.</p>
+        {@render by()}
+      {/if}
+    </PopPanel>
   {/if}
 </span>
 
@@ -72,15 +103,24 @@
     border: 1px solid var(--hairline); background: var(--control); color: var(--text); font-size: 13px; font-weight: 600; white-space: nowrap;
   }
   .modechip :global(svg:first-child) { color: var(--accent-text); flex: none; }
+  .modechip .glyph :global(svg) { color: var(--muted); }
   .sub { color: var(--muted); font-weight: 500; }
   .chev { display: inline-grid; color: var(--muted); transition: transform 0.2s; }
   button.modechip:hover { border-color: var(--muted); }
   .modechip[aria-expanded="true"] { border-color: var(--accent); background: var(--live-soft); }
   .modechip[aria-expanded="true"] .chev { transform: rotate(180deg); }
   .modechip.ro { background: transparent; }
-  .info { display: inline-grid; color: var(--muted); }
+  .glyph { display: inline-grid; color: var(--muted); }
   .why { margin: 4px 6px; font-size: 13px; }
   .who { margin: 0 6px 4px; font-size: 12px; color: var(--muted); }
+  .modelock, .foot { margin: 6px 0 0; padding: 9px 8px 4px; border-top: 1px solid var(--hairline); }
+  .modelock { display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: 12px; font-size: 13.5px; font-weight: 600; cursor: pointer; }
+  .modelock ~ .who, .foot ~ .who { margin: 0 8px 4px; }
+  .hint { grid-column: 1; font-size: 12px; font-weight: 400; color: var(--muted); }
+  .modelock input { grid-area: 1 / 2 / 3; appearance: none; position: relative; width: 36px; height: 20px; margin: 0; border-radius: 999px; background: var(--border); transition: background 0.15s; cursor: pointer; }
+  .modelock input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform 0.15s; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4); }
+  .modelock input:checked { background: var(--accent-strong); }
+  .modelock input:checked::after { transform: translateX(16px); }
   .menu, .mg { display: flex; flex-direction: column; gap: 1px; }
   .mgroup {
     padding: 10px 8px 6px; margin-top: 4px; border-top: 1px solid var(--hairline);

@@ -11,7 +11,7 @@ import { hostChangedText, iso, lovedText, newDeviceText } from "./notice";
 import { resetToast, turnToast } from "./turns";
 import { claimFor, claimLabel, NO_ENDS, spotlightFreed, type MyEnds } from "./spotlight";
 import { joinOffer, multiNotice, seatMoves, takenOff } from "./join";
-import { modeToast } from "./modes";
+import { canChangeMode } from "./modes";
 import { SEAT_LEVEL_MS, throttle, type Throttled } from "./throttle";
 import { holdsStage } from "./seats";
 import { heard, type Heard } from "./progress";
@@ -1193,6 +1193,11 @@ class RoomStore {
     const kicked = this.#ends.kicked;
     if (kicked !== null && !v.members.some((m) => m.idx === kicked)) this.#ends = { ...this.#ends, kicked: null };
     if (this.sequencerOpen && v.mode.kind !== "roundRobin") this.sequencerOpen = false;
+    // The mode was locked under my open sequencer.
+    if (this.sequencerOpen && !this.canChangeMode) {
+      this.sequencerOpen = false;
+      this.toast("Only the host can change the mode.", "info");
+    }
     this.#syncShares(v);
     this.#multiNotices(prev, v);
     for (const [k, level] of Object.entries(this.seatDraft)) {
@@ -1331,7 +1336,13 @@ class RoomStore {
     if (cur?.kind === mode && (cur.kind !== "roundRobin" || this.view?.turns)) return Promise.resolve();
     return this.intent(mode === "roundRobin" ? { kind: "setTurns", rule: hostRule(this.settings) } : { kind: "setMode", mode });
   }
-  /** Host only: round robin plays `rule`. In round robin it plays from the next round. Returns why
+  get canChangeMode() {
+    return !!this.view && canChangeMode(this.view);
+  }
+  setModeLock(locked: boolean) {
+    return this.intent({ kind: "setModeLock", locked });
+  }
+  /** Round robin plays `rule`. In round robin it plays from the next round. Returns why
    * the room refused it, for the sequencer to show, or null once it took it. */
   async setTurns(rule: Rule): Promise<string | null> {
     try {
