@@ -3066,8 +3066,13 @@ fn a_friend_the_host_admits_is_in_for_the_room_and_one_it_denies_waits_out_the_c
     assert!(g.known().contains(&peer(7)));
     // Back on its key alone, with no pass and no knock, as a member that dropped comes back.
     assert_eq!(arrive(&mut g, 99, 7, None, &[], T0 + 1), Ok(Door::Rejoin));
-    // Another device of the same friend asks like any friend.
+    // Another device of the same friend asks like any friend, and a third waits its turn: one
+    // card for an account.
     assert_eq!(bix_asks(&mut g, 8, T0 + 1), Ok(Door::FriendKnock(id(BIX))));
+    let second = g.knock(peer(8), "bix".into(), Via::Friend(id(BIX)), T0 + 1);
+    let third = g.knock(peer(9), "bix".into(), Via::Friend(id(BIX)), T0 + 1);
+    assert_eq!(third, Err(Refusal::TooManyKnocks));
+    g.cancel(second.unwrap().0).unwrap();
 
     let (k, _) = g
         .knock(peer(8), "bix".into(), Via::Friend(id(BIX)), T0 + 1)
@@ -3122,7 +3127,11 @@ fn a_friend_with_a_link_goes_through_the_link_and_a_dead_link_says_why() {
     assert_eq!(by_link(&mut g, 2), Ok(Door::Knock(ask)));
     g.revoke(open, &[]);
     assert_eq!(by_link(&mut g, 1), Err(Refusal::Revoked));
-    // The asking token is no invite's: it never matches one, live or dead.
+    // The asking token is no invite's: none can be made with it, so it never matches one.
+    assert_eq!(
+        g.create(ASKING, InvitePolicy::OPEN, None, T0),
+        Err(InviteError::Duplicate)
+    );
     assert_eq!(
         asks(&mut g, 7, Some(&bix), T0),
         Ok(Door::FriendKnock(id(BIX)))

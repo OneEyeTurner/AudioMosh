@@ -624,9 +624,19 @@ async fn a_friends_open_room_shows_and_the_rail_names_the_door_to_it() {
         None
     );
 
+    // A join the person asked for shuts the lobby. Asking again names the same host, and no
+    // other room does.
+    assert_eq!(me.rail.door_to_ask(&rooms[0].key), Some(device_of(&bix)));
+    let hold = me.rail.hold().await;
+    drop(hold);
+    me.opens().await;
+    assert_eq!(me.rail.door_to_ask(&rooms[0].key), Some(device_of(&bix)));
+    assert_eq!(me.rail.door_to_ask("00"), None);
+
     *me.told.pass.lock().unwrap() = None;
     me.rail.reconcile().await;
     assert_eq!(me.rail.door(&rooms[0].key), None);
+    assert_eq!(me.rail.door_to_ask(&rooms[0].key), None);
 }
 
 #[tokio::test]

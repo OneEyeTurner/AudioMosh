@@ -99,7 +99,7 @@ pub struct InviteId(pub u32);
 
 /// The token a friend of the host brings when a person asked to join a room the lobby shows and
 /// there is no invite: the host lets the friend walk in or has them wait for its Admit, by its
-/// own [`FriendsDoor`]. No invite ever has it. A member that comes back on its key brings
+/// own [`FriendsDoor`]. No invite ever has it: [`Gate::create`] refuses it. A member that comes back on its key brings
 /// [`ON_KEY`](crate::wire::ON_KEY) instead, and never waits at a door it did not ask at.
 pub const ASKING: InviteToken = InviteToken([0xff; 16]);
 
@@ -586,6 +586,11 @@ impl Gate {
         now_ms: u64,
     ) -> Result<InviteId, InviteError> {
         let now = self.advance(now_ms);
+        // A friend who asks brings it with no invite, so an invite that had it would let in
+        // everyone who asks.
+        if token.ct_eq(&ASKING) {
+            return Err(InviteError::Duplicate);
+        }
         if policy
             .ttl_ms
             .is_some_and(|t| !(MIN_INVITE_TTL_MS..=MAX_INVITE_TTL_MS).contains(&t))
@@ -946,8 +951,11 @@ impl Gate {
         let others = || self.knocks.iter().filter(|k| k.peer != peer);
         // Friends who ask are one door, whichever accounts they are: none has an invite.
         let same_door = |k: &&Knock| k.via.invite() == via.invite() || (shared && shares(k.via));
+        // One card for a friend's account, so its other devices cannot fill the friends' places.
+        let same_friend = |k: &Knock| matches!(via, Via::Friend(_)) && k.via == via;
         if others().count() >= MAX_KNOCKS
             || others().filter(same_door).count() >= MAX_KNOCKS_PER_INVITE
+            || others().any(same_friend)
         {
             return Err(Refusal::TooManyKnocks);
         }
