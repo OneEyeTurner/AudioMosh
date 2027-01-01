@@ -104,6 +104,9 @@ test("a PR is tested on macOS when it changes code only macOS builds", () => {
   ];
   for (const p of other) assert.equal(touchesMac([p]), false, p);
   assert.equal(touchesMac([]), false);
+  // A file that holds macOS-only code counts whatever its path, as git grep lists it.
+  assert.equal(touchesMac(["app/src-tauri/src/main.rs"], ["app/src-tauri/src/main.rs"]), true);
+  assert.equal(touchesMac(["app/src-tauri/src/lib.rs"], ["app/src-tauri/src/main.rs"]), false);
 });
 
 test("the CLI reads the NUL-separated list that git diff -z writes", () => {
@@ -131,6 +134,14 @@ test("the changes job decides by the base branch's rule, not the PR's", () => {
   assert.deepEqual(changesJob(rule, { ".github/scripts/changes.cjs": skip[".github/scripts/changes.cjs"] }), { status: 0, output: "code=true\nmac=false\n" });
   // A PR that changes only docs/design/ still skips the heavy jobs.
   assert.deepEqual(changesJob(rule, { "docs/design/a.md": "a\n" }), { status: 0, output: "code=false\nmac=false\n" });
+  // A PR that changes a file with macOS-only code is tested on macOS: code it adds, code that was
+  // there, and code it takes out. A file beside such a file is not.
+  const cfg = '#[cfg(target_os = "macos")]\nfn mac() {}\n';
+  const base = { ...rule, "crates/a/src/lib.rs": cfg, "crates/a/src/other.rs": "fn o() {}\n" };
+  assert.deepEqual(changesJob(base, { "crates/a/src/lib.rs": cfg + "fn more() {}\n" }), { status: 0, output: "code=true\nmac=true\n" });
+  assert.deepEqual(changesJob(base, { "crates/a/src/lib.rs": "fn plain() {}\n" }), { status: 0, output: "code=true\nmac=true\n" });
+  assert.deepEqual(changesJob(base, { "crates/a/src/new file.rs": cfg }), { status: 0, output: "code=true\nmac=true\n" });
+  assert.deepEqual(changesJob(base, { "crates/a/src/other.rs": "fn p() {}\n" }), { status: 0, output: "code=true\nmac=false\n" });
   // A base with no rule fails the job, so every job runs.
   const none = changesJob({}, { "docs/design/a.md": "a\n", ...rule });
   assert.notEqual(none.status, 0);
