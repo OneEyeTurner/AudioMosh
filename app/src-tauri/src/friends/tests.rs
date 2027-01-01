@@ -697,6 +697,7 @@ async fn pictures_load_one_at_a_time_and_a_failed_one_is_not_asked_again() {
             discord: verified.discord(),
             device: device_of(&key),
             room: None,
+            member_invites: false,
         }
     });
     seen.send_replace(answered.to_vec());

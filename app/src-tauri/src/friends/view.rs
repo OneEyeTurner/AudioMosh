@@ -239,12 +239,14 @@ mod tests {
             discord: account(discord),
             device,
             room: None,
+            member_invites: false,
         }
     }
 
     /// `who` in the room `host` hosts. `known` is what `settle` found of the host.
     fn inside(who: u64, from: PeerId, host: PeerId, known: bool, walk_in: bool) -> Seen {
         Seen {
+            member_invites: false,
             room: Some(SeenRoom {
                 tag: HostTag::of(host, ME),
                 host: known.then_some(host),

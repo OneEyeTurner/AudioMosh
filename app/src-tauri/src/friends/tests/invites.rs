@@ -90,6 +90,7 @@ fn the_panel_lists_the_friends_outside_the_room_with_where_they_are_and_who_is_i
     let seen = |who: u64, from: PeerId, host: Option<PeerId>| Seen {
         discord: account(who),
         device: from,
+        member_invites: false,
         room: host.map(|host| SeenRoom {
             tag: HostTag::of(host, me),
             host: (host == device(3)).then_some(host),
