@@ -207,7 +207,8 @@ impl SongWatch {
         let over = stage
             .song
             .step(&seen, live, phase, &turn.slot, turn.long_song_ms, now_ms);
-        let over = stage.tail.judge(over, stage.song.counted, now_ms);
+        let no_next = stage.song.counted || stage.song.silent();
+        let over = stage.tail.judge(over, no_next, now_ms);
         over.map(Verdict::Over)
             .or_else(|| stage.pause.stalled(now_ms))
     }
@@ -249,19 +250,19 @@ impl Stage {
 }
 
 impl Tail {
-    /// What the turn makes of `over`, the watch's word on its song. `counted` says the song that
-    /// ended is still the one the watch holds: no other has begun.
-    fn judge(&mut self, over: Option<Over>, counted: bool, now_ms: u64) -> Option<Over> {
+    /// What the turn makes of `over`, the watch's word on its song. `no_next` says no song has
+    /// begun since the one that ended: the watch still holds it, or the player shows none.
+    fn judge(&mut self, over: Option<Over>, no_next: bool, now_ms: u64) -> Option<Over> {
         match (*self, over) {
             (Tail::Until(until), Some(Over::Ended | Over::Skipped)) if now_ms < until => {
-                *self = if counted {
+                *self = if no_next {
                     Tail::NextBy(now_ms.saturating_add(TAIL_NEXT_MS))
                 } else {
                     Tail::No
                 };
                 None
             }
-            (Tail::NextBy(_), over) if !counted => {
+            (Tail::NextBy(_), over) if !no_next => {
                 *self = Tail::No;
                 over
             }
@@ -724,6 +725,20 @@ mod tests {
         assert_eq!(seen_at(&mut w, 1_550 + TAIL_NEXT_MS - 1), None);
         assert_eq!(seen_at(&mut w, 1_550 + TAIL_NEXT_MS), over(Over::Ended));
         assert_eq!(seen_at(&mut w, 60_000), None, "once");
+    }
+
+    #[test]
+    fn a_tail_after_which_the_player_shows_no_song_ends_the_turn_three_seconds_later() {
+        let a = song("A", "x", false);
+        let mut w = SongWatch::new();
+        let tail = paused_prog(99_200, 100_000, 0);
+        assert_eq!(songs(&mut w, seen(share(), Some(&a), tail), 0), None);
+        let resumed = prog(99_200, 100_000, 500);
+        assert_eq!(songs(&mut w, seen(share(), Some(&a), resumed), 1_550), None);
+        let gone = |w: &mut SongWatch, now| songs(w, seen(share(), None, None), now);
+        assert_eq!(gone(&mut w, 1_800), None);
+        assert_eq!(gone(&mut w, 1_550 + TAIL_NEXT_MS - 1), None);
+        assert_eq!(gone(&mut w, 1_550 + TAIL_NEXT_MS), over(Over::Ended));
     }
 
     #[test]
