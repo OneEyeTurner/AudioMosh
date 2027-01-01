@@ -307,7 +307,9 @@ async fn a_host_lists_a_friend_who_comes_with_a_renewed_pass() {
         let _ = tx.send(view.clone());
     });
     let script = async {
-        assert!(next(&mut said).await.is_some(), "hosting with a link");
+        // The first view is None when the follow looks before the new host has published its
+        // gate.
+        until(&mut said, Option::is_some).await;
         // Which of the changes the follow hears first is random, so go round many times.
         for n in 0..40 {
             let (discord, name) = (1_000 + n, format!("friend {n}"));
@@ -362,8 +364,8 @@ async fn nothing_is_invitable_once_the_rooms_follow_stops() {
         })
         .await;
     });
-    let view = next(&mut told).await;
-    assert!(view.is_some(), "hosting with a link");
+    // The first view is None when the follow looks before the new host has published its gate.
+    let view = until(&mut told, Option::is_some).await;
     assert_eq!(said.invitable(), view);
 
     // As a room closes: its tasks are aborted.
