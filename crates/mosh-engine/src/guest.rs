@@ -491,6 +491,7 @@ impl Task<'_> {
                             changed
                         });
                     }
+                    Ok(Some(HostMsg::MemberInvite(_))) => {}
                     Ok(Some(HostMsg::Progress(key, progress))) => {
                         show_progress(progress_tx, &state_tx.borrow(), key, progress);
                     }
