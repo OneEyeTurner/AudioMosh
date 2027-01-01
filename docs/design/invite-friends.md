@@ -109,7 +109,7 @@ An app before this change reads kinds 6 to 8 as a bad frame and closes without a
 | Takes `audiomosh/37` | Invite | Invite |
 | Older, or only asked (no watch) | Invite (kind 3; a build before #283 shows nothing) | "Needs an update" and Copy link |
 
-The friend on the older build sees nothing, which is why the row says so and sends nothing.
+The friend on the older build sees nothing, which is why the row says so and sends nothing. A friend this app could only ask, because its own 64 watches are taken, reads the same though their app may be new. That takes more than 64 friend devices online at once.
 
 ### The room protocol
 
