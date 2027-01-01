@@ -588,6 +588,7 @@ mod tests {
                 "app",
                 "https://oneeyeturner.github.io/AudioMosh/join/#mosh2abc",
             ]),
+            s(&["app", "https://audiomosh.party/join/#mosh2abc"]),
             s(&["app", "/home/friend/song.mp3"]),
             s(&["app", "audiomosh:join"]),
         ] {

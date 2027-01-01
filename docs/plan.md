@@ -462,21 +462,22 @@ No longer deferred: the owner asked for effects on 2026-12-08.
 - [x] Unit: the presets, Shuffle's order, each way a song and a turn end and their marks, joins, leaves, sit-outs and away members, a saved change mid-round, the hand-off, the limits a frame is parsed with, the `/20` view, the settings fields, the letters and the sequencer's keyboard.
 - [x] Live: journey S builds "A A BBB C" in the sequencer with the mouse and the keyboard, plays a round where songs end by themselves, with a Skip and a Pass, and has a member join and leave; the stage went ada, bo, cy, ada, bo, cy with each turn as long as its songs.
 
-## Next: write audiomosh.party into new links
+## Invite links on audiomosh.party
 
-Not started, and not to be started early. Since #278 the app accepts `https://audiomosh.party/join/#<ticket>`, and the page is served there, but every build still writes the GitHub address. A build older than #278 refuses a pasted `audiomosh.party` link ("not an invite"), so links move only after friends have a build that accepts them. Design: `docs/design/invites.md`, "The page on audiomosh.party".
+The app writes `https://audiomosh.party/join/#<ticket>` into new links. The owner asked for it on 2027-01-01 ("invite links generated in the app still use the github link"), ahead of the first condition below. Design: `docs/design/invites.md`, "The page on audiomosh.party".
 
-Must be true first:
+What was to be true first, and where each stood on 2027-01-01:
 
-- [ ] A stable release that contains #278 is published (0.5.1 does not; the next one will), and it has been the latest stable release for at least two weeks, so the updater has moved every friend who opens the app. Dev-channel builds had it sooner.
-- [ ] `node site/test/served.cjs https://audiomosh.party` passes, and the last `site-cloudflare` run on `main` is green.
-- [ ] The zone is hardened: Always Use HTTPS, minimum TLS 1.2, SSL Full (strict), DNSSEC, and Rocket Loader, Email Address Obfuscation, Web Analytics injection and Bot Fight Mode off. The domain renews by itself and the registrar and Cloudflare accounts use two-factor sign-in.
-- [ ] The owner has closed or accepted the Cloudflare token risk in the design ("Residual risks the domain adds").
-- [ ] Nothing but the `audiomosh-site` Pages project answers on `audiomosh.party`: no Worker route and no rule on the apex.
+- [ ] A stable release that contains #278 has been the latest for two weeks. Not met: 0.5.0, the latest release, is older than #278, and so is every build numbered 0.5.1. So a friend on 0.5.1 or older who pastes a new link into the join box gets "That is not a valid AudioMosh invite." Clicking the link works, because the page hands the app `audiomosh://join/<ticket>`, and the page's copy says so. The next stable release closes this through the updater.
+- [x] `node site/test/served.cjs https://audiomosh.party` passes, and the last `site-cloudflare` run on `main` is green (run on `fcb8727`).
+- [ ] The zone is hardened: Always Use HTTPS, minimum TLS 1.2, SSL Full (strict), DNSSEC, and Rocket Loader, Email Address Obfuscation, Web Analytics injection and Bot Fight Mode off. The domain renews by itself and the registrar and Cloudflare accounts use two-factor sign-in. Owner's check: not verified by the PR.
+- [ ] The owner has closed or accepted the Cloudflare token risk in the design ("Residual risks the domain adds"). Owner's call.
+- [ ] Nothing but the `audiomosh-site` Pages project answers on `audiomosh.party`: no Worker route and no rule on the apex. Owner's check: not verified by the PR.
 
-Then, in one PR, `feat(invite): write invite links on audiomosh.party`:
+The change:
 
-- [ ] `crates/mosh-engine/src/ticket.rs`: `JOIN_PAGE` becomes `https://audiomosh.party/join/`. Keep both entries of the accepted-pages list, GitHub's included, for good. Update the module comment and the two tests that spell out a written link.
-- [ ] `ARCHITECTURE.md` (Tickets, Invite links) and `docs/design/invites.md` (section 8, "What the join box and the deep link accept", "When links move"): the written address.
-- [ ] Do not touch `.github/workflows/pages.yml` or the GitHub Pages setting. Links in Discord history point there and must work for as long as their invites do. Never set a custom domain on the repository's GitHub Pages: it would redirect those links to the domain.
-- [ ] Live: a link copied from the new build opens the page on `audiomosh.party` and the app from it, on each OS, and a link copied from 0.5.1 still opens the page on GitHub.
+- [x] `crates/mosh-engine/src/ticket.rs`: `JOIN_PAGE` is `https://audiomosh.party/join/`. Both entries of the accepted-pages list stay, GitHub's included, for good.
+- [x] `ARCHITECTURE.md` (Tickets, Invite links), `docs/design/invites.md` (section 8, "What the join box and the deep link accept", "When links moved") and `docs/discord.md`: the written address.
+- [x] `site/join/index.html`: a line for the friend whose older AudioMosh refused a pasted link.
+- [x] `.github/workflows/pages.yml` and the GitHub Pages setting are untouched. Links in Discord history point there and must work for as long as their invites do. Never set a custom domain on the repository's GitHub Pages: it would redirect those links to the domain.
+- [ ] Live: a link copied from the new build opens the page on `audiomosh.party` and the app from it, on each OS, and a link copied from 0.5.0 still opens the page on GitHub.

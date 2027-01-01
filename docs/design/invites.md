@@ -166,10 +166,10 @@ iroh can publish an endpoint's address to n0's DNS and pkarr servers, so a ticke
 A link looks like this:
 
 ```
-https://oneeyeturner.github.io/AudioMosh/join/#mosh2<base32>
+https://audiomosh.party/join/#mosh2<base32>
 ```
 
-The page is a static file on GitHub Pages for this repository. The invite is in the fragment, after `#`. Browsers never send the fragment in a request, so neither GitHub nor Discord's preview crawler fetches it. The page reads it in the browser and opens:
+Builds through 0.5.1 wrote `https://oneeyeturner.github.io/AudioMosh/join/#mosh2<base32>`, which works for good (see "The page on audiomosh.party"). The page is a static file, served by Cloudflare Pages on the domain and by GitHub Pages at the first address. The invite is in the fragment, after `#`. Browsers never send the fragment in a request, so neither GitHub nor Discord's preview crawler fetches it. The page reads it in the browser and opens:
 
 ```
 audiomosh://join/mosh2<base32>
@@ -247,8 +247,8 @@ One parser in `mosh-engine` (`ticket::parse_invite`) handles every input. It tri
 
 - a bare ticket: `mosh2...`;
 - a deep link: `audiomosh://join/<ticket>` or `audiomosh-dev://join/<ticket>`, with one optional trailing `/`;
-- a page link: `https://oneeyeturner.github.io/AudioMosh/` followed by any path and query, and `#<ticket>` as the fragment;
-- the same on the page's future address: `https://audiomosh.party/join/` followed by any path and query, and `#<ticket>` as the fragment. No subdomain counts, and no page outside `/join/`. The app accepts these links before any are made: it still writes the GitHub address into new links. The page is served at both addresses (see "The page on audiomosh.party").
+- a page link, as the app writes it: `https://audiomosh.party/join/` followed by any path and query, and `#<ticket>` as the fragment. No subdomain counts, and no page outside `/join/`;
+- a page link at the first address, which builds through 0.5.1 wrote: `https://oneeyeturner.github.io/AudioMosh/` followed by any path and query, and `#<ticket>` as the fragment. The page is served at both addresses (see "The page on audiomosh.party").
 
 Scheme and host compare case-insensitively. Anything else, including any other host, a `mosh1` ticket, a ticket with trailing bytes or an address over the bounds above, or a URL with credentials or a port, is refused with a fixed message that quotes no part of the input. The app's join box, the deep-link handler and `mosh join` all use it.
 
@@ -345,7 +345,7 @@ The page reads every token clicked while it is served, so whoever can change it 
 
 ## The page on audiomosh.party
 
-The owner holds `audiomosh.party`, on Cloudflare. The page is served at `https://audiomosh.party/join/` as well as at the GitHub address. The app still writes the GitHub address into every link; "When links move" below says what has to be true before that changes.
+The owner holds `audiomosh.party`, on Cloudflare. The page is served at `https://audiomosh.party/join/` as well as at the GitHub address. The app writes the domain into every new link; "When links moved" below says what a friend on an older build sees.
 
 ### How the page gets onto the domain
 
@@ -388,9 +388,9 @@ A service worker registered on `https://audiomosh.party` with scope `/` or `/joi
 - **Cloudflare sees requests** for the page, as GitHub does for the old address. Neither sees a ticket: it is in the fragment.
 - **wrangler** runs in the upload jobs, the page's and the Storybook's, and holds the token. It and its dependencies are fixed by hash in `site/deploy/package-lock.json` and installed with their install scripts off.
 
-### When links move
+### When links moved
 
-`JOIN_PAGE` in `crates/mosh-engine/src/ticket.rs` still names the GitHub address. A build that does not know the domain refuses a pasted `audiomosh.party` link, though a clicked one works in any build, because the page hands the app a bare `audiomosh://join/` link. `docs/plan.md`, "Next: write audiomosh.party into new links", lists what to change and what must hold first. The GitHub address is never retired: `pages.yml` keeps publishing, and `parse_invite` keeps accepting both.
+`JOIN_PAGE` in `crates/mosh-engine/src/ticket.rs` names `https://audiomosh.party/join/`. The owner moved links on 2027-01-01, before a stable release that accepts the domain had been out for the two weeks the plan asked for. So a friend on 0.5.1 or older, which covers every stable release so far, or on a dev build from before 2026-12-27, who pastes a new link into the join box gets "That is not a valid AudioMosh invite." A clicked link works in any build from 0.3, because the page hands the app a bare `audiomosh://join/` link, and the page tells a friend whose paste was refused to press **Open AudioMosh** or update. The updater moves a friend on the stable channel once a release with the domain is out. The GitHub address is never retired: `pages.yml` keeps publishing, and `parse_invite` keeps accepting both.
 
 ## Deep links on each OS
 
@@ -543,12 +543,11 @@ Host migration (`host-migration.md`, section Invites) also changes the wire, twi
 - **Limit the `github-pages` environment to `main`**: Settings, Environments, `github-pages`, Deployment branches and tags: Selected branches and tags, with only `main`. GitHub usually sets this up when Pages deploys from Actions; confirm it.
 - **Consider branch protection** on `main` that requires the code owner's review, so the `CODEOWNERS` entry for `site/` binds. Optional, and a repo setting.
 - **Keep `audiomosh.party`**: auto-renew on, a registrar lock, and two-factor sign-in at the registrar and on Cloudflare. Never put a Worker route, a rule or Cloudflare Access on the apex (see "One origin, one publisher").
-- **Decide about the Cloudflare token** before links move to the domain (see "Residual risks the domain adds").
+- **Decide about the Cloudflare token**. Links moved to the domain on 2027-01-01 with this still open (see "Residual risks the domain adds").
 - **Try a link on each OS**: click a link from Discord with the app closed and again with it open, on Linux (AppImage), macOS (app in Applications) and Windows (installed). Each should open the app with the join form filled and wait for a click.
 
 ## Later
 
 - Persistent rooms with a link that survives a host restart. They need the invite table, or an HMAC key, saved on the host.
 - An OS notification with an Admit button, for hosts in a fullscreen game.
-- Write `audiomosh.party` into new links (`docs/plan.md`, "Next: write audiomosh.party into new links").
 - Hand a link that launches the AppImage to the app on standard input, through a desktop entry that runs `sh` with a here-document and `exec`, so the runtime's helper never sees it. The link must reach `sh` as a positional argument (`sh -c '...' sh %u`, used as `"$1"`), never spliced into the script, or a crafted link would run as a command. It is still in `sh`'s command line for the moment before `exec`. It also needs its own hand-off to a running instance, because the single-instance plugin forwards only arguments.
