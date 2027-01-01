@@ -29,6 +29,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::watch;
 
 pub use view::FriendsView;
+pub(crate) use view::name_of;
 
 use crate::discord::{DiscordStore, unix_ms};
 
@@ -129,6 +130,9 @@ struct Now {
     /// The room whose word `walk_in` is. A room that hosted before it has no say any more.
     walk_in_room: u64,
     rooms: u64,
+    /// The last room this member asked to join from the rail, and its host. Joining shuts the
+    /// lobby, so a knock that timed out is sent again before the rail shows the room again.
+    asked: Option<(String, PeerId)>,
 }
 
 /// What [`Rail::reconcile`] moves, one caller at a time.
@@ -256,6 +260,21 @@ impl Rail {
     /// The host to dial for the room the rail shows as `key`. See [`view::door`].
     pub fn door(&self, key: &str) -> Option<PeerId> {
         view::door(&self.0.seen.borrow(), &self.0.friends.borrow(), key)
+    }
+
+    /// [`Self::door`] for a join the person asked for. While the lobby has heard from nobody
+    /// since it opened again, the room asked last still names its host, so Knock again works
+    /// right after a knock timed out. A link that ended names no host.
+    pub fn door_to_ask(&self, key: &str) -> Option<PeerId> {
+        let mut now = self.now();
+        now.link.borrow().as_ref()?;
+        if let Some(host) = self.door(key) {
+            now.asked = Some((key.to_owned(), host));
+            return Some(host);
+        }
+        let unheard = self.0.seen.borrow().is_empty();
+        let (asked, host) = now.asked.as_ref()?;
+        (unheard && asked == key).then_some(*host)
     }
 
     fn now(&self) -> MutexGuard<'_, Now> {

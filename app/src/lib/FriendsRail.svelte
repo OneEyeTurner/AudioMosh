@@ -112,7 +112,7 @@
           {#if way === "link"}
             <span class="muted small">Ask for an invite link to join.</span>
           {:else}
-            <button type="button" class="btn" class:btn-primary={way === "join"} disabled={way === "full"} onclick={() => onjoin(r.key)}>{way === "full" ? "Room is full" : "Join"}</button>
+            <button type="button" class="btn" class:btn-primary={way !== "full"} disabled={way === "full"} onclick={() => onjoin(r.key)}>{way === "full" ? "Room is full" : way === "ask" ? "Ask to join" : "Join"}</button>
           {/if}
         {:else}
           {@const f = card.friend}

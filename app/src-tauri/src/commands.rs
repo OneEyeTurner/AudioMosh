@@ -665,11 +665,12 @@ pub async fn rejoin_room(
     join(&app, &state, &joining, door, name, output).await
 }
 
-/// What a room on the rail says once it is not there to walk into.
+/// What a room on the rail says once its host is no longer there to let this member in.
 const SHUT_ROOM: &str = "That room is no longer open to you.";
 
-/// Walks into a friend's room from the rail, with no link and no knock. `room` names it as the
-/// rail does: the host's device stays in Rust.
+/// Joins a friend's room from the rail, with no link: the host's gate lets a friend walk in or
+/// has them wait for the host, by its own "Friends can walk in". `room` names it as the rail
+/// does: the host's device stays in Rust.
 #[tauri::command]
 pub async fn join_friend_room(
     app: AppHandle,
@@ -683,8 +684,8 @@ pub async fn join_friend_room(
     let name = self::name(&name)?;
     // Read before the join takes its hold, which shuts the lobby.
     let ticket = rail
-        .door(&room)
-        .and_then(mosh_engine::RoomTicket::on_key)
+        .door_to_ask(&room)
+        .and_then(mosh_engine::RoomTicket::asking)
         .ok_or_else(|| String::from(SHUT_ROOM))?;
     join(&app, &state, &joining, Door::Friend(&ticket), name, output).await
 }
@@ -760,9 +761,13 @@ async fn join(
             };
             join_or_cancel(endpoint, ticket, me, on_knock, cancelled, join_failed).await?
         }
-        // A walk-in never knocks: the host lets it in or closes.
+        // The host lets a friend in, has them wait for its Admit, or closes without a word.
         Door::Friend(ticket) => {
-            join_or_cancel(endpoint, ticket, me, || (), cancelled, walk_in_failed).await?
+            let device = fingerprint(&PeerId(*endpoint.id().as_bytes()));
+            let on_knock = move || {
+                let _ = app.emit("room://knocking", Knocking { device });
+            };
+            join_or_cancel(endpoint, ticket, me, on_knock, cancelled, walk_in_failed).await?
         }
         Door::Invite(ticket, used) => join_invited(endpoint, ticket, me, cancelled, used).await?,
         Door::Back(id, contacts) => {
@@ -998,16 +1003,21 @@ fn join_failed(e: anyhow::Error) -> JoinFailed {
 /// A walk-in that failed. A transport error can name the host's key or addresses, which the page
 /// never had, so none goes through.
 fn walk_in_failed(e: anyhow::Error) -> JoinFailed {
-    let message = if let Some(r) = e.downcast_ref::<Reject>() {
+    let reject = e.downcast_ref::<Reject>();
+    let message = if let Some(r) = reject {
         reject_text(r)
     } else if mosh_engine::turned_away(&e) {
-        "That room is not letting friends walk in right now. Ask for an invite link.".into()
+        "That room is not letting friends in right now. Ask for an invite link.".into()
     } else if mosh_engine::runs_another_version(&e) {
         "That room runs another version of AudioMosh.".into()
     } else {
         "Could not reach that room. Try again in a moment.".into()
     };
-    message.into()
+    JoinFailed {
+        // A friend who asked and heard nothing from the host in time may ask again.
+        knock_again: matches!(reject, Some(Reject::KnockTimeout)),
+        message,
+    }
 }
 
 /// As [`walk_in_failed`], but a host that turns an invited friend away holds no invite for them
@@ -2439,7 +2449,7 @@ mod tests {
         };
         assert_eq!(
             walk_in(&shut).await,
-            "That room is not letting friends walk in right now. Ask for an invite link."
+            "That room is not letting friends in right now. Ask for an invite link."
         );
         // Nobody there: the transport's own words name the key, and are not passed on.
         let gone = PeerId(*mosh_engine::SecretKey::generate().public().as_bytes());

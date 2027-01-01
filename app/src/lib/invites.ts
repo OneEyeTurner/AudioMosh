@@ -8,9 +8,12 @@ export interface KnockUi {
   name: string;
   /** The guest's device fingerprint, which its waiting screen shows too. */
   device: string;
-  invite: number;
+  /** null: a Discord friend of the host who asked from their lobby, with no link. */
+  invite: number | null;
+  /** That friend's name on the host's own Discord friends list, not one the guest chose. null for a knock through a link. */
+  friend: string | null;
   inviteLabel: string | null;
-  /** null only if the link's record is gone. */
+  /** null with no link, or if the link's record is gone. */
   inviteCreatedMs: number | null;
   kickedBefore: boolean;
   sameName: boolean;

@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use mosh_core::friends::Friends;
 use mosh_core::ids::PeerId;
 use mosh_core::invite::{
-    InviteId, InvitePolicy, InviteStatus, KnockId, MAX_DEVICES, MAX_LABEL_CHARS, fingerprint,
+    InviteId, InvitePolicy, InviteStatus, KnockId, MAX_DEVICES, MAX_LABEL_CHARS, Via, fingerprint,
 };
 use mosh_core::wire::same_name;
 use mosh_engine::{GateView, Room, RoomTicket, Session};
@@ -117,7 +118,11 @@ pub struct KnockUi {
     pub name: String,
     /// The guest's device fingerprint, which its waiting screen shows too.
     pub device: String,
-    pub invite: u32,
+    /// `None` for a Discord friend of the host who asked from their lobby, through no link.
+    pub invite: Option<u32>,
+    /// That friend's name on this host's own friends list: the account their pass proved, so
+    /// not a name the guest chose. `None` for a knock through a link.
+    pub friend: Option<String>,
     pub invite_label: Option<String>,
     /// `None` only if the link's record is gone, which the gate avoids while a knock waits on it.
     pub invite_created_ms: Option<u64>,
@@ -136,8 +141,9 @@ pub struct GateUi {
     pub known: usize,
 }
 
-/// The gate as the UI shows it. `members` are the names in the room.
-pub fn gate_ui(view: &GateView, members: &[&str]) -> GateUi {
+/// The gate as the UI shows it. `members` are the names in the room, and `friends` is the
+/// host's own friends list, which names a friend who knocks.
+pub fn gate_ui(view: &GateView, members: &[&str], friends: Option<&Friends>) -> GateUi {
     let invites = view
         .invites
         .iter()
@@ -156,13 +162,19 @@ pub fn gate_ui(view: &GateView, members: &[&str]) -> GateUi {
         .knocks
         .iter()
         .map(|k| {
-            let link = view.invites.iter().find(|i| i.id == k.invite);
+            let link = view.invites.iter().find(|i| Some(i.id) == k.via.invite());
             let others = view.knocks.iter().filter(|o| o.id != k.id);
             KnockUi {
                 id: k.id.0,
                 name: k.name.clone(),
                 device: fingerprint(&k.peer),
-                invite: k.invite.0,
+                invite: k.via.invite().map(|id| id.0),
+                friend: match k.via {
+                    Via::Friend(account) => Some(crate::friends::name_of(
+                        friends.and_then(|list| list.get(account)),
+                    )),
+                    Via::Invite(_) => None,
+                },
                 invite_label: link.and_then(|i| i.label.clone()),
                 invite_created_ms: link.map(|i| i.created_ms),
                 kicked_before: k.kicked_before,
@@ -361,6 +373,10 @@ trait Outside {
     fn save(&self, devices: Vec<PeerId>) -> impl Future<Output = std::io::Result<()>> + Send;
     fn attention(&self);
     fn show(&self, ui: &GateUi);
+    /// The host's Discord friends, which name a friend who knocks.
+    fn friends(&self) -> Option<Friends> {
+        None
+    }
 }
 
 struct AppOutside {
@@ -392,6 +408,14 @@ impl Outside for AppOutside {
     fn show(&self, ui: &GateUi) {
         let _ = self.app.emit("invites://gate", ui);
     }
+
+    fn friends(&self) -> Option<Friends> {
+        friends_of(&self.app)
+    }
+}
+
+fn friends_of(app: &AppHandle) -> Option<Friends> {
+    app.try_state::<crate::discord::DiscordStore>()?.friends()
 }
 
 /// Sends the UI the gate whenever it or the members change, while this member hosts, and an
@@ -461,7 +485,7 @@ async fn follow_room(
                 }
                 let s = state.borrow_and_update();
                 let names: Vec<&str> = s.members.values().map(|m| m.name.as_str()).collect();
-                gate_ui(&view, &names)
+                gate_ui(&view, &names, out.friends().as_ref())
             }
             None => GateUi::default(),
         };
@@ -654,7 +678,7 @@ pub async fn forget_known(app: AppHandle, forget: State<'_, ForgetKnown>) -> Res
 
 /// The gate now, for a page that reloaded.
 #[tauri::command]
-pub async fn invite_gate(state: State<'_, AppState>) -> Res<GateUi> {
+pub async fn invite_gate(app: AppHandle, state: State<'_, AppState>) -> Res<GateUi> {
     let Ok(session) = hosted(&state).await else {
         return Ok(GateUi::default());
     };
@@ -663,7 +687,7 @@ pub async fn invite_gate(state: State<'_, AppState>) -> Res<GateUi> {
     let s = room.state();
     let s = s.borrow();
     let names: Vec<&str> = s.members.values().map(|m| m.name.as_str()).collect();
-    Ok(gate_ui(&view, &names))
+    Ok(gate_ui(&view, &names, friends_of(&app).as_ref()))
 }
 
 #[cfg(test)]
@@ -728,7 +752,7 @@ mod tests {
             hosting: true,
             kicks: 0,
         };
-        let ui = gate_ui(&view, &[]);
+        let ui = gate_ui(&view, &[], None);
         let ids: Vec<_> = ui.invites.iter().map(|i| i.id).collect();
         assert_eq!(ids, [3]);
         // A friend from Discord still knocks, and the card says so.
@@ -781,7 +805,7 @@ mod tests {
             id: KnockId(id),
             peer: peer(id as u8),
             name: name.into(),
-            invite: InviteId(invite),
+            via: InviteId(invite).into(),
             since_ms: 0,
             deadline_ms: 120_000,
             kicked_before: kicked,
@@ -808,7 +832,7 @@ mod tests {
             hosting: true,
             kicks: 0,
         };
-        let ui = gate_ui(&view, &["Host", "Bo"]);
+        let ui = gate_ui(&view, &["Host", "Bo"], None);
         let ids: Vec<_> = ui.invites.iter().map(|i| i.id).collect();
         assert_eq!(ids, [2, 3], "only live links");
         assert!(ui.invites[0].one_person);

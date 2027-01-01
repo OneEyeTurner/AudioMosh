@@ -78,7 +78,7 @@ impl Offers {
         rotate_ms: u64,
     ) -> Step {
         let open = |i: &InviteInfo| {
-            i.status == InviteStatus::Live || knocks.iter().any(|k| k.invite == i.id)
+            i.status == InviteStatus::Live || knocks.iter().any(|k| k.via.invite() == Some(i.id))
         };
         let open = || {
             invites
@@ -333,7 +333,7 @@ mod tests {
             id: mosh_core::invite::KnockId(id),
             peer: mosh_core::ids::PeerId([id as u8; 32]),
             name: format!("k{id}"),
-            invite: InviteId(invite),
+            via: InviteId(invite).into(),
             since_ms: 0,
             deadline_ms: 120_000,
             kicked_before: false,

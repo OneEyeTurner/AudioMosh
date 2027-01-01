@@ -40,7 +40,7 @@
 
 {#snippet card(k: KnockUi, live: boolean)}
   <div class="knock card" data-card={k.id} class:gone={!live} role={live ? "group" : undefined} aria-label={live ? `${k.name} wants to join` : undefined} aria-hidden={live ? undefined : "true"} inert={!live} data-testid={live ? `knock-${k.id}` : undefined}>
-    <p><b><bdi>{k.name}</bdi></b> wants to join · device <code class="mono" data-testid={live ? `knock-device-${k.id}` : undefined}>{k.device}</code> · <bdi>{linkName(k.inviteLabel, k.inviteCreatedMs, clock)}</bdi></p>
+    <p><b><bdi>{k.name}</bdi></b> wants to join · device <code class="mono" data-testid={live ? `knock-device-${k.id}` : undefined}>{k.device}</code> · <bdi data-testid={live ? `knock-via-${k.id}` : undefined}>{k.friend !== null ? `Discord friend ${k.friend}` : linkName(k.inviteLabel, k.inviteCreatedMs, clock)}</bdi></p>
     {#if k.kickedBefore || k.sameName}
       <p class="flags">
         {#if k.kickedBefore}<span class="chip warn" data-testid={live ? `knock-kicked-${k.id}` : undefined}>was kicked</span>{/if}
@@ -50,7 +50,10 @@
     <div class="row">
       <button class="btn btn-sm btn-primary" data-testid={live ? `knock-admit-${k.id}` : undefined} onclick={() => store.admitKnock(k.id)}>Admit</button>
       <button class="btn btn-sm" data-testid={live ? `knock-deny-${k.id}` : undefined} onclick={() => store.denyKnock(k.id)}>Deny</button>
-      <button class="btn btn-sm btn-danger" data-testid={live ? `knock-off-${k.id}` : undefined} onclick={() => store.turnOffKnockLink(k.invite)}>Turn off this link</button>
+      {#if k.invite !== null}
+        {@const invite = k.invite}
+        <button class="btn btn-sm btn-danger" data-testid={live ? `knock-off-${k.id}` : undefined} onclick={() => store.turnOffKnockLink(invite)}>Turn off this link</button>
+      {/if}
     </div>
   </div>
 {/snippet}

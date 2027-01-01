@@ -8,6 +8,7 @@ use mosh_engine::load_or_create_identity;
 
 use super::*;
 use crate::discord::{DiscordStore, Files, Pictures};
+use tokio::sync::oneshot;
 
 const CHECK_IN: &str = "POST /v1/directory";
 
@@ -234,4 +235,163 @@ async fn friends_who_never_shared_a_room_see_each_other_after_each_checked_in() 
             );
         }
     }
+}
+
+/// A room a [`Person`] hosts as the app does, with what keeps it as the app would.
+struct Hosted {
+    room: Arc<Room>,
+    at: iroh::EndpointAddr,
+    _hold: RoomHold,
+    _walk_in: watch::Sender<bool>,
+    _friends: watch::Sender<Option<Arc<[u64]>>>,
+}
+
+impl Person {
+    fn key(&self) -> SecretKey {
+        load_or_create_identity(&self.folder.join("identity.key")).unwrap()
+    }
+
+    fn profile(&self, name: &str) -> mosh_core::room::Profile {
+        mosh_core::room::Profile {
+            pass: self.store.pass(),
+            ..name.to_string().into()
+        }
+    }
+
+    /// Hosts as the app's Host button does: the hold shuts the lobby, the room binds this
+    /// device's key, and the friends door hands the gate the friends list and tells the rail's
+    /// link. `walk_in` is "Friends can walk in".
+    async fn hosts(&self, name: &str, walk_in: bool, hints: &Hints) -> Hosted {
+        let hold = self.rail.hold().await;
+        let ep = endpoint(&self.key()).await;
+        hints.lock().unwrap().insert(self.device, hint(&ep));
+        let at = ep.addr();
+        let room = Room::host_believing(ep, self.profile(name), pinned());
+        let room = Arc::new(room.await.unwrap());
+        let walk_in = watch::Sender::new(walk_in);
+        let listed = self.store.friends().unwrap();
+        let ids: Arc<[u64]> = listed.iter().map(|f| f.id.get()).collect();
+        let friends = watch::Sender::new(Some(ids));
+        let (rail, n, followed) = (self.rail.clone(), self.rail.next_room(), room.clone());
+        let (w, f) = (walk_in.subscribe(), friends.subscribe());
+        tokio::spawn(async move {
+            let told = move |open| rail.set_walk_in_open(n, open);
+            crate::friends_door::follow_room(&followed, w, f, told).await
+        });
+        Hosted {
+            room,
+            at,
+            _hold: hold,
+            _walk_in: walk_in,
+            _friends: friends,
+        }
+    }
+
+    /// Waits until the rail shows a room, and gives it.
+    async fn sees_room(&self) -> view::FriendRoom {
+        let mut shown = self.shown.subscribe();
+        let found = shown
+            .wait_for(|v| matches!(v, FriendsView::Friends { rooms, .. } if !rooms.is_empty()));
+        let view = tokio::time::timeout(WAIT, found)
+            .await
+            .unwrap_or_else(|_| panic!("no room showed: {:?}", self.rail.view()))
+            .unwrap()
+            .clone();
+        let FriendsView::Friends { mut rooms, .. } = view else {
+            unreachable!("matched above");
+        };
+        rooms.remove(0)
+    }
+
+    /// Joins as the rail's button does: the door the rail names for `room`, on the host's key
+    /// with the asking token and this device's pass. `knocking` hears when the host has this
+    /// friend wait. `at` stands in for the address lookup, which loopback has none of.
+    async fn joins(
+        &self,
+        room: &view::FriendRoom,
+        at: &iroh::EndpointAddr,
+        knocking: Option<oneshot::Sender<()>>,
+    ) -> Room {
+        let door = self.rail.door(&room.key).expect("the rail names a door");
+        let _hold = self.rail.hold().await;
+        let mut ticket = mosh_engine::RoomTicket::asking(door).unwrap();
+        assert_eq!(ticket.addr.id, at.id);
+        ticket.addr = at.clone();
+        let me = self.profile("bix");
+        Room::join_knocking(endpoint(&self.key()).await, &ticket, me, knocking)
+            .await
+            .expect("the host lets a friend in")
+    }
+}
+
+/// The whole path for two friends who never shared a room: Ada hosts, Bix's check-in names her
+/// device, his rail shows her room with Join, and he walks in on his pass with no link.
+#[tokio::test]
+async fn a_friend_found_by_the_directory_walks_into_the_room() {
+    let hints = Hints::default();
+    let ada = Person::new(USER_ID, "ada", (BIX, "bix"), &hints).await;
+    let bix = Person::new(BIX, "bix", (ADA, "ada"), &hints).await;
+    ada.directory_lists(BIX, &[]);
+    ada.sign_in().await;
+    let hosted = ada.hosts("ada", true, &hints).await;
+
+    bix.directory_lists(ADA, &[ada.device]);
+    bix.sign_in().await;
+    let shown = bix.sees_room().await;
+    assert_eq!(shown.host_name.as_deref(), Some("ada"));
+    assert!(shown.can_join);
+    assert!(!shown.can_ask);
+    let joined = bix.joins(&shown, &hosted.at, None).await;
+
+    let state = hosted.room.state().borrow().clone();
+    let bix_there = &state.members[&joined.me()];
+    assert!(bix_there.verified, "the host shows the verified mark");
+    // Neither had the other's device from a room: hers came from the directory, his from his ask.
+    let ada_kept = ada.store.friends().unwrap();
+    let kept = ada_kept.iter().next().unwrap();
+    assert_eq!((kept.devices().len(), kept.listed().len()), (0, 0));
+}
+
+/// "Friends can walk in" is off. Bix still sees Ada's room, now with Ask to join: his app dials
+/// her gate, she gets a knock that names no link, and her Admit lets him in.
+#[tokio::test]
+async fn with_walk_in_off_a_friend_found_by_the_directory_asks_and_the_host_admits() {
+    let hints = Hints::default();
+    let ada = Person::new(USER_ID, "ada", (BIX, "bix"), &hints).await;
+    let bix = Person::new(BIX, "bix", (ADA, "ada"), &hints).await;
+    ada.directory_lists(BIX, &[]);
+    ada.sign_in().await;
+    let hosted = ada.hosts("ada", false, &hints).await;
+
+    bix.directory_lists(ADA, &[ada.device]);
+    bix.sign_in().await;
+    let shown = bix.sees_room().await;
+    assert_eq!(shown.host_name.as_deref(), Some("ada"));
+    assert_eq!((shown.can_join, shown.can_ask), (false, true));
+
+    let (knocking, knocked) = oneshot::channel();
+    let joining = bix.joins(&shown, &hosted.at, Some(knocking));
+    let admits = async {
+        tokio::time::timeout(WAIT, knocked)
+            .await
+            .expect("Bix heard that he waits for the host")
+            .unwrap();
+        let mut gate = hosted.room.gate_watch();
+        let gate = gate
+            .wait_for(|g| !g.knocks.is_empty())
+            .await
+            .unwrap()
+            .clone();
+        let friends = ada.store.friends();
+        let card = &crate::invites::gate_ui(&gate, &["ada"], friends.as_ref()).knocks[0];
+        // The card names him by Ada's own friends list, whatever name he typed.
+        assert_eq!(
+            (card.name.as_str(), card.friend.as_deref(), card.invite),
+            ("bix", Some("bix"), None)
+        );
+        hosted.room.admit(gate.knocks[0].id).unwrap();
+    };
+    let (joined, ()) = tokio::join!(joining, admits);
+    let state = hosted.room.state().borrow().clone();
+    assert!(state.members[&joined.me()].verified);
 }

@@ -62,7 +62,20 @@ export const Knock = screen(
     {
       gate: {
         invites: [{ id: 1, label: "Friday crew", createdMs: Date.now() - 600_000, expiresMs: Date.now() + 3_000_000, onePerson: false, uses: 3, approval: true }],
-        knocks: [{ id: 1, name: "Echo", device: "P9QD-3LRT", invite: 1, inviteLabel: "Friday crew", inviteCreatedMs: Date.now() - 600_000, kickedBefore: false, sameName: false }],
+        knocks: [{ id: 1, name: "Echo", device: "P9QD-3LRT", invite: 1, friend: null, inviteLabel: "Friday crew", inviteCreatedMs: Date.now() - 600_000, kickedBefore: false, sameName: false }],
+        known: 3,
+      },
+    },
+  ),
+);
+
+export const KnockFromFriend = screen(
+  inRoom(
+    {},
+    {
+      gate: {
+        invites: [],
+        knocks: [{ id: 1, name: "Echo", device: "P9QD-3LRT", invite: null, friend: "Echo Park", inviteLabel: null, inviteCreatedMs: null, kickedBefore: false, sameName: false }],
         known: 3,
       },
     },

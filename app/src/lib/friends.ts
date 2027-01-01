@@ -21,6 +21,8 @@ export interface FriendRoom {
   cap: number;
   /** The host is a friend who answered and says you may walk in. */
   canJoin: boolean;
+  /** The host is a friend who answered and does not say walk in: you may ask to be let in. */
+  canAsk: boolean;
   friends: FriendSeen[];
 }
 
@@ -49,10 +51,11 @@ export function roomLabel(room: FriendRoom): string {
 
 export const isFull = (room: FriendRoom) => room.count >= room.cap;
 
-/** What a room's card offers: Join, that it is full, or that only an invite link gets in. */
-export function door(room: FriendRoom): "join" | "full" | "link" {
+/** What a room's card offers: Join, Ask to join, that it is full, or that only an invite link gets in. */
+export function door(room: FriendRoom): "join" | "ask" | "full" | "link" {
   if (isFull(room)) return "full";
-  return room.canJoin ? "join" : "link";
+  if (room.canJoin) return "join";
+  return room.canAsk ? "ask" : "link";
 }
 
 export const moreLabel = (hidden: number) => `Show ${hidden} more ${hidden === 1 ? "friend" : "friends"}`;

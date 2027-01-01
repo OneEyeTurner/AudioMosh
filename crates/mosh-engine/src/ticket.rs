@@ -103,6 +103,15 @@ impl RoomTicket {
         })
     }
 
+    /// What a friend dials when a person asks to join a room the lobby shows: [`Self::on_key`]
+    /// with the token that says so ([`ASKING`](mosh_core::invite::ASKING)). The host's gate
+    /// lets the friend walk in, has them wait for the host, or closes without a word.
+    pub fn asking(host: mosh_core::ids::PeerId) -> Option<RoomTicket> {
+        let mut ticket = RoomTicket::on_key(host)?;
+        ticket.invite = mosh_core::invite::ASKING;
+        Some(ticket)
+    }
+
     /// The join code a host hands Discord as its join secret: this ticket with no addresses, so
     /// no IP address or relay goes to Discord, and the friend's app finds the host by its id.
     pub fn join_code(&self) -> String {

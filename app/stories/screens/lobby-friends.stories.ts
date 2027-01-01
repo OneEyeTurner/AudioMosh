@@ -1,6 +1,6 @@
 import type { Meta } from "@storybook/svelte-vite";
 import type { FriendsView } from "../../src/lib/friends";
-import { closedRoom, friends, nobodyInARoom } from "../fixtures/friends";
+import { askRoom, friends, nobodyInARoom } from "../fixtures/friends";
 import { defaultWorld } from "../fixtures/world";
 import Screen from "./Screen.svelte";
 import { drive, screen, screenMeta } from "./screen";
@@ -21,7 +21,7 @@ export const RoomsAndFriends = story(friends());
 export const RoomCard = story(friends(), /^Bix's room/);
 export const HostNotAFriend = story(friends(), /^A room with Miro/);
 export const FullRoom = story(friends(), /^Dot's room/);
-export const RoomThatNeedsALink = story(closedRoom(), /^Bix's room/);
+export const RoomThatAsks = story(askRoom(), /^Bix's room/);
 export const FriendCard = story(friends(), /^Echo$/);
 export const ManyFriends = story(friends(12));
 export const ManyFriendsExpanded = story(friends(12), /^Show 8 more friends$/);
