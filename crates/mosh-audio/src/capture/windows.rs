@@ -200,18 +200,19 @@ pub(crate) fn package_strings<const N: usize>(
 }
 
 /// The name Windows shows for the package of process `pid`, such as "Apple Music". `None` for an
-/// unpackaged process. Each package is asked once in the life of the process.
+/// unpackaged process. A name found is kept for the life of the process. A lookup that fails is
+/// tried again, and the names are not held locked while Windows answers.
 pub(crate) fn package_name(pid: u32) -> Option<String> {
-    static NAMES: Mutex<BTreeMap<String, Option<String>>> = Mutex::new(BTreeMap::new());
+    static NAMES: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+    let names = || NAMES.lock().unwrap_or_else(PoisonError::into_inner);
     let [full] = package_strings(pid, [GetPackageFullName]);
     let full = full?;
-    let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(name) = names.get(&full) {
-        return name.clone();
+    if let Some(name) = names().get(&full) {
+        return Some(name.clone());
     }
-    let name = display_name(&full);
-    names.insert(full, name.clone());
-    name
+    let name = display_name(&full)?;
+    names().insert(full, name.clone());
+    Some(name)
 }
 
 /// The display name of the package with this full name, among the user's packages.
