@@ -251,10 +251,10 @@ A friend with Windows 11 and the Apple Music app from the Microsoft Store runs t
 What to do:
 
 1. Start Apple Music and play a song of at least five minutes. Join a room with one other person.
-2. Press **Share**, then **Apps**. The list should say "Apple Music", not "AMPLibraryAgent". Tick it. **Show what's playing** should already be on. Share.
+2. Press **Share**, then **Apps**. The list should say "Apple Music", not "AMPLibraryAgent". Tick it. **Show what's playing** should already be on. Pick **Pause my player**, then share.
 3. Look at the stage. Within a few seconds it should show the song's title, artist and cover, and how far it has played.
 4. Skip to the next song in Apple Music. The stage should follow within a few seconds.
-5. With **When off stage** set to *Pause*, have the other person take the stage. Apple Music should pause within about a second, not go on playing muted. Take the stage back: it should play on from where it stopped.
+5. Have the other person take the stage. Apple Music should pause within about a second, not go on playing muted. Take the stage back: it should play on from where it stopped.
 6. In a round-robin room on song slots, let one song play to its end. The turn should end when the song does, not after four minutes.
 7. Close the browser, click a link inside any Store app so the browser opens, share the browser, and play something in it. The stage must not show Apple Music's song.
 
