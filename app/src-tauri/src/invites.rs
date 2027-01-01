@@ -27,7 +27,7 @@ use crate::recent::now_ms;
 
 /// The expiry choices for new links, in minutes. `None` lasts until the room closes.
 pub const EXPIRY_CHOICES_MIN: [u32; 3] = [15, 60, 480];
-/// A knock flashes the window at most this often.
+/// A knock flashes the window at most this often, and so does a friend's invite.
 pub const ATTENTION_GAP_MS: u64 = 30_000;
 
 /// The invite panel's settings for new links. The UI keeps them for the room, and each new
@@ -331,16 +331,16 @@ impl KnownSync {
     }
 }
 
-/// Decides when a knock flashes the window.
+/// Decides when something new, a knock or a friend's invite, flashes the window.
 #[derive(Default)]
-pub struct Attention {
-    seen: Vec<u32>,
+pub struct Attention<K> {
+    seen: Vec<K>,
     last_ms: Option<u64>,
 }
 
-impl Attention {
-    /// Whether to flash now, given the ids of the knocks waiting.
-    pub fn knocks(&mut self, ids: &[u32], now_ms: u64) -> bool {
+impl<K: Clone + PartialEq> Attention<K> {
+    /// Whether to flash now, given the ids of all that waits.
+    pub fn news(&mut self, ids: &[K], now_ms: u64) -> bool {
         let new = ids.iter().any(|id| !self.seen.contains(id));
         self.seen = ids.to_vec();
         let due = self
@@ -494,7 +494,7 @@ async fn follow_room(
                 k.saw(&view);
                 save_owed(k, out).await;
                 let ids: Vec<u32> = view.knocks.iter().map(|k| k.id.0).collect();
-                if attention.knocks(&ids, now_ms()) {
+                if attention.news(&ids, now_ms()) {
                     out.attention();
                 }
                 let s = state.borrow_and_update();
@@ -1160,11 +1160,11 @@ mod tests {
     #[test]
     fn a_new_knock_flashes_the_window_at_most_every_30_seconds() {
         let mut a = Attention::default();
-        assert!(!a.knocks(&[], 0));
-        assert!(a.knocks(&[1], 1_000));
-        assert!(!a.knocks(&[1], 2_000), "the same knock");
-        assert!(!a.knocks(&[1, 2], 3_000), "too soon");
-        assert!(!a.knocks(&[2], 40_000), "nothing new since");
-        assert!(a.knocks(&[2, 3], 40_000));
+        assert!(!a.news(&[], 0));
+        assert!(a.news(&[1], 1_000));
+        assert!(!a.news(&[1], 2_000), "the same knock");
+        assert!(!a.news(&[1, 2], 3_000), "too soon");
+        assert!(!a.news(&[2], 40_000), "nothing new since");
+        assert!(a.news(&[2, 3], 40_000));
     }
 }

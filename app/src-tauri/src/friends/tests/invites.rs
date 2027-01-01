@@ -280,7 +280,7 @@ async fn an_invite_shows_as_one_card_until_it_is_dismissed_taken_or_the_link_goe
     let bix = SecretKey::generate();
     me.befriend(&[(BIX, "Bix", &[])]).await;
     let (tx, mut said) = mpsc::unbounded_channel::<Vec<FriendInviteView>>();
-    let follow = spawn(follow_invites(me.rail.clone(), move |cards| {
+    let follow = spawn(follow_invites(me.rail.clone(), move |cards, _| {
         let _ = tx.send(cards.clone());
     }));
     assert_eq!(next(&mut said).await, []);
@@ -759,6 +759,11 @@ async fn card_of(me: &Me, from: DiscordId) -> String {
 /// The app signed in with Bix and Cy on its list, Bix at his room's endpoint.
 async fn with_friends(rig: &Rig) -> Me {
     let me = Me::new();
+    befriend_rig(&me, rig).await;
+    me
+}
+
+async fn befriend_rig(me: &Me, rig: &Rig) {
     me.told.hints.lock().unwrap().extend([
         (rig.bix.device(), rig.member_at.clone()),
         (rig.cy.device(), rig.host_at.clone()),
@@ -769,7 +774,6 @@ async fn with_friends(rig: &Rig) -> Me {
         (CY, "Cy", &[rig.cy.device()]),
     ])
     .await;
-    me
 }
 
 #[tokio::test]
@@ -855,7 +859,7 @@ async fn a_muted_friends_invite_has_no_card_until_the_friend_is_unmuted() {
     let rig = Rig::new().await;
     let me = with_friends(&rig).await;
     let (tx, mut said) = mpsc::unbounded_channel::<Vec<FriendInviteView>>();
-    let follow = spawn(follow_invites(me.rail.clone(), move |cards| {
+    let follow = spawn(follow_invites(me.rail.clone(), move |cards, _| {
         let _ = tx.send(cards.clone());
     }));
     let card = rig.bix_invites(&me, me.opens().await).await;
@@ -879,5 +883,59 @@ async fn a_muted_friends_invite_has_no_card_until_the_friend_is_unmuted() {
     assert_eq!(me.rail.muted().await, []);
     until(&mut said, |c| c.len() == 1).await;
     assert!(!me.rail.set_muted("00", true).await, "no such friend");
+    follow.abort();
+}
+
+#[tokio::test]
+async fn a_card_reaches_an_app_in_a_room_and_flashes_its_window_at_most_every_30_seconds() {
+    let rig = Rig::new().await;
+    let me = Me::new();
+    // The app is in a room of its own, so its lobby never opens.
+    let _hold = me.rail.hold().await;
+    befriend_rig(&me, &rig).await;
+    let mine = endpoint(&me.key).await;
+    let at = hint(&mine);
+    let _room = Room::host(mine, "ada".into()).await.unwrap();
+    assert!(me.lobby().await.is_none());
+    let (tx, mut said) = mpsc::unbounded_channel::<(Vec<String>, bool)>();
+    let follow = spawn(follow_invites(me.rail.clone(), move |cards, flash| {
+        let names = cards.iter().map(|c| c.from.name.clone()).collect();
+        let _ = tx.send((names, flash));
+    }));
+    assert_eq!(next(&mut said).await, (vec![], false));
+
+    rig.bix_invites(&me, at.clone()).await;
+    assert_eq!(next(&mut said).await, (vec!["Bix".to_owned()], true));
+    rig.cy.knows(&[(ADA, me.device(), at.clone())]);
+    rig.host.invite_friend(account(ADA)).await.unwrap();
+    let both = vec!["Bix".to_owned(), "Cy".to_owned()];
+    assert_eq!(next(&mut said).await, (both, false), "too soon to flash");
+
+    me.told.later_ms.store(31_000, SeqCst);
+    rig.member.invite_friend(account(ADA)).await.unwrap();
+    let both = vec!["Cy".to_owned(), "Bix".to_owned()];
+    assert_eq!(next(&mut said).await, (both, true));
+    follow.abort();
+}
+
+#[tokio::test]
+async fn a_members_card_names_the_host_who_is_a_friend_and_answered() {
+    let rig = Rig::new().await;
+    // Cy lists the app, so the app's lobby hears that Cy hosts.
+    let me = with_friends(&rig).await;
+    rig.cy.knows(&[(ADA, me.device(), PeerAddr::default())]);
+    me.shows(|view| {
+        let rooms = matches!(view, FriendsView::Friends { rooms, .. } if !rooms.is_empty());
+        rooms && format!("{view:?}").contains("host_name: Some(\"Cy\")")
+    })
+    .await;
+    let (tx, mut said) = mpsc::unbounded_channel::<Vec<FriendInviteView>>();
+    let follow = spawn(follow_invites(me.rail.clone(), move |cards, _| {
+        let _ = tx.send(cards.clone());
+    }));
+    rig.bix_invites(&me, me.opens().await).await;
+    let cards = until(&mut said, |c| !c.is_empty()).await;
+    let host = Some("Cy".into());
+    assert_eq!(cards[0].to, InviteTo::Member { host });
     follow.abort();
 }

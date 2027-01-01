@@ -17,13 +17,14 @@ use mosh_core::wire::MAX_MEMBERS;
 use mosh_engine::{FriendLink, Room, RoomTicket, Session};
 use serde::Serialize;
 use tauri::async_runtime::spawn;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::view::{self, FriendSeen, FriendsView, face_key, listed_key, name_of};
 use super::{BoxFuture, Rail, World};
 use crate::commands::{AppState, Res, current_session, err};
+use crate::invites::Attention;
 use crate::presence::sleep_until_some;
 
 /// A join or a check for a card that is gone.
@@ -503,8 +504,9 @@ pub(super) fn cards(
 }
 
 /// Says the cards, and again at each change: the invites of the link held now, and none without
-/// one.
-pub(super) async fn follow_invites(rail: Rail, mut say: impl FnMut(&Vec<FriendInviteView>)) {
+/// one. It runs for the whole run of the app, so the cards reach the lobby and a room alike.
+/// With them it says whether the window should ask for attention.
+pub(super) async fn follow_invites(rail: Rail, mut say: impl FnMut(&Vec<FriendInviteView>, bool)) {
     let mut links = rail.links();
     let mut friends = rail.0.friends.subscribe();
     // Who has answered the lobby, which names the host of a member's invite.
@@ -515,6 +517,7 @@ pub(super) async fn follow_invites(rail: Rail, mut say: impl FnMut(&Vec<FriendIn
     let mut ends: HashMap<(DiscordId, u64), u64> = HashMap::new();
     // Each invite's host, kept once named: the lobby forgets its answers while it opens again.
     let mut hosts: HashMap<(DiscordId, u64), DiscordId> = HashMap::new();
+    let mut attention = Attention::default();
     let mut said = None;
     loop {
         let standing = pending
@@ -562,7 +565,12 @@ pub(super) async fn follow_invites(rail: Rail, mut say: impl FnMut(&Vec<FriendIn
             })
         };
         if said.as_ref() != Some(&now) {
-            say(&now);
+            // A friend who invites again has a card with a later end, which is news.
+            let cards: Vec<(String, u64)> = now
+                .iter()
+                .map(|c| (c.from.key.clone(), c.expires_ms))
+                .collect();
+            say(&now, attention.news(&cards, rail.0.world.now_ms()));
             said = Some(now);
         }
         tokio::select! {
@@ -727,9 +735,14 @@ pub fn setup(app: &AppHandle) {
     app.manage(Said::default());
     let rail = app.state::<Rail>().inner().clone();
     let app = app.clone();
-    spawn(follow_invites(rail, move |cards| {
+    spawn(follow_invites(rail, move |cards, flash| {
         app.state::<Said>().invites.send_replace(cards.clone());
         let _ = app.emit("friends://invites", cards);
+        // Attention only: never focus, which would take the keys from another window, and never
+        // a sound.
+        if flash && let Some(window) = app.get_webview_window("main") {
+            let _ = window.request_user_attention(Some(UserAttentionType::Informational));
+        }
     }));
 }
 
