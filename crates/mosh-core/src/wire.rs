@@ -1053,6 +1053,12 @@ pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
     {
         return Err(WireError::Limit("counter too large"));
     }
+    if state
+        .mode_by
+        .is_some_and(|m| !state.members.contains_key(&m))
+    {
+        return Err(WireError::Limit("mode set by a stranger"));
+    }
     if state.members.get(&state.host).is_none_or(|m| m.is_away()) {
         return Err(WireError::Limit("host is not a connected member"));
     }
@@ -1677,10 +1683,11 @@ mod tests {
         ]
     }
 
-    /// `state` as a reader gets it from a host before `/38`: locked.
-    fn locked(state: &RoomState) -> RoomState {
+    /// `state` as a reader gets it from a host before `/38`: locked, and set by nobody.
+    fn as_before_38(state: &RoomState) -> RoomState {
         RoomState {
             mode_locked: true,
+            mode_by: None,
             ..state.clone()
         }
     }
@@ -1690,9 +1697,9 @@ mod tests {
         match msg {
             HostMsg::Welcome { you, state } => HostMsg::Welcome {
                 you: *you,
-                state: locked(state),
+                state: as_before_38(state),
             },
-            HostMsg::State(state) => HostMsg::State(locked(state)),
+            HostMsg::State(state) => HostMsg::State(as_before_38(state)),
             other => other.clone(),
         }
     }
@@ -2680,7 +2687,7 @@ mod tests {
             assert_eq!(read.turns, None, "the state carries no turns");
             s.turns = None;
             let want = if version < Version::V38 {
-                locked(&s)
+                as_before_38(&s)
             } else {
                 s.clone()
             };
@@ -2882,7 +2889,7 @@ mod tests {
         };
         for v in spoken(Version::V24..) {
             let want = if v < Version::V38 {
-                locked(&s)
+                as_before_38(&s)
             } else {
                 s.clone()
             };
@@ -2914,7 +2921,7 @@ mod tests {
 
         go(&mut s, 1, Intent::Publish(SourceId::QUEUE, info("queue")));
         for v in [Version::V20, Version::V21, Version::V22, Version::V23] {
-            assert_eq!(read(&s, v), locked(&s));
+            assert_eq!(read(&s, v), as_before_38(&s));
         }
         let welcome = HostMsg::Welcome {
             you: MemberIdx(2),
@@ -3491,6 +3498,7 @@ mod tests {
                 state: s,
             });
         };
+        mutate(|s| s.mode_by = Some(MemberIdx(9)));
         mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().name = "x".repeat(33));
         mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().name = "a\u{2067}b".into());
         mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().name = "BO".into());
@@ -3996,13 +4004,16 @@ mod tests {
         for (name, state) in golden_states() {
             for receiver in [None, Some(MemberIdx(0)), Some(MemberIdx(1))] {
                 let back = RoomState20::of(&state, receiver).into_state();
-                assert_eq!(back, locked(&state), "{name} {receiver:?}");
+                assert_eq!(back, as_before_38(&state), "{name} {receiver:?}");
             }
         }
         let multi = multi_room(3, &[1]);
         let mut open = multi.clone();
         open.mode = Mode::Open;
-        assert_eq!(RoomState20::of(&multi, None).into_state(), locked(&open));
+        assert_eq!(
+            RoomState20::of(&multi, None).into_state(),
+            as_before_38(&open)
+        );
     }
 
     #[test]
@@ -4103,7 +4114,7 @@ mod tests {
                         panic!("{version:?} {name} does not decode");
                     };
                     if version >= Version::V26 {
-                        assert_eq!(read, locked(&shown), "{version:?} {name}");
+                        assert_eq!(read, as_before_38(&shown), "{version:?} {name}");
                     } else {
                         let joined = |s: &RoomState| {
                             s.members.values().map(|m| m.joined).collect::<Vec<_>>()
@@ -4212,10 +4223,11 @@ mod tests {
     }
 
     #[test]
-    fn v38_says_whether_the_mode_is_locked() {
-        for locked in [false, true] {
+    fn v38_says_whether_the_mode_is_locked_and_who_set_it() {
+        for (locked, by) in [(false, None), (true, Some(MemberIdx(1)))] {
             let mut state = sample_state();
             state.mode_locked = locked;
+            state.mode_by = by;
             let welcome = HostMsg::Welcome {
                 you: MemberIdx(1),
                 state: state.clone(),
@@ -4226,20 +4238,28 @@ mod tests {
         }
     }
 
-    /// An older peer gets the same bytes whether the room is locked or not, and what it sends
-    /// as a host reads as locked, since only that host can change its mode.
+    /// An older peer gets the same bytes whether the room is locked or not and whoever set its
+    /// mode, and what it sends as a host reads as locked, since only that host can change its
+    /// mode.
     #[test]
     fn a_peer_before_38_gets_no_lock_and_its_state_reads_as_locked() {
         let open = sample_state();
+        let mut named = as_before_38(&open);
+        named.mode_by = Some(MemberIdx(1));
         for version in spoken(..Version::V38) {
             let peer = Peer::new(version).member(MemberIdx(1));
             let msg = HostMsg::State(open.clone());
             assert_eq!(
                 encode_frame_for(&msg, peer),
-                encode_frame_for(&HostMsg::State(locked(&open)), peer),
+                encode_frame_for(&HostMsg::State(named.clone()), peer),
                 "{version:?}"
             );
-            assert!(read_state(&msg, version).mode_locked, "{version:?}");
+            let read = read_state(&msg, version);
+            assert_eq!(
+                (read.mode_locked, read.mode_by),
+                (true, None),
+                "{version:?}"
+            );
         }
     }
 
@@ -4263,6 +4283,7 @@ mod tests {
             for m in state.members.values_mut() {
                 m.verified = true;
             }
+            state.mode_by = Some(MemberIdx(1));
             let welcome = HostMsg::Welcome {
                 you: MemberIdx(1),
                 state: state.clone(),
@@ -4274,7 +4295,11 @@ mod tests {
                 let name = format!("{room}_{kind}");
                 let frame = encode_frame_for(&msg, Version::V35).unwrap();
                 assert_eq!(hex(&frame[4..]), golden(&name), "{name}");
-                assert_eq!(read_state(&msg, Version::V35), locked(&state), "{name}");
+                assert_eq!(
+                    read_state(&msg, Version::V35),
+                    as_before_38(&state),
+                    "{name}"
+                );
             }
         }
     }

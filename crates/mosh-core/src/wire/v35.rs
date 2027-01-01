@@ -1,5 +1,6 @@
-//! The room as a peer from `audiomosh/32` to `/35` lays it out: it has no mode lock. A state read
-//! from such a host is locked, because only that host can change its mode.
+//! The room as a peer from `audiomosh/32` to `/35` lays it out: it has no mode lock and does not
+//! say who set the mode. A state read from such a host is locked, because only that host can
+//! change its mode, and set by nobody.
 //!
 //! [`RoomState35`] is those builds' `RoomState` field for field, in its order, and [`HostMsg35`]
 //! the start of their `HostMsg` that carries it. Their `Member` and `GuestMsg` are today's, and
@@ -67,6 +68,7 @@ impl RoomState35 {
             members: self.members,
             mode: self.mode,
             mode_locked: true,
+            mode_by: None,
             stage: self.stage,
             fallback: self.fallback,
             claimable: self.claimable,

@@ -134,6 +134,7 @@ impl RoomState20 {
             members: into_members(self.members),
             mode: self.mode.into_mode(),
             mode_locked: true,
+            mode_by: None,
             stage: self.stage.map(Seat::new).into_iter().collect(),
             fallback: self.fallback,
             claimable: self.claimable,
