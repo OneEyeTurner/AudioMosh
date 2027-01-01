@@ -10,13 +10,10 @@
 
 use std::fmt;
 
-/// A copy that has missed this much of what the capture delivered is dry, and an output that took
-/// nothing for this long has stopped: the player gets its sound back.
+/// A copy that has missed this much of what the capture delivered, on top of the buffer it may
+/// fill, is dry. An output that took nothing for this long has stopped. Either way the player gets
+/// its sound back.
 pub const DRY_MS: u64 = 500;
-/// A capture that delivered nothing for this long may have let the copy's buffer run empty, so the
-/// copy may fill it again before it sounds. Longer than the capture's usual periods, and under the
-/// least a buffer holds.
-pub const GAP_MS: u64 = 100;
 /// The copy must have sounded for this long before the player is silenced, so the first of it has
 /// left the speakers.
 pub const SETTLE_MS: u64 = 250;
@@ -60,7 +57,9 @@ pub struct Inputs {
     pub plays: bool,
     /// Blocks the output took so far, silent ones too. It counts from 0 again on a new output.
     pub rendered: u64,
-    /// Blocks of the copy that the output took so far. It counts from 0 again on a new output.
+    /// Blocks of the copy that the output took so far, as last read, and also while no copy should
+    /// play: the count of a copy that just stopped may linger. It counts from 0 again on a new
+    /// output and for each new copy.
     pub sounded: u64,
     /// How much of the share the capture delivered so far, in ms of audio. Digital silence counts:
     /// the copy plays it like any other sound, so a copy that stops then is broken all the same.
@@ -139,19 +138,13 @@ pub struct Monitor {
     blocked: Option<Blocked>,
     retry_at_ms: u64,
     sounded: u64,
-    /// Since when the copy has sounded with no dry stretch. `None` until it first sounds.
+    /// Since when this copy has sounded with no dry stretch. `None` until it first sounds.
     sound_from_ms: Option<u64>,
     /// When it last sounded, or started.
     sound_to_ms: u64,
     /// What the capture had delivered then.
     sound_to_delivered: u64,
     delivered: u64,
-    /// When the capture last delivered.
-    delivered_at_ms: u64,
-    /// What the capture had delivered at the copy's last sound before the last gap. The copy may
-    /// buffer again from there. A second gap with no sound between adds nothing: the copy still
-    /// holds what came between the two.
-    refill_from: u64,
     rendered: u64,
     /// When the output last took a block.
     rendered_at_ms: u64,
@@ -200,7 +193,6 @@ impl Monitor {
                 }
                 (self.sound_from_ms, self.sound_to_ms) = (None, now_ms);
                 self.sound_to_delivered = now.delivered_ms;
-                self.refill_from = now.delivered_ms;
                 self.phase = Phase::Starting { since_ms: now_ms };
                 Some(Action::Start)
             }
@@ -259,12 +251,6 @@ impl Monitor {
             self.rendered_at_ms = now_ms;
         }
         self.rendered = now.rendered;
-        if now.delivered_ms > self.delivered {
-            if now_ms - self.delivered_at_ms > GAP_MS {
-                self.refill_from = self.sound_to_delivered;
-            }
-            self.delivered_at_ms = now_ms;
-        }
         self.delivered = now.delivered_ms;
         if now.sounded > self.sounded {
             if self.sound_from_ms.is_none() || self.quiet(now_ms) {
@@ -272,6 +258,9 @@ impl Monitor {
             }
             self.sound_to_ms = now_ms;
             self.sound_to_delivered = now.delivered_ms;
+        } else if now.sounded < self.sounded {
+            // Another copy, which has yet to sound for a while itself.
+            self.sound_from_ms = None;
         }
         self.sounded = now.sounded;
     }
@@ -280,11 +269,14 @@ impl Monitor {
         now_ms - self.sound_to_ms >= DRY_MS
     }
 
-    /// The copy missed [`DRY_MS`] of audio that it should have played. It reads what came and not
-    /// the clock, so a paused player never makes it dry.
+    /// The copy missed [`DRY_MS`] of audio that it should have played. A copy that stopped fills its
+    /// whole buffer before it sounds again, after a pause, an underrun and on a new output alike,
+    /// and a broken one looks the same until then. So the worst case is a player that stays silent
+    /// for `fill_ms` and [`DRY_MS`] of its own sound after the copy's last counted block, whatever
+    /// happens in between. It reads what came and not the clock, so a paused player never makes the
+    /// copy dry.
     fn dry(&self, fill_ms: u64) -> bool {
-        let due = self.sound_to_delivered.max(self.refill_from + fill_ms);
-        self.delivered >= due + DRY_MS
+        self.delivered >= self.sound_to_delivered + fill_ms + DRY_MS
     }
 }
 
@@ -314,7 +306,10 @@ mod tests {
         renders: bool,
         /// The engine sees the copy's count this many ticks apart, as `Mixer::stats` is read.
         stats_every: u64,
+        /// What the copy's player counts, from 0 for each new player.
         sounded: u64,
+        /// When that player first sounded.
+        first_sound: Option<u64>,
         /// Why the player cannot be silenced.
         refuses: Option<&'static str>,
         /// The player's capture answers.
@@ -350,6 +345,7 @@ mod tests {
                 renders: true,
                 stats_every: 1,
                 sounded: 0,
+                first_sound: None,
                 refuses: None,
                 answers: true,
                 told_silent: false,
@@ -358,6 +354,18 @@ mod tests {
                 last_render: 0,
                 log: vec![],
             }
+        }
+
+        /// The copy's player is gone, and the next one starts with an empty buffer.
+        fn new_player(&mut self) {
+            (self.sounding, self.buffered) = (false, 0);
+            (self.sounded, self.first_sound) = (0, None);
+        }
+
+        /// A new output counts from 0, and has as long to start.
+        fn new_output(&mut self) {
+            (self.now.rendered, self.last_render) = (0, self.ms + TICK);
+            self.new_player();
         }
 
         fn tick(&mut self) {
@@ -378,6 +386,7 @@ mod tests {
                 if self.sounding {
                     self.buffered -= TICK;
                     self.sounded += 1;
+                    self.first_sound.get_or_insert(self.ms);
                     (self.last_sound, self.missed) = (self.ms, 0);
                 }
             }
@@ -399,10 +408,13 @@ mod tests {
                 Action::Start => self.copy = true,
                 Action::Stop => {
                     assert!(!self.told_silent, "stopped the copy of a silent player");
-                    (self.copy, self.sounding, self.buffered) = (false, false, 0);
+                    self.copy = false;
+                    self.new_player();
                 }
                 Action::Silence => {
                     assert_eq!(self.last_sound, self.ms, "silenced with no copy");
+                    let first = self.first_sound.expect("sounded");
+                    assert!(self.ms - first >= SETTLE_MS, "silenced too early");
                     self.told_silent = true;
                 }
                 Action::Restore => self.told_silent = false,
@@ -480,12 +492,12 @@ mod tests {
         w.feeds = false;
         let (dry_from, n) = (w.last_sound, w.log.len());
         assert_eq!(
-            w.run(DRY_MS + 3 * TICK),
+            w.run(FILL_MS + DRY_MS + 3 * TICK),
             [Action::Restore, Action::Stop],
             "{:?}",
             w.log
         );
-        assert_eq!(w.log[n].0 - dry_from, DRY_MS);
+        assert_eq!(w.log[n].0 - dry_from, FILL_MS + DRY_MS);
         assert_eq!(w.status(), Status::Blocked(Blocked::Dry));
         // It stays dry: the copy waits, and the player is left alone.
         assert_eq!(w.run(30_000), [Action::Start]);
@@ -580,17 +592,56 @@ mod tests {
         assert_eq!(w.log.last(), Some(&(w.ms, Action::Restore)));
         assert_eq!(w.run(5_000), [Action::Stop]);
         assert_eq!(w.status(), Status::Blocked(Blocked::NoOutput));
-        // A new output counts from 0.
-        (w.now.plays, w.now.rendered, w.sounded) = (true, 0, 0);
+        w.now.plays = true;
+        w.new_output();
         assert_eq!(w.run(1_000), [Action::Start, Action::Silence]);
     }
 
     #[test]
-    fn a_new_output_whose_count_starts_over_keeps_the_player_silent() {
-        let mut w = on();
-        (w.now.rendered, w.sounded) = (0, 0);
-        assert_eq!(w.run(5_000), []);
-        assert!(matches!(w.status(), Status::On { .. }));
+    fn a_copy_that_must_fill_its_whole_buffer_again_keeps_the_player_silent() {
+        // An underrun with no gap in the capture, and a new output.
+        let empties: [fn(&mut World); 2] =
+            [|w| (w.sounding, w.buffered) = (false, 0), World::new_output];
+        for fill_ms in [200, FILL_MS, 460, 520, 700, 1_100] {
+            for empty in empties {
+                let mut w = World::on_stage();
+                (w.now.fill_ms, w.stats_every) = (fill_ms, 5);
+                assert_eq!(w.run(5_000), [Action::Start, Action::Silence]);
+                empty(&mut w);
+                assert_eq!(w.run(5_000), [], "{fill_ms} ms");
+                assert_eq!(w.last_sound, w.ms, "the copy did not come back");
+                // One that breaks while it fills has no longer than that.
+                empty(&mut w);
+                let last = w.last_sound;
+                w.run(fill_ms / 2);
+                empty(&mut w);
+                w.feeds = false;
+                w.run(5_000);
+                let back = w.log[2];
+                assert_eq!(back.1, Action::Restore);
+                // The count is read every 100 ms.
+                let late = back.0 - last - fill_ms - DRY_MS;
+                assert!(late <= 100, "{fill_ms} ms: {late} ms late");
+            }
+        }
+    }
+
+    #[test]
+    fn a_copy_that_stops_and_starts_again_settles_again() {
+        let mut m = Monitor::default();
+        let mut now = World::on_stage().now;
+        let mut ms = 10_000;
+        let mut step = |sounded| {
+            (now.sounded, now.rendered) = (sounded, now.rendered + 1);
+            now.delivered_ms += TICK;
+            ms += TICK;
+            m.step(&now, ms)
+        };
+        assert_eq!(step(100), Some(Action::Start));
+        assert_eq!(step(105), None, "the old copy's last blocks");
+        // The new copy first sounds at n = 2.
+        let silenced = (0..50).find(|n| step(n / 2) == Some(Action::Silence));
+        assert!(silenced.is_some_and(|n| (n - 2) * TICK >= SETTLE_MS));
     }
 
     #[test]
@@ -668,8 +719,7 @@ mod tests {
                     3 => w.feeds = !w.feeds,
                     4 => w.now.plays = !w.now.plays,
                     5 => w.refuses = w.refuses.is_none().then_some("no"),
-                    // A new output, which has as long to start.
-                    6 => (w.now.rendered, w.sounded, w.last_render) = (0, 0, w.ms + TICK),
+                    6 => w.new_output(),
                     7 => w.playing = !w.playing,
                     8 => w.renders = !w.renders,
                     _ => {}

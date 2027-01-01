@@ -5,10 +5,13 @@ use std::sync::atomic::AtomicBool;
 
 use iroh::SecretKey;
 use mosh_audio::receive::MAX_TARGET_FRAMES;
+use mosh_core::ids::{PeerAddr, PeerId};
 use mosh_core::invite::InvitePolicy;
+use mosh_core::invite::InviteToken;
 use mosh_core::latency::Delay;
 use mosh_core::monitor::Blocked;
-use mosh_core::room::{Intent, SourceInfo};
+use mosh_core::room::{Intent, SourceInfo, join};
+use mosh_core::wire::{AudioHeader, HostMsg, encode_datagram, encode_frame};
 
 use super::super::{Arrived, Cmd, Listen, Output, Running, Session, SourceInput};
 use super::*;
@@ -334,7 +337,8 @@ async fn a_paused_player_stays_silent_and_its_copy_comes_back() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_player_sounds_again_soon_after_the_copy_or_the_output_stops() {
     let (s, _wav, told) = lone_sharer("dry").await;
-    let soon = Duration::from_secs(1);
+    // 200 ms of buffer and 500 ms, and the count is read every 100 ms.
+    let soon = Duration::from_millis(1_200);
     // The sink drops the copy while the share still sends.
     s.sink.borrow().subscribe(&[]);
     let cut = Instant::now();
@@ -372,6 +376,187 @@ async fn the_player_sounds_again_soon_after_the_copy_or_the_output_stops() {
         *s == Status::Blocked(Blocked::NoOutput)
     })
     .await;
+    s.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_output_leaves_the_player_silent_while_a_long_buffer_fills() {
+    let (s, _wav, _) = recorded(host().await.0, "switched").await;
+    s.set_hear_with_room(true, 400);
+    let told = share(&s).await;
+    until_on(&s).await;
+    let next = TempWav::new("monitor-switched-to");
+    s.set_output(Output::Wav(next.to_path_buf())).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(sounded(&s.sink.borrow()) > 0, "no copy on the new output");
+    assert_eq!(told.moves(), 1, "the new output touched the player");
+    s.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_quick_off_and_on_still_waits_for_the_new_copy() {
+    let (s, _wav, told) = lone_sharer("quick").await;
+    // The count is read every 100 ms, and the old copy's shows until the next read, so the switch
+    // goes off at a different moment of it each time.
+    for n in 0..8 {
+        tokio::time::sleep(Duration::from_millis(500 + 15 * n)).await;
+        s.set_hear_with_room(false, 0);
+        tokio::time::sleep(Duration::from_millis(70)).await;
+        let (on_at, moves) = (Instant::now(), told.moves());
+        s.set_hear_with_room(true, 0);
+        let silenced = async {
+            while told.moves() == moves {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(LONG, silenced).await.unwrap();
+        let (at, silent) = told.last().unwrap();
+        let after = at - on_at;
+        println!("off for 70 ms, and the player is silent {after:?} after the switch");
+        assert!(silent);
+        // 200 ms of buffer and 250 ms of sound.
+        assert!(after >= Duration::from_millis(430), "{after:?}");
+    }
+    s.close().await;
+}
+
+#[test]
+fn an_output_that_changes_at_any_moment_never_blocks_the_monitor() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (s, _wav, _told) = rt.block_on(lone_sharer("switches"));
+    let until = Instant::now() + Duration::from_secs(3);
+    let (done, all_done) = std::sync::mpsc::channel();
+    for _ in 0..4 {
+        let (sink, same, done) = (s.sink.clone(), s.sink.borrow().clone(), done.clone());
+        std::thread::spawn(move || {
+            while Instant::now() < until {
+                sink.send_replace(same.clone());
+            }
+            let _ = done.send(());
+        });
+    }
+    for _ in 0..4 {
+        if all_done.recv_timeout(LONG).is_err() {
+            // Dropping either would wait for the blocked threads.
+            std::mem::forget(s);
+            rt.shutdown_background();
+            panic!("the sink's watch is blocked");
+        }
+    }
+    rt.block_on(s.close());
+}
+
+/// A capture whose audio server answers nothing.
+#[derive(Default)]
+struct Deaf(Vec<bool>);
+
+impl Feed for Deaf {
+    fn read(&mut self, _: &mut Vec<f32>) {}
+    fn is_running(&self) -> bool {
+        true
+    }
+    fn set_silenced(&mut self, on: bool) -> Result<(), String> {
+        self.0.push(on);
+        Err("no answer".into())
+    }
+    fn gave_back(&self) -> Option<String> {
+        None
+    }
+}
+
+#[test]
+fn a_silence_or_a_restore_that_fails_waits_before_it_is_tried_again() {
+    let desk = Desk::open(&Desks::default(), SHARE);
+    let ask = |silence| {
+        Some(OwnCopy {
+            source: SHARE,
+            frames: TARGET_FRAMES,
+            run: desk.run,
+            silence,
+        })
+    };
+    let (copy, asked) = watch::channel(ask(true));
+    let (_sink, sink) = watch::channel(Arc::new(Sink::None));
+    let back = LoopBack::new(desk.clone(), asked, sink);
+    let mut feed = Deaf::default();
+    let mut poll = |ms: u64| {
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            back.serve(Some(&mut feed));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::mem::take(&mut feed.0)
+    };
+    assert_eq!(poll(200), [true]);
+    assert_eq!(desk.player(), Player::Refused("no answer".into()));
+    // A failed silence does not hold the restore up.
+    copy.send_replace(ask(false));
+    assert_eq!(poll(500), [false]);
+    assert_eq!(poll(1_000), [false], "once a second");
+    // The player is back, and the next silence fails too, twice within the second.
+    for want in [&[true][..], &[]] {
+        *desk.player.lock().unwrap() = Player::Audible;
+        copy.send_replace(ask(true));
+        assert_eq!(poll(200), want);
+    }
+}
+
+/// A host that lies about whose audio it sends cannot feed the copy's player.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn audio_from_the_network_never_reaches_the_copy() {
+    let fake = bind(SecretKey::generate(), Relays::Disabled).await.unwrap();
+    let ticket = RoomTicket {
+        addr: fake.addr(),
+        invite: InviteToken([1; 16]),
+    };
+    let fake_host = tokio::spawn(async move {
+        let conn = fake.accept().await.unwrap().await.unwrap();
+        let (mut send, recv) = conn.accept_bi().await.unwrap();
+        let mut state = RoomState::default();
+        let mut add = |id, name: &str| {
+            join(&mut state, PeerId(id), name.into(), PeerAddr::default()).unwrap()
+        };
+        add([0; 32], "host");
+        let you = add(*conn.remote_id().as_bytes(), "ann");
+        let welcome = HostMsg::Welcome { you, state };
+        send.write_all(&encode_frame(&welcome)).await.unwrap();
+        (fake, conn, send, recv)
+    });
+    let room = guest(&ticket, "ann").await;
+    let (_fake, conn, _send, _recv) = fake_host.await.unwrap();
+    let (s, _wav, _) = recorded(room, "liar").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let real = StreamKey {
+        member: MemberIdx(0),
+        source: SHARE,
+    };
+    // As `follow` subscribes the sink while the copy runs.
+    s.sink.borrow().subscribe(&[KEY, real]);
+    let mut sender = mosh_audio::send::Sender::new(0);
+    for hold_ms in [0, 50] {
+        s.set_hold(Duration::from_millis(hold_ms));
+        for _ in 0..30 {
+            sender.push(&[0.1; 2 * FRAME_SAMPLES], |seq, payload| {
+                for StreamKey { member, source } in [KEY, real] {
+                    let header = AudioHeader {
+                        member,
+                        source,
+                        seq,
+                    };
+                    let mut datagram = vec![];
+                    encode_datagram(&header, payload, &mut datagram).unwrap();
+                    conn.send_datagram(datagram.into()).unwrap();
+                }
+            });
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let heard: Vec<_> = s.sink.borrow().streams().iter().map(|(k, _)| *k).collect();
+    assert_eq!(heard, [real]);
     s.close().await;
 }
 

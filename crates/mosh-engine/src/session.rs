@@ -924,11 +924,7 @@ impl Session {
             measure: self.measure.subscribe(),
         };
         let desk = Desk::open(&self.desks, source);
-        let back = LoopBack {
-            desk: desk.clone(),
-            copy: self.copy.clone(),
-            sink: self.sink.subscribe(),
-        };
+        let back = LoopBack::new(desk.clone(), self.copy.clone(), self.sink.subscribe());
         let (room, sent, stopped) = (
             self.room.clone(),
             self.sent.clone(),
@@ -1353,6 +1349,10 @@ async fn receive(
         tokio::select! {
             a = room.recv_audio() => {
                 let Some(a) = a else { break };
+                // A host names any member it likes, and my copy's is not one.
+                if a.stream.member == monitor::KEY.member {
+                    continue;
+                }
                 received.fetch_add(1, Ordering::Relaxed);
                 let hold = *hold.borrow();
                 if hold.is_zero() && held.is_empty() {

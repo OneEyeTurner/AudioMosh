@@ -3,6 +3,7 @@
 //! late the copy plays). Here a task feeds them what is so and carries out what they say, and the
 //! share's own thread, which owns the capture, sends the copy and silences the player.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -27,6 +28,8 @@ pub(super) const KEY: StreamKey = StreamKey {
 };
 
 const TICK: Duration = Duration::from_millis(20);
+/// How long a silence or a restore that failed waits before the same is tried again.
+const RETRY: Duration = Duration::from_secs(1);
 
 /// What the user asked for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -98,12 +101,27 @@ fn desk(desks: &Desks, source: SourceId) -> Option<Arc<Desk>> {
 
 /// The share's side, on its own thread.
 pub(super) struct LoopBack {
-    pub desk: Arc<Desk>,
-    pub copy: watch::Receiver<Option<OwnCopy>>,
-    pub sink: watch::Receiver<Arc<Sink>>,
+    desk: Arc<Desk>,
+    copy: watch::Receiver<Option<OwnCopy>>,
+    sink: watch::Receiver<Arc<Sink>>,
+    /// The silence (`true`) or restore that failed last, and when.
+    failed: Cell<Option<(bool, Instant)>>,
 }
 
 impl LoopBack {
+    pub fn new(
+        desk: Arc<Desk>,
+        copy: watch::Receiver<Option<OwnCopy>>,
+        sink: watch::Receiver<Arc<Sink>>,
+    ) -> Self {
+        Self {
+            desk,
+            copy,
+            sink,
+            failed: Cell::new(None),
+        }
+    }
+
     fn asked(&self) -> Option<OwnCopy> {
         self.copy.borrow().filter(|c| c.run == self.desk.run)
     }
@@ -117,26 +135,42 @@ impl LoopBack {
     }
 
     /// Silences the player or gives it back as the copy asks, and reports it. `feed` is `None` for
-    /// a tone, which has no player to silence. A restore that fails is tried again at the next
-    /// call.
+    /// a tone, which has no player to silence.
+    ///
+    /// Each silence or restore waits for the audio server, up to 2 s (`Capture::set_silenced`), and
+    /// this thread then reads and sends nothing and does not see that it should stop. The server
+    /// answers in a few ms unless it hangs. One that failed is tried again [`RETRY`] later at the
+    /// earliest, so a server that never answers a restore holds the thread for 2 s of every 3, and
+    /// the end of the share for 2 s. The wait stays on this thread because the thread owns the
+    /// capture, and must drop it, which restores the player, before the share counts as gone.
     pub fn serve(&self, feed: Option<&mut dyn Feed>) {
         let silence = self.asked().is_some_and(|c| c.silence);
         let player = match (silence, self.desk.player()) {
-            (true, Player::Audible) => match feed.map_or(Ok(()), |f| f.set_silenced(true)) {
-                Ok(()) => Player::Silenced,
-                Err(why) => Player::Refused(why),
-            },
             (true, Player::Silenced) => match feed.and_then(|f| f.gave_back()) {
                 Some(why) => Player::Refused(why),
                 None => return,
             },
             (true, Player::Refused(_)) | (false, Player::Audible) => return,
-            (false, _) => match feed.map_or(Ok(()), |f| f.set_silenced(false)) {
+            _ if self.failed_lately(silence) => return,
+            _ => match feed.map_or(Ok(()), |f| f.set_silenced(silence)) {
+                Ok(()) if silence => Player::Silenced,
                 Ok(()) => Player::Audible,
-                Err(_) => return,
+                Err(why) => {
+                    self.failed.set(Some((silence, Instant::now())));
+                    if !silence {
+                        return;
+                    }
+                    Player::Refused(why)
+                }
             },
         };
         *self.desk.player.lock().unwrap_or_else(|e| e.into_inner()) = player;
+    }
+
+    fn failed_lately(&self, silence: bool) -> bool {
+        self.failed
+            .get()
+            .is_some_and(|(what, at)| what == silence && at.elapsed() < RETRY)
     }
 }
 
@@ -220,7 +254,13 @@ pub(super) async fn run(
             (Share::OffStage, None)
         };
         let playing = *copy.borrow();
-        let natural = sink.borrow().natural_ms();
+        // One guard for all three: a second `borrow` while the first lives blocks for good once a
+        // new output waits between them. And no clone of the sink, which would keep an old output
+        // open.
+        let (natural, rendered, sounded) = {
+            let out = sink.borrow();
+            (out.natural_ms(), out.rendered(), sounded(&out))
+        };
         let (frames, heard_ms) = late.follow(&room, natural.unwrap_or(0.0), nudge_ms);
         // With its thread gone the capture is too, and the player has its sound back.
         let source = playing.and_then(|c| desk(&desks, c.source).filter(|d| d.run == c.run));
@@ -228,8 +268,8 @@ pub(super) async fn run(
             wanted: on,
             share,
             plays: natural.is_some(),
-            rendered: sink.borrow().rendered(),
-            sounded: playing.map_or(0, |_| sounded(&sink.borrow())),
+            rendered,
+            sounded,
             delivered_ms: source.as_ref().map_or(0, |d| d.delivered_ms()),
             fill_ms: frames as u64 * 1_000 / u64::from(SAMPLE_RATE),
             player: source.map_or(Player::Audible, |d| d.player()),
