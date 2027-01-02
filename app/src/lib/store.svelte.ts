@@ -419,6 +419,7 @@ class RoomStore {
         const h = this.handoff[e.source];
         if (!h) return; // a share that already stopped
         h.held = e.held;
+        if (e.trouble) this.toast(e.trouble, "error", undefined, undefined, true);
         if (e.held !== "nothing" && !this.handoffExplained) this.handoffExplain = true;
       },
       // A room sends its songs as it opens, before the join returns, so they count in any phase.
@@ -729,14 +730,15 @@ class RoomStore {
   }
 
   /** A toast with an action stays until it is dismissed or its offer ends, so its button has no
-   * time limit. Returns its id, for `dismissToast`. */
-  toast(text: string, kind: Toast["kind"] = "error", action?: ToastAction, thumb?: string): number {
+   * time limit. So does one that `stays`, which the person may need to act on later. Returns its id,
+   * for `dismissToast`. */
+  toast(text: string, kind: Toast["kind"] = "error", action?: ToastAction, thumb?: string, stays = false): number {
     const id = ++this.#toastId;
     const others = this.toasts.filter((t) => !isOffer(t.kind));
     const room = isOffer(kind) ? MAX_PLAIN_TOASTS : MAX_PLAIN_TOASTS - 1;
     const drop = new Set(others.slice(0, Math.max(0, others.length - room)).map((t) => t.id));
     this.toasts = [...this.toasts.filter((t) => !drop.has(t.id)), { id, text, kind, action, thumb }];
-    if (!action) setTimeout(() => this.dismissToast(id), 7000);
+    if (!action && !stays) setTimeout(() => this.dismissToast(id), 7000);
     return id;
   }
   dismissToast(id: number) {

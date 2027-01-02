@@ -166,6 +166,9 @@ jobs:
       # It gates nothing yet: other projects report both that a tap works on these runners and that it
       # hangs (docs/design/hear-with-room/sources.md, section 5). It runs last, because a tap that waits
       # for the permission can stop Core Audio for every later test. Make it a gate once it has passed.
+      # The second test switches the mute of a running tap, as the stage hand-off does, once it has
+      # heard the tone. --no-capture runs the two one after the other, and a failure of the first
+      # skips it.
       - name: Tap a tone with a muted tap (macOS)
         if: runner.os == 'macOS' && runner.environment == 'github-hosted'
         continue-on-error: true
@@ -185,7 +188,7 @@ jobs:
           sudo killall tccd || true
           sleep 2
           cargo nextest run --workspace --run-ignored only --no-capture \
-            -E 'package(mosh-audio) & test(=capture::macos::probe::live::a_tap_created_muted_hears_the_tone_at_its_level)'
+            -E 'package(mosh-audio) & test(/^capture::macos::probe::live::/)'
       # The debug build skips code under cfg(not(debug_assertions)), so check the release profile too.
       # It runs here rather than in build-app so the proof job does not wait for it.
       - name: Check the app in release

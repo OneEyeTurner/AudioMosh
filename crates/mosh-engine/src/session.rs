@@ -22,6 +22,7 @@ use mosh_audio::log;
 use mosh_audio::playback::{Playback, PlaybackHandle};
 use mosh_audio::receive::{Measured, Mixer, SeatLevels, StreamStats};
 use mosh_audio::send::Sender;
+use mosh_audio::silencing::tap as silencing;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::latency::{self, Buffer};
 use mosh_core::monitor::{Player, Status};
@@ -720,9 +721,15 @@ fn run_source(
                     });
                     // It reads nothing more, and a listed source would hold the stage in silence.
                     room.intent(Intent::Unpublish(source));
+                    // Its player may still be silent then, and only the person can end that.
+                    let reason = if silencing::stuck() {
+                        silencing::NOT_ANSWERING
+                    } else {
+                        "the capture stopped"
+                    };
                     let _ = stopped.send(SourceStopped {
                         source,
-                        reason: "the capture stopped".into(),
+                        reason: reason.into(),
                     });
                     return;
                 }

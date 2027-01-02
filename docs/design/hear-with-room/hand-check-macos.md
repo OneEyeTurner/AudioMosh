@@ -73,7 +73,7 @@ Nothing is saved on your Mac that could keep the player silent after that.
 
 On one test machine, macOS's audio system stopped answering every program we watched, for the two minutes until the machine was shut down. It happened when a test switched a running tap to muted, which is the second way. Nobody had allowed that machine to record audio, and we think the open question was the cause. We have not proven it. The first way does not make that switch, and it does ask for the permission.
 
-You do not need to watch for it. AudioMosh gives macOS 10 seconds for each step, and 90 seconds for the first one, which waits for your answer about recording audio. After that it stops the test and says that macOS's audio system stopped answering. The list of apps has the same 10 seconds. AudioMosh then opens no room, share or test until you have quit it and opened it again.
+You do not need to watch for it. AudioMosh gives macOS 10 seconds for each step, and 90 seconds for the first one, which waits for your answer about recording audio. After that it stops the test and says that macOS's audio system stopped answering. The list of apps has the same 10 seconds. AudioMosh then opens no room or share until macOS answers again, and no further test until you have quit it and opened it again.
 
 1. Quit AudioMosh. If it does not close, force quit it (Option, Command, Escape).
 2. Play something. Nobody knows how long the sound can take to come back, or whether it always does without a restart.

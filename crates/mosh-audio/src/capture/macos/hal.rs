@@ -4,6 +4,7 @@
 use super::model::{Block, Identity, Plan, status_text};
 use crate::capture::CaptureError;
 use crate::capture::convert::Convert;
+use crate::capture::macos_shared::Switch;
 use crate::silencing::tap::Uids;
 use objc2::AnyThread;
 use objc2::rc::{Retained, autoreleasepool};
@@ -410,7 +411,8 @@ impl Tap {
 }
 
 /// What it takes to describe a live tap again, so another thread can change its mute behavior.
-/// It must not outlive the tap: the capture's registry of live taps drops it first.
+/// A call on a tap that is gone is an error, or reaches another tap that got the id. So
+/// `macos_shared::Tap` never switches a tap that has ended.
 #[derive(Clone)]
 pub struct TapControl {
     id: Object,
@@ -418,8 +420,8 @@ pub struct TapControl {
     uuid: Retained<NSUUID>,
 }
 
-impl TapControl {
-    pub fn id(&self) -> Object {
+impl Switch for TapControl {
+    fn id(&self) -> Object {
         self.id
     }
 
@@ -431,14 +433,14 @@ impl TapControl {
     /// `AudioHardware.h` says a live tap can be changed so, and it needs the audio capture
     /// permission. With that unanswered on a CI runner the call blocked for a minute and
     /// Core Audio answered no process for the rest of the run, so this can block for long.
-    pub fn set_muted(&self, muted: bool) -> Result<(), i32> {
+    fn set_muted(&self, muted: bool) -> Result<(), String> {
         pooled(|| {
             let desc = describe(&self.plan, &self.uuid, muted);
             let addr = address(kAudioTapPropertyDescription);
             let value = Retained::as_ptr(&desc);
             // SAFETY: `addr` and `value` are live locals, and `value` points at a description
-            // that `desc` keeps alive through the call. The id is a live tap's: the registry of
-            // live taps drops this control before the tap is destroyed.
+            // that `desc` keeps alive through the call. The id is plain data, and the HAL refuses
+            // one it does not know.
             check(unsafe {
                 AudioObjectSetPropertyData(
                     self.id,
@@ -449,9 +451,12 @@ impl TapControl {
                     NonNull::from(&value).cast::<c_void>(),
                 )
             })
+            .map_err(status_text)
         })
     }
+}
 
+impl TapControl {
     /// The mute behavior in the description the HAL holds for the tap, as `CATapMuteBehavior`
     /// numbers it. For a diagnostic: each read may leak one small description.
     pub fn mute_behavior(&self) -> Result<isize, i32> {
@@ -460,7 +465,7 @@ impl TapControl {
             let mut desc: *mut AnyObject = ptr::null_mut();
             let mut size = size_of::<*mut AnyObject>() as u32;
             // SAFETY: `desc` is a live pointer-sized out slot, and the rest are live locals. The id
-            // is a live tap's, as in `set_muted`.
+            // is as in `set_muted`.
             check(unsafe {
                 AudioObjectGetPropertyData(
                     self.id,
@@ -660,6 +665,8 @@ pub fn open_tap(plan: &Plan, uids: &Uids, muted: bool) -> Result<TapDevice, Capt
 pub struct IoState {
     pub convert: Convert,
     pub panicked: Arc<AtomicBool>,
+    /// Set at the first sample that is not zero.
+    pub heard: Arc<AtomicBool>,
 }
 
 pub struct State {
@@ -749,6 +756,9 @@ unsafe extern "C-unwind" fn io_proc(
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: Core Audio passes a valid list that holds for this call.
         if let Some(block) = unsafe { block(input) } {
+            if !state.heard.load(Ordering::Relaxed) && block.has_sound() {
+                state.heard.store(true, Ordering::Relaxed);
+            }
             block.push_into(&mut state.convert);
         }
     }));

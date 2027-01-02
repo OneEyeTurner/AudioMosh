@@ -150,6 +150,15 @@ pub enum Block<'a> {
 }
 
 impl Block<'_> {
+    /// Whether any sample is not zero. Real-time.
+    pub fn has_sound(&self) -> bool {
+        let sound = |samples: &[f32]| samples.iter().any(|s| s.abs() > 0.0);
+        match self {
+            Block::Interleaved { data, .. } => sound(data),
+            Block::Planar { left, right } => sound(left) || right.is_some_and(sound),
+        }
+    }
+
     pub fn push_into(self, convert: &mut Convert) {
         match self {
             Block::Interleaved { data, channels } => convert.push(data, channels),
@@ -409,6 +418,20 @@ mod tests {
         for (i, a) in reads.iter().enumerate() {
             assert!(reads[i + 1..].iter().all(|b| a != b), "{a}");
         }
+    }
+
+    /// macOS delivers zeros while it may not record audio.
+    #[test]
+    fn a_block_of_zeros_has_no_sound_in_any_layout() {
+        let interleaved = |data| Block::Interleaved { data, channels: 2 };
+        let planar = |left, right| Block::Planar { left, right };
+        assert!(!interleaved(&[]).has_sound());
+        assert!(!interleaved(&[0.0, -0.0]).has_sound());
+        assert!(!planar(&[0.0], None).has_sound());
+        assert!(!planar(&[0.0], Some(&[0.0])).has_sound());
+        assert!(interleaved(&[0.0, -1e-6]).has_sound());
+        assert!(planar(&[1e-6], None).has_sound());
+        assert!(planar(&[0.0], Some(&[1e-6])).has_sound());
     }
 
     #[test]

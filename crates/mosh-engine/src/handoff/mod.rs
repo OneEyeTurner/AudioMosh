@@ -215,11 +215,13 @@ async fn to_the_end<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -
     tokio::task::spawn_blocking(f).await.ok()
 }
 
-/// What a share holds changed.
+/// What a share holds changed, or the person must hear of trouble.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandoffEvent {
     pub source: SourceId,
     pub held: Held,
+    /// What to tell the person: the system did not answer, and the shared app may be silent.
+    pub trouble: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -533,6 +535,10 @@ struct Holding {
     /// The mute and its journal entry.
     muted: Option<(Muted, u64)>,
     start: Option<SongStart>,
+    /// What macOS's audio system did to a mute or unmute of this share, and what the person was told
+    /// of it last: a failed unmute is tried again every 2 s, and the person hears of it once.
+    trouble: Option<String>,
+    told: Option<String>,
 }
 
 /// Ending a watch closes its bus connection, which can block, so it ends on a blocking thread.
@@ -683,7 +689,7 @@ async fn run(mut r: Run) {
 }
 
 /// After an action: lets go of what the machine no longer holds, and tells the UI when what the
-/// share holds changed.
+/// share holds changed, or once of each trouble.
 fn settle(h: &core::Handoff, held: &mut Held, holding: &mut Holding, r: &Run) {
     if h.held() == Held::Nothing {
         // Given up on, or restored: nothing is left to undo.
@@ -692,8 +698,15 @@ fn settle(h: &core::Handoff, held: &mut Held, holding: &mut Holding, r: &Run) {
             r.journal.orphan(id);
         }
     }
-    if h.held() != *held {
+    let trouble = holding
+        .trouble
+        .take()
+        .filter(|t| holding.told.as_ref() != Some(t));
+    if h.held() != *held || trouble.is_some() {
         *held = h.held();
+        if trouble.is_some() {
+            holding.told.clone_from(&trouble);
+        }
         // Untracked or replaced, the task no longer speaks for the source: the UI let go of it,
         // or a later share holds it now.
         if let Some(s) = r.shares().get(r.source, r.generation) {
@@ -701,6 +714,7 @@ fn settle(h: &core::Handoff, held: &mut Held, holding: &mut Holding, r: &Run) {
             let _ = r.events.send(HandoffEvent {
                 source: r.source,
                 held: *held,
+                trouble,
             });
         }
     }
@@ -774,8 +788,15 @@ async fn sleep_to(at: Option<Instant>) {
     }
 }
 
-/// Notes why `action` failed, which its outcome does not say.
-fn failed<T: std::fmt::Debug>(action: Action, result: Option<Result<T, ControlError>>) -> Outcome {
+/// Notes why `action` failed, which its outcome does not say, and keeps what the person must hear.
+fn failed<T: std::fmt::Debug>(
+    action: Action,
+    result: Option<Result<T, ControlError>>,
+    holding: &mut Holding,
+) -> Outcome {
+    if let Some(Err(e @ (ControlError::NotAnswering | ControlError::MutesOff))) = &result {
+        holding.trouble = Some(e.to_string());
+    }
     let why = || match &result {
         Some(Ok(answer)) => format!("{action:?} failed: {answer:?}"),
         Some(Err(e)) => format!("{action:?} failed: {e}"),
@@ -808,7 +829,7 @@ async fn act(action: Action, r: &Run, holding: &mut Holding) -> Outcome {
             match to_the_end(move || c.play(&target)).await {
                 Some(Ok(PlayResult::Played)) => Outcome::Done,
                 Some(Ok(PlayResult::Nothing)) => Outcome::Nothing,
-                other => failed(action, other),
+                other => failed(action, other, holding),
             }
         }
         Action::Resume => {
@@ -822,11 +843,11 @@ async fn act(action: Action, r: &Run, holding: &mut Holding) -> Outcome {
                 // Only the players still paused are tried again.
                 Some(Ok(ResumeResult::Failed(rest))) => {
                     holding.paused = Some(rest.clone());
-                    failed(action, Some(Ok(ResumeResult::Failed(rest))))
+                    failed(action, Some(Ok(ResumeResult::Failed(rest))), holding)
                 }
                 other => {
                     holding.paused = Some(paused);
-                    failed(action, other)
+                    failed(action, other, holding)
                 }
             }
         }
@@ -865,7 +886,7 @@ async fn act(action: Action, r: &Run, holding: &mut Holding) -> Outcome {
                     if let Some(id) = id {
                         r.journal.orphan(id);
                     }
-                    failed(action, other)
+                    failed(action, other, holding)
                 }
             }
         }
@@ -894,7 +915,7 @@ async fn act(action: Action, r: &Run, holding: &mut Holding) -> Outcome {
                 }
                 other => {
                     holding.muted = Some((muted, id));
-                    failed(action, other)
+                    failed(action, other, holding)
                 }
             }
         }
@@ -914,7 +935,7 @@ fn paused(
             Outcome::Done
         }
         Some(Ok(PauseResult::NotPlaying)) => Outcome::Nothing,
-        other => failed(action, other),
+        other => failed(action, other, holding),
     }
 }
 
@@ -935,7 +956,7 @@ async fn check(c: Arc<dyn Control>, r: &Run, holding: &mut Holding) -> Outcome {
             Some((_, Ok(false))) => Outcome::Nothing,
             other => {
                 holding.paused = Some(paused);
-                failed(Action::Check, other.map(|(_, r)| r))
+                failed(Action::Check, other.map(|(_, r)| r), holding)
             }
         };
     }
@@ -958,7 +979,7 @@ async fn check(c: Arc<dyn Control>, r: &Run, holding: &mut Holding) -> Outcome {
             }
             other => {
                 holding.muted = Some((muted, id));
-                failed(Action::Check, other.map(|(_, r)| r))
+                failed(Action::Check, other.map(|(_, r)| r), holding)
             }
         };
     }

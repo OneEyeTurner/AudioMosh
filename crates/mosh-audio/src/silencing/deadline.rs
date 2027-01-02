@@ -1,4 +1,5 @@
-//! Runs a test on a thread of its own, with a deadline for each call that could hang.
+//! Runs work on a thread of its own, with a deadline for each call that could hang: the silencing
+//! tests, the stage hand-off's mute of a shared app and the end of a share's tap.
 //!
 //! Core Audio's server can stop answering, and a call into it then blocks with no way to cancel it.
 //! So the thread that makes the calls owns every object they return, and [`run`] only listens: the
@@ -12,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
+use super::TestError;
 use crate::log;
 
 enum Told<Q> {
@@ -33,6 +35,12 @@ pub enum Ended {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Left;
 
+impl From<Left> for TestError {
+    fn from(_: Left) -> Self {
+        TestError::NotAnswering
+    }
+}
+
 /// The test's side: it says what it does, and asks what only the caller may answer.
 pub struct Calls<Q, A> {
     tell: Sender<Told<Q>>,
@@ -42,7 +50,8 @@ pub struct Calls<Q, A> {
 }
 
 impl<Q, A> Calls<Q, A> {
-    fn check(&self) -> Result<(), Left> {
+    /// An error once nobody waits for this thread any more.
+    pub fn check(&self) -> Result<(), Left> {
         if self.left.load(Ordering::Acquire) {
             Err(Left)
         } else {
@@ -121,7 +130,7 @@ where
         now: Cell::new(None),
     };
     std::thread::Builder::new()
-        .name("silencing-test".into())
+        .name("core-audio".into())
         .spawn(move || {
             let _ = finish.send(test(&calls));
         })

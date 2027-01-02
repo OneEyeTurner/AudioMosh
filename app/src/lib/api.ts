@@ -246,7 +246,8 @@ export interface Stats { packetsSent: number; packetsReceived: number; underruns
 export interface EndedEvent { reason: "kicked" | "ended" | "disconnected"; detail: string }
 export interface ShareStoppedEvent { source: number; reason: string }
 export interface HostChangedEvent { from: string | null; to: string; toMe: boolean; how: "left" | "lost" | "stayed" }
-export interface HandoffEvent { source: number; held: Held }
+/** `trouble` is what to tell the person when the shared app may be silent. */
+export interface HandoffEvent { source: number; held: Held; trouble: string | null }
 
 /** Tauri rejects with a bare string; callers always get an Error. */
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
