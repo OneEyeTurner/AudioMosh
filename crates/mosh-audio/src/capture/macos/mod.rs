@@ -19,14 +19,18 @@ use super::macos_shared::{Tap, TapMixer, Taps};
 use super::{AppInfo, CaptureError, CaptureTarget};
 #[cfg(test)]
 use crate::silencing::TestError;
-use crate::silencing::tap::{CALL, CORE_AUDIO, NOT_ANSWERING, Uids};
+use crate::silencing::tap::{CALL, CORE_AUDIO, FIRST_START, LIST, Uids, Unanswered};
 use hal::{IoState, Running, State, TapControl};
 use model::{Next, Process, app_info, supports_process_tap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 #[cfg(test)]
 pub use super::macos_shared::LiveTap;
+
+/// How often a share's tap is asked whether it still delivers.
+const WATCH: Duration = Duration::from_millis(10);
 
 /// Dropping it waits for Core Audio up to [`CALL`], and not at all while Core Audio is stuck: the tap
 /// then goes, and its mute with it, whenever Core Audio answers.
@@ -41,9 +45,20 @@ pub struct Handle {
 }
 
 impl Handle {
-    /// It makes no call into Core Audio while one may hang there.
+    /// It makes no call into Core Audio, so the capture thread always gets to hear Stop.
     pub fn is_running(&self) -> bool {
-        !self.panicked.load(Ordering::Relaxed) && self.tap.goes_on(&CORE_AUDIO, || self.delivers())
+        !self.panicked.load(Ordering::Relaxed) && self.tap.goes_on(&CORE_AUDIO)
+    }
+
+    /// Starts the thread that asks Core Audio for [`Handle::is_running`].
+    fn watch(&self) -> Result<(), CaptureError> {
+        let Some((running, _)) = &self.io else {
+            return Ok(());
+        };
+        let (device, rate) = (running.device(), self.nominal_rate);
+        self.tap
+            .watch(&CORE_AUDIO, WATCH, move || hal::delivers_at(device, rate))
+            .map_err(|e| CaptureError::Backend(format!("watching the tap: {e}")))
     }
 
     /// As [`Handle::is_running`], from what Core Audio says now, for a caller with a deadline.
@@ -52,7 +67,7 @@ impl Handle {
             && self
                 .io
                 .as_ref()
-                .is_some_and(|(running, _)| running.delivers_at(self.nominal_rate))
+                .is_some_and(|(running, _)| hal::delivers_at(running.device(), self.nominal_rate))
     }
 
     fn tap(&self) -> Option<TapControl> {
@@ -93,7 +108,7 @@ fn check_os() -> Result<(), CaptureError> {
 fn processes() -> Result<Vec<(Process, AppInfo)>, CaptureError> {
     check_os()?;
     if CORE_AUDIO.stuck() {
-        return Err(CaptureError::Backend(NOT_ANSWERING.into()));
+        return Err(Unanswered::Stuck.into());
     }
     let objects =
         hal::process_objects().map_err(|s| hal::error("listing the audio processes", s))?;
@@ -115,10 +130,17 @@ fn processes() -> Result<Vec<(Process, AppInfo)>, CaptureError> {
     }))
 }
 
+/// It asks macOS for no permission, but waits behind a question about one that is open.
 pub fn list_apps() -> Result<Vec<AppInfo>, CaptureError> {
+    CORE_AUDIO.list("list the playing apps", LIST, list_here)?
+}
+
+/// The list without AudioMosh, for a caller with a deadline.
+fn list_here() -> Result<Vec<AppInfo>, CaptureError> {
+    let own = std::process::id();
     Ok(processes()?
         .into_iter()
-        .filter(|(process, _)| process.running_output)
+        .filter(|(process, _)| process.running_output && process.pid != own)
         .map(|(_, app)| app)
         .collect())
 }
@@ -131,18 +153,24 @@ pub fn discord_share_active() -> Result<bool, CaptureError> {
 /// The apps are those that have a process object when this runs: a tap holds a fixed list. An app
 /// that starts or restarts later is not heard in `Apps`, and is heard in `EverythingExcept` even
 /// when it matches an exclusion. The first call blocks while macOS asks the user for audio capture
-/// permission.
+/// permission, [`FIRST_START`] at most. A tap that opens later is destroyed on its own thread.
 pub fn open(
     target: CaptureTarget,
     ring: rtrb::Producer<f32>,
     dropped: Arc<AtomicU64>,
 ) -> Result<Handle, CaptureError> {
-    open_with(target, ring, dropped, false, |_| Ok(()))
+    CORE_AUDIO.start("starting a share", FIRST_START, move |calls| {
+        let handle = open_with(target, ring, dropped, false, |_| {
+            calls.check().map_err(|_| Unanswered::Stuck.into())
+        })?;
+        handle.watch()?;
+        Ok(handle)
+    })?
 }
 
-/// As [`open`], with a tap that is created `muted`. Such a tap mutes its apps as soon as it is
-/// read. `next` hears of each step before it happens, the tap's names before the tap exists, and
-/// an error from it ends the open.
+/// As [`open`] with no deadline, for a caller with one of its own, and with a tap that is created
+/// `muted`. Such a tap mutes its apps as soon as it is read. `next` hears of each step before it
+/// happens, the tap's names before the tap exists, and an error from it ends the open.
 fn open_with(
     target: CaptureTarget,
     ring: rtrb::Producer<f32>,
@@ -251,6 +279,7 @@ mod tests {
         match list_apps() {
             Ok(apps) => assert!(apps.iter().all(|a| a.pid != Some(std::process::id()))),
             Err(CaptureError::Unsupported) => {}
+            Err(CaptureError::Unanswered(_)) => {}
             Err(CaptureError::Backend(why)) => assert!(why.contains("audio processes"), "{why}"),
             Err(other) => panic!("{other}"),
         }

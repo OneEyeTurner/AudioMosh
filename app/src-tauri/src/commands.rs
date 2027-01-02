@@ -534,9 +534,9 @@ fn dedupe(apps: Vec<capture::AppInfo>) -> Vec<AppEntry> {
     out
 }
 
-/// `silencing` asks for the list of the silencing test, which has a deadline on macOS. The share
-/// picker's has none: macOS may ask about recording audio while that is open, and a miss refuses
-/// every room until macOS answers again.
+/// `silencing` asks for the list of the silencing test. On macOS a miss of that one refuses every
+/// room until macOS answers again. A miss of the share picker's only says so there: macOS may be
+/// asking about recording audio, and the list then waits for the person's answer.
 #[tauri::command]
 pub async fn list_apps(silencing: bool) -> Res<Vec<AppEntry>> {
     // The list comes from Core Audio, which would not answer this either.

@@ -5,6 +5,7 @@
 
 use super::CaptureError;
 use super::convert::Convert;
+use crate::limits::{self, OpenStream};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 use rtrb::Producer;
@@ -16,6 +17,10 @@ fn backend(e: impl std::fmt::Display) -> CaptureError {
 }
 
 pub fn list_input_devices() -> Result<Vec<String>, CaptureError> {
+    limits::list("list the input devices", list_here)?
+}
+
+fn list_here() -> Result<Vec<String>, CaptureError> {
     let host = cpal::default_host();
     Ok(host
         .input_devices()
@@ -26,7 +31,7 @@ pub fn list_input_devices() -> Result<Vec<String>, CaptureError> {
 }
 
 pub struct Handle {
-    _stream: Stream,
+    _stream: OpenStream,
     running: Arc<AtomicBool>,
 }
 
@@ -73,6 +78,15 @@ pub fn open(
     ring: Producer<f32>,
     dropped: Arc<AtomicU64>,
 ) -> Result<Handle, CaptureError> {
+    let device = device.map(str::to_owned);
+    limits::open_input(move || open_here(device.as_deref(), ring, dropped))?
+}
+
+fn open_here(
+    device: Option<&str>,
+    ring: Producer<f32>,
+    dropped: Arc<AtomicU64>,
+) -> Result<Handle, CaptureError> {
     let host = cpal::default_host();
     let dev = match device {
         Some(name) => name
@@ -102,7 +116,7 @@ pub fn open(
     }?;
     stream.play().map_err(backend)?;
     Ok(Handle {
-        _stream: stream,
+        _stream: OpenStream::new(stream),
         running,
     })
 }

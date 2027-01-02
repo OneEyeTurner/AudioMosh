@@ -218,6 +218,7 @@ The Linux column is built and tested with fakes and a private D-Bus daemon, not 
 - After two missed mutes in one run of the app, the hand-off mutes no tap any more until AudioMosh is opened again (`Server::mutes_off`): the limit per tap alone would let each new share stop the Mac's audio once more. Players then stay audible off stage, and a mute that holds already is kept and can end. The log says it once, and each share that leaves the stage says it once.
 - An unmute that missed leaves the player silent, so its share ends (`Tap::goes_on`), as does any other share that is still muted. That destroys the tap, which ends the mute, on a thread nobody waits for: it happens when Core Audio answers again. A share that ended so stays ended. If Core Audio never answers, only quitting AudioMosh is left, and the reason the share stopped says so and how to restart the audio system.
 - The end of a share waits 10 s at most, and not at all after a miss. The app leaves with `_exit` while a call is open or missed its deadline.
+- The list of apps that finds the share's players has 4 s, and the players are then found by name. While another call is under way it is not asked for. A miss of it stops nothing else.
 
 The first mute or unmute of a share that gets no answer shows a message that stays until it is dismissed: the app may be silent at the speakers, and if it stays silent, stop sharing it or quit AudioMosh. Sharing, hosting, joining and the app list say that macOS's audio system stopped answering.
 

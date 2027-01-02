@@ -104,8 +104,8 @@ impl Players for Scripts {
 
 /// The players `target` captures that run now.
 fn refs(target: &Target) -> Vec<PlayerRef> {
-    // Only to match an app share by bundle id, so a failure falls back to names. The listing has
-    // no deadline, so it does not start while another call may hang in Core Audio.
+    // Only to match an app share by bundle id, so a failure falls back to names. The list would
+    // wait behind another call that hangs in Core Audio, so it is not asked for then.
     let apps = if tap::unanswered() {
         Vec::new()
     } else {

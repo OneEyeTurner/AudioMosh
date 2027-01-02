@@ -153,6 +153,7 @@
             {#each store.inputDevices as d (d)}<option value={d}>{d}</option>{/each}
           </select>
         </label>
+        {#if store.inputsError}<p class="inline-error" data-testid="inputs-error">{store.inputsError}</p>{/if}
       {:else}
         <label class="field"><span>Frequency (Hz)</span>
           <input class="input num" type="number" min="20" max="20000" step="1" data-testid="tone-hz" bind:value={hz} />

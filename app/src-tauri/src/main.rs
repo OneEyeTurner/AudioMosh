@@ -311,9 +311,10 @@ fn main() {
                     };
                     tokio::join!(lobby, room, discord, volume).3
                 });
-                // A thread of the test, of its app list, of the cleanup at the start, or of a share's
-                // mute or end may still wait inside Core Audio, and nothing says that Core Audio's
-                // own exit handlers would not wait for it too. The marker file stays. An update's restart never comes then.
+                // A thread of the test, of the cleanup at the start, of a list, of a share's start, mute
+                // or end, or of the output device may still wait inside Core Audio, and nothing says
+                // that Core Audio's own exit handlers would not wait for it too. The marker file
+                // stays. An update's restart never comes then.
                 #[cfg(target_os = "macos")]
                 if !let_go || mosh_audio::silencing::tap::unanswered() {
                     mosh_audio::silencing::tap::exit_now();

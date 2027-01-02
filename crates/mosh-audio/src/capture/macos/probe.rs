@@ -16,7 +16,8 @@ use super::{check_os, hal, model, open_with, processes};
 use crate::log;
 use crate::silencing::deadline;
 use crate::silencing::tap::{
-    CALL, CORE_AUDIO, Levels, Measured, Reading, TOO_OLD, Uids, Verdict, Way, refusal, spared,
+    CALL, CORE_AUDIO, FIRST_START, Levels, Measured, Reading, TOO_OLD, Uids, Verdict, Way, refusal,
+    spared,
 };
 use crate::silencing::{TestError, level_db};
 
@@ -31,10 +32,6 @@ const SECOND: usize = 48_000 * 2;
 /// How long the end of a share waits for macOS to forget the tap, before it looks for leftovers.
 const GONE: Duration = Duration::from_millis(500);
 
-/// For the first start of a tap, which waits while macOS asks whether AudioMosh may record audio.
-/// Nothing public tells that wait from a hang. Core Audio gives up on the question after 60 s
-/// (Chromium, `catap_audio_input_stream.mm`), and this leaves it the time to say so.
-const FIRST_START: Duration = Duration::from_secs(90);
 /// A first start that fails after this long failed on the open question. Chromium found that no
 /// call of the process gets through to Core Audio after that.
 const QUESTION_LEFT_OPEN: Duration = Duration::from_secs(55);
@@ -79,9 +76,7 @@ pub(crate) fn system() -> String {
 /// The apps that play, for the test's own list.
 pub(crate) fn list_apps() -> Result<Vec<AppInfo>, TestError> {
     bounded(&mut |_| false, &|| false, |calls| {
-        calls
-            .call(LISTING, CALL, crate::capture::list_apps)?
-            .map_err(failed)
+        calls.call(LISTING, CALL, super::list_here)?.map_err(failed)
     })
 }
 

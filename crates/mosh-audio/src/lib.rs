@@ -6,6 +6,7 @@ pub mod control;
 pub mod effects;
 pub mod file;
 pub mod levels;
+mod limits;
 pub mod log;
 pub mod loudness;
 #[cfg(target_os = "macos")]

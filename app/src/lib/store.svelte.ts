@@ -168,6 +168,8 @@ class RoomStore {
   appsError = $state("");
   appsLoading = $state(false);
   inputDevices = $state<string[]>([]);
+  /** Why the share sheet has no input devices, or empty. */
+  inputsError = $state("");
 
   /** What pausing and muting can do here, by share kind. Null until the app answers. */
   handoffSupport = $state<{ apps: HandoffSupport; everything: HandoffSupport } | null>(null);
@@ -1561,9 +1563,10 @@ class RoomStore {
   async loadInputs() {
     try {
       this.inputDevices = await api.listInputDevices();
+      this.inputsError = "";
     } catch (e) {
       this.inputDevices = [];
-      this.#fail(e);
+      this.inputsError = errText(e);
     }
   }
   async addFiles() {

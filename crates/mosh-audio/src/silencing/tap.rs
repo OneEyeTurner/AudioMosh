@@ -27,14 +27,14 @@ use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 #[cfg(any(target_os = "macos", test))]
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, Weak};
 #[cfg(any(target_os = "macos", test))]
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 #[cfg(any(target_os = "macos", test))]
-use super::deadline::{self, Calls, Ended};
+use super::deadline::{self, Calls, Ended, Left};
 use super::{SONG_MOVES_DB, STEP_DB, TOO_QUIET_DB, TestError};
 use crate::capture::{AppInfo, AppMatch};
 #[cfg(any(target_os = "macos", test))]
@@ -52,6 +52,21 @@ const TAP_LOST_DB: f64 = -20.0;
 /// AudioMosh then refuses to use it. Waiting comes first, as it may only be slow. Then quitting: it takes the tap and any open question
 /// about the permission with it. The app then ends with [`exit_now`], so an update cannot reopen it.
 pub const NOT_ANSWERING: &str = "macOS's audio system stopped answering AudioMosh. Wait a minute and try again: AudioMosh goes on once macOS answers. If it does not, or an app stays silent, quit AudioMosh. If sound does not come back within a few minutes, restart the Mac. Or open Terminal, type sudo killall coreaudiod, press Return and enter your password. That restarts only the audio system. Other apps may stay quiet until you quit them and open them again. Then open AudioMosh again yourself: Restart to update only quits it now. If macOS asked whether AudioMosh may record audio and the question stayed open, that is the likely cause: answer it right away next time.";
+
+/// Why a call into macOS's audio system has no result. No other OS gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Unanswered {
+    /// Nothing may count on macOS's audio system until it answers again ([`stuck`]).
+    #[error("{}", NOT_ANSWERING)]
+    Stuck,
+    /// macOS did not do this in time, and the person may ask for it again.
+    #[error(
+        "macOS did not {0} in time. If it is asking whether AudioMosh may record audio, answer that first. Then wait a moment and try again. If that does not help, quit AudioMosh and open it again, or restart the Mac."
+    )]
+    Late(&'static str),
+    #[error("AudioMosh made a mistake")]
+    Died,
+}
 
 /// What to tell the person once when the stage hand-off's mute or unmute of the app they share got
 /// no answer. Both come right by themselves if macOS answers later: a late mute is taken back, and a
@@ -71,6 +86,18 @@ const MISSED_MUTES: u32 = 2;
 /// every room until macOS answers again, so a Mac that is only slow should not reach it.
 #[cfg(target_os = "macos")]
 pub(crate) const CALL: Duration = Duration::from_secs(10);
+
+/// For a list of apps or devices, which macOS reads in milliseconds. A miss costs one more click,
+/// so it is shorter than [`CALL`]: the song reader and the hand-off give a whole step, list
+/// included, 5 s.
+#[cfg(target_os = "macos")]
+pub(crate) const LIST: Duration = Duration::from_secs(4);
+
+/// For the first start of a capture, which waits while macOS asks whether AudioMosh may record
+/// audio. Nothing public tells that wait from a hang. Core Audio gives up on the question after 60 s
+/// (Chromium, `catap_audio_input_stream.mm`), and this leaves it the time to say so.
+#[cfg(target_os = "macos")]
+pub(crate) const FIRST_START: Duration = Duration::from_secs(90);
 
 #[cfg(target_os = "macos")]
 pub(crate) static CORE_AUDIO: Server = Server::new(crate::capture::macos::answers, CALL);
@@ -99,6 +126,8 @@ struct State {
     asking: bool,
     /// The mutes of shared apps that missed their deadline in this run.
     missed_mutes: u32,
+    /// The lists that missed their deadline, each alive while its thread is.
+    late_lists: Vec<(&'static str, Weak<()>)>,
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -134,6 +163,7 @@ impl Server {
                 inside: 0,
                 asking: false,
                 missed_mutes: 0,
+                late_lists: Vec::new(),
             }),
             answers,
             patience,
@@ -214,6 +244,86 @@ impl Server {
             }
             Err(Ended::Died) => Err(TestError::Backend("AudioMosh made a mistake".into())),
         }
+    }
+
+    /// Runs `f`, which starts a share, and waits for it `within` at most. A miss counts like any
+    /// other of [`Server::bounded`], so `within` must outlast the question about the permission.
+    /// What `f` returns too late is dropped on its own thread.
+    pub(crate) fn start<T: Send + 'static>(
+        &'static self,
+        what: &'static str,
+        within: Duration,
+        f: impl FnOnce(&Calls<Infallible, ()>) -> T + Send + 'static,
+    ) -> Result<T, Unanswered> {
+        self.bounded(
+            move |calls: &Calls<Infallible, ()>| Ok(calls.call(what, within, || f(calls))?),
+            |never| match never {},
+        )
+        .map_err(|e| match e {
+            TestError::NotAnswering => Unanswered::Stuck,
+            _ => Unanswered::Died,
+        })
+    }
+
+    /// Runs `f`, which the person can ask for again, and waits for it `within` at most. A miss does
+    /// not make the server stuck, which would refuse every room: macOS may only wait for the
+    /// person's answer about the permission. `what` completes "macOS did not ... in time".
+    pub(crate) fn attempt<T: Send + 'static>(
+        &'static self,
+        what: &'static str,
+        within: Duration,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, Unanswered> {
+        let inside = {
+            let mut state = self.lock();
+            if state.health != Health::Answers {
+                return Err(Unanswered::Stuck);
+            }
+            state.inside += 1;
+            Inside(self)
+        };
+        let tried = deadline::run(
+            move |calls: &Calls<Infallible, ()>| {
+                let _inside = inside;
+                calls.call(what, within, f)
+            },
+            |never| match never {},
+        );
+        match tried {
+            Ok(Ok(out)) => Ok(out),
+            Ok(Err(Left)) | Err(Ended::Late(..)) => {
+                log::note("app", || format!("macOS did not {what} within {within:?}"));
+                Err(Unanswered::Late(what))
+            }
+            Err(Ended::Died) => Err(Unanswered::Died),
+        }
+    }
+
+    /// As [`Server::attempt`], for a list that is read again and again. While one that came too late
+    /// still hangs, the next misses at once, so they do not pile up.
+    pub(crate) fn list<T: Send + 'static>(
+        &'static self,
+        what: &'static str,
+        within: Duration,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, Unanswered> {
+        {
+            let mut state = self.lock();
+            state.late_lists.retain(|(_, here)| here.strong_count() > 0);
+            if state.health == Health::Answers && state.late_lists.iter().any(|(w, _)| *w == what) {
+                return Err(Unanswered::Late(what));
+            }
+        }
+        let here = Arc::new(());
+        let hangs = Arc::downgrade(&here);
+        let listed = self.attempt(what, within, move || {
+            let _here = here;
+            f()
+        });
+        if let Err(Unanswered::Late(_)) = listed {
+            self.lock().late_lists.push((what, hangs));
+        }
+        listed
     }
 
     /// Runs `f`, which gives something back to the server, and waits for it `within` at most. Where
@@ -768,6 +878,93 @@ mod tests {
         assert!(server.stuck());
         drop(again);
         wait_until("it answers once more", || !server.stuck());
+    }
+
+    const LISTING: &str = "list the playing apps";
+
+    /// A list that hangs until the sender is dropped.
+    fn late_list(server: &'static Server) -> std::sync::mpsc::Sender<()> {
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let listed = server.list(LISTING, SHORT, move || {
+            let _ = released.recv();
+        });
+        assert_eq!(listed, Err(Unanswered::Late(LISTING)));
+        release
+    }
+
+    #[test]
+    fn a_list_that_hangs_is_said_and_refuses_nothing_else() {
+        let server = Server::fake(|| panic!("a late list is not waited out"));
+        let asked = Instant::now();
+        let release = late_list(server);
+        assert!(asked.elapsed() < LONG / 2);
+        assert!(!server.stuck(), "rooms stay open");
+        assert!(server.unanswered(), "the app must not exit as usual");
+
+        // The same list does not hang a second thread. Anything else may start.
+        let again = server.list(LISTING, LONG, || panic!("it must not start"));
+        assert_eq!(again, Err::<(), _>(Unanswered::Late(LISTING)));
+        assert_eq!(server.list("list the output devices", LONG, || 7), Ok(7));
+        assert!(runs(server).is_ok());
+
+        drop(release);
+        wait_until("the late list is back", || !server.unanswered());
+        assert_eq!(server.list(LISTING, LONG, || 7), Ok(7));
+    }
+
+    #[test]
+    fn no_list_starts_while_the_server_is_stuck() {
+        let server = Server::fake(|| true);
+        let late = late_list(server);
+        let hangs = miss(server);
+        let list = || server.list(LISTING, LONG, || ());
+        assert_eq!(list(), Err(Unanswered::Stuck), "it says the most it knows");
+        assert_eq!(Unanswered::Stuck.to_string(), NOT_ANSWERING);
+        drop((late, hangs));
+        wait_until("it answers", || !server.stuck());
+        assert_eq!(list(), Ok(()));
+    }
+
+    /// An output device that opens when nobody waits any more must not play on.
+    #[test]
+    fn what_opens_too_late_is_closed_on_its_own_thread() {
+        struct Opened(std::sync::mpsc::Sender<std::thread::ThreadId>);
+        impl Drop for Opened {
+            fn drop(&mut self) {
+                let _ = self.0.send(std::thread::current().id());
+            }
+        }
+
+        let server = Server::fake(|| true);
+        let attempt: fn(_, _) -> _ =
+            |server: &'static Server, f: Box<dyn FnOnce() -> Opened + Send>| {
+                server.attempt("open the output device", SHORT, f).err()
+            };
+        let start: fn(_, _) -> _ =
+            |server: &'static Server, f: Box<dyn FnOnce() -> Opened + Send>| {
+                server.start("starting a share", SHORT, |_| f()).err()
+            };
+        for (open, stuck) in [(attempt, false), (start, true)] {
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let (say, closed) = std::sync::mpsc::channel();
+            let error = open(
+                server,
+                Box::new(move || {
+                    let _ = released.recv();
+                    Opened(say)
+                }),
+            );
+            assert_eq!(error == Some(Unanswered::Stuck), stuck, "{error:?}");
+            assert!(error.is_some());
+            assert_eq!(server.stuck(), stuck);
+            assert!(closed.try_recv().is_err());
+            drop(release);
+            let closed_on = closed.recv_timeout(LONG).unwrap();
+            assert_ne!(closed_on, std::thread::current().id());
+        }
+        wait_until("it answers", || !server.stuck());
+        let share = server.start("starting a share", LONG, |calls| calls.check());
+        assert_eq!(share, Ok(Ok(())));
     }
 
     #[test]

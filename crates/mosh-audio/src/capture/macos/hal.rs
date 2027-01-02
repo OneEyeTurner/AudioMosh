@@ -621,13 +621,6 @@ fn create_aggregate(uids: &Uids) -> Result<Aggregate, CaptureError> {
     })
 }
 
-impl Aggregate {
-    pub fn nominal_rate(&self) -> Option<f64> {
-        // SAFETY: every bit pattern is an `f64`.
-        unsafe { get(self.id, kAudioDevicePropertyNominalSampleRate, None) }.ok()
-    }
-}
-
 /// Fields drop in declaration order: the aggregate device before the tap it reads.
 pub struct TapDevice {
     pub aggregate: Aggregate,
@@ -653,7 +646,7 @@ pub fn open_tap(plan: &Plan, uids: &Uids, muted: bool) -> Result<TapDevice, Capt
     let tap = create_tap(plan, &uids.tap, muted)?;
     let tap_rate = tap_rate(&tap)?;
     let aggregate = create_aggregate(uids)?;
-    let nominal_rate = aggregate.nominal_rate().unwrap_or(tap_rate);
+    let nominal_rate = nominal_rate(aggregate.id).unwrap_or(tap_rate);
     Ok(TapDevice {
         aggregate,
         tap,
@@ -857,11 +850,20 @@ impl Running {
         self.device.uids()
     }
 
-    /// `rate` is the one the converter was built for: audio at another rate would play at the
-    /// wrong pitch.
-    pub fn delivers_at(&self, rate: f64) -> bool {
-        let aggregate = &self.device.aggregate;
-        get_u32(aggregate.id, kAudioDevicePropertyDeviceIsAlive, None).is_ok_and(|v| v != 0)
-            && aggregate.nominal_rate().is_none_or(|now| now == rate)
+    /// For [`delivers_at`].
+    pub fn device(&self) -> Object {
+        self.device.aggregate.id
     }
+}
+
+/// Whether the aggregate `device` runs at `rate`, the one the converter was built for: audio at
+/// another rate would play at the wrong pitch. False for a device that is gone.
+pub fn delivers_at(device: Object, rate: f64) -> bool {
+    get_u32(device, kAudioDevicePropertyDeviceIsAlive, None).is_ok_and(|v| v != 0)
+        && nominal_rate(device).is_none_or(|now| now == rate)
+}
+
+fn nominal_rate(device: Object) -> Option<f64> {
+    // SAFETY: every bit pattern is an `f64`.
+    unsafe { get(device, kAudioDevicePropertyNominalSampleRate, None) }.ok()
 }

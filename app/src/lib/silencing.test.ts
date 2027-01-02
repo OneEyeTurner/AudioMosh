@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { CAME_BACK, NOT_ANSWERING, SAYS, STAYED_SILENT, TAP_SAYS, UNKNOWN } from "../../stories/fixtures/silencing.ts";
+import { CAME_BACK, late, NOT_ANSWERING, SAYS, STAYED_SILENT, TAP_SAYS, UNKNOWN } from "../../stories/fixtures/silencing.ts";
 import { stopUntilEnded } from "./silencing.ts";
 
 const source = (path: string) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
@@ -17,6 +17,7 @@ test("the stories show the sentence Rust says for each verdict", () => {
 
 test("the stories show how Rust says to get the sound back", () => {
   assert.ok(source("crates/mosh-audio/src/silencing/tap.rs").includes(`"${NOT_ANSWERING}"`));
+  assert.ok(source("crates/mosh-audio/src/silencing/tap.rs").includes(`"${late("{0}")}"`));
 });
 
 // The person reads this before the click that could stop their Mac's sound.

@@ -15,7 +15,9 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use thiserror::Error;
 
 use crate::levels::Reading;
+use crate::limits::{self, OpenStream};
 use crate::receive::{Measured, Mixer, ReceiveError, SeatLevels, StreamStats};
+use crate::silencing::tap::Unanswered;
 
 /// Ring depth in 10 ms mix blocks when the device period is small.
 const RING_BLOCKS: usize = 4;
@@ -43,12 +45,18 @@ pub enum PlaybackError {
     Receive(#[from] ReceiveError),
     #[error("mix thread: {0}")]
     Thread(#[from] std::io::Error),
+    #[error(transparent)]
+    Unanswered(#[from] Unanswered),
 }
 
 pub type Result<T> = std::result::Result<T, PlaybackError>;
 
 /// IDs of the output devices, as `Playback::start` accepts them.
 pub fn list_output_devices() -> Result<Vec<String>> {
+    limits::list("list the output devices", list_here)?
+}
+
+fn list_here() -> Result<Vec<String>> {
     let host = cpal::default_host();
     Ok(host
         .output_devices()?
@@ -151,7 +159,8 @@ impl PlaybackHandle {
 
 /// Owns the output stream and the mix thread. Dropping it stops both.
 pub struct Playback {
-    stream: Stream,
+    /// Held only to play until this drops, after the mix thread has ended.
+    _stream: OpenStream,
     stop: Arc<AtomicBool>,
     mix: Option<JoinHandle<()>>,
 }
@@ -168,6 +177,11 @@ impl Drop for Playback {
 impl Playback {
     /// Opens `device` (an ID from `list_output_devices`) or the default output device, and starts playing.
     pub fn start(device: Option<&str>) -> Result<(Playback, PlaybackHandle)> {
+        let device = device.map(str::to_owned);
+        limits::open_output(move || Playback::start_here(device.as_deref()))?
+    }
+
+    fn start_here(device: Option<&str>) -> Result<(Playback, PlaybackHandle)> {
         let host = cpal::default_host();
         let dev = match device {
             Some(name) => name
@@ -212,13 +226,14 @@ impl Playback {
                 .name("mosh-mix".into())
                 .spawn(move || mix_loop(mixer, rx, producer, depth, stats, stop))?
         };
+        let played = stream.play();
         let playback = Playback {
-            stream,
+            _stream: OpenStream::new(stream),
             stop,
             mix: Some(mix),
         };
-        // If play fails, dropping `playback` stops and joins the mix thread.
-        playback.stream.play()?;
+        // If play failed, dropping `playback` stops and joins the mix thread.
+        played?;
         let handle = PlaybackHandle {
             commands,
             stats,

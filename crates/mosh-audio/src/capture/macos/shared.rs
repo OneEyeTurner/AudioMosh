@@ -45,6 +45,8 @@ pub struct Tap<C> {
     /// Whether the tap is being destroyed or gone. Locked through each switch, so no switch ever
     /// reaches a tap that is gone, or another one that macOS gave its id.
     ended: Mutex<bool>,
+    /// Whether macOS said that the tap delivers no more. Set by [`Tap::watch`].
+    gone: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -61,6 +63,7 @@ impl<C: Switch> Tap<C> {
             asked: AtomicBool::new(muted),
             missed: AtomicBool::new(false),
             ended: Mutex::new(false),
+            gone: AtomicBool::new(false),
         }
     }
 
@@ -70,15 +73,37 @@ impl<C: Switch> Tap<C> {
         *lock(&self.ended) = true;
     }
 
-    /// Whether the share goes on. `delivers` asks Core Audio, so it is not called while a call may
-    /// hang there. While Core Audio is stuck, a tap that mutes its apps ends: nothing else can give
-    /// them their sound back. Any other goes on with what it gets, one whose mute hangs too: the
-    /// thread of that mute takes it back.
-    pub fn goes_on(&self, server: &Server, delivers: impl FnOnce() -> bool) -> bool {
-        if server.stuck() {
-            return !self.muted.load(Ordering::Relaxed);
-        }
-        server.unanswered() || delivers()
+    /// Whether the share goes on. It asks Core Audio nothing. While Core Audio is stuck, a tap that
+    /// mutes its apps ends: nothing else can give them their sound back. Any other goes on with what
+    /// it gets, one whose mute hangs too: the thread of that mute takes it back.
+    pub fn goes_on(&self, server: &Server) -> bool {
+        !self.gone.load(Ordering::Relaxed)
+            && !(server.stuck() && self.muted.load(Ordering::Relaxed))
+    }
+
+    /// Asks `delivers` again and again, `every` so long, until it says no or the tap is dropped. It
+    /// asks Core Audio, where the question may block for good, so it has a thread of its own. It is
+    /// not asked while another call may hang there, and a no that came meanwhile is no answer.
+    pub fn watch(
+        self: &Arc<Self>,
+        server: &'static Server,
+        every: Duration,
+        delivers: impl Fn() -> bool + Send + 'static,
+    ) -> std::io::Result<()> {
+        let tap = Arc::downgrade(self);
+        std::thread::Builder::new()
+            .name("tap-watch".into())
+            .spawn(move || {
+                while let Some(tap) = tap.upgrade() {
+                    if !server.unanswered() && !delivers() && !server.unanswered() {
+                        tap.gone.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    drop(tap);
+                    std::thread::sleep(every);
+                }
+            })?;
+        Ok(())
     }
 
     /// macOS confirmed it.
@@ -467,10 +492,7 @@ mod tests {
             taps.add(Arc::clone(&new));
             assert_eq!(taps.list().len(), 2);
             taps.remove(&new);
-            assert!(
-                tap_7.goes_on(server, || panic!("this call could hang")),
-                "a share goes on meanwhile"
-            );
+            assert!(tap_7.goes_on(server), "a share goes on meanwhile");
             drop(release);
         });
         assert!(taps.list()[0].muted);
@@ -604,6 +626,61 @@ mod tests {
         assert!(!muted_before.taps.list()[0].muted);
     }
 
+    /// Nothing may ask Core Audio while a call hangs there, and the share goes on through that.
+    #[test]
+    fn a_share_ends_when_macos_says_so_and_never_waits_for_the_answer() {
+        const SOON: Duration = Duration::from_millis(1);
+        let server = server();
+        let (tap_7, _) = tap(7, true, None);
+        let (ask, asked) = channel();
+        let (answer, answers) = channel();
+        let answers = Mutex::new(answers);
+        tap_7
+            .watch(server, SOON, move || {
+                let _ = ask.send(());
+                lock(&answers).recv().unwrap_or(false)
+            })
+            .unwrap();
+        asked.recv_timeout(LONG).unwrap();
+        assert!(tap_7.goes_on(server), "the question hangs");
+
+        let (release, hang) = channel::<()>();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                server.let_go("ending another tap", LONG, move || {
+                    let _ = hang.recv();
+                })
+            });
+            wait_until("a call is under way", || server.inside() == 1);
+            answer.send(false).unwrap();
+            assert!(asked.recv_timeout(SHORT).is_err(), "asked meanwhile");
+            assert!(tap_7.goes_on(server), "a no that came meanwhile counted");
+            drop(release);
+        });
+        asked.recv_timeout(LONG).unwrap();
+        answer.send(true).unwrap();
+        asked.recv_timeout(LONG).unwrap();
+        assert!(tap_7.goes_on(server));
+        answer.send(false).unwrap();
+        wait_until("the share ends", || !tap_7.goes_on(server));
+    }
+
+    #[test]
+    fn the_watch_ends_with_the_tap() {
+        let (tap, _) = tap(7, true, None);
+        let (ask, asked) = channel();
+        tap.watch(server(), Duration::from_millis(1), move || {
+            ask.send(()).is_ok()
+        })
+        .unwrap();
+        asked.recv_timeout(LONG).unwrap();
+        drop(tap);
+        let end = Instant::now() + LONG;
+        while asked.recv_timeout(LONG).is_ok() {
+            assert!(Instant::now() < end, "it still asks");
+        }
+    }
+
     #[test]
     fn a_mute_that_misses_its_deadline_is_given_up_and_taken_back() {
         static ANSWERS: AtomicBool = AtomicBool::new(false);
@@ -617,7 +694,7 @@ mod tests {
         assert!(started.elapsed() < LONG / 2);
         assert_eq!(said.recv_timeout(LONG), Ok(true));
         assert!(server.stuck());
-        assert!(tap.goes_on(server, || panic!("this call could hang")));
+        assert!(tap.goes_on(server));
 
         assert!(matches!(mute(), Err(TestError::NotAnswering)));
         assert!(said.try_recv().is_err(), "a second call went out");
@@ -625,17 +702,14 @@ mod tests {
         // The late mute comes back, and its thread hangs again as it takes the mute back.
         release.send(()).unwrap();
         assert_eq!(said.recv_timeout(LONG), Ok(false), "the late mute stays");
-        assert!(
-            tap.goes_on(server, || panic!("this call could hang")),
-            "the late mute ended the share"
-        );
+        assert!(tap.goes_on(server), "the late mute ended the share");
         assert!(taps.list()[0].muted, "it may still be muted");
 
         ANSWERS.store(true, Ordering::Relaxed);
         drop(release);
         wait_until("macOS answers again", || !server.stuck());
         assert!(!taps.list()[0].muted);
-        assert!(tap.goes_on(server, || true));
+        assert!(tap.goes_on(server));
         assert!(mute().is_err());
         assert!(said.try_recv().is_err(), "this tap is muted again");
         assert!(!server.stuck());
@@ -670,7 +744,7 @@ mod tests {
         let unmuted = taps.set_muted(server, SHORT, &apps(), &[(7, false)]);
         assert!(matches!(unmuted, Err(TestError::NotAnswering)));
         assert_eq!(said.recv_timeout(LONG), Ok(false));
-        assert!(!tap.goes_on(server, || panic!("this call could hang")));
+        assert!(!tap.goes_on(server));
 
         taps.remove(&tap);
         let (say, destroyed) = channel();

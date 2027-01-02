@@ -150,7 +150,7 @@ impl SilencingTest {
 
     /// Refuses a room or a share while a test runs, because friends would hear it or the end of
     /// AudioMosh would cut them off. Refuses them too once macOS's audio system stopped answering:
-    /// both would wait for it with no deadline.
+    /// both would only wait for it until their deadlines.
     pub fn check_done(&self) -> Res<()> {
         may_open_audio(self.running(), silencing::tap::stuck())
     }
