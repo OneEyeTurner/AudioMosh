@@ -17,7 +17,7 @@ use iroh::endpoint::{Accepting, Connection, RecvStream, SendStream};
 use iroh::{Endpoint, SecretKey};
 use mosh_core::friend::{
     ALPN, ASK_EVERY_MS, AskLimiter, Heard, MAX_FRAME, MemberCode, Msg, Seen, WATCH_ALPN,
-    WATCH2_ALPN, hear_ask, hear_fetch, room_now, settle,
+    WATCH2_ALPN, WATCH3_ALPN, hear_ask, hear_fetch, room_now, settle,
 };
 use mosh_core::friend_invite::Pending;
 use mosh_core::friends::Friend;
@@ -394,7 +394,7 @@ impl FriendLink {
                 self.learn(asker.discord(), peer);
                 Msg::Answer {
                     pass: self.0.pass,
-                    room: self.room(peer),
+                    room: self.room(peer, false),
                 }
             }
         };
@@ -414,11 +414,20 @@ impl FriendLink {
         slots.clone().try_acquire_owned().ok()
     }
 
-    fn room(&self, asker: PeerId) -> Option<mosh_core::friend::RoomNow> {
+    /// What this device answers `asker` about its room. `reads_code` says the asker's
+    /// connection reads a guest's word that it holds its host's code ([`WATCH3_ALPN`]).
+    fn room(&self, asker: PeerId, reads_code: bool) -> Option<mosh_core::friend::RoomNow> {
         let open = self.0.walk_in_open.load(Relaxed);
+        let says_code = reads_code && self.member_code().is_some();
         local(self.0.device, |l| {
             let here = l.room.as_ref()?;
-            room_now(&here.state.borrow(), here.shared.me(), asker, open)
+            room_now(
+                &here.state.borrow(),
+                here.shared.me(),
+                asker,
+                open,
+                says_code,
+            )
         })
     }
 
@@ -504,9 +513,9 @@ fn live(me: PeerId) -> Option<FriendLink> {
     (!link.revoked()).then_some(link)
 }
 
-/// Whether a connection speaks the watch, by either of its names.
+/// Whether a connection speaks the watch, by any of its names.
 fn is_watch(alpn: &[u8]) -> bool {
-    alpn == WATCH2_ALPN || alpn == WATCH_ALPN
+    alpn == WATCH3_ALPN || alpn == WATCH2_ALPN || alpn == WATCH_ALPN
 }
 
 /// Takes a friend-link connection off a room's accept path and has it answered. `Some` hands

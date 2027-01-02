@@ -41,7 +41,12 @@ pub const IDENTITY_FILE: &str = "identity.key";
 
 /// What every endpoint lists for friends. The accepting side's order picks, so a peer that offers
 /// more than one gets the watch, by its newer name when both apps know it.
-const FRIEND_ALPNS: [&[u8]; 3] = [friend::WATCH2_ALPN, friend::WATCH_ALPN, friend::ALPN];
+const FRIEND_ALPNS: [&[u8]; 4] = [
+    friend::WATCH3_ALPN,
+    friend::WATCH2_ALPN,
+    friend::WATCH_ALPN,
+    friend::ALPN,
+];
 
 /// Loads the endpoint secret key from `path`, or creates it (mode 0600 on unix) when missing.
 pub fn load_or_create_identity(path: &Path) -> Result<SecretKey> {
@@ -133,9 +138,9 @@ pub(crate) async fn dial_friend(
     if !watch {
         return endpoint.connect(addr, friend::ALPN).await;
     }
-    let older = [friend::WATCH_ALPN, friend::ALPN].map(<[u8]>::to_vec);
+    let older = [friend::WATCH2_ALPN, friend::WATCH_ALPN, friend::ALPN].map(<[u8]>::to_vec);
     let opts = ConnectOptions::new().with_additional_alpns(older.to_vec());
-    let dialing = endpoint.connect_with_opts(addr, friend::WATCH2_ALPN, opts);
+    let dialing = endpoint.connect_with_opts(addr, friend::WATCH3_ALPN, opts);
     Ok(dialing.await?.await?)
 }
 

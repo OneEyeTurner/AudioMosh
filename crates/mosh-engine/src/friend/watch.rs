@@ -1,6 +1,7 @@
 //! The watch: a friend who asks stays connected, and this app tells it each change. It is a
 //! protocol of its own beside the ask, on `mosh_core::friend::WATCH_ALPN` or, between two apps
-//! that read a member's invite, `WATCH2_ALPN`.
+//! that read a member's invite, `WATCH2_ALPN`, or `WATCH3_ALPN` between two that also read a
+//! guest's word that it holds its host's code.
 //!
 //! The answering side is [`Watched`] and [`push`]. The watching side is [`Watches`], which the
 //! lobby's round keeps, and which outlives each round.
@@ -13,7 +14,8 @@ use std::time::Duration;
 use iroh::Endpoint;
 use iroh::endpoint::{Connection, ReadExactError, RecvStream, SendStream};
 use mosh_core::friend::{
-    AskLimiter, Heard, Msg, RoomNow, WATCH2_ALPN, WatchMsg, hear_answer, hear_now, hear_watch,
+    AskLimiter, Heard, Msg, RoomNow, WATCH2_ALPN, WATCH3_ALPN, WatchMsg, hear_answer, hear_now,
+    hear_watch,
 };
 use mosh_core::ids::PeerId;
 use mosh_core::pass::{DiscordId, VerifiedPass};
@@ -118,7 +120,8 @@ impl FriendLink {
             return None;
         }
         self.learn(who.discord(), peer);
-        let room = self.room(peer);
+        let reads_code = conn.alpn() == WATCH3_ALPN;
+        let room = self.room(peer, reads_code);
         let answer = Msg::Answer {
             pass: self.0.pass,
             room,
@@ -132,16 +135,23 @@ impl FriendLink {
         };
         write_open(&mut send, &answer).await?;
         let link = Arc::downgrade(&self.0);
-        tokio::spawn(push(link, conn.clone(), send, recv, who, room, ended));
+        let told = Told { room, reads_code };
+        tokio::spawn(push(link, conn.clone(), send, recv, who, told, ended));
         Some(())
     }
 
     /// What this app would answer `who` now. `None` once it would not answer at all.
-    fn would_tell(&self, who: &VerifiedPass) -> Option<Option<RoomNow>> {
+    fn would_tell(&self, who: &VerifiedPass, reads_code: bool) -> Option<Option<RoomNow>> {
         let entitled =
             !self.revoked() && self.0.book.borrow().knows(who.discord()) && who.in_date(unix_ms());
-        entitled.then(|| self.room(who.device()))
+        entitled.then(|| self.room(who.device(), reads_code))
     }
+}
+
+/// What one watcher was told last, and whether its connection reads a guest's word on the code.
+struct Told {
+    room: Option<RoomNow>,
+    reads_code: bool,
 }
 
 /// Runs one watch to its end, then closes its connection.
@@ -151,7 +161,7 @@ async fn push(
     mut send: SendStream,
     mut recv: RecvStream,
     who: VerifiedPass,
-    told: Option<RoomNow>,
+    told: Told,
     ended: oneshot::Receiver<()>,
 ) {
     tokio::select! {
@@ -171,12 +181,15 @@ async fn tell(
     link: &Weak<Inner>,
     send: &mut SendStream,
     who: &VerifiedPass,
-    mut told: Option<RoomNow>,
+    Told {
+        room: mut told,
+        reads_code,
+    }: Told,
 ) -> Option<Infallible> {
     let mut quiet = 0;
     loop {
         sleep(TICK).await;
-        let now = FriendLink(link.upgrade()?).would_tell(who)?;
+        let now = FriendLink(link.upgrade()?).would_tell(who, reads_code)?;
         quiet += 1;
         if now == told && quiet < HEARTBEAT_TICKS {
             continue;
@@ -467,7 +480,7 @@ pub(super) async fn talk(
     place: &mut Option<OwnedSemaphorePermit>,
 ) -> Option<Reply> {
     let watched = is_watch(conn.alpn());
-    let member_invites = conn.alpn() == WATCH2_ALPN;
+    let member_invites = conn.alpn() == WATCH3_ALPN || conn.alpn() == WATCH2_ALPN;
     let peer = PeerId(*conn.remote_id().as_bytes());
     let (mut send, mut recv) = conn.open_bi().await.ok()?;
     let pass = unrevoked(link)?.0.pass;

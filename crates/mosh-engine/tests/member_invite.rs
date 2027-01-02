@@ -11,7 +11,8 @@ use iroh::endpoint::{ConnectOptions, RecvStream, SendStream, presets};
 use iroh::{EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
 use mosh_core::avatar::Avatar;
 use mosh_core::friend::{
-    ALPN, HostTag, MemberCode, Msg, RoomNow, Seen, SeenRoom, WATCH_ALPN, WalkIn, WatchMsg,
+    ALPN, HostTag, MemberCode, Msg, RoomNow, Seen, SeenRoom, WATCH_ALPN, WATCH2_ALPN, WalkIn,
+    WatchMsg,
 };
 use mosh_core::friend_invite::{Pending, Via};
 use mosh_core::ids::{PeerAddr, PeerId};
@@ -388,6 +389,68 @@ async fn an_old_app_that_watches_is_served_as_before() {
     assert_eq!(WatchMsg::parse(&beat), Ok(WatchMsg::Now { room: None }));
 }
 
+/// An app from before `audiomosh/39` that watches a guest who holds its host's code: the guest
+/// says "ask the host", as it always did, and never the value that app would refuse.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_app_from_before_the_code_word_is_never_sent_it() {
+    let (ada, bix, nova) = (person(ADA), person(BIX), person(NOVA));
+    let rig = Rig::new(&ada, &bix).await;
+    rig.share().await;
+    bix.knows(&[(&nova, PeerAddr::default())]);
+    let to = dial(bix.device, &rig.member_at);
+    let asks_host = Some(RoomNow {
+        host: HostTag::of(ada.device, nova.device),
+        headcount: 2,
+        capacity: MAX_MEMBERS as u8,
+        walk_in: WalkIn::AskHost,
+    });
+
+    for name in [WATCH2_ALPN, WATCH_ALPN] {
+        let endpoint = Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .clear_ip_transports()
+            .bind_addr((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .secret_key(nova.secret.clone())
+            .alpns(vec![name.to_vec(), ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let older = ConnectOptions::new().with_additional_alpns(vec![ALPN.to_vec()]);
+        let connecting = endpoint.connect_with_opts(to.clone(), name, older);
+        let conn = connecting.await.unwrap().await.unwrap();
+        assert_eq!(conn.alpn(), name);
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        send_frame(&mut send, &WatchMsg::Watch { pass: nova.pass }.to_bytes()).await;
+        let answer = Msg::Answer {
+            pass: bix.pass,
+            room: asks_host,
+        };
+        assert_eq!(Msg::parse(&read_frame(&mut recv).await), Ok(answer));
+        // The code going and coming back changes nothing this app is told: only heartbeats.
+        rig.host.set_member_invite(None).unwrap();
+        wait_code(&rig.member, None).await;
+        rig.share().await;
+        for _ in 0..2 {
+            let beat = read_frame(&mut recv).await;
+            let same = WatchMsg::Now { room: asks_host };
+            assert_eq!(WatchMsg::parse(&beat), Ok(same));
+        }
+        endpoint.close().await;
+    }
+    // The plain ask, which every build speaks, says the same.
+    let (plain, ask) = (
+        nova.endpoint().await,
+        Msg::Ask { pass: nova.pass }.to_bytes(),
+    );
+    let reply = raw_ask(&plain, to, &ask).await;
+    let answer = Msg::Answer {
+        pass: bix.pass,
+        room: asks_host,
+    };
+    assert_eq!(Msg::parse(&reply.expect("an answer")), Ok(answer));
+}
+
 /// The person's Discord id, as their checked pass names it.
 fn id(who: &Person) -> DiscordId {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
@@ -530,25 +593,41 @@ async fn a_members_friend_knocks_at_the_host_and_is_admitted() {
 }
 
 /// Nova sees her friend Bix in a room whose host she has never met, and asks to join from her
-/// lobby: no invite came first. The code she fetches is held to the host Bix's own answer named.
+/// lobby: no invite came first. Bix's app says over the watch whether it holds Ada's code right
+/// now, and the code Nova fetches is held to the host Bix's own answer named.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_friend_who_sees_a_guest_fetches_the_hosts_code_with_no_invite_and_knocks() {
     let (ada, bix, nova) = (person(ADA), person(BIX), person(NOVA));
     let rig = Rig::new(&ada, &bix).await;
-    rig.share().await;
     let lobby = nova.lobby().await;
     bix.knows(&[(&nova, lobby.hint())]);
     nova.knows(&[(&bix, rig.member_at.clone())]);
-    let saw = seen_when(&mut lobby.seen(), |s| {
-        s.iter().any(|s| s.room.is_some() && s.member_invites)
-    })
-    .await;
+    let mut seen = lobby.seen();
+    let gives = |want: bool| {
+        move |s: &[Seen]| {
+            s.iter()
+                .any(|s| s.room.is_some_and(|r| r.gives_code == want))
+        }
+    };
+
+    // Ada shares no code yet: Bix's app reads a member's invite and says it holds none.
+    let saw = seen_when(&mut seen, gives(false)).await;
+    assert!(saw[0].member_invites);
+    assert_eq!(lobby.fetch_seen(&saw[0]).await, None);
+    // The code going out, back and out again each reaches Nova as a Now.
+    rig.share().await;
+    seen_when(&mut seen, gives(true)).await;
+    rig.host.set_member_invite(None).unwrap();
+    seen_when(&mut seen, gives(false)).await;
+    rig.share().await;
+    let saw = seen_when(&mut seen, gives(true)).await;
     let bix_seen = saw[0];
     let room = bix_seen.room.unwrap();
     assert_eq!((bix_seen.device, room.host), (bix.device, None));
     assert_eq!(room.tag, HostTag::of(ada.device, nova.device));
+    assert!(!room.walk_in);
 
-    // An answer that named another host, and a friend whose app gives no code.
+    // An answer that named another host.
     let elsewhere = SeenRoom {
         tag: HostTag::of(bix.device, nova.device),
         ..room
@@ -558,11 +637,6 @@ async fn a_friend_who_sees_a_guest_fetches_the_hosts_code_with_no_invite_and_kno
         ..bix_seen
     };
     assert_eq!(lobby.fetch_seen(&other_host).await, None);
-    let old_app = Seen {
-        member_invites: false,
-        ..bix_seen
-    };
-    assert_eq!(lobby.fetch_seen(&old_app).await, None);
 
     let code = lobby.fetch_seen(&bix_seen).await.expect("a code");
     assert_eq!(code.host, ada.device);
