@@ -9,7 +9,7 @@ use mosh_core::ids::{PeerAddr, PeerId};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::invite::InviteToken;
 use mosh_core::latency::Delay;
-use mosh_core::monitor::Blocked;
+use mosh_core::monitor::{Blocked, SETTLE_MS};
 use mosh_core::room::{Intent, SourceInfo, join};
 use mosh_core::wire::{AudioHeader, HostMsg, encode_datagram, encode_frame};
 
@@ -400,22 +400,41 @@ async fn a_quick_off_and_on_still_waits_for_the_new_copy() {
     // goes off at a different moment of it each time.
     for n in 0..8 {
         tokio::time::sleep(Duration::from_millis(500 + 15 * n)).await;
+        let old = sounded(&s.sink.borrow());
         s.set_hear_with_room(false, 0);
-        tokio::time::sleep(Duration::from_millis(70)).await;
-        let (on_at, moves) = (Instant::now(), told.moves());
+        // On again as soon as the player is back, while the old copy's count still shows. The
+        // share's thread may take any time to give it back, so no fixed wait stands in for it.
+        told.restored(LONG).await;
+        let moves = told.moves();
+        // The latest moment the copy was seen not to sound. It is the switch itself when the
+        // copy comes back so fast that its player is kept and never stops sounding. When a new
+        // player takes over, the count falls, and it is the last read that showed the old count
+        // or none. A read that wakes late only makes this earlier, so a slow runner cannot fail
+        // the bound below, and an early silence cannot pass it.
+        let mut quiet_at = Instant::now();
+        let (mut new_copy, mut read_at) = (false, quiet_at);
         s.set_hear_with_room(true, 0);
         let silenced = async {
             while told.moves() == moves {
-                tokio::time::sleep(Duration::from_millis(5)).await;
+                let now = Instant::now();
+                let count = sounded(&s.sink.borrow());
+                if !new_copy && count < old {
+                    (new_copy, quiet_at) = (true, read_at);
+                }
+                if new_copy && count == 0 {
+                    quiet_at = now;
+                }
+                read_at = now;
+                tokio::time::sleep(Duration::from_millis(2)).await;
             }
         };
         tokio::time::timeout(LONG, silenced).await.unwrap();
         let (at, silent) = told.last().unwrap();
-        let after = at - on_at;
-        println!("off for 70 ms, and the player is silent {after:?} after the switch");
+        let after = at.saturating_duration_since(quiet_at);
+        let which = if new_copy { "a new" } else { "the same" };
+        println!("the player is silent {after:?} after {which} copy was last seen not to sound");
         assert!(silent);
-        // 200 ms of buffer and 250 ms of sound.
-        assert!(after >= Duration::from_millis(430), "{after:?}");
+        assert!(after >= Duration::from_millis(SETTLE_MS), "{after:?}");
     }
     s.close().await;
 }
