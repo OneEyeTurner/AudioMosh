@@ -17,7 +17,7 @@ use thiserror::Error;
 use crate::levels::Reading;
 use crate::limits::{self, OpenStream};
 use crate::receive::{Measured, Mixer, ReceiveError, SeatLevels, StreamStats};
-use crate::silencing::tap::Unanswered;
+use crate::silencing::tap::{Request, Unanswered};
 
 /// Ring depth in 10 ms mix blocks when the device period is small.
 const RING_BLOCKS: usize = 4;
@@ -53,7 +53,7 @@ pub type Result<T> = std::result::Result<T, PlaybackError>;
 
 /// IDs of the output devices, as `Playback::start` accepts them.
 pub fn list_output_devices() -> Result<Vec<String>> {
-    limits::list("list the output devices", list_here)?
+    limits::list(Request::ListOutputs, list_here)?
 }
 
 fn list_here() -> Result<Vec<String>> {

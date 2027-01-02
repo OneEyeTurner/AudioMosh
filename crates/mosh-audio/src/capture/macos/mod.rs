@@ -19,7 +19,7 @@ use super::macos_shared::{Tap, TapMixer, Taps};
 use super::{AppInfo, CaptureError, CaptureTarget};
 #[cfg(test)]
 use crate::silencing::TestError;
-use crate::silencing::tap::{CALL, CORE_AUDIO, FIRST_START, LIST, Uids, Unanswered};
+use crate::silencing::tap::{CALL, CORE_AUDIO, FIRST_START, LIST, Request, Uids, Unanswered};
 use hal::{IoState, Running, State, TapControl};
 use model::{Next, Process, app_info, supports_process_tap};
 use std::sync::Arc;
@@ -132,7 +132,7 @@ fn processes() -> Result<Vec<(Process, AppInfo)>, CaptureError> {
 
 /// It asks macOS for no permission, but waits behind a question about one that is open.
 pub fn list_apps() -> Result<Vec<AppInfo>, CaptureError> {
-    CORE_AUDIO.list("list the playing apps", LIST, list_here)?
+    CORE_AUDIO.attempt(Request::ListApps, LIST, |_| list_here())?
 }
 
 /// The list without AudioMosh, for a caller with a deadline.
@@ -153,13 +153,14 @@ pub fn discord_share_active() -> Result<bool, CaptureError> {
 /// The apps are those that have a process object when this runs: a tap holds a fixed list. An app
 /// that starts or restarts later is not heard in `Apps`, and is heard in `EverythingExcept` even
 /// when it matches an exclusion. The first call blocks while macOS asks the user for audio capture
-/// permission, [`FIRST_START`] at most. A tap that opens later is destroyed on its own thread.
+/// permission, [`FIRST_START`] at most. Past that only this share fails: the person may have taken
+/// long over the question. A tap that opens later is destroyed on its own thread.
 pub fn open(
     target: CaptureTarget,
     ring: rtrb::Producer<f32>,
     dropped: Arc<AtomicU64>,
 ) -> Result<Handle, CaptureError> {
-    CORE_AUDIO.start("starting a share", FIRST_START, move |calls| {
+    CORE_AUDIO.attempt(Request::StartShare, FIRST_START, move |calls| {
         let handle = open_with(target, ring, dropped, false, |_| {
             calls.check().map_err(|_| Unanswered::Stuck.into())
         })?;

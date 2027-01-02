@@ -3,20 +3,20 @@
 
 use cpal::Stream;
 
-use crate::silencing::tap::Unanswered;
 #[cfg(target_os = "macos")]
 use crate::silencing::tap::{CALL, CORE_AUDIO, FIRST_START, LIST};
+use crate::silencing::tap::{Request, Unanswered};
 
-/// Runs `f`, which lists devices. `what` completes "macOS did not ... in time".
+/// Runs `f`, which lists devices.
 pub(crate) fn list<T: Send + 'static>(
-    what: &'static str,
+    request: Request,
     f: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, Unanswered> {
     #[cfg(target_os = "macos")]
-    return CORE_AUDIO.list(what, LIST, f);
+    return CORE_AUDIO.attempt(request, LIST, |_| f());
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = what;
+        let _ = request;
         Ok(f())
     }
 }
@@ -26,7 +26,7 @@ pub(crate) fn open_output<T: Send + 'static>(
     f: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, Unanswered> {
     #[cfg(target_os = "macos")]
-    return CORE_AUDIO.attempt("open the output device", CALL, f);
+    return CORE_AUDIO.attempt(Request::OpenOutput, CALL, |_| f());
     #[cfg(not(target_os = "macos"))]
     Ok(f())
 }
@@ -38,12 +38,13 @@ pub(crate) fn open_input<T: Send + 'static>(
     f: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, Unanswered> {
     #[cfg(target_os = "macos")]
-    return CORE_AUDIO.attempt("open the input device", FIRST_START, f);
+    return CORE_AUDIO.attempt(Request::OpenInput, FIRST_START, |_| f());
     #[cfg(not(target_os = "macos"))]
     Ok(f())
 }
 
-/// An open stream. On macOS its drop waits for Core Audio as the end of a share's tap does.
+/// An open stream. On macOS its drop waits for Core Audio as the end of a share's tap does, and a miss
+/// counts as much (`tap::stuck`).
 pub(crate) struct OpenStream(Option<Stream>);
 
 impl OpenStream {

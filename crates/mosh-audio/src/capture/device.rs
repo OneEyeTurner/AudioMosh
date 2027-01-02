@@ -6,6 +6,7 @@
 use super::CaptureError;
 use super::convert::Convert;
 use crate::limits::{self, OpenStream};
+use crate::silencing::tap::Request;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 use rtrb::Producer;
@@ -17,7 +18,7 @@ fn backend(e: impl std::fmt::Display) -> CaptureError {
 }
 
 pub fn list_input_devices() -> Result<Vec<String>, CaptureError> {
-    limits::list("list the input devices", list_here)?
+    limits::list(Request::ListInputs, list_here)?
 }
 
 fn list_here() -> Result<Vec<String>, CaptureError> {

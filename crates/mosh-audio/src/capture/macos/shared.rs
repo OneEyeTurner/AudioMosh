@@ -81,9 +81,10 @@ impl<C: Switch> Tap<C> {
             && !(server.stuck() && self.muted.load(Ordering::Relaxed))
     }
 
-    /// Asks `delivers` again and again, `every` so long, until it says no or the tap is dropped. It
-    /// asks Core Audio, where the question may block for good, so it has a thread of its own. It is
-    /// not asked while another call may hang there, and a no that came meanwhile is no answer.
+    /// Asks `delivers` again and again, `every` so long, until it says no twice in a row or the tap
+    /// is dropped. One no may pass, as right after the device starts. It asks Core Audio, where the
+    /// question may block for good, so it has a thread of its own. It is not asked while another
+    /// call may hang there, and a no that came meanwhile is no answer.
     pub fn watch(
         self: &Arc<Self>,
         server: &'static Server,
@@ -94,13 +95,18 @@ impl<C: Switch> Tap<C> {
         std::thread::Builder::new()
             .name("tap-watch".into())
             .spawn(move || {
-                while let Some(tap) = tap.upgrade() {
-                    if !server.unanswered() && !delivers() && !server.unanswered() {
+                let mut said_no = false;
+                loop {
+                    std::thread::sleep(every);
+                    let Some(tap) = tap.upgrade() else {
+                        return;
+                    };
+                    let no = !server.unanswered() && !delivers() && !server.unanswered();
+                    if no && said_no {
                         tap.gone.store(true, Ordering::Relaxed);
                         return;
                     }
-                    drop(tap);
-                    std::thread::sleep(every);
+                    said_no = no;
                 }
             })?;
         Ok(())
@@ -657,23 +663,26 @@ mod tests {
             assert!(tap_7.goes_on(server), "a no that came meanwhile counted");
             drop(release);
         });
+        // One no alone passes, however often. Each question proves that the answer before it is in.
+        for delivers in [false, true, false, true, false] {
+            asked.recv_timeout(LONG).unwrap();
+            answer.send(delivers).unwrap();
+        }
         asked.recv_timeout(LONG).unwrap();
-        answer.send(true).unwrap();
-        asked.recv_timeout(LONG).unwrap();
-        assert!(tap_7.goes_on(server));
+        assert!(tap_7.goes_on(server), "one no ended the share");
         answer.send(false).unwrap();
         wait_until("the share ends", || !tap_7.goes_on(server));
     }
 
     #[test]
-    fn the_watch_ends_with_the_tap() {
+    fn the_watch_waits_before_it_asks_and_ends_with_the_tap() {
         let (tap, _) = tap(7, true, None);
         let (ask, asked) = channel();
-        tap.watch(server(), Duration::from_millis(1), move || {
-            ask.send(()).is_ok()
-        })
-        .unwrap();
+        let started = Instant::now();
+        tap.watch(server(), SHORT, move || ask.send(()).is_ok())
+            .unwrap();
         asked.recv_timeout(LONG).unwrap();
+        assert!(started.elapsed() >= SHORT, "asked as soon as it started");
         drop(tap);
         let end = Instant::now() + LONG;
         while asked.recv_timeout(LONG).is_ok() {
