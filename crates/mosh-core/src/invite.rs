@@ -31,10 +31,14 @@ pub const MAX_LIVE_INVITES: usize = 32;
 pub const MAX_LIVE_SHARED: usize = 4;
 /// Records kept in all, live or not. The oldest record that no longer admits anyone goes first.
 pub const MAX_INVITE_RECORDS: usize = 64;
-/// Guests waiting for the host at once.
-pub const MAX_KNOCKS: usize = 8;
-/// Guests waiting through any one invite, so a leaked link cannot take every slot.
+/// Guests waiting through any one invite, so a leaked link cannot take every slot. The invites
+/// that share knocks count as one, and so do the friends who ask with no invite.
 pub const MAX_KNOCKS_PER_INVITE: usize = 4;
+/// Guests waiting for the host at once: a share for the friends who ask with no invite, one for
+/// the invites that share knocks, and one that those two can never take, so it is always left for
+/// the links the host makes, all of them together. Two full links take two shares, which leaves
+/// one for everyone else.
+pub const MAX_KNOCKS: usize = 3 * MAX_KNOCKS_PER_INVITE;
 // A full table always holds a dead record with no guest waiting, which `Gate::create` prunes.
 const _: () = assert!(MAX_INVITE_RECORDS - MAX_LIVE_INVITES - MAX_LIVE_SHARED > MAX_KNOCKS);
 /// How long a knock waits for the host's answer.

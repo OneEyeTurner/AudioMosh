@@ -77,6 +77,33 @@ export const KnockFromFriend = screen(
   ),
 );
 
+/** Every waiting place taken: 4 friends who asked, 4 through Discord and the members' invites, and 4 on the host's own link. */
+const fullDoorGate = () => {
+  const minutes = (n: number) => Date.now() - n * 60_000;
+  const knock = (id: number, name: string, device: string) => ({ id, name, device, invite: null, friend: null, inviteLabel: null, inviteCreatedMs: null, kickedBefore: false, sameName: false });
+  const friend = (id: number, name: string, device: string, friend: string) => ({ ...knock(id, name, device), friend });
+  const link = (id: number, name: string, device: string, invite: number, inviteLabel: string | null, age: number) => ({ ...knock(id, name, device), invite, inviteLabel, inviteCreatedMs: minutes(age) });
+  return {
+    invites: [{ id: 1, label: "Friday crew", createdMs: minutes(10), expiresMs: Date.now() + 3_000_000, onePerson: false, uses: 3, approval: true }],
+    knocks: [
+      friend(1, "Echo", "P9QD-3LRT", "Echo Park"),
+      friend(2, "juno", "7KXM-R2WD", "Juno Reyes"),
+      friend(3, "Miro", "QH4T-9ZPL", "miro"),
+      friend(4, "pax", "3FNB-VC8K", "Pax Okafor"),
+      link(5, "xX_shadow_Xx", "M2RG-6TQY", 2, "Discord", 4),
+      { ...link(6, "Bix", "W8DL-4HJP", 2, "Discord", 4), sameName: true },
+      link(7, "guest", "ZT5C-KN7V", 3, "Member invite", 2),
+      { ...link(8, "guest", "9LQX-B3FM", 3, "Member invite", 2), kickedBefore: true, sameName: true },
+      link(9, "Sam from work", "D6WP-Y2HR", 1, "Friday crew", 10),
+      link(10, "Ines", "4VKJ-8GTN", 1, "Friday crew", 10),
+      link(11, "Theodora Vandermeer-Oyelaran", "RC7M-5XQD", 1, "Friday crew", 10),
+      link(12, "lo", "H3ZB-P9LW", 1, "Friday crew", 10),
+    ],
+    known: 3,
+  };
+};
+export const KnockFullDoor = { ...screen(inRoom({}, { gate: fullDoorGate() })), name: "Knock: Every place taken" };
+
 /** Bubbles, a reaction, each guest's delay, and a friend whose alien is busy in a menu. */
 export const Chatting = screen(
   inRoom(

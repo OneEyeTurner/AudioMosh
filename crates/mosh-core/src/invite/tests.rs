@@ -936,25 +936,25 @@ fn a_kicked_device_with_a_dead_invite_gets_the_invites_reason() {
 #[test]
 fn knocks_are_capped_in_all_and_per_invite() {
     let mut g = Gate::default();
-    let a = make(&mut g, 1, ASK);
-    let b = make(&mut g, 2, ASK);
-    let c = make(&mut g, 3, ASK);
-    for i in 0..MAX_KNOCKS_PER_INVITE as u8 {
-        g.knock(peer(i), format!("a{i}"), a, T0).unwrap();
+    let full = MAX_KNOCKS / MAX_KNOCKS_PER_INVITE;
+    let links: Vec<InviteId> = (0..=full as u8).map(|n| make(&mut g, 1 + n, ASK)).collect();
+    for (n, link) in (0u8..).zip(&links[..full]) {
+        for i in 0..MAX_KNOCKS_PER_INVITE as u8 {
+            g.knock(peer(10 * n + i), format!("{n}{i}"), *link, T0)
+                .unwrap();
+        }
+        assert_eq!(
+            g.knock(peer(200), "more".into(), *link, T0),
+            Err(Refusal::TooManyKnocks),
+            "one invite holds at most 4"
+        );
     }
-    assert_eq!(
-        g.knock(peer(50), "a more".into(), a, T0),
-        Err(Refusal::TooManyKnocks),
-        "one invite holds at most 4"
-    );
-    for i in 0..MAX_KNOCKS_PER_INVITE as u8 {
-        g.knock(peer(10 + i), format!("b{i}"), b, T0).unwrap();
-    }
+    let (a, b) = (links[0], links[1]);
     assert_eq!(g.knocks().len(), MAX_KNOCKS);
     assert_eq!(
-        g.knock(peer(60), "c".into(), c, T0),
+        g.knock(peer(201), "late".into(), links[full], T0),
         Err(Refusal::TooManyKnocks),
-        "at most 8 in all"
+        "the room holds no more, through a link with nobody waiting too"
     );
     // The same device knocking again replaces its knock, even with every slot taken.
     let old = g.knocks()[3].id;
@@ -999,7 +999,7 @@ fn invites_that_share_knocks_hold_one_invites_share_together() {
     for i in 0..MAX_KNOCKS_PER_INVITE as u8 {
         g.knock(peer(30 + i), format!("link{i}"), link, T0).unwrap();
     }
-    assert_eq!(g.knocks().len(), MAX_KNOCKS);
+    assert_eq!(g.knocks().len(), 2 * MAX_KNOCKS_PER_INVITE);
     // A device already knocking through one of them may move its knock to the other.
     g.knock(peer(0), "old0 again".into(), new, T0 + 1).unwrap();
 }
@@ -3223,6 +3223,115 @@ fn friends_who_knock_through_no_invite_share_one_invites_places() {
     assert!(g.revoke(ask, &[]).iter().all(|k| k.via == Via::Invite(ask)));
     assert_eq!(g.knocks().len(), MAX_KNOCKS_PER_INVITE);
     assert_eq!(g.revoke_all(&[]).len(), MAX_KNOCKS_PER_INVITE);
+}
+
+/// The kinds of guest that can wait together, each with one share of the places.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Waits {
+    /// A friend who asks with no link, each on an account of their own.
+    Friend,
+    /// Through one of two invites that share knocks, as Discord's and a member's do.
+    Shared,
+    /// Through a link the host made.
+    Link,
+    /// Through another link the host made.
+    SecondLink,
+}
+
+/// A door that every kind of guest can knock at.
+fn busy_door() -> Gate {
+    let friends: Vec<u64> = (0..10).map(|n| BIX + n).collect();
+    let mut g = gate_where_friends_knock(&friends);
+    let shared = InvitePolicy {
+        always_ask: true,
+        shared_knocks: true,
+        ..ASK
+    };
+    for (t, policy) in [(1, shared), (2, shared), (3, ASK), (4, ASK)] {
+        make(&mut g, t, policy);
+    }
+    g
+}
+
+/// The `n`th guest of a kind arrives as it does over the wire, then knocks where it is told to.
+fn waits(g: &mut Gate, who: Waits, n: u8) -> Result<(), Refusal> {
+    let device = 10 * who as u8 + n;
+    let door = match who {
+        Waits::Friend => asks(g, device, Some(&pass(BIX + u64::from(n), device)), T0),
+        Waits::Shared => arrive(g, 1 + n % 2, device, None, &[], T0),
+        Waits::Link => arrive(g, 3, device, None, &[], T0),
+        Waits::SecondLink => arrive(g, 4, device, None, &[], T0),
+    };
+    let via = match door {
+        Ok(Door::FriendKnock(friend)) => Via::Friend(friend),
+        Ok(Door::Knock(invite)) => Via::Invite(invite),
+        other => panic!("{who:?} {n} must knock, not {other:?}"),
+    };
+    g.knock(peer(device), "guest".into(), via, T0).map(|_| ())
+}
+
+/// One kind of guest takes its whole share of the places, and no more.
+fn fill(g: &mut Gate, who: Waits) {
+    let share = MAX_KNOCKS_PER_INVITE as u8;
+    for n in 0..share {
+        assert_eq!(waits(g, who, n), Ok(()), "{who:?} {n}");
+    }
+    assert_eq!(waits(g, who, share), Err(Refusal::TooManyKnocks), "{who:?}");
+}
+
+#[test]
+fn the_hosts_own_links_keep_a_share_of_places_whoever_else_waits() {
+    let mut g = busy_door();
+    fill(&mut g, Waits::Friend);
+    fill(&mut g, Waits::Shared);
+    fill(&mut g, Waits::Link);
+    // The share is the links' together: here two of them split it.
+    let mut g = busy_door();
+    fill(&mut g, Waits::Shared);
+    fill(&mut g, Waits::Friend);
+    assert_eq!(waits(&mut g, Waits::Link, 0), Ok(()));
+    for n in 1..MAX_KNOCKS_PER_INVITE as u8 {
+        assert_eq!(waits(&mut g, Waits::SecondLink, n), Ok(()));
+    }
+    let more = waits(&mut g, Waits::Link, 1);
+    assert_eq!(more, Err(Refusal::TooManyKnocks));
+}
+
+#[test]
+fn friends_and_discord_guests_keep_their_places_while_one_link_of_the_hosts_is_full() {
+    for (other, late) in [
+        (Waits::Shared, Waits::Friend),
+        (Waits::Friend, Waits::Shared),
+    ] {
+        let mut g = busy_door();
+        fill(&mut g, other);
+        fill(&mut g, Waits::Link);
+        fill(&mut g, late);
+    }
+}
+
+/// Three full shares are every place, so the fourth kind of guest is refused, a friend after two
+/// full links of the host's included. Turning one link off makes room at once.
+#[test]
+fn three_full_shares_leave_no_place_for_anyone_until_the_host_answers() {
+    use Waits::{Friend, Link, SecondLink, Shared};
+    for (full, late) in [
+        ([Friend, Shared, Link], SecondLink),
+        ([Shared, Link, SecondLink], Friend),
+        ([Link, SecondLink, Friend], Shared),
+    ] {
+        let mut g = busy_door();
+        for who in full {
+            fill(&mut g, who);
+        }
+        let waiting = ids(g.knocks());
+        assert_eq!(waiting.len(), MAX_KNOCKS);
+        assert_eq!(waits(&mut g, late, 0), Err(Refusal::TooManyKnocks));
+        assert_eq!(ids(g.knocks()), waiting, "nobody who waits is pushed out");
+        let link = g.invites(T0)[2].id;
+        assert_eq!(g.revoke(link, &[]).len(), MAX_KNOCKS_PER_INVITE);
+        fill(&mut g, late);
+    }
 }
 
 #[test]
