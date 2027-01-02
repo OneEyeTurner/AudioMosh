@@ -220,7 +220,6 @@ impl JitterBuffer {
         let total = queued.saturating_add(pending);
         if pending > self.max_delay {
             let head = self.newest.wrapping_add(1).wrapping_sub(self.max_delay);
-            self.resume = self.expected;
             while self.resume != self.newest
                 && (dist(head, self.resume) > 0 || self.slots[Self::slot(self.resume)].is_none())
             {
@@ -255,6 +254,8 @@ impl JitterBuffer {
             return Next::Resync;
         }
         if !self.skipping {
+            // Left where the last skip ended, it would read as ahead once 2^31 packets have played.
+            self.resume = self.expected;
             self.cap_delay(queued);
         }
         self.skipping = self.to_skip() > 0;
@@ -751,6 +752,137 @@ mod tests {
         fn unit(&mut self) -> f64 {
             (self.next() >> 11) as f64 / (1u64 << 53) as f64
         }
+    }
+
+    #[test]
+    fn a_stream_that_played_past_the_wrap_without_a_skip_skips_nothing() {
+        let mut jb = JitterBuffer::new(MAX);
+        jb.push(0, p(0));
+        assert_eq!(jb.pop(0), Next::Packet(p(0)));
+        // As after another 2^32 - 6 packets that played in turn, too many to push here.
+        let seq = u32::MAX - 4;
+        (jb.expected, jb.newest) = (seq, seq.wrapping_sub(1));
+        for s in (0..10).map(|k| seq.wrapping_add(k)) {
+            jb.push(s, p(s));
+            assert_eq!(jb.pop(0), Next::Packet(p(s)));
+        }
+        assert_eq!((jb.stats().late, jb.stats().lost), (0, 0));
+    }
+
+    /// `pop` as it was before it handed out what it skips (#365): it skips at once and says nothing of it.
+    fn pop_at_once(jb: &mut JitterBuffer, queued: u32) -> Next {
+        if !jb.started {
+            return Next::NotYet;
+        }
+        let pending = jb.pending();
+        let total = queued.saturating_add(pending);
+        if pending > jb.max_delay {
+            let head = jb.newest.wrapping_add(1).wrapping_sub(jb.max_delay);
+            while jb.expected != jb.newest
+                && (dist(head, jb.expected) > 0
+                    || jb.slots[JitterBuffer::slot(jb.expected)].is_none())
+            {
+                jb.skip();
+            }
+            jb.excess_run = 0;
+        } else if total > jb.max_delay + TRIM_SLACK {
+            jb.lowest_total = if jb.excess_run == 0 {
+                total
+            } else {
+                jb.lowest_total.min(total)
+            };
+            jb.excess_run += 1;
+            if jb.excess_run == TRIM_AFTER {
+                for _ in 0..(jb.lowest_total - jb.max_delay).min(pending.saturating_sub(1)) {
+                    jb.skip();
+                }
+                jb.excess_run = 0;
+            }
+        } else {
+            jb.excess_run = 0;
+        }
+        if let Some(p) = jb.slots[JitterBuffer::slot(jb.expected)].take() {
+            jb.expected = jb.expected.wrapping_add(1);
+            return Next::Packet(p);
+        }
+        if dist(jb.newest, jb.expected) >= REORDER_WINDOW as i32 {
+            jb.skip();
+            return Next::Lost;
+        }
+        Next::NotYet
+    }
+
+    /// Random links with loss, jitter, duplicates, stalls, outages, sender restarts and moved targets, played as the
+    /// receiver plays them. What plays, when, the packet a loss may recover from, and every counter stay as they were.
+    #[test]
+    fn handing_out_what_is_skipped_changes_nothing_that_plays() {
+        let (mut resyncs, mut trims, mut lost) = (0u64, 0u64, 0u64);
+        for seed in 0..3_000 {
+            let mut rng = Rng(seed);
+            let (loss, jitter) = (rng.unit() * 0.2, rng.unit() * 12.0);
+            let (mut seq, mut held_until) = (rng.next() as u32, 0.0);
+            let mut pkts: Vec<(f64, u32)> = Vec::new();
+            for k in 0..400 {
+                // Blocks of 10 ms, and a packet every other one.
+                let sent = f64::from(k) * 2.0;
+                match rng.next() % 300 {
+                    0 => held_until = sent + rng.unit() * 120.0,
+                    1 => seq = seq.wrapping_add(rng.next() as u32 % 90),
+                    2 => seq = rng.next() as u32,
+                    _ => {}
+                }
+                seq = seq.wrapping_add(1);
+                let copies = 1 + usize::from(rng.unit() < 0.02);
+                for _ in 0..copies {
+                    if rng.unit() >= loss {
+                        pkts.push((sent.max(held_until) + rng.unit() * jitter, seq));
+                    }
+                }
+            }
+            pkts.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut pkts = pkts.into_iter().peekable();
+            let (mut new, mut old) = (JitterBuffer::new(MAX), JitterBuffer::new(MAX));
+            // The queue in blocks: a packet fills two.
+            let (mut queue, mut cap, mut playing) = (0, MAX, false);
+            for block in 0..900 {
+                while let Some((_, s)) = pkts.next_if(|(at, _)| *at <= f64::from(block)) {
+                    new.push(s, p(s));
+                    old.push(s, p(s));
+                }
+                if rng.next().is_multiple_of(200) {
+                    cap = REORDER_WINDOW + 2 + rng.next() as u32 % 30;
+                    new.set_max_delay(cap);
+                    old.set_max_delay(cap);
+                }
+                while queue < 2 * (cap + 1) {
+                    let plays = loop {
+                        match new.pop(queue / 2) {
+                            Next::Skipped(_) => {}
+                            Next::Resync => resyncs += 1,
+                            next => break next,
+                        }
+                    };
+                    let what = format!("stream {seed}, block {block}");
+                    assert_eq!(plays, pop_at_once(&mut old, queue / 2), "{what}");
+                    assert_eq!(new.stats(), old.stats(), "{what}");
+                    assert_eq!(new.pending(), old.pending(), "{what}");
+                    assert_eq!(new.next_payload(), old.next_payload(), "{what}");
+                    if plays == Next::NotYet {
+                        break;
+                    }
+                    queue += 2;
+                }
+                playing = queue > 0 && (playing || queue >= 2 * cap);
+                queue -= u32::from(playing);
+            }
+            trims += new.stats().dropped;
+            lost += new.stats().lost;
+        }
+        let seen = (resyncs, trims, lost);
+        assert!(
+            resyncs > 1_000 && trims > 10_000 && lost > 10_000,
+            "the links are too kind: {seen:?} resyncs, dropped, lost"
+        );
     }
 
     const TARGET: usize = 9_600; // 200 ms at 48 kHz

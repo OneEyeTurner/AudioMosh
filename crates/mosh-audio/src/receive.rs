@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use mosh_core::ids::{SourceId, StreamKey};
 use mosh_core::latency::MAX_TARGET_MS;
-use mosh_core::playout::{DriftController, JitterBuffer, JitterStats, Next};
+use mosh_core::playout::{DriftController, JitterBuffer, JitterStats, Next, REORDER_WINDOW};
 use mosh_core::wire::{
     CHANNELS, FRAME_SAMPLES, MAX_OPUS_PAYLOAD, MAX_STAGE, MAX_SUBSCRIPTIONS, SAMPLE_RATE,
 };
@@ -40,6 +40,10 @@ const SPLICE_FRAMES: usize = SAMPLE_RATE as usize / 200;
 /// A silent stream whose last packets never came rises over 40 ms instead: without them the decoder can play its first
 /// two frames at several times their level.
 const GAP_RISE_FRAMES: usize = 2 * FRAME_SAMPLES;
+// The rise is applied to the queue when a stream starts, so it must fit in the least a start holds. A start counts
+// pending sequences toward the target, and at most `REORDER_WINDOW` are pending once `pop` has nothing ready.
+const _: () =
+    assert!(GAP_RISE_FRAMES + REORDER_WINDOW as usize * FRAME_SAMPLES <= MIN_TARGET_FRAMES);
 
 /// The share of the new sound in frame `i` of a fade over `frames`.
 fn fade_in(i: usize, frames: usize) -> f32 {
@@ -257,10 +261,10 @@ impl StreamPlayer {
                     Some(next) => self.decoder.decode_fec(next, &mut self.pcm),
                     None => self.decoder.conceal(&mut self.pcm),
                 },
-                Next::Resync => self
-                    .decoder
-                    .conceal(&mut self.pcm)
-                    .and_then(|()| self.decoder.reset()),
+                Next::Resync => {
+                    let concealed = self.decoder.conceal(&mut self.pcm);
+                    self.decoder.reset().and(concealed)
+                }
             };
             if decoded.is_err() {
                 // A corrupt packet still owns its 20 ms slot. Keep the timeline with concealment, else silence.
@@ -276,9 +280,8 @@ impl StreamPlayer {
                 }
                 continue;
             }
-            // A silent stream has played nothing to fade from, and its start drops what came before the skip.
             if let Some(tail) = self.tail.take()
-                && self.playing
+                && (self.playing || self.start_keeps_queue())
             {
                 for (i, (new, old)) in self.pcm.iter_mut().zip(tail).enumerate() {
                     *new = old + (*new - old) * fade_in(i / CHANNELS, SPLICE_FRAMES);
@@ -286,6 +289,13 @@ impl StreamPlayer {
             }
             self.queue.extend(self.pcm);
         }
+    }
+
+    /// Whether a silent stream that has just popped a packet will start with some of the queue before it. The start
+    /// drops all of it once that packet and the pending ones fill the target alone.
+    fn start_keeps_queue(&self) -> bool {
+        let from_here = (self.jitter.pending() as usize + 1) * FRAME_SAMPLES;
+        !self.queue.is_empty() && from_here < self.target
     }
 
     /// Adds one 10 ms block (`2 * block_frames` interleaved samples) into `out`, and returns that

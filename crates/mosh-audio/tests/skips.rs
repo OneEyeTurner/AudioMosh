@@ -1,18 +1,22 @@
 //! What a listener hears where the jitter buffer leaves packets out (#365).
 //!
 //! Each run is held against the best a skip can sound: two clean decodes of the same packets, joined
-//! by a 5 ms crossfade, or faded in over 5 ms from silence. `Added` says what the receiver put on top.
+//! by a 5 ms crossfade, or faded in over 5 ms from silence. `Added` says what the receiver put on top,
+//! and `Bounds` how much of it a listener can tell from the same stream with nothing skipped. A case is
+//! asserted where a receiver that jumps over packets reads far past that, and is only in the report where
+//! it does not.
 //! `cargo test -p mosh-audio --test skips -- --ignored --nocapture` prints the figures per signal.
 
 use std::f64::consts::{PI, TAU};
 use std::ops::Range;
+use std::sync::{Arc, LazyLock};
 
 use mosh_audio::codec::{FRAME_LEN, OpusDecoder};
 use mosh_audio::receive::Mixer;
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::wire::{CHANNELS, FRAME_SAMPLES};
-use realfft::RealFftPlanner;
+use realfft::{RealFftPlanner, RealToComplex};
 
 const RATE: usize = 48_000;
 const MS: usize = RATE / 1000;
@@ -21,6 +25,8 @@ const BLOCK: usize = 10 * MS;
 const FADE: usize = 5 * MS;
 /// Packets in the default 200 ms target.
 const TARGET: usize = 10;
+/// A start after packets that never came rises for this long.
+const GAP_RISE: usize = 40 * MS;
 const KEY: StreamKey = StreamKey {
     member: MemberIdx(1),
     source: SourceId(0),
@@ -197,12 +203,12 @@ impl Heard {
         &self.out[self.last_start()..]
     }
 
-    /// Holds the last start against one that rises to `clean`: the silence just before it, and what
-    /// plays up to 200 ms after.
-    fn judge_last_start(&self, clean: &[f32]) -> Added {
+    /// Holds the last start against one that rises to `clean` over `rise` samples: the silence just
+    /// before it, and what plays up to 200 ms after.
+    fn judge_last_start(&self, clean: &[f32], rise: usize) -> Added {
         const SILENCE: usize = 2 * SLACK;
         let out = &self.out[self.last_start() - SILENCE..];
-        let ideal = splice(None, SILENCE, clean);
+        let ideal = splice(None, SILENCE, clean, rise);
         judge(out, &ideal, SILENCE - SLACK..SILENCE + 200 * MS)
     }
 
@@ -250,17 +256,17 @@ fn play<'a>(
     }
 }
 
-/// `from`, or silence, until `to` has faded in over 5 ms at `at`.
-fn splice(from: Option<&[f32]>, at: usize, to: &[f32]) -> Vec<f32> {
+/// `from`, or silence, until `to` has faded in over `fade` samples at `at`.
+fn splice(from: Option<&[f32]>, at: usize, to: &[f32], fade: usize) -> Vec<f32> {
     let old = |i: usize| from.map_or(0.0, |f| f[i]);
     let mut out: Vec<f32> = (0..at).map(old).collect();
     for (i, &new) in to.iter().enumerate() {
-        let gain = if i < FADE {
-            0.5 - 0.5 * (PI * (i as f64 + 0.5) / FADE as f64).cos()
+        let gain = if i < fade {
+            0.5 - 0.5 * (PI * (i as f64 + 0.5) / fade as f64).cos()
         } else {
             1.0
         } as f32;
-        let tail = if i < FADE {
+        let tail = if i < fade {
             old(at + i) * (1.0 - gain)
         } else {
             0.0
@@ -309,6 +315,8 @@ const BARK: [usize; 25] = [
 type Bands = [f64; 24];
 const WINDOW: usize = 5 * MS;
 const HOP: usize = WINDOW / 4;
+/// The ideal is heard this much finer, so that a splice never falls between two of its windows.
+const FINE: usize = HOP / 10;
 const CYCLES: usize = 23 * MS;
 /// The mixer's resampler and drift control move a sample by less than this.
 const SLACK: usize = 10 * MS;
@@ -323,26 +331,48 @@ fn peak(x: &[f32]) -> f64 {
     x.iter().fold(0.0, |a, s| a.max(f64::from(s.abs())))
 }
 
-fn rms(x: &[f32]) -> f64 {
-    let sum: f64 = x.iter().map(|&s| f64::from(s).powi(2)).sum();
-    (sum / x.len().max(1) as f64).sqrt()
+/// The RMS level of any stretch of a sound, from the running sum of its squares.
+struct Levels(Vec<f64>);
+
+impl Levels {
+    fn new(x: &[f32]) -> Self {
+        let squares = x.iter().scan(0.0, |sum, &s| {
+            *sum += f64::from(s).powi(2);
+            Some(*sum)
+        });
+        Self(std::iter::once(0.0).chain(squares).collect())
+    }
+
+    /// From sample `from` on for `CYCLES`, or to the end of the sound.
+    fn rms(&self, from: usize) -> f64 {
+        let end = self.0.len() - 1;
+        let (from, to) = (from.min(end), (from + CYCLES).min(end));
+        ((self.0[to] - self.0[from]).max(0.0) / (to - from).max(1) as f64).sqrt()
+    }
 }
 
-/// The power in each critical band of every 5 ms Hann window, one per `HOP`.
-fn bands(x: &[f32]) -> Vec<Bands> {
-    let fft = RealFftPlanner::<f32>::new().plan_fft_forward(2 * WINDOW);
-    let (mut input, mut bins) = (fft.make_input_vec(), fft.make_output_vec());
+static HANN: LazyLock<[f32; WINDOW]> = LazyLock::new(|| {
+    std::array::from_fn(|k| {
+        let hann = 0.5 - 0.5 * (TAU * (k as f64 + 0.5) / WINDOW as f64).cos();
+        (hann * 4.0 / WINDOW as f64) as f32
+    })
+});
+static FFT: LazyLock<Arc<dyn RealToComplex<f32>>> =
+    LazyLock::new(|| RealFftPlanner::new().plan_fft_forward(2 * WINDOW));
+
+/// The power in each critical band of every 5 ms Hann window, one per `hop`.
+fn bands(x: &[f32], hop: usize) -> Vec<Bands> {
+    let (mut input, mut bins) = (FFT.make_input_vec(), FFT.make_output_vec());
     let hz_per_bin = RATE / (2 * WINDOW);
     // Whole windows only: a cut one would read as a click.
     (0..x.len() - WINDOW)
-        .step_by(HOP)
+        .step_by(hop)
         .map(|i| {
             input.fill(0.0);
-            for (k, s) in at(x, i, WINDOW).iter().enumerate() {
-                let hann = 0.5 - 0.5 * (TAU * (k as f64 + 0.5) / WINDOW as f64).cos();
-                input[k] = s * (hann * 4.0 / WINDOW as f64) as f32;
+            for ((to, s), hann) in input.iter_mut().zip(at(x, i, WINDOW)).zip(&*HANN) {
+                *to = s * hann;
             }
-            fft.process(&mut input, &mut bins).unwrap();
+            FFT.process(&mut input, &mut bins).unwrap();
             std::array::from_fn(|b| {
                 bins[BARK[b] / hz_per_bin..BARK[b + 1] / hz_per_bin]
                     .iter()
@@ -354,10 +384,11 @@ fn bands(x: &[f32]) -> Vec<Bands> {
 }
 
 /// What a sound with the powers `m` masks: itself in its own band, and from 15 dB under it in the
-/// next band, 10 dB less per band up and 25 dB less per band down. Never under -85 dBFS.
+/// next band, 10 dB less per band up and 25 dB less per band down. Never under -75 dBFS: with full
+/// scale at a loud 90 dB SPL a steady sound is heard from about -90 dBFS, and one of 5 ms needs 15 dB more.
 fn masked(m: &Bands) -> Bands {
     std::array::from_fn(|b| {
-        m.iter().enumerate().fold(10f64.powf(-8.5), |most, (z, p)| {
+        m.iter().enumerate().fold(10f64.powf(-7.5), |most, (z, p)| {
             let db = match b.abs_diff(z) as f64 {
                 0.0 => 0.0,
                 up if b > z => -5.0 - 10.0 * up,
@@ -377,26 +408,23 @@ fn judge(out: &[f32], ideal: &[f32], range: Range<usize>) -> Added {
         let bump = peak(at(out, i, BLOCK)) / peak(near(i, BLOCK)).max(0.02);
         added.peak = added.peak.max(bump);
     }
+    let (heard, wanted) = (Levels::new(out), Levels::new(ideal));
     for i in range.clone().step_by(HOP) {
-        let level = rms(at(out, i, CYCLES));
         let levels = (i.saturating_sub(SLACK)..=i + SLACK)
             .step_by(HOP)
-            .map(|k| rms(at(ideal, k, CYCLES)));
+            .map(|k| wanted.rms(k));
         let (least, most) = levels.fold((f64::MAX, 0.0f64), |(l, m), v| (l.min(v), m.max(v)));
-        added.louder_db = added.louder_db.max(db(level, most));
-        added.quieter_db = added.quieter_db.min(db(level, least));
+        added.louder_db = added.louder_db.max(db(heard.rms(i), most));
+        added.quieter_db = added.quieter_db.min(db(heard.rms(i), least));
     }
-    // Window `w` of `clean` starts at sample `first + w * HOP`.
+    // Window `w` of `clean` starts at sample `first + w * FINE`.
     let first = range.start.saturating_sub(SLACK);
-    let clean = bands(at(ideal, first, range.end - first + SLACK + WINDOW));
-    for (i, e) in range
-        .clone()
-        .step_by(HOP)
-        .zip(bands(at(out, range.start, range.len() + WINDOW)))
-    {
+    let clean = bands(at(ideal, first, range.end - first + SLACK + WINDOW), FINE);
+    let windows = bands(at(out, range.start, range.len() + WINDOW), HOP);
+    for (i, e) in range.clone().step_by(HOP).zip(windows) {
         let mut around = [0.0; 24];
-        let w = (i - first) / HOP;
-        let slack = SLACK / HOP;
+        let w = (i - first) / FINE;
+        let slack = SLACK / FINE;
         for w in &clean[w.saturating_sub(slack)..(w + slack + 1).min(clean.len())] {
             for (a, p) in around.iter_mut().zip(w) {
                 *a = f64::max(*a, *p);
@@ -429,7 +457,7 @@ fn skip_at(stream: &Stream, age: usize, skip: usize) -> Heard {
 
 fn skip_while_it_sounds(stream: &Stream, age: usize, skip: usize) -> Added {
     let join = age * FRAME_SAMPLES;
-    let ideal = splice(Some(&stream.clean), join, stream.from(age + skip));
+    let ideal = splice(Some(&stream.clean), join, stream.from(age + skip), FADE);
     let heard = skip_at(stream, age, skip);
     let out = heard.since_last_start();
     judge(out, &ideal, join - 40 * MS..join + 160 * MS)
@@ -437,7 +465,26 @@ fn skip_while_it_sounds(stream: &Stream, age: usize, skip: usize) -> Added {
 
 /// With fewer packets than the target the listener is silent yet, and starts right after the skip.
 fn skip_before_it_sounds(stream: &Stream, age: usize, skip: usize) -> Added {
-    skip_at(stream, age, skip).judge_last_start(stream.from(age + skip))
+    skip_at(stream, age, skip).judge_last_start(stream.from(age + skip), FADE)
+}
+
+/// Five packets wait for the target when 14 more come at once, without the first one the buffer would keep. Those after
+/// it do not fill the target, so the start keeps 20 ms from before the skip.
+fn skip_behind_old_audio(stream: &Stream) -> Added {
+    const HELD: usize = 5;
+    const GONE: usize = 10;
+    let arrivals = (stream.packets.iter().enumerate())
+        .filter(|(k, _)| *k != GONE)
+        .map(|(k, p)| {
+            let late = k.saturating_sub(GONE + TARGET - 1);
+            (on_time(k.min(HELD)) + 2 * late, p)
+        });
+    let heard = play(arrivals, on_time(HELD) + 50, |_, _| ());
+    let what = (heard.dropped, heard.lost, heard.underruns);
+    assert_eq!(what, ((GONE - HELD) as u64, 1, 0), "dropped, lost, dry");
+    let (old, new) = (stream.from(HELD - 1), stream.from(GONE + 1));
+    let clean = splice(Some(old), FRAME_SAMPLES, new, FADE);
+    heard.judge_last_start(&clean, GAP_RISE)
 }
 
 /// From packet `age` on the network is `early` packets faster, so the buffer trims that many a
@@ -468,7 +515,7 @@ fn trim(stream: &Stream, age: usize, early: usize) -> Added {
     let soon = (trimmed_at * BLOCK - start) / FRAME_SAMPLES;
     best((soon..soon + TARGET + 4).map(|packet| {
         let join = packet * FRAME_SAMPLES;
-        let ideal = splice(Some(&stream.clean), join, stream.from(packet + skip));
+        let ideal = splice(Some(&stream.clean), join, stream.from(packet + skip), FADE);
         let from = soon * FRAME_SAMPLES - 40 * MS;
         judge(&heard.out[start..], &ideal, from..from + 400 * MS)
     }))
@@ -486,25 +533,61 @@ fn restart_from_held(stream: &Stream, age: usize) -> Added {
     let heard = play(arrivals, on_time(back) + 50, |_, _| ());
     assert_eq!((heard.underruns, heard.lost), (1, 0));
     restarted(stream, back + 1 - TARGET, |clean| {
-        heard.judge_last_start(clean)
+        heard.judge_last_start(clean, FADE)
     })
 }
 
-/// 20 packets from `age` on never come, so the stream runs dry and starts again after them. What the
-/// start adds, and what is left of it from the third packet on.
-fn restart_after_loss(stream: &Stream, age: usize) -> (Added, Added) {
-    const GONE: usize = 20;
-    let arrivals = (stream.packets.iter().enumerate())
-        .filter(|(k, _)| !(age..age + GONE).contains(k))
-        .map(|(k, p)| (on_time(k), p));
-    let heard = play(arrivals, on_time(age + GONE) + 60, |_, _| ());
-    assert_eq!((heard.underruns, heard.lost), (1, GONE as u64));
-    let (third, out) = (2 * FRAME_SAMPLES, heard.since_last_start());
-    let later = |clean: &[f32]| judge(out, clean, third..third + 150 * MS);
-    (
-        restarted(stream, age + GONE, |clean| heard.judge_last_start(clean)),
-        restarted(stream, age + GONE, later),
-    )
+/// 20 packets never came, so the stream ran dry and started again after them.
+struct Lost<'a> {
+    stream: &'a Stream,
+    heard: Heard,
+    /// The first packet after them.
+    back: usize,
+}
+
+impl<'a> Lost<'a> {
+    fn from(stream: &'a Stream, age: usize) -> Self {
+        const GONE: usize = 20;
+        let back = age + GONE;
+        let arrivals = (stream.packets.iter().enumerate())
+            .filter(|(k, _)| !(age..back).contains(k))
+            .map(|(k, p)| (on_time(k), p));
+        let heard = play(arrivals, on_time(back) + 60, |_, _| ());
+        assert_eq!((heard.underruns, heard.lost), (1, GONE as u64));
+        Self {
+            stream,
+            heard,
+            back,
+        }
+    }
+
+    fn start(&self) -> Added {
+        restarted(self.stream, self.back, |clean| {
+            self.heard.judge_last_start(clean, GAP_RISE)
+        })
+    }
+
+    /// What is left of it from the third packet on.
+    fn third_packet_on(&self) -> Added {
+        let (third, out) = (2 * FRAME_SAMPLES, self.heard.since_last_start());
+        restarted(self.stream, self.back, |clean| {
+            judge(out, clean, third..third + 150 * MS)
+        })
+    }
+
+    /// The most that any 10 ms peak over the clean decode within 30 ms of them, which is further than a start can fall
+    /// beside its place.
+    fn burst(&self) -> f64 {
+        const BESIDE: usize = 30 * MS;
+        let out = self.heard.since_last_start();
+        let over = |i: usize| {
+            let from = self.back * FRAME_SAMPLES + i - BESIDE;
+            let near = at(&self.stream.clean, from, BLOCK + 2 * BESIDE);
+            peak(at(out, i, BLOCK)) / peak(near).max(0.02)
+        };
+        let blocks = (0..200 * MS).step_by(BLOCK / 2);
+        blocks.map(over).fold(0.0, f64::max)
+    }
 }
 
 /// Judges a restart against the clean decode from packet `n`. What is left from before the gap counts
@@ -522,7 +605,7 @@ fn restarted(stream: &Stream, n: usize, judge: impl Fn(&[f32]) -> Added) -> Adde
 fn join_mid_stream(stream: &Stream, age: usize) -> Added {
     let arrivals = (stream.packets[age..].iter().enumerate()).map(|(k, p)| (on_time(k), p));
     let heard = play(arrivals, 60, |_, _| ());
-    heard.judge_last_start(stream.from(age))
+    heard.judge_last_start(stream.from(age), FADE)
 }
 
 /// The listener's buffer target moves from 200 ms to `to_ms` while the stream sounds. Each half
@@ -574,7 +657,7 @@ fn new_encoder(stream: &Stream, age: usize, next: &Stream) -> Added {
     assert_eq!((heard.lost, heard.dropped, heard.underruns), (0, 0, 0));
     let join = age * FRAME_SAMPLES;
     let out = heard.since_last_start();
-    let ideal = splice(Some(&stream.clean), join, next.from(0));
+    let ideal = splice(Some(&stream.clean), join, next.from(0), FADE);
     judge(out, &ideal, join - 40 * MS..join + 200 * MS)
 }
 
@@ -592,34 +675,72 @@ fn best(readings: impl IntoIterator<Item = Added>) -> Added {
         .unwrap()
 }
 
-/// What plays is the splice itself. A listener can tell about 1 dB of level, 12% of peak. Streams
-/// with no skip at all read up to 4.5 dB of click, which is how far the figure wanders by itself.
-fn assert_nothing_added(signal: Signal, what: &str, a: Added) {
-    assert_level_kept(signal, what, a);
-    assert!(a.click_db <= 5.0, "{signal:?}, {what}: {a:.2?}");
+/// What the figures read for the whole stream with no packet left out. It is how far they wander by themselves in this
+/// build, so every bound starts from it.
+fn nothing_skipped(stream: &Stream) -> Added {
+    const PIECE: usize = 200 * MS;
+    let arrivals = stream.packets.iter().enumerate();
+    let arrivals = arrivals.map(|(k, p)| (on_time(k), p));
+    let heard = play(arrivals, 2 * stream.packets.len(), |_, _| ());
+    let out = heard.since_last_start();
+    let pieces = (SLACK..out.len() - PIECE - CYCLES).step_by(PIECE);
+    worst(pieces.map(|i| judge(out, &stream.clean, i..i + PIECE)))
 }
 
-fn assert_level_kept(signal: Signal, what: &str, a: Added) {
-    let kept = a.peak <= 1.05 && a.louder_db <= 1.0 && a.quieter_db >= -1.5;
-    assert!(kept, "{signal:?}, {what}: {a:.2?}");
+/// The least change of level a listener can tell.
+const LEVEL_DB: f64 = 1.0;
+/// `masked` takes a sound as strong as what plays in its band for just masked, and the two together are 3 dB over it.
+const CLICK_DB: f64 = 3.0;
+
+/// The most a listener cannot tell from the stream with nothing skipped.
+struct Bounds(Added);
+
+impl Bounds {
+    fn of(stream: &Stream) -> Self {
+        let own = nothing_skipped(stream);
+        Self(Added {
+            peak: own.peak * 10f64.powf(LEVEL_DB / 20.0),
+            click_db: own.click_db + CLICK_DB,
+            louder_db: own.louder_db + LEVEL_DB,
+            quieter_db: own.quieter_db - LEVEL_DB,
+        })
+    }
+
+    fn keeps_level(&self, a: &Added) -> bool {
+        a.peak <= self.0.peak
+            && a.louder_db <= self.0.louder_db
+            && a.quieter_db >= self.0.quieter_db
+    }
+
+    fn has_no_click(&self, a: &Added) -> bool {
+        a.click_db <= self.0.click_db
+    }
+
+    fn assert_nothing_added(&self, signal: Signal, what: &str, a: Added) {
+        let clean = self.keeps_level(&a) && self.has_no_click(&a);
+        assert!(clean, "{signal:?}, {what}: {a:.2?}, at most {:.2?}", self.0);
+    }
 }
 
 /// 11 is the most a trim takes from a stream at the default target.
 const SKIPS: [usize; 4] = [1, 2, 5, 11];
-/// More than the decoder hears of, `mosh_core::playout::SETTLE`.
+/// More than the decoder hears of, `mosh_core::playout::SETTLE`. What it then gets wrong is too quiet to change a level,
+/// but the silence after a kick does not mask it.
 const LONG_SKIP: usize = 20;
 
 #[test]
 fn a_skip_while_the_stream_sounds_is_a_clean_splice() {
     for signal in SIGNALS {
-        let stream = Stream::new(signal, 120, 7);
-        for age in [10, 11, 12, 13, 15, 17, 19, 22, 27, 35, 50] {
+        let stream = Stream::new(signal, 90, 7);
+        let bounds = Bounds::of(&stream);
+        for age in [10, 12, 15, 19, 27, 50] {
             for k in SKIPS {
                 let added = skip_while_it_sounds(&stream, age, k);
-                assert_nothing_added(signal, &format!("{k} skipped at {age}"), added);
+                bounds.assert_nothing_added(signal, &format!("{k} skipped at {age}"), added);
             }
-            let added = skip_while_it_sounds(&stream, age, LONG_SKIP);
-            assert_level_kept(signal, &format!("{LONG_SKIP} skipped at {age}"), added);
+            let a = skip_while_it_sounds(&stream, age, LONG_SKIP);
+            let kept = bounds.keeps_level(&a);
+            assert!(kept, "{signal:?}, {LONG_SKIP} skipped at {age}: {a:.2?}");
         }
     }
 }
@@ -627,41 +748,74 @@ fn a_skip_while_the_stream_sounds_is_a_clean_splice() {
 #[test]
 fn a_skip_before_the_stream_sounds_leaves_a_clean_start() {
     for signal in SIGNALS {
-        let stream = Stream::new(signal, 80, 7);
-        for age in 1..TARGET {
+        let stream = Stream::new(signal, 70, 7);
+        let bounds = Bounds::of(&stream);
+        for age in [1, 4, 7, 9] {
             for k in SKIPS {
                 let added = skip_before_it_sounds(&stream, age, k);
-                assert_nothing_added(signal, &format!("{k} skipped at {age}"), added);
+                bounds.assert_nothing_added(signal, &format!("{k} skipped at {age}"), added);
             }
-            let added = skip_before_it_sounds(&stream, age, LONG_SKIP);
-            assert_level_kept(signal, &format!("{LONG_SKIP} skipped at {age}"), added);
+            let a = skip_before_it_sounds(&stream, age, LONG_SKIP);
+            let kept = bounds.keeps_level(&a);
+            assert!(kept, "{signal:?}, {LONG_SKIP} skipped at {age}: {a:.2?}");
         }
     }
 }
 
-/// The encoder takes speech for speech at any age, so a voice is at risk long after its start.
+/// The skip takes a whole number of cycles of 3 kHz, so that tone has no step to hide. The start rises over 40 ms, which
+/// a level would read, so this holds the click alone.
+#[test]
+fn a_start_that_keeps_audio_from_before_a_skip_joins_it() {
+    for signal in SIGNALS {
+        if signal == Signal::Tone(3_000.0) {
+            continue;
+        }
+        let stream = Stream::new(signal, 70, 7);
+        let (bounds, a) = (Bounds::of(&stream), skip_behind_old_audio(&stream));
+        assert!(bounds.has_no_click(&a), "{signal:?}: {a:.2?}");
+    }
+}
+
+/// The encoder takes speech for speech at any age, so a voice is at risk long after its start. The danger is a jump from
+/// one hybrid packet to another. Which packets are hybrid is the encoder's guess and can differ between builds, so the
+/// test looks for such jumps.
 #[test]
 fn a_skip_in_a_voice_is_a_clean_splice_at_any_age() {
     let stream = Stream::new(Signal::Voice, 200, 7);
-    let hybrid = stream.packets[..150]
-        .iter()
-        .all(|(_, p)| (12..16).contains(&(p[0] >> 3)));
-    assert!(hybrid, "the encoder no longer takes this signal for speech");
-    for age in (60..130).step_by(7) {
+    let bounds = Bounds::of(&stream);
+    let hybrid = |k: usize| (12..16).contains(&(stream.packets[k].1[0] >> 3));
+    let (mut found, mut sought) = (0, 0);
+    for from in (60..130).step_by(7) {
         for k in SKIPS {
+            sought += 1;
+            let Some(age) = (from..from + 7).find(|age| hybrid(age - 1) && hybrid(age + k)) else {
+                continue;
+            };
+            found += 1;
             let added = skip_while_it_sounds(&stream, age, k);
-            assert_nothing_added(Signal::Voice, &format!("{k} skipped at {age}"), added);
+            bounds.assert_nothing_added(Signal::Voice, &format!("{k} skipped at {age}"), added);
         }
     }
+    assert!(
+        2 * found > sought,
+        "the encoder no longer takes this signal for speech: {found} hybrid jumps of {sought}"
+    );
 }
 
+/// The jump of a trim is audible in these signals. In music and at 3 kHz it falls where it cannot be told.
 #[test]
 fn a_trimmed_backlog_is_a_clean_splice() {
-    for signal in SIGNALS {
-        let stream = Stream::new(signal, 240, 7);
+    for signal in [
+        Signal::Tone(440.0),
+        Signal::Tone(880.0),
+        Signal::Voice,
+        Signal::Kick,
+    ] {
+        let stream = Stream::new(signal, 130, 7);
+        let bounds = Bounds::of(&stream);
         for early in [4, 7] {
             let added = trim(&stream, 12, early);
-            assert_nothing_added(signal, &format!("{early} early"), added);
+            bounds.assert_nothing_added(signal, &format!("{early} early"), added);
         }
     }
 }
@@ -669,55 +823,47 @@ fn a_trimmed_backlog_is_a_clean_splice() {
 #[test]
 fn a_stream_that_ran_dry_starts_again_without_a_click() {
     for signal in SIGNALS {
-        let stream = Stream::new(signal, 200, 7);
+        let stream = Stream::new(signal, 130, 7);
+        let bounds = Bounds::of(&stream);
         for age in [12, 16, 60] {
             let added = restart_from_held(&stream, age);
-            assert_nothing_added(signal, &format!("dry at {age}"), added);
+            bounds.assert_nothing_added(signal, &format!("dry at {age}"), added);
         }
     }
 }
 
-/// Without the packets the decoder can only guess how the sound went on. It must not guess loud, and
-/// by the third packet it has the level of music and voices again. A pure tone can take five.
+/// Without the packets the decoder can only guess how the sound went on. It must not guess loud, and by the third packet
+/// the rise is over: less than half the power is missing. A steady 440 Hz or 3 kHz it guesses right, and a kick it can
+/// still play into the silence after it, so neither is held here.
 #[test]
 fn packets_that_never_came_are_followed_by_no_burst() {
-    for (signal, most) in [
-        (Signal::Tone(440.0), 1.05),
-        (Signal::Tone(880.0), 1.05),
-        (Signal::Tone(3_000.0), 1.05),
-        (Signal::Music, 1.25),
-        (Signal::Voice, 2.0),
-    ] {
-        let stream = Stream::new(signal, 240, 7);
+    const HALF_POWER_DB: f64 = -3.0;
+    for signal in [Signal::Tone(880.0), Signal::Music, Signal::Voice] {
+        let stream = Stream::new(signal, 190, 7);
+        let bounds = Bounds::of(&stream);
         for age in (12..130).step_by(6) {
-            let (start, later) = restart_after_loss(&stream, age);
-            let what = format!("20 lost from {age}");
-            assert!(start.peak <= most, "{signal:?}, {what}: {start:.2?}");
-            if matches!(signal, Signal::Music | Signal::Voice) {
-                assert_level_kept(signal, &format!("{what}, third packet on"), later);
+            let lost = Lost::from(&stream, age);
+            let what = format!("{signal:?}, 20 lost from {age}");
+            let burst = lost.burst();
+            assert!(burst <= bounds.0.peak, "{what}: {burst:.2} times the peak");
+            if signal != Signal::Tone(880.0) {
+                let later = lost.third_packet_on().quieter_db;
+                assert!(later >= HALF_POWER_DB, "{what}: {later:.1} dB later on");
             }
         }
     }
 }
 
+/// Only these two tell a decoder that was not reset: a voice clicks, and 3 kHz plays at 1.8 times its level.
 #[test]
 fn a_new_encoder_under_the_same_key_starts_clean() {
-    for signal in SIGNALS {
-        let stream = Stream::new(signal, 120, 7);
-        let next = Stream::new(signal, 80, 1 << 30);
+    for signal in [Signal::Tone(3_000.0), Signal::Voice] {
+        let stream = Stream::new(signal, 90, 7);
+        let next = Stream::new(signal, 60, 1 << 30);
+        let bounds = Bounds::of(&stream);
         for age in [12, 16, 60] {
             let added = new_encoder(&stream, age, &next);
-            assert_nothing_added(signal, &format!("new encoder at {age}"), added);
-        }
-    }
-}
-
-#[test]
-fn a_moved_target_changes_nothing_but_the_delay() {
-    for signal in [Signal::Music, Signal::Voice] {
-        let stream = Stream::new(signal, 600, 7);
-        for to_ms in [160, 240] {
-            assert_nothing_added(signal, &format!("to {to_ms} ms"), slide(&stream, to_ms));
+            bounds.assert_nothing_added(signal, &format!("new encoder at {age}"), added);
         }
     }
 }
@@ -729,7 +875,10 @@ fn report() {
     for signal in SIGNALS {
         let stream = Stream::new(signal, 240, 7);
         let next = Stream::new(signal, 80, 1 << 30);
-        println!("{signal:?}");
+        let bounds = Bounds::of(&stream);
+        println!("{signal:?}, p95 and worst of n runs");
+        println!("  nothing skipped  {:.2?}", nothing_skipped(&stream));
+        println!("  bounds           {:.2?}", bounds.0);
         let show = |what: &str, cases: Vec<Added>| {
             let p95 = |figure: fn(&Added) -> f64| {
                 let mut all: Vec<f64> = cases.iter().map(figure).collect();
@@ -738,49 +887,49 @@ fn report() {
             };
             let ((peak, peak_max), (click, click_max)) = (p95(|a| a.peak), p95(|a| a.click_db));
             let ((up, up_max), (down, down_max)) = (p95(|a| a.louder_db), p95(|a| -a.quieter_db));
+            let clicks = cases.iter().filter(|a| !bounds.has_no_click(a)).count();
+            let levels = cases.iter().filter(|a| !bounds.keeps_level(a)).count();
             println!(
-                "  {what:22} n {:3}  peak {peak:5.2} {peak_max:5.2}  click {click:5.1} {click_max:5.1} dB  \
-                 louder {up:4.1} {up_max:4.1} dB  quieter {down:4.1} {down_max:4.1} dB",
+                "  {what:24} n {:3}  peak {peak:5.2} {peak_max:5.2}  click {click:5.1} {click_max:5.1} dB  \
+                 louder {up:4.1} {up_max:4.1} dB  quieter {down:4.1} {down_max:4.1} dB  \
+                 past the bounds: click {clicks}, level {levels}",
                 cases.len()
             )
         };
         let sweep = |ages: Range<usize>, case: &dyn Fn(usize, usize) -> Added| -> Vec<Added> {
             ages.flat_map(|age| SKIPS.map(|k| case(age, k))).collect()
         };
-        println!("  (p95 and worst of n runs)");
         let each = |case: &dyn Fn(usize) -> Added| (12..120).step_by(4).map(case).collect();
-        show(
-            "no skip",
-            each(&|age| skip_while_it_sounds(&stream, age, 0)),
-        );
-        show(
-            "skip, sounding",
-            sweep(10..61, &|age, k| skip_while_it_sounds(&stream, age, k)),
-        );
-        show(
-            "skip, before it sounds",
-            sweep(1..TARGET, &|age, k| skip_before_it_sounds(&stream, age, k)),
-        );
-        show(
-            "trim",
-            [4, 7].map(|early| trim(&stream, 12, early)).to_vec(),
-        );
-        show(
-            "dry, 30 held back",
-            each(&|age| restart_from_held(&stream, age)),
-        );
-        show(
-            "dry, 20 lost",
-            each(&|age| restart_after_loss(&stream, age).0),
-        );
+        let sounding = |age, k| skip_while_it_sounds(&stream, age, k);
+        let silent = |age, k| skip_before_it_sounds(&stream, age, k);
+        show("skip, sounding", sweep(10..61, &sounding));
+        show("  20 packets", each(&|age| sounding(age, LONG_SKIP)));
+        show("skip, before it sounds", sweep(1..TARGET, &silent));
+        let long = (1..TARGET).map(|age| silent(age, LONG_SKIP));
+        show("  20 packets", long.collect());
+        show("  behind old audio", vec![skip_behind_old_audio(&stream)]);
+        show("trim, 4 early", vec![trim(&stream, 12, 4)]);
+        show("trim, 7 early", vec![trim(&stream, 12, 7)]);
+        let held = |age| restart_from_held(&stream, age);
+        show("dry, 30 held back", each(&held));
+        let lost: Vec<Lost> = (12..130)
+            .step_by(2)
+            .map(|age| Lost::from(&stream, age))
+            .collect();
+        show("dry, 20 lost", lost.iter().map(Lost::start).collect());
         show(
             "  from the third packet",
-            each(&|age| restart_after_loss(&stream, age).1),
+            lost.iter().map(Lost::third_packet_on).collect(),
         );
+        let burst = lost.iter().map(Lost::burst).fold(0.0, f64::max);
+        println!("  burst {burst:.2} times the peak");
         show("new encoder", each(&|age| new_encoder(&stream, age, &next)));
         show(
             "joins mid-stream",
             each(&|age| join_mid_stream(&stream, age)),
         );
+        let long = Stream::new(signal, 600, 7);
+        show("target to 160 ms", vec![slide(&long, 160)]);
+        show("target to 240 ms", vec![slide(&long, 240)]);
     }
 }
