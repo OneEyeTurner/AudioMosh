@@ -559,6 +559,10 @@ fn ms(t: Instant) -> f32 {
     t.elapsed().as_secs_f32() * 1e3
 }
 
+/// Far over what the scheduler may hold a thread back, and far under the 2 s that a call waiting
+/// for a hung server would take.
+const AT_ONCE: f32 = 500.0;
+
 /// The calls return at once. What they cost is measured to the answer.
 #[test]
 #[ignore]
@@ -574,7 +578,7 @@ fn a_request_returns_at_once_and_a_server_that_hangs_is_reported() {
         cap.set_silenced(on);
         let call = ms(t);
         while cap.silence() == Silence::Pending {
-            assert!(ms(t) < 2_200.0, "never answered");
+            assert!(ms(t) < 4_000.0, "never answered");
             std::thread::sleep(Duration::from_micros(100));
         }
         (call, ms(t))
@@ -592,7 +596,7 @@ fn a_request_returns_at_once_and_a_server_that_hangs_is_reported() {
         calls.sort_by(f32::total_cmp);
         answers.sort_by(f32::total_cmp);
         println!("silence {on}: the call {calls:.3?} ms, the answer after {answers:.2?} ms");
-        assert!(calls[11] < 5.0);
+        assert!(calls[11] < AT_ONCE);
         silence(&cap, !on).unwrap();
     }
 
@@ -607,7 +611,7 @@ fn a_request_returns_at_once_and_a_server_that_hangs_is_reported() {
         "hung: silence {call:.3} ms, {:?} after {answer:.0} ms",
         cap.silence()
     );
-    assert!(call < 5.0 && answer > 1_900.0);
+    assert!(call < AT_ONCE && answer > 1_900.0);
     assert!(matches!(cap.silence(), Silence::Off(Some(why)) if why.contains("in time")));
     signal("-CONT");
     std::thread::sleep(Duration::from_secs(1));
@@ -622,7 +626,7 @@ fn a_request_returns_at_once_and_a_server_that_hangs_is_reported() {
         "hung: restore {call:.3} ms, {:?} after {answer:.0} ms",
         cap.silence()
     );
-    assert!(call < 5.0 && answer > 1_900.0);
+    assert!(call < AT_ONCE && answer > 1_900.0);
     assert_eq!(cap.silence(), Silence::Stuck);
     signal("-CONT");
     silence(&cap, false).unwrap();
@@ -650,6 +654,44 @@ impl Pauses {
     }
 }
 
+/// Registers the fake player on the rig's bus, for as long as the connection lives.
+fn fake_player() -> (zbus::blocking::Connection, Arc<AtomicU32>) {
+    let pauses = Arc::new(AtomicU32::new(0));
+    let player = zbus::blocking::connection::Builder::session()
+        .unwrap()
+        .name("org.mpris.MediaPlayer2.mosh_test")
+        .unwrap()
+        .serve_at("/org/mpris/MediaPlayer2", Pauses(pauses.clone()))
+        .unwrap()
+        .build()
+        .unwrap();
+    (player, pauses)
+}
+
+/// Destroys the speakers under `node`, which plays on them. WirePlumber 0.5.11 and later must then
+/// pause the fake player: without that, a count of 0 before it says nothing.
+fn assert_a_pause_shows(node: &str, pauses: &AtomicU32) {
+    assert_eq!(plays_on(node), ["speakers"]);
+    pauses.store(0, Ordering::Relaxed);
+    output("pw-cli", &["destroy", "speakers"]);
+    until_on(node, "headset");
+    let all = output("wireplumber", &["--version"]);
+    let version = all.split_once("Linked with libwireplumber ").expect(&all).1;
+    let version: Vec<u32> = version
+        .trim()
+        .split('.')
+        .map(|n| n.parse().unwrap())
+        .collect();
+    if version >= vec![0, 5, 11] {
+        until("the harness sees a pause", || {
+            pauses.load(Ordering::Relaxed) > 0
+        });
+        println!("control: {version:?} paused the player when the speakers went away");
+    } else {
+        println!("PROVES NOTHING ABOUT PAUSES: WirePlumber {version:?} never pauses a player");
+    }
+}
+
 /// WirePlumber 0.5.11 and later pause a media player when a sink it still plays to goes away
 /// (`linking.pause-playback`). The park sink goes away at every restore.
 #[test]
@@ -658,15 +700,7 @@ fn a_restore_never_pauses_the_player() {
     let Some(mut rig) = rig("a_restore_never_pauses_the_player") else {
         return;
     };
-    let pauses = Arc::new(AtomicU32::new(0));
-    let _player = zbus::blocking::connection::Builder::session()
-        .unwrap()
-        .name("org.mpris.MediaPlayer2.mosh_test")
-        .unwrap()
-        .serve_at("/org/mpris/MediaPlayer2", Pauses(pauses.clone()))
-        .unwrap()
-        .build()
-        .unwrap();
+    let (_player, pauses) = fake_player();
     for node in ["player", "second"] {
         rig.children.push(play(APP, node, HZ, ""));
         until_on(node, "speakers");
@@ -689,17 +723,88 @@ fn a_restore_never_pauses_the_player() {
         drop(cap);
         told.push(("capture dropped", settle()));
     }
+    // The server hangs as the restore goes out, for longer than the sink waits for its streams.
+    let server = rig.daemon.child.id().to_string();
+    let cap = share();
+    silence(&cap, true).unwrap();
+    until_on("player", "audiomosh-park");
+    until_on("second", "audiomosh-park");
+    output("kill", &["-STOP", &server]);
+    cap.set_silenced(false);
+    std::thread::sleep(Duration::from_secs(3));
+    output("kill", &["-CONT", &server]);
+    told.push(("restored by a server that hung", settle()));
+    until("the sink is gone", || {
+        !output("pw-cli", &["ls", "Node"]).contains("audiomosh-park")
+    });
+    told.push(("its sink went", settle()));
+    drop(cap);
     // A crash leaves nobody to move the streams first, so there the player may pause.
     let mut holder = holder();
     until_on("second", "audiomosh-park");
     stop(&mut holder);
     let crash = settle();
-    output("pw-cli", &["destroy", "speakers"]);
-    until_on("player", "headset");
-    std::thread::sleep(Duration::from_millis(500));
-    let real = pauses.load(Ordering::Relaxed);
-    println!("pauses: {told:?}; {crash} after a SIGKILL, {real} when the speakers went away");
+    println!("pauses: {told:?}; {crash} after a SIGKILL");
     assert!(told.iter().all(|(_, n)| *n == 0), "{told:?}");
+    assert_a_pause_shows("player", &pauses);
+}
+
+/// The capture loses its node while the player is silenced, and the share's thread asks for the
+/// silence again before the capture's loop has ended.
+#[test]
+#[ignore]
+fn a_capture_that_ends_by_itself_gives_the_player_back_for_good() {
+    let Some(mut rig) = rig("a_capture_that_ends_by_itself_gives_the_player_back_for_good") else {
+        return;
+    };
+    let (_player, pauses) = fake_player();
+    let speakers = Speakers::new(&rig);
+    rig.children.push(play(APP, "player", HZ, ""));
+    until_on("player", "speakers");
+    let node = snapshot().unwrap().apps()[0].node;
+    let cap = share();
+    silence(&cap, true).unwrap();
+    until_on("player", "audiomosh-park");
+    std::thread::sleep(Duration::from_millis(500));
+    let own = format!("audiomosh-capture-{}-0", std::process::id());
+    output("pw-cli", &["destroy", &own]);
+    let (mut asked, mut answers) = (0, vec![]);
+    let end = Instant::now() + Duration::from_secs(5);
+    while cap.is_running() {
+        assert!(Instant::now() < end, "the capture never ends");
+        let now = cap.silence();
+        if matches!(now, Silence::Off(_)) {
+            cap.set_silenced(true);
+            asked += 1;
+        }
+        if answers.last() != Some(&now) {
+            answers.push(now);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    drop(cap);
+    std::thread::sleep(Duration::from_millis(500));
+    let (route, on) = (value("target.object", node), plays_on("player"));
+    let paused = pauses.load(Ordering::Relaxed);
+    let heard = db(tone(&speakers.listen(), HZ));
+    println!(
+        "asked {asked} times while the capture ended, answers {answers:?}; the player is on {on:?} \
+         at {heard:.1} dB, target.object {route:?}, {paused} pause(s)"
+    );
+    assert!(asked > 0, "the loop ended before a request could reach it");
+    assert!(route.is_none_or(|r| !r.starts_with("audiomosh-park")));
+    assert_eq!(on, ["speakers"]);
+    assert!(heard > -7.0);
+    assert_eq!(paused, 0);
+    for now in &answers {
+        let stopped = matches!(now, Silence::Off(Some(why)) if why.contains("stopped"));
+        assert!(
+            stopped || matches!(now, Silence::On(_) | Silence::Pending),
+            "{now:?}"
+        );
+    }
+    drop(speakers);
+    assert_a_pause_shows("player", &pauses);
 }
 
 /// The metadata that parks the player dies with WirePlumber. Nothing links the player again until

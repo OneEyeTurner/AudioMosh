@@ -58,6 +58,7 @@ const PARK_PRIORITY: &str = "-10000";
 /// How long the server has to answer a request to silence or restore the apps.
 const ANSWER: Duration = Duration::from_secs(2);
 const NO_ANSWER: &str = "the PipeWire server did not answer in time";
+const STOPPED: &str = "the capture has stopped";
 /// The answers a request to silence waits for. The first two bring the globals, then the info of
 /// those the watch bound: a capture that just opened knows its apps and a Discord share only
 /// then. The third comes after the park sink, the last after the streams' moves.
@@ -69,8 +70,12 @@ const TICK: Duration = Duration::from_millis(50);
 /// How long a park sink outlives the last link to it. WirePlumber 0.5 pauses the media players
 /// that it thinks still play to a sink that goes away, and learns of a removed link late.
 const EMPTY: Duration = Duration::from_millis(100);
-/// How long a park sink waits for its streams to leave.
+/// How long a park sink waits for its streams to leave, once the server has answered the restore.
 const LEAVE: Duration = Duration::from_secs(1);
+/// How long a park sink waits for that answer. A server that hangs would else get the restore and
+/// the sink's end in one go, and WirePlumber 0.5 pause the players. So no sink outlives its restore
+/// by more than `HUNG` and `LEAVE` together, 11 s, and a tick.
+const HUNG: Duration = Duration::from_secs(10);
 
 impl From<pw::Error> for CaptureError {
     fn from(e: pw::Error) -> Self {
@@ -569,8 +574,11 @@ struct Request {
 struct Leaving {
     name: String,
     sink: pw::node::Node,
+    /// The sync sent after the restore, until the server answers it.
+    restore: Option<AsyncSeq>,
     /// Since when nothing plays to it.
     empty: Option<Instant>,
+    /// When it goes whatever plays to it.
     until: Instant,
 }
 
@@ -584,6 +592,8 @@ struct State {
     park: Option<(Park, pw::node::Node)>,
     leaving: Vec<Leaving>,
     request: Option<Request>,
+    /// The loop is about to return, so nothing may be silenced any more.
+    ended: bool,
     /// What [`Capture::silence`](super::Capture::silence) reads.
     answers: Arc<Mutex<Answers>>,
     core: pw::core::CoreRc,
@@ -645,6 +655,11 @@ impl State {
 
     /// Starts on a request, which takes the place of one still unanswered.
     fn ask(&mut self, id: u64, on: bool) {
+        if self.ended {
+            // `end` has restored the apps, and nobody would undo another silence.
+            self.answers.lock().unwrap().answered = id;
+            return;
+        }
         if !on {
             self.unpark(None);
             self.now(Silence::Off(None));
@@ -668,6 +683,11 @@ impl State {
 
     /// The server has answered sync `seq`.
     fn done(&mut self, seq: AsyncSeq) {
+        if let Some(l) = self.leaving.iter_mut().find(|l| l.restore == Some(seq)) {
+            l.restore = None;
+            l.until = Instant::now() + LEAVE;
+            return;
+        }
         let Some(r) = self.request.as_mut().filter(|r| r.seq == Some(seq)) else {
             return;
         };
@@ -714,6 +734,10 @@ impl State {
             self.answer();
         }
         for mut l in std::mem::take(&mut self.leaving) {
+            if l.restore.is_some() && now < l.until {
+                self.leaving.push(l);
+                continue;
+            }
             let mut sinks = self.graph.sinks.iter();
             let node = sinks.find(|(_, s)| s.name == l.name).map(|(id, _)| id);
             let played = node.is_some_and(|id| self.graph.feeds.values().any(|to| to == id));
@@ -727,10 +751,12 @@ impl State {
         }
     }
 
-    /// Gives the apps back, and lets no request silence them again.
+    /// Gives the apps back, and refuses every request from now on.
     fn end(&mut self) {
-        self.request = None;
-        self.unpark(None);
+        self.ended = true;
+        self.unpark(Some(STOPPED.into()));
+        self.now(Silence::Off(Some(STOPPED.into())));
+        self.answer();
     }
 
     /// Silences the captured apps, or says why it cannot. Changes nothing when they are silenced.
@@ -804,11 +830,14 @@ impl State {
         let writes = park.restore(&mut self.graph.routes);
         self.write(&writes);
         if self.graph.metadata.is_some() {
+            let restore = self.core.sync(0).ok();
+            let wait = if restore.is_some() { HUNG } else { LEAVE };
             self.leaving.push(Leaving {
                 name,
                 sink,
+                restore,
                 empty: None,
-                until: Instant::now() + LEAVE,
+                until: Instant::now() + wait,
             });
         } else {
             // No session manager is there to move the streams, or to pause their players.
@@ -1307,6 +1336,7 @@ fn run(
         park: None,
         leaving: vec![],
         request: None,
+        ended: false,
         answers,
         core: core.clone(),
         target,
@@ -1383,7 +1413,7 @@ impl Handle {
             Silence::Off(why) if a.asked == a.answered => Silence::Off(why.clone()),
             // The loop restored everything when it ended. If it panicked, the sink went with its
             // connection.
-            _ if !running => Silence::Off(Some("the capture has stopped".into())),
+            _ if !running => Silence::Off(Some(STOPPED.into())),
             _ if a.asked != a.answered => Silence::Pending,
             now => now.clone(),
         }

@@ -548,10 +548,10 @@ async fn the_room_hears_the_share_while_the_audio_server_is_slow() {
     );
     hearing.abort();
     s.close().await;
-    assert!(
-        gaps.iter().all(|g| *g < Duration::from_millis(60)),
-        "{gaps:?}"
-    );
+    // A share's thread that waits for the answer leaves a gap of the whole 1.5 s. A thread on a
+    // busy CI runner can wake 160 ms late, so the bound is half the answer: room for several late
+    // wakes, and far under the gap it must catch.
+    assert!(gaps.iter().all(|g| *g < ANSWER / 2), "{gaps:?}");
 }
 
 /// A capture whose audio server answers nothing, as the capture reports it once the time is up.

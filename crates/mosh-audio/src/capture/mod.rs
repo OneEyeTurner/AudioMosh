@@ -194,7 +194,8 @@ pub enum Silence {
 }
 
 /// A running capture. Dropping it stops the capture and removes every link it made. While the
-/// apps are silenced that takes about 0.2 s, in which they get their sound back.
+/// apps are silenced that takes about 0.2 s, in which they get their sound back, and longer while
+/// the audio server hangs.
 pub struct Capture {
     rx: rtrb::Consumer<f32>,
     dropped: Arc<AtomicU64>,
