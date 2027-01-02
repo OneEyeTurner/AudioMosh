@@ -91,6 +91,11 @@ impl OpusDecoder {
     pub fn conceal(&mut self, out: &mut [f32; FRAME_LEN]) -> Result<(), CodecError> {
         self.run(&[], out, false)
     }
+
+    /// Forgets every packet so far, for a stream that starts over with a new encoder.
+    pub fn reset(&mut self) -> Result<(), CodecError> {
+        Ok(self.dec.reset_state()?)
+    }
 }
 
 /// Tone helpers shared by the crate's tests.

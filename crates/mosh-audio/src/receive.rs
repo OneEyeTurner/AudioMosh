@@ -34,6 +34,18 @@ fn whole_packets(frames: usize) -> u32 {
 /// A gain change takes this long to arrive, so a slider dragged by hand does not click.
 pub const GAIN_RAMP_MS: u32 = 20;
 const MIX_CEILING: f32 = 1.0;
+/// The sound before a skip fades into the sound after it over 5 ms, and a stream rises from silence in as long. Longer
+/// starts to let in an attack that the skip cuts short, shorter clicks on a steady tone.
+const SPLICE_FRAMES: usize = SAMPLE_RATE as usize / 200;
+/// A silent stream whose last packets never came rises over 40 ms instead: without them the decoder can play its first
+/// two frames at several times their level.
+const GAP_RISE_FRAMES: usize = 2 * FRAME_SAMPLES;
+
+/// The share of the new sound in frame `i` of a fade over `frames`.
+fn fade_in(i: usize, frames: usize) -> f32 {
+    let turn = (i as f32 + 0.5) / frames as f32;
+    0.5 - 0.5 * (std::f32::consts::PI * turn).cos()
+}
 
 #[derive(Debug, Clone, Copy)]
 struct GainRamp {
@@ -109,6 +121,10 @@ pub struct StreamPlayer {
     decoder: OpusDecoder,
     /// Interleaved 48 kHz stereo, oldest first.
     queue: VecDeque<f32>,
+    /// What would have played next where the packets being skipped begin. It fades into the next frame that plays.
+    tail: Option<[f32; SPLICE_FRAMES * CHANNELS]>,
+    /// The frames over which a silent stream next rises to its level.
+    rise: usize,
     drift: DriftController,
     resampler: Async<f32>,
     /// The fill the drift controller steers to, in frames.
@@ -148,6 +164,8 @@ impl StreamPlayer {
             jitter: JitterBuffer::new(whole_packets(TARGET_FRAMES)),
             decoder: OpusDecoder::new()?,
             queue: VecDeque::with_capacity((TARGET_FRAMES + 2 * FRAME_SAMPLES) * CHANNELS),
+            tail: None,
+            rise: SPLICE_FRAMES,
             drift: DriftController::new(TARGET_FRAMES, SAMPLE_RATE),
             target: TARGET_FRAMES,
             cap: whole_packets(TARGET_FRAMES),
@@ -225,22 +243,45 @@ impl StreamPlayer {
         }
     }
 
-    /// Decodes until the queue holds the cap plus one frame, or the jitter buffer has nothing ready.
+    /// Decodes until the queue holds the cap plus one frame, or the jitter buffer has nothing ready. The decoder also
+    /// hears the packets a skip leaves out, at most [`SETTLE`](mosh_core::playout::SETTLE) and one of them, because
+    /// each packet says only how the sound moved on from the one before.
     fn decode_ahead(&mut self) {
         while self.queue.len() / CHANNELS < (self.cap as usize + 1) * FRAME_SAMPLES {
             let queued = (self.queue.len() / CHANNELS / FRAME_SAMPLES) as u32;
-            let decoded = match self.jitter.pop(queued) {
+            let next = self.jitter.pop(queued);
+            let decoded = match &next {
                 Next::NotYet => break,
-                Next::Packet(p) => self.decoder.decode(&p, &mut self.pcm),
-                Next::Lost => match self.jitter.next_payload() {
+                Next::Packet(p) | Next::Skipped(Some(p)) => self.decoder.decode(p, &mut self.pcm),
+                Next::Lost | Next::Skipped(None) => match self.jitter.next_payload() {
                     Some(next) => self.decoder.decode_fec(next, &mut self.pcm),
                     None => self.decoder.conceal(&mut self.pcm),
                 },
+                Next::Resync => self
+                    .decoder
+                    .conceal(&mut self.pcm)
+                    .and_then(|()| self.decoder.reset()),
             };
             if decoded.is_err() {
                 // A corrupt packet still owns its 20 ms slot. Keep the timeline with concealment, else silence.
                 if self.decoder.conceal(&mut self.pcm).is_err() {
                     self.pcm.fill(0.0);
+                }
+            }
+            if matches!(next, Next::Skipped(_) | Next::Resync) {
+                let begin = self.pcm.first_chunk().expect("a frame is 20 ms");
+                self.tail.get_or_insert(*begin);
+                if !self.playing && !matches!(next, Next::Skipped(Some(_))) {
+                    self.rise = GAP_RISE_FRAMES;
+                }
+                continue;
+            }
+            // A silent stream has played nothing to fade from, and its start drops what came before the skip.
+            if let Some(tail) = self.tail.take()
+                && self.playing
+            {
+                for (i, (new, old)) in self.pcm.iter_mut().zip(tail).enumerate() {
+                    *new = old + (*new - old) * fade_in(i / CHANNELS, SPLICE_FRAMES);
                 }
             }
             self.queue.extend(self.pcm);
@@ -273,6 +314,11 @@ impl StreamPlayer {
             }
             self.set_cap(whole_packets(self.target));
             self.playing = true;
+            // The oldest sample left can fall anywhere in a wave, so rise to it instead of stepping there.
+            let rise = std::mem::replace(&mut self.rise, SPLICE_FRAMES);
+            for (i, s) in self.queue.iter_mut().take(rise * CHANNELS).enumerate() {
+                *s *= fade_in(i / CHANNELS, rise);
+            }
             self.drift = DriftController::new(self.target, SAMPLE_RATE);
             self.resampler.reset();
         }
