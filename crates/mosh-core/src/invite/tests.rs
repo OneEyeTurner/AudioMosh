@@ -971,6 +971,182 @@ fn knocks_are_capped_in_all_and_per_invite() {
     assert!(g.knocks().iter().any(|k| k.id == new));
 }
 
+/// A gate with one full link, and the link.
+fn full_link() -> (Gate, InviteId) {
+    let mut g = Gate::default();
+    let link = make(&mut g, 1, ASK);
+    for i in 0..MAX_KNOCKS_PER_INVITE as u8 {
+        g.knock(peer(i), format!("w{i}"), link, T0).unwrap();
+    }
+    (g, link)
+}
+fn crowd_out(g: &mut Gate, device: PeerId, link: InviteId, now: u64) {
+    assert_eq!(
+        g.knock(device, "late".into(), link, now),
+        Err(Refusal::TooManyKnocks)
+    );
+}
+
+#[test]
+fn the_host_counts_each_guest_a_full_door_kept_out_once() {
+    let (mut g, link) = full_link();
+    assert_eq!(g.crowded_out(), 0);
+    crowd_out(&mut g, peer(100), link, T0);
+    assert_eq!(g.crowded_out(), 1, "the first shows at once");
+    crowd_out(&mut g, peer(100), link, T0 + 1);
+    crowd_out(&mut g, peer(101), link, T0 + 2);
+    assert_eq!(g.crowded_out(), 1, "the next waits its turn");
+    g.tick(T0 + CROWDED_OUT_EVERY_MS - 1);
+    assert_eq!(g.crowded_out(), 1);
+    g.tick(T0 + CROWDED_OUT_EVERY_MS);
+    assert_eq!(g.crowded_out(), 2, "a guest that tried twice counts once");
+}
+
+#[test]
+fn a_room_with_every_place_taken_counts_guests_at_every_door() {
+    let mut g = Gate::default();
+    for n in 0..(MAX_KNOCKS / MAX_KNOCKS_PER_INVITE) as u8 {
+        let link = make(&mut g, 1 + n, ASK);
+        for i in 0..MAX_KNOCKS_PER_INVITE as u8 {
+            g.knock(peer(10 * n + i), "w".into(), link, T0).unwrap();
+        }
+    }
+    let empty = make(&mut g, 50, ASK);
+    crowd_out(&mut g, peer(100), empty, T0);
+    assert_eq!(g.crowded_out(), 1);
+}
+
+#[test]
+fn a_guest_the_host_sees_or_refused_for_another_reason_is_not_crowded_out() {
+    let (mut g, full) = full_link();
+    let other = make(&mut g, 2, ASK);
+    // This device keeps its card at the other link.
+    g.knock(peer(50), "bo".into(), other, T0).unwrap();
+    crowd_out(&mut g, peer(50), full, T0);
+    // This account has a card from its first device.
+    let friend = Via::Friend(id(42));
+    g.knock(peer(60), "ada".into(), friend, T0).unwrap();
+    assert_eq!(
+        g.knock(peer(61), "ada".into(), friend, T0),
+        Err(Refusal::TooManyKnocks)
+    );
+    assert_eq!(
+        g.knock(peer(70), "\n".into(), full, T0),
+        Err(Refusal::BadName)
+    );
+    let (denied, _) = g.knock(peer(71), "cy".into(), other, T0).unwrap();
+    g.deny(denied, T0);
+    assert_eq!(
+        g.knock(peer(71), "cy".into(), full, T0),
+        Err(Refusal::NotAdmitted)
+    );
+    g.tick(T0 + CROWDED_OUT_EVERY_MS);
+    assert_eq!(g.crowded_out(), 0);
+}
+
+/// 10,000 refused knocks in 100 seconds, each from a fresh key.
+#[test]
+fn a_flood_of_refused_knocks_costs_ten_keys_and_a_change_every_ten_seconds() {
+    const FLOOD: u64 = 10_000;
+    const STEP_MS: u64 = 10;
+    let (mut g, link) = full_link();
+    let (mut shown, mut changes) = (0, Vec::new());
+    for n in 0..FLOOD {
+        let mut key = [0xee; 32];
+        key[..8].copy_from_slice(&n.to_le_bytes());
+        let now = T0 + n * STEP_MS;
+        crowd_out(&mut g, PeerId(key), link, now);
+        g.tick(now);
+        if g.crowded_out() != shown {
+            shown = g.crowded_out();
+            changes.push((now - T0, shown));
+        }
+    }
+    assert_eq!(
+        changes,
+        [(0, 1), (CROWDED_OUT_EVERY_MS, MAX_CROWDED_OUT as u8)]
+    );
+    assert_eq!(g.crowd.devices.len(), MAX_CROWDED_OUT);
+    assert!(g.crowd.devices.capacity() <= 2 * MAX_CROWDED_OUT);
+}
+
+#[test]
+fn the_count_clears_at_once_when_the_host_makes_room() {
+    type Answer = fn(&mut Gate, InviteId);
+    let answers: [(&str, Answer); 4] = [
+        ("admit", |g, _| {
+            let id = g.knocks()[0].id;
+            g.admit(id).unwrap();
+        }),
+        ("deny", |g, _| {
+            let id = g.knocks()[0].id;
+            g.deny(id, T0 + 1).unwrap();
+        }),
+        ("turn off the link", |g, link| {
+            assert!(!g.revoke(link, &[]).is_empty());
+        }),
+        ("turn off all links", |g, _| {
+            assert!(!g.revoke_all(&[]).is_empty());
+        }),
+    ];
+    for (what, answer) in answers {
+        let (mut g, link) = full_link();
+        crowd_out(&mut g, peer(100), link, T0);
+        answer(&mut g, link);
+        assert_eq!(g.crowded_out(), 0, "{what}");
+    }
+
+    let (mut g, link) = full_link();
+    let idle = make(&mut g, 2, ASK);
+    crowd_out(&mut g, peer(100), link, T0);
+    g.revoke(idle, &[]);
+    assert_eq!(g.crowded_out(), 1, "a link nobody waits on makes no room");
+
+    // An answer does not let a flood bring the line back sooner.
+    let id = g.knocks()[0].id;
+    g.deny(id, T0 + 5);
+    g.knock(peer(101), "next".into(), link, T0 + 6).unwrap();
+    crowd_out(&mut g, peer(102), link, T0 + 7);
+    assert_eq!(g.crowded_out(), 0);
+    g.tick(T0 + 5 + CROWDED_OUT_EVERY_MS);
+    assert_eq!(g.crowded_out(), 1);
+}
+
+#[test]
+fn the_count_ends_two_quiet_minutes_after_the_last_guest_or_when_nobody_waits() {
+    let (mut g, link) = full_link();
+    let waiting = make(&mut g, 2, ASK);
+    crowd_out(&mut g, peer(100), link, T0 + 1000);
+    g.knock(peer(50), "bo".into(), waiting, T0 + 60_000)
+        .unwrap();
+    g.tick(T0 + 1000 + CROWDED_OUT_MS - 1);
+    assert_eq!(g.crowded_out(), 1);
+    g.tick(T0 + 1000 + CROWDED_OUT_MS);
+    assert_eq!(g.crowded_out(), 0);
+    assert!(!g.knocks().is_empty());
+
+    let (mut g, link) = full_link();
+    crowd_out(&mut g, peer(100), link, T0);
+    for id in ids(g.knocks()) {
+        g.cancel(id);
+    }
+    g.tick(T0 + CROWDED_OUT_EVERY_MS);
+    assert_eq!(g.crowded_out(), 0);
+}
+
+#[test]
+fn a_clock_that_runs_backwards_neither_clears_nor_brings_back_the_count() {
+    let (mut g, link) = full_link();
+    crowd_out(&mut g, peer(100), link, T0 + 1000);
+    g.tick(0);
+    crowd_out(&mut g, peer(101), link, 0);
+    assert_eq!(g.crowded_out(), 1);
+    let id = g.knocks()[0].id;
+    g.deny(id, 0);
+    g.tick(0);
+    assert_eq!(g.crowded_out(), 0);
+}
+
 #[test]
 fn invites_that_share_knocks_hold_one_invites_share_together() {
     let shared = InvitePolicy {

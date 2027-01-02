@@ -1259,11 +1259,13 @@ class RoomStore {
     }
   }
 
-  /** Something above the cards moved them: a click in the next moment is not aimed at them. */
+  /** Something other than a card moved the cards: a click in the next moment is not aimed at them. */
   cardsMoved() {
     this.#cardsAt = Date.now();
   }
   #setGate(g: GateUi) {
+    // The line under the cards takes its height from their list, and a list scrolled to its end moves with that.
+    if (g.crowdedOut !== this.gate.crowdedOut) this.cardsMoved();
     this.gate = g;
     this.#settleCards();
   }

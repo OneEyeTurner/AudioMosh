@@ -147,6 +147,9 @@ pub struct KnockUi {
 pub struct GateUi {
     pub invites: Vec<InviteUi>,
     pub knocks: Vec<KnockUi>,
+    /// How many people could not ask because too many wait, at most `MAX_CROWDED_OUT`, which
+    /// stands for that many or more. A count alone: nothing such a person sent reaches the page.
+    pub crowded_out: u8,
     /// How many devices skip the knock through a live link.
     pub known: usize,
 }
@@ -202,6 +205,7 @@ pub fn gate_ui(view: &GateView, members: &[&str], friends: Option<&Friends>) -> 
     GateUi {
         invites,
         knocks,
+        crowded_out: view.crowded_out,
         known: view.known.len(),
     }
 }
@@ -782,9 +786,8 @@ mod tests {
             ],
             knocks: vec![knock(5, "Ada", 1, false)],
             known: vec![],
-            invited: vec![],
             hosting: true,
-            kicks: 0,
+            ..GateView::default()
         };
         let ui = gate_ui(&view, &[], None);
         let ids: Vec<_> = ui.invites.iter().map(|i| i.id).collect();
@@ -809,9 +812,8 @@ mod tests {
             ],
             knocks: vec![knock(5, "Nova", 1, false)],
             known: vec![],
-            invited: vec![],
             hosting: true,
-            kicks: 0,
+            ..GateView::default()
         };
         let ui = gate_ui(&view, &[], None);
         let ids: Vec<_> = ui.invites.iter().map(|i| i.id).collect();
@@ -890,13 +892,14 @@ mod tests {
                 knock(8, "Host", 3, false),
             ],
             known: vec![peer(1), peer(2)],
-            invited: vec![],
+            crowded_out: 3,
             hosting: true,
-            kicks: 0,
+            ..GateView::default()
         };
         let ui = gate_ui(&view, &["Host", "Bo"], None);
         let ids: Vec<_> = ui.invites.iter().map(|i| i.id).collect();
         assert_eq!(ids, [2, 3], "only live links");
+        assert_eq!(serde_json::to_value(&ui).unwrap()["crowdedOut"], 3);
         assert!(ui.invites[0].one_person);
         assert!(!ui.invites[0].approval);
         assert_eq!(ui.known, 2);

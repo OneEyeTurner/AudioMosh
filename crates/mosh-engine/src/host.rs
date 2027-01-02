@@ -108,6 +108,8 @@ pub struct GateView {
     pub invites: Vec<InviteInfo>,
     /// The guests waiting, oldest first.
     pub knocks: Vec<Knock>,
+    /// How many guests could not knock because every place was taken. See [`Gate::crowded_out`].
+    pub crowded_out: u8,
     /// The devices the host admitted by hand, in this room or an earlier one, for the app to
     /// save.
     pub known: Vec<PeerId>,
@@ -1124,6 +1126,7 @@ impl Actor {
         let view = GateView {
             invites: self.gate.invites((self.clock)()),
             knocks: self.gate.knocks().to_vec(),
+            crowded_out: self.gate.crowded_out(),
             known: self.gate.known(),
             invited: self.gate.invited((self.clock)()),
             hosting: true,
