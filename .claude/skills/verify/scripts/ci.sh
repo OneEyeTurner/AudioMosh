@@ -81,9 +81,10 @@ lit() {
 # gif <mkv> <out> [fps...]: two-pass palette GIF in real time at the recording's full size, at each
 # frame rate in turn (default 8 6 4 3 2) until it fits GIF_MAX, without the solid frames at either
 # end (lit). It never shrinks the picture, so proof-scan.sh reads text at the size its canary
-# proves. On failure it leaves no GIF behind.
+# proves. On failure it leaves no GIF behind. Several run at once, each with a palette of its own.
 gif() {
-  local src=$1 dst=$2 fps pal=$OUT/palette.png cut
+  local src=$1 dst=$2 fps pal cut
+  pal=$OUT/palette-$(basename "$dst" .gif).png
   shift 2; [ $# -gt 0 ] || set -- 8 6 4 3 2
   cut=$(lit "$src")
   for fps in "$@"; do
@@ -343,6 +344,24 @@ gallery() {
   local line id hz wav room what j f pass files tone sid shot cap fps
   touch "$OUT/report.txt"
   : >"$P/journeys.ndjson"
+  # Every GIF first, one encode per CPU. One after another, they took 13 to 18 of the job's 60 minutes.
+  # In a subshell, so that it waits for its own encodes and not for PipeWire or the X server.
+  (
+    cpus=$(nproc 2>/dev/null); [[ $cpus =~ ^[1-9][0-9]*$ ]] || cpus=1
+    for line in "${JOURNEYS[@]}"; do
+      read -r id _ <<<"$line"
+      j=${id,,}
+      # Each clip of the journey, then the recording of the whole journey at the default frame rates.
+      for f in "${CLIPS[@]}" "$id $j"; do
+        read -r sid shot fps _ <<<"$f"
+        [ "$sid" = "$id" ] && [ -s "$OUT/$shot.mkv" ] || continue
+        while [ "$(jobs -rp | wc -l)" -ge "$cpus" ]; do wait -n; done
+        # shellcheck disable=SC2086 # the frame rates split on commas
+        gif "$OUT/$shot.mkv" "$P/$shot.gif" ${fps//,/ } &
+      done
+    done
+    wait
+  )
   for line in "${JOURNEYS[@]}"; do
     read -r id hz wav room what <<<"$line"
     j=${id,,}; files='[]'
@@ -371,11 +390,8 @@ gallery() {
     for f in "${CLIPS[@]}"; do
       read -r sid shot fps cap <<<"$f"
       [ "$sid" = "$id" ] || continue
-      # shellcheck disable=SC2086 # the frame rates split on commas
-      [ -s "$OUT/$shot.mkv" ] && gif "$OUT/$shot.mkv" "$P/$shot.gif" ${fps//,/ }
       add "$shot.gif" "$cap"
     done
-    [ -s "$OUT/$j.mkv" ] && gif "$OUT/$j.mkv" "$P/$j.gif"
     add "$j.gif" "recording of the whole journey"
     tone=
     if [ -s "$OUT/$wav" ]; then

@@ -25,16 +25,14 @@
 // Bodies are untrusted: only links() reads them, and only paths that match its strict pattern and
 // exist in the tree are kept.
 //
-// shortcut: every publish fetches and checks out the whole branch. At 21:20Z on 2026-12-09 it held
-// 1.27 GB: 735 MB in pr-<N>/ folders, of which 678 MB is the whole galleries of 7 open PRs at about
-// 97 MB each and 57 MB is kept for good in the 44 folders with KEPT, and 539 MB of main's galleries.
-// Kept files grow it by up to MAX_BYTES with each merged PR that links images. Each PR closed in the
-// last GRACE_MS holds up to MAX_BYTES more: 46 of the 111 PRs closed in the 48 hours before then
-// declared shots, so at that rate the grace holds at most about 770 MB.
-// The publish step took a median of 1.4 to 2.1 minutes in that day's busy hours. The runner has 14 GB
-// of disk, and a publish writes the branch twice, once as a pack and once as files. Move whole
-// galleries and kept files to release assets or another store, so a publish fetches only what it
-// writes, when that median passes 3 minutes or the branch passes 3 GB.
+// The tree is not a real checkout: proof.sh (stubs) fetches no image, and stands an empty file of the
+// same size in for each. So read a file's size here, and the contents only of proof.json, KEPT,
+// main/HISTORY and main/LATEST; a new kind of file to read goes in the list in stubs first.
+//
+// The branch only grows: at 02:00Z on 2027-01-02 it held 1.95 GB in 3249 files, 1012 MB of main's
+// galleries and 942 MB in pr-<N>/ folders, with a whole gallery at about 148 MB. Kept files grow it by
+// up to MAX_BYTES with each merged PR that links images. A publish no longer pays for that, since it
+// downloads about 130 KiB whatever the branch holds, but a clone without --single-branch does.
 "use strict";
 
 const fs = require("node:fs");
