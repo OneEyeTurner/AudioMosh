@@ -24,6 +24,8 @@ use crate::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use crate::pass::Pass;
 use crate::remote::Remote;
 use crate::turns::{Event, MAX_SEQUENCE_SLOTS, Over, Slot, Step, TurnRule, Turns, TurnsAt};
+mod pace;
+pub use pace::{MODE_PACE_MS, ModePace};
 mod round_robin;
 pub use round_robin::{accept_turns, roster, song_over, stalled, turn_share};
 use round_robin::{
@@ -299,6 +301,14 @@ pub struct RoomState {
     pub heir: Option<MemberIdx>,
     pub members: BTreeMap<MemberIdx, Member>,
     pub mode: Mode,
+    /// Only the host changes the mode and the turns while this is set. Any member does while it
+    /// is not, as in a new room. A state from a host before `audiomosh/38` reads it as set,
+    /// because only that host can change its mode ([`crate::wire::v35`]).
+    pub mode_locked: bool,
+    /// The member whose `SetMode` or `SetTurns` last changed the mode or the turns. Always a
+    /// member: it clears when that one is removed, because another may take its index. `None`
+    /// before any change and from a host before `audiomosh/38`.
+    pub mode_by: Option<MemberIdx>,
     /// The streams on stage, in the order they took their seats: at most one outside Multi, at
     /// most [`MAX_STAGE`] in Multi, one per member. Everyone hears them by default. The first seat
     /// colors the room and keeps the stage when the host leaves Multi.
@@ -475,9 +485,10 @@ pub enum Intent {
         key: StreamKey,
         level: u8,
     },
-    /// Host only, and only on `audiomosh/27`: round robin plays `rule`. Outside round robin it
-    /// enters it; in round robin the rule plays from the next round. The host's engine draws
-    /// `seed`, the random value Shuffle needs, and the reducer only takes it.
+    /// Only on `audiomosh/27`: round robin plays `rule`. Outside round robin it enters it; in
+    /// round robin the rule plays from the next round. Any member sends it until the host locks
+    /// the mode. The host's engine draws `seed`, the random value Shuffle needs, over whatever a
+    /// guest sent, and the reducer only takes it.
     SetTurns {
         rule: TurnRule,
         seed: u64,
@@ -490,6 +501,8 @@ pub enum Intent {
         id: u32,
         to: u32,
     },
+    /// Host only, and only on `audiomosh/38`: whether the host alone changes the mode.
+    SetModeLock(bool),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, Deserialize)]
@@ -555,6 +568,13 @@ pub enum Reject {
     BadTurns,
     #[error("the song that plays stays where it is")]
     EntryPlaying(u32),
+    /// Only on `audiomosh/38`: an older member reads [`Reject::NotHost`].
+    #[error("the host locked the mode")]
+    ModeLocked,
+    /// A guest's mode change inside [`MODE_PACE_MS`] of the last one ([`ModePace`]). Only on
+    /// `audiomosh/38`: an older member reads [`Reject::NotHost`].
+    #[error("the mode just changed. Try again in a few seconds")]
+    ModeTooSoon,
 }
 
 /// Runs `f` as one atomic step: roll back on `Err`, bump `epoch` iff the state changed.
@@ -814,6 +834,30 @@ pub fn forget_former(state: &mut RoomState, gone: impl Fn(&PeerId) -> bool) {
     });
 }
 
+/// The host always changes the mode. Any other member does until the host locks it.
+fn may_set_mode(s: &RoomState, from: MemberIdx) -> Result<(), Reject> {
+    if s.mode_locked && from != s.host {
+        return Err(Reject::ModeLocked);
+    }
+    Ok(())
+}
+
+/// Runs `change` as `from`'s change of the mode, and names `from` if the mode or the turns are
+/// other than before.
+fn change_mode(
+    s: &mut RoomState,
+    from: MemberIdx,
+    change: impl FnOnce(&mut RoomState) -> Result<(), Reject>,
+) -> Result<(), Reject> {
+    may_set_mode(s, from)?;
+    let before = (s.mode, s.turns.clone());
+    change(s)?;
+    if (s.mode, &s.turns) != (before.0, &before.1) {
+        s.mode_by = Some(from);
+    }
+    Ok(())
+}
+
 pub fn apply(
     state: &mut RoomState,
     from: MemberIdx,
@@ -865,10 +909,7 @@ pub fn apply(
                     step(s, Event::Stopped);
                 }
             }
-            Intent::SetMode(kind) => {
-                if from != s.host {
-                    return Err(Reject::NotHost);
-                }
+            Intent::SetMode(kind) => change_mode(s, from, |s| {
                 match kind {
                     ModeKind::Open => set_mode(s, Next::Open),
                     ModeKind::Elected => set_mode(s, Next::Elected),
@@ -888,7 +929,8 @@ pub fn apply(
                         play_rule(s, rule, seed);
                     }
                 }
-            }
+                Ok(())
+            })?,
             Intent::TakeStage(key) => {
                 match s.mode {
                     Mode::Open => {}
@@ -1019,14 +1061,12 @@ pub fn apply(
                 s.heir = heir;
             }
             Intent::SetAvatar(avatar) => member.avatar = avatar,
-            Intent::SetTurns { rule, seed } => {
-                if from != s.host {
-                    return Err(Reject::NotHost);
-                }
+            Intent::SetTurns { rule, seed } => change_mode(s, from, |s| {
                 let members = member_ids(s);
                 rule.check(&members).map_err(|_| Reject::BadTurns)?;
                 play_rule(s, rule, seed);
-            }
+                Ok(())
+            })?,
             Intent::PassTurn => {
                 let turns = s.turns.as_ref().ok_or(Reject::WrongMode)?;
                 if from != s.host && turns.on_stage() != Some(from) {
@@ -1039,6 +1079,12 @@ pub fn apply(
                 // plays now, as the repair below would leave it.
                 repair(s);
                 move_queued(s, from, id, to)?;
+            }
+            Intent::SetModeLock(locked) => {
+                if from != s.host {
+                    return Err(Reject::NotHost);
+                }
+                s.mode_locked = locked;
             }
         }
         repair(s);
@@ -1223,13 +1269,16 @@ pub fn tick(state: &mut RoomState, now_ms: u64) -> bool {
 /// votes keeps a stage that can win. Queue follows the head's queue source, and with an empty
 /// queue a live share holds the stage ([`queue_stage`]). Multi drops the seats whose stream is
 /// gone, keeps the order and fills none. Only Queue keeps a `fallback`. An heir who left, who
-/// became the host, or who came back only to listen, is cleared. Outside Multi at most the first
+/// became the host, or who came back only to listen, is cleared, and so is a `mode_by` who left. Outside Multi at most the first
 /// seat stays, at full level.
 fn repair(s: &mut RoomState) {
     if s.heir
         .is_some_and(|h| h == s.host || s.members.get(&h).is_none_or(|m| m.listen_only))
     {
         s.heir = None;
+    }
+    if s.mode_by.is_some_and(|m| !s.members.contains_key(&m)) {
+        s.mode_by = None;
     }
     let stale: Vec<MemberIdx> = s
         .members
@@ -1565,6 +1614,9 @@ mod tests {
     }
     pub(super) fn rr() -> ModeKind {
         ModeKind::RoundRobin { turn_ms: T }
+    }
+    fn rr_of(turn_ms: u64) -> ModeKind {
+        ModeKind::RoundRobin { turn_ms }
     }
 
     #[test]
@@ -3264,20 +3316,165 @@ mod tests {
         assert_eq!(s, before, "an empty queue has no head to skip");
     }
 
+    /// One ask for each way a member changes the mode: every mode, and the turns.
+    fn mode_changes() -> Vec<Intent> {
+        let rule = TurnRule::in_turn(Slot::Song, &[MemberIdx(0), MemberIdx(1)]);
+        [
+            ModeKind::Queue,
+            ModeKind::Elected,
+            ModeKind::Multi,
+            rr(),
+            ModeKind::Open,
+        ]
+        .map(Intent::SetMode)
+        .into_iter()
+        .chain([Intent::SetTurns { rule, seed: 1 }])
+        .collect()
+    }
+
     #[test]
-    fn only_the_host_changes_the_mode() {
+    fn a_member_changes_the_mode_until_the_host_locks_it() {
         let mut s = room(2);
+        assert!(!s.mode_locked, "a new room is not locked");
+        for ask in mode_changes() {
+            let before = s.mode;
+            assert_eq!(go(&mut s, 1, ask.clone()), Ok(()), "{ask:?}");
+            assert_ne!(s.mode, before, "{ask:?}");
+        }
+    }
+
+    #[test]
+    fn a_locked_mode_takes_only_the_host() {
+        let mut s = room(2);
+        go(&mut s, 0, Intent::SetModeLock(true)).unwrap();
         let before = s.clone();
-        for kind in [ModeKind::Queue, ModeKind::Elected, rr(), ModeKind::Open] {
+        for ask in mode_changes() {
             assert_eq!(
-                go(&mut s, 1, Intent::SetMode(kind)),
-                Err(Reject::NotHost),
-                "{kind:?}"
+                go(&mut s, 1, ask.clone()),
+                Err(Reject::ModeLocked),
+                "{ask:?}"
             );
         }
         assert_eq!(s, before);
-        go(&mut s, 0, Intent::SetMode(ModeKind::Queue)).unwrap();
+        for ask in mode_changes() {
+            assert_eq!(go(&mut s, 0, ask.clone()), Ok(()), "{ask:?}");
+        }
+        assert!(s.mode_locked, "the host's own changes leave it locked");
+    }
+
+    #[test]
+    fn only_the_host_locks_and_unlocks_the_mode() {
+        let mut s = room(2);
+        assert_eq!(
+            go(&mut s, 1, Intent::SetModeLock(true)),
+            Err(Reject::NotHost)
+        );
+        assert!(!s.mode_locked);
+        let epoch = s.epoch;
+        for _ in 0..2 {
+            go(&mut s, 0, Intent::SetModeLock(true)).unwrap();
+            assert_eq!((s.mode_locked, s.epoch), (true, epoch + 1));
+        }
+        assert_eq!(
+            go(&mut s, 1, Intent::SetModeLock(false)),
+            Err(Reject::NotHost)
+        );
+        assert!(s.mode_locked);
+        go(&mut s, 0, Intent::SetModeLock(false)).unwrap();
+        go(&mut s, 1, Intent::SetMode(ModeKind::Queue)).unwrap();
         assert_eq!(s.mode, Mode::Queue);
+    }
+
+    #[test]
+    fn the_mode_names_who_changed_it_last() {
+        let mut s = room(2);
+        assert_eq!(s.mode_by, None, "nobody yet");
+        go(&mut s, 0, Intent::SetMode(ModeKind::Open)).unwrap();
+        assert_eq!(s.mode_by, None, "Open is what a new room plays");
+        // Each ask in turn changes the room, from one member and then the other.
+        for (ask, who) in mode_changes().into_iter().zip([1, 0].into_iter().cycle()) {
+            go(&mut s, who, ask.clone()).unwrap();
+            assert_eq!(s.mode_by, Some(MemberIdx(who)), "{ask:?}");
+        }
+        go(&mut s, 1, Intent::SetMode(ModeKind::Queue)).unwrap();
+        go(&mut s, 0, Intent::SetMode(ModeKind::Queue)).unwrap();
+        go(&mut s, 0, Intent::SetModeLock(true)).unwrap();
+        enqueue(&mut s, 0, "a");
+        assert_eq!(
+            go(&mut s, 0, Intent::SetMode(rr_of(1))),
+            Err(Reject::BadTurn)
+        );
+        assert_eq!(s.mode_by, Some(MemberIdx(1)), "none of those changed it");
+    }
+
+    #[test]
+    fn a_member_who_goes_takes_their_name_off_the_mode() {
+        type Change = fn(&mut RoomState);
+        let gone: [(&str, Change); 4] = [
+            ("leave", |s| leave(s, MemberIdx(1))),
+            ("away too long", |s| {
+                away(s, MemberIdx(1), T);
+                tick(s, T);
+            }),
+            ("move_host from them", |s| {
+                transfer(s, MemberIdx(1)).unwrap();
+                move_host(s, MemberIdx(2)).unwrap();
+            }),
+            ("promote over them", |s| {
+                transfer(s, MemberIdx(1)).unwrap();
+                promote(s, MemberIdx(2), false, 0, T).unwrap();
+            }),
+        ];
+        for (how, change) in gone {
+            let mut s = room(3);
+            go(&mut s, 1, Intent::SetMode(ModeKind::Queue)).unwrap();
+            change(&mut s);
+            assert!(!s.members.contains_key(&MemberIdx(1)), "{how}");
+            assert_eq!(s.mode_by, None, "{how}");
+        }
+        let mut s = room(2);
+        go(&mut s, 0, Intent::SetMode(ModeKind::Queue)).unwrap();
+        transfer(&mut s, MemberIdx(1)).unwrap();
+        assert_eq!(
+            s.mode_by,
+            Some(MemberIdx(0)),
+            "a member keeps its name there"
+        );
+    }
+
+    #[test]
+    fn the_lock_follows_the_room_to_a_new_host() {
+        type Change = fn(&mut RoomState) -> Result<(), Reject>;
+        let changes: [(&str, Change); 3] = [
+            ("move_host", |s| move_host(s, MemberIdx(1))),
+            ("transfer", |s| transfer(s, MemberIdx(1))),
+            ("promote", |s| promote(s, MemberIdx(1), false, 0, T)),
+        ];
+        for (how, change) in changes {
+            let mut s = room(3);
+            go(&mut s, 0, Intent::SetModeLock(true)).unwrap();
+            change(&mut s).unwrap();
+            assert_eq!((s.host, s.mode_locked), (MemberIdx(1), true), "{how}");
+            go(&mut s, 1, Intent::SetMode(ModeKind::Queue)).unwrap();
+            assert_eq!(
+                go(&mut s, 2, Intent::SetMode(ModeKind::Open)),
+                Err(Reject::ModeLocked),
+                "{how}"
+            );
+            // A transfer keeps the old host as a member. The other two drop it.
+            let old = if how == "transfer" {
+                Reject::ModeLocked
+            } else {
+                Reject::NotInRoom
+            };
+            assert_eq!(
+                go(&mut s, 0, Intent::SetMode(ModeKind::Open)),
+                Err(old),
+                "{how}"
+            );
+            go(&mut s, 1, Intent::SetModeLock(false)).unwrap();
+            assert!(!s.mode_locked, "{how}");
+        }
     }
 
     #[test]
@@ -3500,9 +3697,10 @@ mod tests {
         go(&mut s, 2, Intent::SetMode(ModeKind::Elected)).unwrap();
         let theirs = s.queue[0].id;
         go(&mut s, 2, Intent::RemoveQueued(theirs)).unwrap();
+        go(&mut s, 2, Intent::SetModeLock(true)).unwrap();
         assert_eq!(
             go(&mut s, 1, Intent::SetMode(ModeKind::Open)),
-            Err(Reject::NotHost)
+            Err(Reject::ModeLocked)
         );
     }
 
@@ -3562,8 +3760,14 @@ mod tests {
         assert!(s.former.is_empty(), "m0 is a member, so no former key");
         assert_eq!(over_the_wire(&s), s);
         assert_eq!(
+            go(&mut s, 0, Intent::SetModeLock(true)),
+            Err(Reject::NotHost),
+            "m0 has no host powers left"
+        );
+        go(&mut s, 1, Intent::SetModeLock(true)).unwrap();
+        assert_eq!(
             go(&mut s, 0, Intent::SetMode(ModeKind::Queue)),
-            Err(Reject::NotHost)
+            Err(Reject::ModeLocked)
         );
         go(&mut s, 0, Intent::Vote(None)).unwrap();
         go(&mut s, 1, Intent::SetMode(ModeKind::Queue)).unwrap();
@@ -4655,6 +4859,7 @@ mod tests {
             (arb_rule(), any::<u64>()).prop_map(|(rule, seed)| Intent::SetTurns { rule, seed }),
             Just(Intent::PassTurn),
             (0u32..6, 0u32..6).prop_map(|(id, to)| Intent::MoveQueued { id, to }),
+            any::<bool>().prop_map(Intent::SetModeLock),
         ]
     }
 
@@ -4970,6 +5175,16 @@ mod tests {
                     _ => None,
                 };
                 let marked_away = matches!(&op, Op::Away(_));
+                let mode_ask = match &op {
+                    Op::Apply(m, Intent::SetMode(_) | Intent::SetTurns { .. }) => {
+                        Some(MemberIdx(*m))
+                    }
+                    _ => None,
+                };
+                let locker = match &op {
+                    Op::Apply(m, Intent::SetModeLock(_)) => Some(MemberIdx(*m)),
+                    _ => None,
+                };
                 let owner_away = match &op {
                     Op::TakeQueue(_, m) => before.members.get(&MemberIdx(*m)).is_some_and(Member::is_away),
                     _ => false,
@@ -5010,6 +5225,23 @@ mod tests {
                         let owners = |s: &RoomState| s.queue.iter().map(|e| e.owner).collect::<Vec<_>>();
                         prop_assert_eq!(owners(&s), owners(&before), "a move between one owner's entries keeps every place's owner");
                     }
+                }
+                if let (true, Some(who)) = (ok && before.mode_locked, mode_ask) {
+                    prop_assert_eq!(who, before.host, "a locked mode takes only the host");
+                }
+                if s.mode_locked != before.mode_locked {
+                    prop_assert_eq!(locker, Some(before.host), "only the host turns the lock");
+                }
+                // `mode_by` names a member, the same one as long as the name stays.
+                prop_assert!(s.mode_by.is_none_or(|m| s.members.contains_key(&m)));
+                if s.mode_by != before.mode_by {
+                    match s.mode_by {
+                        Some(m) => prop_assert!(ok && mode_ask == Some(m), "only its changer is named"),
+                        None => prop_assert!(before.mode_by.is_some_and(|m| !s.members.contains_key(&m))),
+                    }
+                } else if let Some(m) = s.mode_by {
+                    let peer = |s: &RoomState| s.members.get(&m).map(|m| m.peer);
+                    prop_assert_eq!(peer(&s), peer(&before));
                 }
                 seat_rules(&before, &s, claimer, sets_level)?;
                 prop_assert!(!(ok && owner_away), "a queue whose owner is away took the stage");

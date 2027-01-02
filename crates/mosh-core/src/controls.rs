@@ -471,6 +471,7 @@ mod tests {
                 Just(ModeKind::RoundRobin { turn_ms: 10_000 }),
             ]
             .prop_map(Intent::SetMode),
+            any::<bool>().prop_map(Intent::SetModeLock),
             (0u8..4, src.clone()).prop_map(|(m, s)| Intent::TakeStage(StreamKey {
                 member: MemberIdx(m),
                 source: s

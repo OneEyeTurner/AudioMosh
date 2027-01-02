@@ -116,7 +116,7 @@ test("chipSub: the scheme and the slot words, from the saved sequence", () => {
 test("ruleSentence says the rule once", () => {
   assert.equal(ruleSentence(turns({ rule: rule({ each: 2 }) }), "AABB"), "Each member plays 2 songs a turn, in turn.");
   assert.equal(ruleSentence(turns({ rule: rule({ follows: "snake" }) }), "AB"), "Each member plays 1 song a turn, forward, then back.");
-  assert.equal(ruleSentence(turns({ rule: rule({ follows: null, shuffle: true }) }), "AAA B"), "The host built a sequence, AAA B. Each letter is one song. The blocks play in a new order each round.");
+  assert.equal(ruleSentence(turns({ rule: rule({ follows: null, shuffle: true }) }), "AAA B"), "A custom sequence, AAA B. Each letter is one song. The blocks play in a new order each round.");
 });
 
 test("turnToast: only when the turn becomes mine, and it says what plays", () => {

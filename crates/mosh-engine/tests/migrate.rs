@@ -401,7 +401,7 @@ async fn the_member_index_is_never_host_by_default() {
     let (_, invite) = a.invite(InvitePolicy::OPEN, None).await.unwrap();
     let c = guest(&invite, "cy").await;
     assert_eq!(c.me(), MemberIdx(0));
-    c.intent(Intent::SetMode(mosh_core::room::ModeKind::Elected));
+    c.intent(Intent::SetModeLock(true));
     let ev = tokio::time::timeout(WAIT, c.next_event()).await.unwrap();
     assert!(
         matches!(

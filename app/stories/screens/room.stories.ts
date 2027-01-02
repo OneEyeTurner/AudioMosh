@@ -118,7 +118,27 @@ export const InviteLinks = screen(
   ),
   inRoomClick("invite-menu", "invite-panel-open"),
 );
-export const ModeMenu = screen(inRoom(), inRoomClick("room-mode"));
+
+/** The host's picker, with the lock off and on. */
+export const ModeUnlockedHost = { ...screen(inRoom(), inRoomClick("mode-chip")), name: "Mode: Host, Unlocked" };
+export const ModeLockedHost = { ...screen(inRoom({ over: { modeLocked: true } }), inRoomClick("mode-chip")), name: "Mode: Host, Locked" };
+export const ModeUnlockedMember = { ...screen(inRoom({ me: 2, over: { modeBy: 1 } }), inRoomClick("mode-chip")), name: "Mode: Member, Unlocked" };
+export const ModeLockedMember = { ...screen(inRoom({ me: 2, over: { modeLocked: true, modeBy: 0 } }), inRoomClick("mode-label")), name: "Mode: Member, Locked" };
+/** A host on an older build has no lock: only it changes the mode. */
+export const ModeOlderHostMember = { ...screen(inRoom({ me: 2, over: { hostSpeaks: 35, modeLocked: true } }), inRoomClick("mode-label")), name: "Mode: Member, Older Host" };
+/** Bix switches the room to Queue while Cleo watches. */
+export const ModeNotice = {
+  ...screen(
+    inRoom({ me: 2 }),
+    drive(async (page) => {
+      await page.findByTestId("status-bar");
+      emit("room://state", room({ me: 2, mode: { kind: "queue" }, over: { modeBy: 1, epoch: 2 } }));
+      await page.findByText(/changed the mode to Queue/);
+    }),
+  ),
+  name: "Mode: Someone Changed It",
+};
+
 export const Crew = screen(inRoom(), inRoomClick("crew-button"));
 /** Ada and Cleo signed in with Discord, and the host checked their passes. Bix and Dot did not. Cleo's name is cut short and keeps its mark. */
 export const CrewVerified = screen(

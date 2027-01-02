@@ -1,7 +1,7 @@
 import { claimFor } from "./spotlight.ts";
 import { QUEUE_SOURCE } from "./util.ts";
 import { MAX_STAGE } from "./seats.ts";
-import { modeToast } from "./modes.ts";
+import { modeNotice } from "./modes.ts";
 import type { ModeKind } from "./api.ts";
 
 export interface Key { member: number; source: number }
@@ -9,8 +9,9 @@ export interface JoinView {
   me: number;
   host: number;
   mode: { kind: ModeKind };
+  modeBy: number | null;
   seats: { key: Key }[];
-  members: { idx: number; sources: { id: number; label: string }[] }[];
+  members: { idx: number; name: string; sources: { id: number; label: string }[] }[];
   queue: { id: number; owner: number; title: string }[];
 }
 
@@ -116,17 +117,16 @@ export function ownNote(a: { seat: number | null; other?: { seat: number; label:
   return full ? `${subject} ${verb} · Stage full` : `${subject} ${verb} while others are on stage`;
 }
 
-/** The toast a room state starts, if any. Every member but the host hears when the mode changes: the
- * mode's name and rule, with a button to join when Multi has a free seat and I have something to
- * join with. Members who could join hear when a seat frees, except the one who left it. `offer` is
- * what the button joins with. */
+/** The toast a room state starts, if any. A member hears when someone else changes the mode, with a
+ * button to join when Multi has a free seat and they have something to join with. Members who could
+ * join hear when a seat frees, except the one who left it. `offer` is what the button joins with. */
 export interface Notice { text: string; offer: { source: number; label: string } | null }
 
 export function multiNotice(prev: JoinView | null, next: JoinView): Notice | null {
   const offer = joinOffer(next);
   if (prev && prev.mode.kind !== next.mode.kind) {
-    if (next.me === next.host) return null;
-    return { text: modeToast(next.mode.kind), offer: next.mode.kind === "multi" ? offer : null };
+    const text = modeNotice(prev, next);
+    return text === null ? null : { text, offer: next.mode.kind === "multi" ? offer : null };
   }
   return seatFreed(prev, next) ? { text: "A seat on stage is free.", offer } : null;
 }

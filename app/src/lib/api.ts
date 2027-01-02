@@ -142,6 +142,10 @@ export interface RoomView {
   term: number;
   epoch: number;
   mode: ModeView;
+  /** Only the host can change the mode: it locked it, or it is older than `audiomosh/38`. */
+  modeLocked: boolean;
+  /** The member whose pick last set the mode. Null in a new room, and from a host before `audiomosh/38`. */
+  modeBy: number | null;
   /** The first seat. */
   stage: KeyView | null;
   members: MemberView[];
@@ -206,10 +210,12 @@ export type ShareSpec =
   | { kind: "tone"; hz: number };
 
 export type Intent =
-  /** Round robin is entered through `setTurns`. */
+  /** Round robin is entered through `setTurns`. Anyone, unless the mode is locked. */
   | { kind: "setMode"; mode: Exclude<ModeKind, "roundRobin"> }
-  /** Host only: round robin plays `rule`, from the next round when it already does. */
+  /** Round robin plays `rule`, from the next round when it already does. */
   | { kind: "setTurns"; rule: Rule }
+  /** Host only. */
+  | { kind: "setModeLock"; locked: boolean }
   /** The member on turn, or the host, ends the turn. */
   | { kind: "passTurn" }
   | { kind: "takeStage"; member: number; source: number }

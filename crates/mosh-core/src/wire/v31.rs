@@ -142,6 +142,8 @@ impl RoomState31 {
             heir: self.heir,
             members: into_members(self.members),
             mode: self.mode,
+            mode_locked: true,
+            mode_by: None,
             stage: self.stage,
             fallback: self.fallback,
             claimable: self.claimable,

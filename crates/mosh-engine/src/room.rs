@@ -983,8 +983,9 @@ impl Room {
         }
     }
 
-    /// Host only: round robin plays `rule`, from the next round when it already does. The host's
-    /// engine draws the random value Shuffle needs, once, here (see `Intent::SetTurns`).
+    /// Round robin plays `rule`, from the next round when it already does. The random value
+    /// Shuffle needs is drawn here, and the host draws its own over a guest's (see
+    /// `Intent::SetTurns`).
     pub fn set_turns(&self, rule: TurnRule) {
         self.intent(Intent::SetTurns {
             rule,
@@ -1918,6 +1919,7 @@ impl Driver {
             next_session: LOCAL_SESSION,
             intent_buckets: Default::default(),
             avatar_paces: Default::default(),
+            mode_pace: Default::default(),
             looks: Default::default(),
             floor: Floor::new(),
             gate,

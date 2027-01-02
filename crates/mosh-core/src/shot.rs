@@ -206,7 +206,8 @@ pub struct Shot {
 
 /// The shot an intent fires, for an intent `room::apply` took from `from` and that changed the
 /// state from `before` to `after`. `None` for an intent that shows on the member's own alien
-/// (`SetAvatar`) or that the member's app sends on its own: the end of a track, the queue
+/// (`SetAvatar`), that changes no aim a shot can name (`SetModeLock`: a shot at the mode says the
+/// mode changed), or that the member's app sends on its own: the end of a track, the queue
 /// source its engine publishes when its queue takes the stage, and a share it publishes again
 /// with new settings. The engine's other intents look like clicks and shoot: `RemoveQueued` for
 /// a track it gives up on and `Unpublish` when a capture stops.
@@ -266,7 +267,7 @@ pub fn of_intent(
         Intent::SetEffects { id, .. } => Some(drag(Target::Effects(*id))),
         Intent::SetHeir(Some(m)) => Some(tap(Target::Member(*m))),
         Intent::SetHeir(None) => before.heir.map(|m| tap(Target::Member(m))),
-        Intent::TrackEnded { .. } | Intent::SetAvatar(_) => None,
+        Intent::TrackEnded { .. } | Intent::SetAvatar(_) | Intent::SetModeLock(_) => None,
     }
 }
 

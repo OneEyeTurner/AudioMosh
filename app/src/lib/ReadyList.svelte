@@ -83,7 +83,7 @@
         <TurnStatus {turns} />
       </div>
       <span class="ctl">
-        {#if isHost}
+        {#if store.canChangeMode}
           <button class="btn btn-sm" id="seq-open" data-testid="seq-open" aria-haspopup="dialog" onclick={() => (store.sequencerOpen = true)}><Icon name="list" size={14} />Sequence</button>
         {/if}
         {#if canPass}

@@ -24,9 +24,9 @@ use mosh_core::playing::{self, Board, Playing, Shown};
 use mosh_core::progress::{self, Progress};
 use mosh_core::remote::{Answered, Desk, Forward, MediaAction, MediaResult};
 use mosh_core::room::{
-    Checked, Intent, Profile, Reject, RoomState, Start, StartWait, apply, away, check_start,
-    expired, forget_former, join_as, leave, move_host, move_target, song_over, stalled, tick,
-    transfer,
+    Checked, Intent, ModePace, Profile, Reject, RoomState, Start, StartWait, apply, away,
+    check_start, expired, forget_former, join_as, leave, move_host, move_target, song_over,
+    stalled, tick, transfer,
 };
 use mosh_core::shot::{self, Feel, Shot, Target, Volley};
 use mosh_core::songwatch::{Seen, SongWatch, Verdict};
@@ -392,6 +392,8 @@ pub(crate) struct Actor {
     pub intent_buckets: HashMap<MemberIdx, (PeerId, Bucket)>,
     /// Each member's avatar pace, by index and the peer that holds it, like `intent_buckets`.
     pub avatar_paces: HashMap<MemberIdx, (PeerId, Pace<Avatar>)>,
+    /// The wait between guests' mode changes. Each host starts its own.
+    pub mode_pace: ModePace,
     /// The members' looks, each paced like its avatar.
     pub looks: Table,
     /// What the room's aliens may say. Each host starts its own: bubbles do not outlive it.
@@ -1345,6 +1347,11 @@ impl Actor {
                         Some(avatar) => Intent::SetAvatar(avatar),
                         None => return,
                     },
+                    // A guest does not choose the order Shuffle plays.
+                    Intent::SetTurns { rule, .. } if who != self.me => Intent::SetTurns {
+                        rule,
+                        seed: rand::random(),
+                    },
                     intent => intent,
                 };
                 // An app before `audiomosh/24` plays no queue in Elected, so its queue takes no
@@ -1356,7 +1363,10 @@ impl Actor {
                     return self.reject(who, Reject::UnknownStream(k));
                 }
                 let before = self.state.clone();
-                match apply(&mut self.state, who, intent.clone(), now_ms) {
+                match self
+                    .mode_pace
+                    .apply(&mut self.state, who, intent.clone(), now_ms)
+                {
                     Err(reject) => self.reject(who, reject),
                     Ok(()) => {
                         // Only a change shoots: a no-op, such as a stale Skip, fires nothing.
@@ -3536,6 +3546,7 @@ mod tests {
             next_session: 1,
             intent_buckets: Default::default(),
             avatar_paces: Default::default(),
+            mode_pace: Default::default(),
             looks: Default::default(),
             floor: Floor::new(),
             gate: Gate::default(),

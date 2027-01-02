@@ -1,4 +1,5 @@
-import type { ModeKind } from "./api";
+import type { MemberView, ModeKind, RoomView } from "./api";
+import { iso } from "./notice.ts";
 
 export const MODE_LABEL: Record<ModeKind, string> = {
   open: "Open",
@@ -17,13 +18,19 @@ export const MODE_RULE: Record<ModeKind, string> = {
   multi: "Up to four play at once",
 };
 
+/** Whether this member may change the mode and round robin's rule. */
+export const canChangeMode = (v: { me: number; host: number; modeLocked: boolean }) => v.me === v.host || !v.modeLocked;
+
 /** The modes in the header's order. */
 export const MODES: readonly ModeKind[] = ["open", "elected", "roundRobin", "queue", "multi"];
 
-/** "Multi: up to four play at once." The toast every member but the host gets when the mode changes. */
-export function modeToast(kind: ModeKind): string {
-  const rule = MODE_RULE[kind];
-  return `${MODE_LABEL[kind]}: ${rule[0].toLowerCase()}${rule.slice(1)}.`;
+/** What to say when the mode changed between two views of my room, or null: nothing changed, or I
+ * changed it. */
+export function modeNotice(prev: { mode: { kind: ModeKind } } | null, next: Pick<RoomView, "me" | "modeBy"> & { mode: { kind: ModeKind }; members: Pick<MemberView, "idx" | "name">[] }): string | null {
+  if (!prev || prev.mode.kind === next.mode.kind || next.modeBy === next.me) return null;
+  const who = next.members.find((m) => m.idx === next.modeBy);
+  const label = MODE_LABEL[next.mode.kind];
+  return who ? `${iso(who.name)} changed the mode to ${label}.` : `The mode is now ${label}.`;
 }
 
 /** The open mode chip's groups: the modes that hand the stage on one at a time, and Multi, which seats several at once. */

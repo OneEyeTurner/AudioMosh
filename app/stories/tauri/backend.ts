@@ -71,11 +71,19 @@ function stats() {
 }
 
 function roomIntent(intent: Intent) {
-  // Only the mode, so the mode picker works. Every other intent is logged and changes nothing.
-  if (!world.room || intent.kind !== "setMode") return;
+  // Only the mode and its lock, so the mode picker works. Every other intent is logged and changes nothing.
+  if (!world.room || (intent.kind !== "setMode" && intent.kind !== "setModeLock")) return;
   const room = world.room.room;
-  room.mode = { kind: intent.mode };
-  room.turns = null;
+  const hosting = room.me === room.host;
+  if (intent.kind === "setModeLock") {
+    if (!hosting) return Promise.reject("only the host can do that");
+    room.modeLocked = intent.locked;
+  } else {
+    if (!hosting && room.modeLocked) return Promise.reject("The host locked the mode.");
+    room.mode = { kind: intent.mode };
+    room.modeBy = room.me;
+    room.turns = null;
+  }
   room.epoch++;
   emit("room://state", room);
 }

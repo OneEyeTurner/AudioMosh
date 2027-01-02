@@ -703,11 +703,12 @@ mod tests {
     }
 
     #[test]
-    fn only_the_host_sets_turns_and_they_must_fit_the_room() {
+    fn only_the_host_sets_locked_turns_and_they_must_fit_the_room() {
         let mut s = room(3);
+        go(&mut s, 0, Intent::SetModeLock(true)).unwrap();
         let before = s.clone();
         let set = |rule| Intent::SetTurns { rule, seed: 1 };
-        assert_eq!(go(&mut s, 1, set(row(&[(0, 1)]))), Err(Reject::NotHost));
+        assert_eq!(go(&mut s, 1, set(row(&[(0, 1)]))), Err(Reject::ModeLocked));
         assert_eq!(s, before);
         let mut bad = vec![
             row(&[(0, 1), (7, 1)]),

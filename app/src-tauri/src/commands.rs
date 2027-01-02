@@ -2040,9 +2040,14 @@ pub async fn set_output(state: State<'_, AppState>, device: Option<String>) -> R
     rename_all_fields = "camelCase"
 )]
 pub enum IntentSpec {
-    /// Every mode but round robin, which starts with `SetTurns`.
+    /// Every mode but round robin, which starts with `SetTurns`. Any member's, until the host
+    /// locks the mode.
     SetMode {
         mode: RoomMode,
+    },
+    /// Host only: whether the host alone changes the mode.
+    SetModeLock {
+        locked: bool,
     },
     TakeStage {
         member: u8,
@@ -2089,7 +2094,8 @@ pub enum IntentSpec {
         source: u8,
         level: u8,
     },
-    /// Host only: round robin plays `rule`, from the next round when it already does.
+    /// Round robin plays `rule`, from the next round when it already does. Any member's, until
+    /// the host locks the mode.
     SetTurns {
         rule: RuleView,
     },
@@ -2116,6 +2122,7 @@ fn turn_rule(rule: RuleView, session: &Session) -> Res<TurnRule> {
 pub async fn room_intent(state: State<'_, AppState>, intent: IntentSpec) -> Res<()> {
     let intent = match intent {
         IntentSpec::SetMode { mode } => Intent::SetMode(mode.kind()?),
+        IntentSpec::SetModeLock { locked } => Intent::SetModeLock(locked),
         IntentSpec::TakeStage { member, source } => {
             Intent::TakeStage(KeyView { member, source }.into())
         }
@@ -2668,6 +2675,9 @@ mod tests {
                 mode: RoomMode::Queue
             }
         ));
+        let lock: IntentSpec =
+            serde_json::from_str(r#"{"kind":"setModeLock","locked":true}"#).unwrap();
+        assert!(matches!(lock, IntentSpec::SetModeLock { locked: true }));
         let skip: IntentSpec = serde_json::from_str(r#"{"kind":"skip","id":7}"#).unwrap();
         assert!(matches!(skip, IntentSpec::Skip { id: 7 }));
         let vote: IntentSpec = serde_json::from_str(r#"{"kind":"vote","key":null}"#).unwrap();
