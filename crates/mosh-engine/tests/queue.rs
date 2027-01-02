@@ -16,7 +16,7 @@ use mosh_core::wire::{MAX_QUEUE, MAX_SOURCES_PER_MEMBER};
 use mosh_engine::{Listen, Output, Room, RoomEvent, RoomTicket, Session, SourceInput};
 
 const QUEUE: SourceId = SourceId(255);
-/// Packets of silence ahead of each play.
+/// Packets of silence ahead of the first of a member's tracks in a row.
 const SILENT: u64 = mosh_audio::codec::JOIN_PACKETS as u64;
 
 /// Bounds a wait for something that must come, and is no claim about speed. Every play opens its
@@ -107,7 +107,7 @@ async fn entries_play_in_order_on_one_source_that_never_leaves_the_stage() {
     wait_state(s.room(), |st| st.queue.first().is_some_and(|e| e.id != 0)).await;
     wait_state(s.room(), |st| st.queue.is_empty() && st.next_queue_id == 2).await;
     wait_state(s.room(), |st| !st.members[&me].sources.contains_key(&QUEUE)).await;
-    let n = sent(&s).await - 2 * SILENT;
+    let n = sent(&s).await - SILENT;
     assert!((48..=52).contains(&n), "{n} packets for 1 s");
     s.close().await;
     let seen = watcher.await.unwrap();
@@ -469,8 +469,8 @@ async fn a_track_set_to_repeat_plays_that_many_more_times() {
     }
     let st = wait_state(h.room(), |st| st.queue.is_empty()).await;
     assert_eq!(st.next_queue_id, 1, "no new entry was queued");
-    // 60 packets a play, three plays.
-    let n = sent(&g).await - 3 * SILENT;
+    // 60 packets a play, three plays, and no silence between them.
+    let n = sent(&g).await - SILENT;
     assert!(
         (178..=182).contains(&n),
         "{n} packets for three 1.2 s plays"
@@ -526,14 +526,10 @@ async fn a_looping_track_plays_until_it_is_turned_off() {
     })
     .await;
     assert_eq!(st.next_queue_id, 1);
-    let n = sent(&s).await;
-    // 30 packets a play; turning it off lets the play that is on finish.
-    let play = 30 + SILENT;
-    let whole = n % play <= 2 || n % play >= play - 2;
-    assert!(
-        n >= 3 * play - 2 && whole,
-        "{n} packets for whole plays of 0.6 s"
-    );
+    let n = sent(&s).await - SILENT;
+    // 30 packets a play, with no silence between them; turning it off lets the play that is on finish.
+    let whole = n % 30 <= 2 || n % 30 >= 28;
+    assert!(n >= 88 && whole, "{n} packets for whole plays of 0.6 s");
     s.close().await;
 }
 
@@ -1076,6 +1072,39 @@ async fn a_new_listener_hears_a_track_from_its_first_sample() {
         "heard {heard_ms} ms of the first {OPENING_MS}, from {} packets",
         packets.len()
     );
+}
+
+/// The silence ahead of a track comes at the pace of the track. In a burst it would be gone before a listener who hears
+/// of the track with everyone else has subscribed. A stalled machine can bunch the packets of one play, so one of five
+/// that keeps the pace proves it.
+#[tokio::test]
+async fn the_silence_ahead_of_a_track_keeps_its_pace() {
+    const PACE: Duration = Duration::from_millis(20 * SILENT - 20);
+    let dir = Dir::new("pace");
+    let (h, ticket) = queue_session().await;
+    let ear = guest(&ticket, "ear").await;
+    assert!(ear.subscribe(vec![key(h.room().me(), QUEUE.0)]));
+    let me = h.room().me();
+    let mut spans = Vec::new();
+    for _ in 0..5 {
+        h.enqueue(dir.tone("a.wav", 440.0, 0.3)).await.unwrap();
+        let mut came = Vec::new();
+        for _ in 0..=SILENT {
+            let p = tokio::time::timeout(PLAY_WAIT, ear.recv_audio()).await;
+            p.expect("a packet comes").expect("the room is open");
+            came.push(Instant::now());
+        }
+        spans.push(came[SILENT as usize] - came[0]);
+        if spans.last() >= Some(&PACE) {
+            break;
+        }
+        wait_state(h.room(), |st| !st.members[&me].sources.contains_key(&QUEUE)).await;
+        while let Ok(p) = tokio::time::timeout(Duration::from_millis(300), ear.recv_audio()).await {
+            p.expect("the room is open");
+        }
+    }
+    h.close().await;
+    assert!(spans.last() >= Some(&PACE), "{spans:?} for {SILENT} frames");
 }
 
 /// A listener on Smooth with a nudge of +200 ms hears everything 550 ms late. The host's track
