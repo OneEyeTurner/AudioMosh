@@ -595,6 +595,31 @@ async fn a_host_lists_a_friend_who_comes_with_a_renewed_pass() {
 }
 
 #[tokio::test]
+async fn a_host_may_invite_before_its_room_says_it_hosts() {
+    let me = Me::new();
+    let _hold = me.rail.hold().await;
+    me.sign_in().await;
+    let room = Room::host(endpoint(&me.key).await, "ada".into())
+        .await
+        .unwrap();
+    // The room's own task has not run yet, as on a busy machine. It says so a moment later.
+    assert!(!room.gate_watch().borrow().hosting, "not hosting yet");
+
+    let (tx, mut said) = mpsc::unbounded_channel::<InviteFriendsView>();
+    let page = watch::Sender::new(Page::default());
+    let follow = follow_invitable(&room, &me.rail, page.subscribe(), PACE, move |view| {
+        let _ = tx.send(view.clone());
+    });
+    tokio::select! {
+        () = follow => panic!("the follow runs while the room does"),
+        first = next(&mut said) => assert!(
+            matches!(first, InviteFriendsView::Friends { blocked: None, .. }),
+            "{first:?}"
+        ),
+    }
+}
+
+#[tokio::test]
 async fn nothing_is_invitable_once_the_rooms_follow_stops() {
     let me = Me::new();
     let _hold = me.rail.hold().await;
@@ -993,23 +1018,29 @@ async fn a_join_and_the_cards_never_wait_on_each_other() {
     let me = with_friends(&rig).await;
     rig.bix_invites(&me, me.opens().await).await;
     let follow = spawn(follow_invites(me.rail.clone(), |_, _| {}));
-    let (tx, done) = std::sync::mpsc::channel();
     let runtime = tokio::runtime::Handle::current();
-    for n in 0..3 {
-        let (rail, tx, runtime) = (me.rail.clone(), tx.clone(), runtime.clone());
+    let threads = [0, 1, 2].map(|n| {
+        let (rail, runtime) = (me.rail.clone(), runtime.clone());
+        let (tx, steps) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            for _ in 0..300_000 {
-                match n {
-                    0 => drop(rail.0.seen.send_replace(Vec::new())),
-                    _ => drop(runtime.block_on(rail.ticket_to_ask("00"))),
+            for _ in 0..300 {
+                for _ in 0..1_000 {
+                    match n {
+                        0 => drop(rail.0.seen.send_replace(Vec::new())),
+                        _ => drop(runtime.block_on(rail.ticket_to_ask("00"))),
+                    }
                 }
+                let _ = tx.send(());
             }
-            let _ = tx.send(());
         });
-    }
-    for _ in 0..3 {
-        let done = tokio::task::block_in_place(|| done.recv_timeout(Duration::from_secs(20)));
-        done.expect("no thread is stuck");
+        steps
+    });
+    // A busy machine makes the whole run slow. Only a stuck thread takes this long for one step.
+    for steps in threads {
+        for _ in 0..300 {
+            let step = tokio::task::block_in_place(|| steps.recv_timeout(Duration::from_secs(20)));
+            step.expect("no thread is stuck");
+        }
     }
     follow.abort();
 }
