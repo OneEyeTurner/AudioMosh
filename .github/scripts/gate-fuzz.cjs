@@ -53,6 +53,9 @@ function report(log, { seed, cases, optLevel, sha, runUrl }) {
   return `${parts.join("\n\n")}\n`;
 }
 
+// The repository is public, so anyone can open an issue with the title: only this job's own counts.
+const LIST = ["issue", "list", "--state", "open", "--author", "app/github-actions", "--limit", "1000"];
+
 // The open issue that holds the finds, if there is one: the oldest with the exact title.
 const openIssue = (issues) =>
   issues
@@ -63,7 +66,7 @@ const openIssue = (issues) =>
 function post(body) {
   const repo = process.env.GITHUB_REPOSITORY;
   const gh = (args, input) => execFileSync("gh", [...args, "--repo", repo], { encoding: "utf8", input });
-  const issues = JSON.parse(gh(["issue", "list", "--state", "open", "--limit", "1000", "--json", "number,title"]));
+  const issues = JSON.parse(gh([...LIST, "--json", "number,title"]));
   const number = openIssue(issues);
   const args = number ? ["issue", "comment", String(number)] : ["issue", "create", "--title", TITLE];
   console.log(gh([...args, "--body-file", "-"], body).trim());

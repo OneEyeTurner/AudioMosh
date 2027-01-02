@@ -122,14 +122,15 @@ jobs:
           node --test ../site/test/join.test.cjs ../site/test/signin.test.cjs
           npm run build
           npm run build-storybook
-      # The show-and-tell and PR title checks, the proof branch's pruning and the inflight report. They run
-      # on Linux runners only.
+      # The show-and-tell and PR title checks, the proof branch's pruning, the gate fuzz's issue and the
+      # inflight report. They run on Linux runners only.
       - name: Test the proof, title and inflight scripts
         if: runner.os == 'Linux'
         run: |
           node --test .github/scripts/test/show-and-tell.test.cjs .github/scripts/test/proof-keep.test.cjs \
             .github/scripts/test/proof-publish.test.cjs .github/scripts/test/pr-title.test.cjs \
-            .github/scripts/test/changes.test.cjs .claude/skills/inflight/test/inflight.test.cjs
+            .github/scripts/test/changes.test.cjs .github/scripts/test/gate-fuzz.test.cjs \
+            .claude/skills/inflight/test/inflight.test.cjs
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt

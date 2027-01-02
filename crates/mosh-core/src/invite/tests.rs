@@ -1496,6 +1496,8 @@ enum Op {
 /// Devices the operations pick from: enough that a device finds every place taken by others,
 /// with some of them members or known, who do not knock.
 const DEVICES: u8 = 2 * MAX_KNOCKS as u8;
+// `SetKnown` picks devices by the bits of a `u32`.
+const _: () = assert!(DEVICES <= 32);
 
 /// Invites a crowd knocks through: one more than it takes to fill every place.
 const CROWD_DOORS: u8 = (MAX_KNOCKS / MAX_KNOCKS_PER_INVITE) as u8 + 1;
