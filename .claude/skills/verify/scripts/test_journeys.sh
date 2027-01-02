@@ -44,13 +44,14 @@ CHILD='
 . "$SCRIPTS/verify.sh"
 OUT=$T/$RUN/out; SECRET=$OUT/.secret; REPORT=$OUT/report.txt; JOURNEYS_DIR=$JD
 mkdir -p -m 700 "$OUT" "$SECRET"; : >"$REPORT"; : >"$OUT/journeys.tsv"
+printf "fixture-ticket\n" >"$SECRET/fixture.ticket"
 shot a-lobby; rec_start a; rec_stop
 mv "$REPORT" "$T/$RUN/lettered.txt"; : >"$REPORT"
 run_journeys
 cp "$SECRET/fine.ticket" "$T/$RUN/ticket.copy" 2>/dev/null
 [ -z "$JOURNEY$JDIR" ] || echo "JOURNEY and JDIR stay set: $JOURNEY $JDIR" >"$T/$RUN/leak"
 '
-load() { # load <run> <journeys dir>
+load() { # load <run> <journeys dir>: returns the child's exit status
   mkdir -p "$T/$1"
   (cd "$ROOT" && env -u VERIFY_CI PATH="$T/bin:$PATH" SCRIPTS="$HERE" T="$T" RUN="$1" JD="$2" \
     bash -c "$CHILD" "$HERE/test_journeys.sh" >"$T/$1/child.out" 2>&1)
@@ -86,12 +87,43 @@ has "borrows failed eight checks" "$V" "borrows${TAB}8"
 has "clobbers writes its row under its own name" "$V" "clobbers${TAB}1"
 lacks "clobbers' name for itself has no row" "$V" "zz${TAB}"
 
-has "exittrap fails for the trap it set" "$R" "FAIL exittrap leaves the EXIT trap to verify.sh"
+has "exittrap fails for the trap it set, as it sets it" "$R" \
+  "FAIL exittrap leaves the EXIT trap to verify.sh: it called trap on EXIT; the trap stays cleanup"
 has "exittrap failed one check" "$V" "exittrap${TAB}1"
 has "a journey after exittrap still runs" "$R" "PASS screenshot fine-menu"
 lacks "exittrap's trap never runs" "$R" "exittrap trap ran"
-if [ -e "$T/main/out/.secret" ]; then fail "the cleanup of verify.sh runs at exit after exittrap" "no $T/main/out/.secret"
-else pass "the cleanup of verify.sh runs at exit after exittrap"; fi
+if [ -e "$T/main/out/.secret" ]; then fail "the cleanup of verify.sh runs at exit after the journeys that set a trap" "no $T/main/out/.secret"
+else pass "the cleanup of verify.sh runs at exit after the journeys that set a trap"; fi
+
+is "backtocleanup fails once for the trap it set, though it set cleanup again" 1 \
+  "$(grep -c '^FAIL backtocleanup leaves the EXIT trap to verify.sh' "$R")"
+has "backtocleanup failed one check" "$V" "backtocleanup${TAB}1"
+lacks "backtocleanup's trap never runs" "$R" "backtocleanup trap ran"
+has "a journey after backtocleanup still runs" "$R" "PASS fine loads from journeys/fine"
+
+lacks "subtrap may set a trap in a subshell" "$R" "FAIL subtrap"
+has "subtrap failed no check" "$V" "subtrap${TAB}0"
+has "subtrap's subshell ran its own trap" "$R" "subtrap trap ran"
+
+is "builtintrap fails once, after its run, for the trap builtin set" 1 "$(grep -c \
+  "^FAIL builtintrap leaves the EXIT trap to verify.sh: it set an EXIT trap through builtin or command; verify.sh set cleanup again$" "$R")"
+has "builtintrap failed one check" "$V" "builtintrap${TAB}1"
+lacks "builtintrap's trap never runs" "$R" "builtintrap trap ran"
+
+exits_alone() { # exits_alone <journey in testdata/exits>
+  mkdir -p "$T/$1/journeys"
+  cp -r "$HERE/testdata/exits/$1" "$T/$1/journeys/"
+  load "$1" "$T/$1/journeys"
+  local rc=$? r=$T/$1/out/report.txt
+  if [ "$rc" = 0 ]; then fail "$1 ends the run with a failure" "a non-zero exit, got 0"; else pass "$1 ends the run with a failure"; fi
+  if [ -e "$T/$1/out/.secret" ]; then fail "the cleanup of verify.sh runs as $1 exits" "no $T/$1/out/.secret"
+  else pass "the cleanup of verify.sh runs as $1 exits"; fi
+  lacks "$1's trap never runs" "$r" "$1 trap ran"
+  has "$1 fails for the trap it set" "$r" "FAIL $1 leaves the EXIT trap to verify.sh"
+}
+exits_alone helperexit
+exits_alone unbound
+exits_alone lowerexit
 
 hasline "claims fails to load for its gallery line 3" "$R" '^FAIL claims loads from journeys/claims: gallery line 3'
 lacks "claims does not run" "$R" "claims ran"
@@ -119,6 +151,20 @@ has "a run.sh that is a link does not load" "$R" "FAIL filelink loads from journ
 lacks "nothing is sourced through a link" "$R" "far ran"
 has "a journey beside the links still loads" "$R" "PASS fine loads from journeys/fine"
 lacks "a linked folder has no row" "$T/links/out/journeys.tsv" "linked${TAB}"
+
+RL=$T/rootlink
+mkdir -p "$RL/far/solo"
+printf ': >"$OUT/solo.sourced"\nrun() { say "solo ran"; }\n' >"$RL/far/solo/run.sh"
+printf 'what  a journey behind a linked journeys folder\n' >"$RL/far/solo/gallery"
+printf '# solo\n' >"$RL/far/solo/README.md"
+ln -s "$RL/far" "$RL/journeys"
+load rootlink "$RL/journeys"
+R=$T/rootlink/out/report.txt
+has "a journeys folder that is a link is one failed check" "$R" "FAIL journey folders are named for a journey: journeys: a link, not a folder"
+if [ -e "$T/rootlink/out/solo.sourced" ]; then fail "nothing is sourced through a linked journeys folder" "no solo.sourced"
+else pass "nothing is sourced through a linked journeys folder"; fi
+lacks "a journey behind a linked journeys folder does not run" "$R" "solo ran"
+lacks "a journey behind a linked journeys folder has no row" "$T/rootlink/out/journeys.tsv" "solo${TAB}"
 
 mkdir -p "$T/empty"
 load none "$T/empty"
@@ -160,7 +206,7 @@ lettered=$(q '.journeys | length')
 cp -r "$FIX/." "$S/journeys/"
 gallery; is "ci.sh gallery exits 0" 0 "$?"
 is "the lettered journeys come first, each as it is with no folder journey" "$alone" "$(q ".journeys[:$lettered] | tojson")"
-is "the folder journeys follow, by name" "borrows claims clobbers exittrap fine redefines" "$(q ".journeys[$lettered:] | map(.id) | join(\" \")")"
+is "the folder journeys follow, by name" "backtocleanup borrows builtintrap claims clobbers exittrap fine redefines subtrap" "$(q ".journeys[$lettered:] | map(.id) | join(\" \")")"
 is "A passes on its grep" true "$(q '.journeys[] | select(.id == "A") | .pass')"
 is "B fails on its grep" false "$(q '.journeys[] | select(.id == "B") | .pass')"
 is "fine's what is its gallery's" "a folder journey that does everything right" "$(q '.journeys[] | select(.id == "fine") | .what')"
@@ -181,6 +227,12 @@ mv "$O/journeys.tsv" "$T/journeys.tsv.off"
 gallery; is "ci.sh gallery exits 0 with no journeys.tsv" 0 "$?"
 is "fine fails with no journeys.tsv" false "$(q '.journeys[] | select(.id == "fine") | .pass')"
 is "A still passes with no journeys.tsv" true "$(q '.journeys[] | select(.id == "A") | .pass')"
+
+mv "$S/journeys" "$S/journeys.far"
+ln -s "$S/journeys.far" "$S/journeys"
+gallery; is "ci.sh gallery exits 0 with a linked journeys folder" 0 "$?"
+is "the gallery lists no journey through a linked journeys folder" "" \
+  "$(q '[.journeys[].id | select(test("^[A-Z]$") | not)] | join(" ")')"
 
 P3=$T/p3
 mkdir -p "$P3"
@@ -205,6 +257,11 @@ is "journey_names lists the names a journey may have" "ab abcdefghijklmnopqrstuv
 journey_names >/dev/null 2>"$T/names.err"; is "journey_names returns 1 for the others" 1 "$?"
 for n in x Bad a-b 9lives abcdefghijklmnopqrstuvwxy; do has "journey_names names journeys/$n" "$T/names.err" "journeys/$n:"; done
 lacks "journey_names says nothing of a file" "$T/names.err" "journeys/file"
+JOURNEYS_DIR=$RL/journeys
+is "journey_names names no journey through a linked journeys folder" "" "$(journey_names 2>/dev/null)"
+journey_names >/dev/null 2>"$T/names.err"; is "journey_names returns 1 for a linked journeys folder" 1 "$?"
+is "journey_names names the linked journeys folder" "journeys: a link, not a folder" "$(cat "$T/names.err")"
+JOURNEYS_DIR=$P3/journeys
 
 gal() { mkdir -p "$P3/journeys/tt"; printf '%s\n' "$1" >"$P3/journeys/tt/gallery"; }
 gal $'# a comment\n\nwhat  what it shows\ntone  440 tt-heard.wav\nshot  tt-menu the menu: open\nclip  tt-close 20,15,10 the card closing'
@@ -254,6 +311,7 @@ WRAPPERS='(([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*|env|timeout|nice|nohup|setsid|e
 PLAYER='(mpv|pw-play|pw-cat|paplay|aplay|ffplay|"?\$\{?(APP|MOSH)\}?"?)'
 WORD_END='([[:space:];&|)>]|$)'
 STARTS=$COMMAND_START$WRAPPERS$PLAYER$WORD_END
+TRAPS=$COMMAND_START'(builtin|command)[[:space:]]+(-[^[:space:]]+[[:space:]]+)*trap'$WORD_END
 LOUDER='"(set_property|set|add|multiply|cycle|cycle-values)"[[:space:]]*,[[:space:]]*"(ao-)?volume"'
 lint_lines() { grep -nE "$2" "$1" | grep -vE '^[0-9]+:[[:space:]]*#' | sed "s|^|$1:|; s|:\([0-9]*\):|:\1: $3: |"; }
 lint_journeys() {
@@ -270,6 +328,7 @@ lint_journeys() {
       [ -f "$f" ] || continue
       lint_lines "$f" "$STARTS" "starts a player, the app or mosh; use launch_player, launch_tone, launch_app or launch_mosh"
       lint_lines "$f" "$LOUDER" "turns mpv up itself; use loud_player and quiet_player"
+      lint_lines "$f" "$TRAPS" "calls builtin or command trap; leave the EXIT trap to verify.sh"
     done
   } | sed "s|$1/|journeys/|g"
 }
@@ -290,8 +349,12 @@ is "the lint refuses each line of starts/direct.sh, which starts a player, the a
   "$(every_line direct.sh)" "$(refused direct.sh "starts a player")"
 is "the lint refuses each line of starts/louder.sh, which turns mpv up itself" \
   "$(every_line louder.sh)" "$(refused louder.sh "turns mpv up itself")"
+is "the lint refuses each line of starts/traps.sh, which calls builtin or command trap" \
+  "$(every_line traps.sh)" "$(refused traps.sh "calls builtin or command trap")"
 lacks "the lint allows each line of starts/run.sh" "$T/lint.out" "journeys/starts/run.sh:"
 lacks "the lint names no temp folder" "$T/lint.out" "$T"
+lint_journeys "$RL/journeys" >"$T/lint.out" 2>&1
+has "the lint refuses a journeys folder that is a link" "$T/lint.out" "journeys: a link"
 
 is "each folder of the real journeys/ is a whole journey" "" "$(lint_journeys "$REAL")"
 

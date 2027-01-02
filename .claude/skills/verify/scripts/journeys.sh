@@ -7,6 +7,7 @@ JOURNEYS_DIR=$(dirname "$HERE")/journeys
 # Any other folder is named on stderr, and then it returns 1.
 journey_names() {
   local d n rc=0
+  if [ -L "${JOURNEYS_DIR%/}" ]; then echo "journeys: a link, not a folder" >&2; return 1; fi
   for d in "$JOURNEYS_DIR"/*/; do
     [ -d "$d" ] || continue
     n=$(basename "$d")
