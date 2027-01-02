@@ -273,6 +273,8 @@ Throwaway. The scripts in `docs/design/hear-with-room/` are what ran, kept so th
 
 `sources.md` holds the cited facts others documented or measured, each with its link and a label.
 
+`hear-with-room/hand-check-linux.md` is the owner's check on a real machine: CachyOS, a real Spotify, real speakers, a friend on a Discord call.
+
 ## What the adversarial reviews changed
 
 Two reviewers attacked the first draft, one on capture and the pipeline with the PipeWire rig, one on the timing and the claims. Neither found a reason to drop the approach. A finding counted only with a run, a derivation or a line of code behind it.
