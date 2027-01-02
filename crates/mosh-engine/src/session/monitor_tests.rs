@@ -9,7 +9,7 @@ use mosh_core::ids::{PeerAddr, PeerId};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::invite::InviteToken;
 use mosh_core::latency::Delay;
-use mosh_core::monitor::{Blocked, SETTLE_MS};
+use mosh_core::monitor::{Blocked, DRY_MS, SETTLE_MS};
 use mosh_core::room::{Intent, SourceInfo, join};
 use mosh_core::wire::{AudioHeader, HostMsg, encode_datagram, encode_frame};
 
@@ -334,36 +334,82 @@ fn hang(s: &Session) -> std::sync::mpsc::Sender<()> {
     release
 }
 
+/// What the output and the monitor did during one pause.
+#[derive(Debug, Default)]
+struct Watched {
+    /// The latest the output can have run behind its clock.
+    late: Duration,
+    /// Each status that was not `On`.
+    off: Vec<Status>,
+}
+
+impl Watched {
+    /// Watches for `span`. `t0` is when the output's clock started.
+    async fn watch(&mut self, s: &Session, t0: Instant, span: Duration) {
+        let end = Instant::now() + span;
+        while Instant::now() < end {
+            let rendered = s.sink.borrow().rendered();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            // The count is from before the sleep, so a stall that ends before this task wakes
+            // shows too, as when the whole process was frozen.
+            let clock = Duration::from_millis(10 * rendered);
+            self.late = self.late.max(t0.elapsed().saturating_sub(clock));
+            let now = s.hear_with_room().borrow().clone();
+            if !matches!(now, Status::On { .. }) && self.off.last() != Some(&now) {
+                self.off.push(now);
+            }
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_paused_player_stays_silent_and_its_copy_comes_back() {
+    // An output this late can rightly give the player back: the copy may miss `DRY_MS`, less the
+    // 100 ms between two reads of its count and 50 ms for a packet, a tick and a capture poll.
+    const LATE: Duration = Duration::from_millis(DRY_MS - 150);
     let (s, wav, t0) = recorded(host().await.0, "paused").await;
     // The copy's buffer then takes longer to fill than a dry copy may last.
     s.set_hear_with_room(true, 400);
     let told = share(&s).await;
-    until_on(&s).await;
+    let mut resumes = vec![];
     for pause_ms in [700, 3_000] {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        told.pause(true);
-        tokio::time::sleep(Duration::from_millis(pause_ms)).await;
-        let on = matches!(*s.hear_with_room().borrow(), Status::On { .. });
-        assert!(on, "{:?}", s.hear_with_room().borrow());
-        told.pause(false);
-        let resumed = Instant::now();
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        let heard = bursts(&wav, t0, t0);
+        let mut tries = 0;
+        loop {
+            until_on(&s).await;
+            let moves = told.moves();
+            let mut seen = Watched::default();
+            seen.watch(&s, t0, Duration::from_secs(1)).await;
+            told.pause(true);
+            seen.watch(&s, t0, Duration::from_millis(pause_ms)).await;
+            told.pause(false);
+            let resumed = Instant::now();
+            seen.watch(&s, t0, Duration::from_secs(3)).await;
+            let touched = told.moves() - moves;
+            println!("paused {pause_ms} ms: {touched} change(s) to the player, {seen:?}");
+            if seen.late < LATE {
+                let kept = touched == 0 && seen.off.is_empty();
+                assert!(kept, "the pause touched the player: {seen:?}");
+                resumes.push((pause_ms, resumed, seen.late));
+                break;
+            }
+            // The output stalled, so this pause says nothing about the rule. Pause again.
+            tries += 1;
+            assert!(tries < 5, "the output stalled in each of {tries} pauses");
+        }
+    }
+    // A file still being written can have more data than its header says.
+    s.close().await;
+    let heard = bursts(&wav, t0, t0);
+    for (pause_ms, resumed, late) in resumes {
         let resumed = (resumed - t0).as_secs_f64();
         let back = heard.iter().find(|b| **b > resumed).map(|b| b - resumed);
-        let silent = heard.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
         println!(
-            "paused {pause_ms} ms: the copy's first burst {back:.2?} s after the player resumed, \
-             {silent:.2} s after the one before; {} change(s) to the player",
-            told.moves()
+            "paused {pause_ms} ms: the copy's first burst {back:.2?} s after the player resumed"
         );
-        // 600 ms of buffer, and up to 500 ms to the next burst.
-        assert!(back.is_some_and(|s| s < 1.3), "{back:?}");
-        assert_eq!(told.moves(), 1, "the pause touched the player");
+        // 600 ms of buffer, up to 500 ms to the next burst, and what the machine ran late.
+        let soon = 1.3 + late.as_secs_f64();
+        assert!(back.is_some_and(|s| s < soon), "{back:?}");
     }
-    s.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
