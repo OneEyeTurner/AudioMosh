@@ -2594,7 +2594,7 @@ run_app_flies_saucers() {
   check "T a guest's saucers: line shows ada's bytes as the maker saved them and each other guest's as it sent them" $? "${missing[*]:+missing: ${missing[*]}}${line:+ ($(grep -o '"[a-z]*"=' <<<"$line" | wc -l) members)}"
   grep -qE '^E2E DRAWN saucers=16 hulls=16 distinct=10 trails=16 worn=1[0-9] errors=0$' "$log"
   check "T each of the 16 saucers draws the hull its look names (all 10 hulls), and a trail where its look has one" $? "$(grep '^E2E DRAWN' "$log")"
-  grep -qE '^E2E TRAILS worn=1[0-9] svgIsArt=true size=120x100 outside=1[0-9] crowded=[0-9.]+% withTrails=[0-9.]+% running=[1-9][0-9]* errors=0$' "$log"
+  grep -qE '^E2E TRAILS worn=(1[0-9]) svgIsArt=true size=120x100 outside=\1 crowded=[0-9.]+% withTrails=[0-9.]+% running=[1-9][0-9]* errors=0$' "$log"
   check "T a trail is not crowding: each saucer's art is its 120 by 100 box, and the trails lie outside it and run" $? "$(grep '^E2E TRAILS' "$log")"
   grep -qE '^E2E MARKED member=dj mark=partyHat seen=true hull=jelly trail=true ' "$log"
   check "T dj, on stage in a jelly saucer with the cage dome, a pattern, a decal and a trail, wears its party hat on its rider" $? "$(grep '^E2E MARKED' "$log" | sed 's/ box=.*//')"

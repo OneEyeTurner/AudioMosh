@@ -95,6 +95,27 @@
     };
     const trailBox = (el) => el.querySelector('svg.ship g[transform="translate(-82 10)"]');
     const trailWorn = () => saucers().filter((el) => trailBox(el)?.childElementCount > 0);
+    // Whether a saucer's trail shows beside its art at this instant: drawn, not cut off at the art's box,
+    // and more than 10 px past it on either side. A hidden trail's box is empty and sits at 0,0.
+    const leavesArt = (el) => {
+      const a = art(el), t = trailBox(el).getBoundingClientRect(), css = getComputedStyle(trailBox(el));
+      return t.width > 0 && css.visibility === "visible" && getComputedStyle(el.querySelector("svg.ship")).overflow === "visible" &&
+        (t.left < a.left - 10 || t.right > a.right + 10);
+    };
+    // How many of `els` have a trail that leaves the art at some sample within 8 s of the sky's time. One
+    // instant cannot tell: a saucer that spins is squeezed edge-on twice a turn, its trail with it, and one
+    // that flips holds its trail straight up or down for a moment. A trail drawn inside the art stays
+    // inside it in every pose. 8 s covers the longest showpiece (8 beats) down to 60 beats a minute.
+    const TRAIL_SKY_MS = 8000, TRAIL_CAP_MS = 15000;
+    const trailsOutside = async (els) => {
+      const clock = skyClock(), out = new Set();
+      await untilSky(clock, () => {
+        for (const el of els) if (leavesArt(el)) out.add(el);
+        return out.size === els.length;
+      }, TRAIL_SKY_MS, TRAIL_CAP_MS);
+      clock.stop();
+      return out.size;
+    };
     // The art box and the trail's together, to show what counting a trail as crowding would cost.
     const withTrail = (el) => {
       const a = art(el), t = trailBox(el)?.childElementCount ? trailBox(el).getBoundingClientRect() : a;
@@ -310,7 +331,7 @@
     const px = (el) => { const c = getComputedStyle(el.querySelector("svg")); return Math.round(parseFloat(c.width)) + "x" + Math.round(parseFloat(c.height)); };
     await report("TRAILS worn=" + worn.length + " svgIsArt=" + saucers().every((el) => el.querySelector("svg") === el.querySelector("svg.ship")) +
       " size=" + [...new Set(saucers().map(px))].join("|") +
-      " outside=" + worn.filter((el) => { const a = art(el), t = trailBox(el).getBoundingClientRect(); return t.left < a.left - 10 || t.right > a.right + 10; }).length +
+      " outside=" + (await trailsOutside(worn)) +
       " crowded=" + (await crowding(2000)) + "% withTrails=" + (await crowding(2000, withTrail)) + "% running=" + trailRunning() + " errors=" + thrown());
     // The room with its 16 saucers and name tags in the wave.
     const tags = saucers().map((el) => el.querySelector(".nm")?.textContent ?? "");
