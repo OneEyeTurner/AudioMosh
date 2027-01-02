@@ -22,6 +22,8 @@ struct Fake {
     unmute_fails: Mutex<u32>,
     /// A macOS whose audio system does not answer a mute or an unmute.
     hangs: AtomicBool,
+    /// Whether this run mutes no more apps.
+    mutes_off: AtomicBool,
     unmuted: Mutex<Unmuted>,
     /// What the player says it can do. `None`: this system cannot press keys.
     can: Mutex<Option<Can>>,
@@ -63,6 +65,7 @@ impl Fake {
             resume_refused: Mutex::new(0),
             unmute_fails: Mutex::new(0),
             hangs: AtomicBool::new(false),
+            mutes_off: AtomicBool::new(false),
             unmuted: Mutex::new(Unmuted::Whole(1)),
             can: Mutex::new(Some(Can {
                 next: true,
@@ -169,6 +172,9 @@ impl Control for Fake {
         };
         if !record(&muted) {
             return Err(ControlError::Backend("not recorded".into()));
+        }
+        if self.mutes_off.load(Relaxed) {
+            return Err(ControlError::MutesOff);
         }
         if self.hangs.load(Relaxed) {
             return Err(ControlError::NotAnswering);
@@ -589,6 +595,40 @@ async fn a_mute_macos_never_answered_is_told_and_holds_nothing() {
             .contains("may be silent at your speakers")
     );
     h.close().await;
+}
+
+/// The same share heard of a miss first, and then why its player stays audible.
+#[tokio::test]
+async fn a_run_that_mutes_no_more_is_told_once_and_holds_nothing() {
+    let (tx, state) = watch::channel(room());
+    let fake = Fake::new(BOTH);
+    fake.hangs.store(true, Relaxed);
+    let (h, mut events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
+    h.track(MINE, spotify(), Policy::Mute);
+    take_stage(&tx, 0);
+    assert!(next_event(&mut events).await.trouble.is_some());
+    fake.mutes_off.store(true, Relaxed);
+    // Long enough on stage for a new try off it.
+    take_stage(&tx, 1);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    take_stage(&tx, 0);
+    let told = next_event(&mut events).await;
+    assert_eq!(told.held, Held::Nothing);
+    assert!(told.trouble.unwrap().contains("mutes no more apps"));
+
+    let mutes = || fake.calls().iter().filter(|c| **c == "mute").count();
+    take_stage(&tx, 1);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    take_stage(&tx, 0);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while mutes() < 3 {
+        assert!(Instant::now() < deadline, "no third mute");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    h.close().await;
+    while let Ok(e) = events.try_recv() {
+        assert_eq!(e.trouble, None, "told twice");
+    }
 }
 
 #[tokio::test]

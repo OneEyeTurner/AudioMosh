@@ -154,22 +154,13 @@ pub fn mute(
     record: &mut dyn FnMut(&Muted) -> bool,
 ) -> Result<Muted, ControlError> {
     match target {
-        Target::Apps(matches) => mixer::mute(
-            &capture::macos::mixer(),
-            matches,
-            std::process::id(),
-            record,
-        ),
+        Target::Apps(matches) => capture::macos::mixer().mute(matches, std::process::id(), record),
         Target::Everything { .. } => Err(ControlError::Unsupported),
     }
 }
 
-/// False too while Core Audio is stuck: no mute is kept or added then, so the hand-off lets go.
 pub fn check_muted(muted: &mut Muted) -> Result<bool, ControlError> {
-    if tap::stuck() {
-        return Ok(false);
-    }
-    mixer::check(&capture::macos::mixer(), muted, std::process::id())
+    capture::macos::mixer().check(muted, std::process::id())
 }
 
 /// Never `Whole(0)`: a mute ends with its tap, so with no tap left nothing is muted.

@@ -65,7 +65,7 @@ struct Inner {
     left: Mutex<Option<Marker>>,
     /// Whether macOS answered the cleanup of `left`. Until then the file stays for the next start.
     cleaned: AtomicBool,
-    /// Whether macOS left a test of this run unanswered. Rooms open again once macOS answers, and
+    /// Whether macOS left a test of this run unanswered that had written the file. Rooms open again once macOS answers, and
     /// the tests only at the next start: another one would write over the file, which is what has
     /// that start clean up and ask.
     unanswered: AtomicBool,
@@ -165,8 +165,7 @@ impl TapTest {
                 uids: uids.clone(),
             })
         });
-        if matches!(ended, Err(TestError::NotAnswering)) {
-            forget.written.set(false);
+        if matches!(ended, Err(TestError::NotAnswering)) && forget.written.replace(false) {
             self.0.unanswered.store(true, Ordering::Release);
         }
         Ok(ended)
@@ -439,6 +438,19 @@ mod tests {
         };
         assert!(test.marked("Music".into(), again).is_err());
         assert_eq!(open(&dir).left().as_deref(), Some("Spotify"));
+    }
+
+    /// Core Audio was stuck before the test, or got stuck before the mute.
+    #[test]
+    fn a_test_that_wrote_nothing_may_run_again_once_macos_answers() {
+        let dir = Dir::new("tap-stuck-before");
+        let test = open(&dir);
+        let stuck = test.marked("Spotify".into(), |_| Err::<(), _>(TestError::NotAnswering));
+        assert!(matches!(stuck, Ok(Err(TestError::NotAnswering))));
+        assert!(matches!(
+            test.marked("Spotify".into(), |_| Ok(())),
+            Ok(Ok(()))
+        ));
     }
 
     #[test]

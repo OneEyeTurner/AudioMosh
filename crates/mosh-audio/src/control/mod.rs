@@ -61,6 +61,9 @@ pub enum ControlError {
     /// macOS's audio system did not answer. The app may be silent until it does.
     #[error("{}", crate::silencing::tap::MUTE_NOT_ANSWERED)]
     NotAnswering,
+    /// Mutes of shared apps went unanswered before, so this run asks macOS for none any more.
+    #[error("{}", crate::silencing::tap::MUTES_OFF)]
+    MutesOff,
     #[error("{0}")]
     Backend(String),
 }

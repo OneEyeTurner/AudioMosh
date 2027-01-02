@@ -54,8 +54,17 @@ const TAP_LOST_DB: f64 = -20.0;
 pub const NOT_ANSWERING: &str = "macOS's audio system stopped answering AudioMosh. Wait a minute and try again: AudioMosh goes on once macOS answers. If it does not, or an app stays silent, quit AudioMosh. If sound does not come back within a few minutes, restart the Mac. Or open Terminal, type sudo killall coreaudiod, press Return and enter your password. That restarts only the audio system. Other apps may stay quiet until you quit them and open them again. Then open AudioMosh again yourself: Restart to update only quits it now. If macOS asked whether AudioMosh may record audio and the question stayed open, that is the likely cause: answer it right away next time.";
 
 /// What to tell the person once when the stage hand-off's mute or unmute of the app they share got
-/// no answer. Both come right by themselves: a late mute is taken back, and a late unmute lands.
-pub(crate) const MUTE_NOT_ANSWERED: &str = "macOS's audio system did not answer in time when AudioMosh muted or unmuted the app you share, so that app may be silent at your speakers. AudioMosh gives it its sound back once macOS answers. If it stays silent, quit AudioMosh. If that does not help within a few minutes, restart the Mac.";
+/// no answer. Both come right by themselves if macOS answers later: a late mute is taken back, and a
+/// late unmute lands.
+pub(crate) const MUTE_NOT_ANSWERED: &str = "macOS did not answer, so the app you share may be silent at your speakers. If it stays silent, stop sharing it or quit AudioMosh.";
+
+/// What to tell the person when a share leaves the stage after [`MISSED_MUTES`].
+pub(crate) const MUTES_OFF: &str = "macOS stopped answering twice when AudioMosh muted an app, so AudioMosh mutes no more apps until you quit it and open it again. You keep hearing the app you share.";
+
+/// After this many mutes of a shared app that macOS did not answer in time, none is asked for in
+/// this run any more. Each one can stop the sound of the whole Mac for as long as it hangs.
+#[cfg(any(target_os = "macos", test))]
+const MISSED_MUTES: u32 = 2;
 
 /// For a call, or the few that build or destroy a tap. macOS needs well under a second for them:
 /// on a CI runner a whole test that builds a tap and destroys it takes 0.1 to 0.4 s. A miss refuses
@@ -88,6 +97,8 @@ struct State {
     inside: usize,
     /// Whether a thread runs [`Server::wait_for_answer`].
     asking: bool,
+    /// The mutes of shared apps that missed their deadline in this run.
+    missed_mutes: u32,
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -122,6 +133,7 @@ impl Server {
                 health: Health::Answers,
                 inside: 0,
                 asking: false,
+                missed_mutes: 0,
             }),
             answers,
             patience,
@@ -134,6 +146,22 @@ impl Server {
 
     pub(crate) fn stuck(&self) -> bool {
         self.lock().health != Health::Answers
+    }
+
+    /// Counts a mute of a shared app that missed its deadline.
+    pub(crate) fn mute_missed(&self) {
+        let mut state = self.lock();
+        state.missed_mutes += 1;
+        let last = state.missed_mutes == MISSED_MUTES;
+        drop(state);
+        if last {
+            log::note("silencing", || MUTES_OFF.into());
+        }
+    }
+
+    /// Whether the stage hand-off mutes no more apps in this run.
+    pub(crate) fn mutes_off(&self) -> bool {
+        self.lock().missed_mutes >= MISSED_MUTES
     }
 
     pub(crate) fn unanswered(&self) -> bool {
@@ -167,10 +195,8 @@ impl Server {
         };
         match deadline::run(work, answer) {
             Ok(Err(TestError::NotAnswering)) => {
-                let mut state = self.lock();
-                if state.health == Health::Answers {
-                    state.health = Health::StuckForGood;
-                }
+                // Also when another call missed its deadline meanwhile.
+                self.lock().health = Health::StuckForGood;
                 Err(TestError::NotAnswering)
             }
             Ok(ended) => ended,
@@ -262,8 +288,9 @@ impl Server {
             let asked = Instant::now();
             let answered = (self.answers)() && asked.elapsed() < self.patience;
             let mut state = self.lock();
-            // The end of a tap went in meanwhile, and asks again when it comes back.
-            if state.inside > 0 {
+            // The end of a tap went in meanwhile, and asks again when it comes back. Or a test found
+            // that an answer proves nothing any more.
+            if state.inside > 0 || state.health != Health::Stuck {
                 state.asking = false;
                 return;
             }
@@ -754,6 +781,26 @@ mod tests {
         server.let_go("ending a tap", LONG, || ());
         wait_until("the tap ended", || server.inside() == 0);
         std::thread::sleep(SHORT * 2);
+        assert!(server.stuck());
+    }
+
+    /// The end of a share misses its deadline while the test waits for the permission.
+    #[test]
+    fn a_permission_question_left_open_counts_when_macos_is_stuck_already() {
+        let server = Server::fake(|| true);
+        let left_open = server.bounded(
+            |calls: &Calls<(), ()>| -> Result<(), TestError> {
+                calls.ask(())?;
+                Err(TestError::NotAnswering)
+            },
+            |()| {
+                drop(miss(server));
+                assert!(server.stuck());
+            },
+        );
+        assert!(left_open.is_err());
+        wait_until("every call is back", || server.inside() == 0);
+        std::thread::sleep(SHORT * 4);
         assert!(server.stuck());
     }
 

@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use super::{AppInfo, AppMatch};
-use crate::control::ControlError;
-use crate::control::mixer::{Listing, Mixer};
+use crate::control::mixer::{self, Listing, Mixer};
+use crate::control::{ControlError, Muted};
 use crate::silencing::TestError;
 use crate::silencing::deadline::Calls;
 use crate::silencing::tap::Server;
@@ -39,8 +39,8 @@ pub struct Tap<C> {
     /// confirmed an unmute. So an unmute goes out while the mute is still under way, and waits
     /// behind it on `ended`.
     asked: AtomicBool,
-    /// Whether a mute of this tap missed its deadline. None is asked for again, as the next could
-    /// stop the Mac's sound for as long.
+    /// Whether a mute of this tap, or taking one back, missed its deadline. None is asked for
+    /// again, as the next could stop the Mac's sound for as long.
     missed: AtomicBool,
     /// Whether the tap is being destroyed or gone. Locked through each switch, so no switch ever
     /// reaches a tap that is gone, or another one that macOS gave its id.
@@ -87,8 +87,25 @@ impl<C: Switch> Tap<C> {
         self.asked.store(muted, Ordering::Relaxed);
     }
 
+    /// Whether the hand-off leaves this tap alone from now on.
+    fn refuses_mutes(&self, server: &Server) -> bool {
+        self.missed.load(Ordering::Relaxed) || server.mutes_off()
+    }
+
+    /// Undoes a mute that failed or came late: macOS may have applied it even if its answer is an
+    /// error, and the hand-off holds nothing it could undo. Without a yes from macOS `asked` stays,
+    /// and the next mute or unmute tries again.
+    fn take_back(&self, calls: &Calls<Infallible, ()>, within: Duration) {
+        calls.clean_up("taking back a mute", within, || {
+            if self.control.set_muted(false).is_ok() {
+                self.confirmed(false);
+            }
+        });
+    }
+
     fn switch(
         &self,
+        server: &Server,
         calls: &Calls<Infallible, ()>,
         muted: bool,
         within: Duration,
@@ -101,7 +118,10 @@ impl<C: Switch> Tap<C> {
         if muted {
             // An earlier one may have hung while this one waited on the lock.
             calls.check()?;
-            if self.missed.load(Ordering::Relaxed) {
+            if self.refuses_mutes(server) {
+                if self.asked.load(Ordering::Relaxed) {
+                    self.take_back(calls, within);
+                }
                 return Err(TestError::Backend(
                     "macOS did not answer an earlier mute of this app".into(),
                 ));
@@ -110,15 +130,13 @@ impl<C: Switch> Tap<C> {
         }
         let switched = self.control.set_muted(muted);
         let in_time = calls.end();
-        if in_time.is_err() && muted {
-            // The hand-off gave up on this mute, and macOS may have applied it even if the answer is
-            // an error. `muted` stays as it was, so the share goes on.
-            self.missed.store(true, Ordering::Relaxed);
-            calls.clean_up("taking back a late mute", within, || {
-                if self.control.set_muted(false).is_ok() {
-                    self.confirmed(false);
-                }
-            });
+        if muted && (in_time.is_err() || switched.is_err()) {
+            // `muted` stays as it was, so the share goes on.
+            self.take_back(calls, within);
+            if calls.check().is_err() {
+                self.missed.store(true, Ordering::Relaxed);
+                server.mute_missed();
+            }
         } else if switched.is_ok() {
             // A late unmute is still welcome.
             self.confirmed(muted);
@@ -175,6 +193,13 @@ impl<C: Switch> Taps<C> {
             .collect()
     }
 
+    /// Whether a tap of `apps` is audible and stays so, as no mute of it is asked for any more.
+    fn stays_audible(&self, server: &Server, apps: &[AppMatch]) -> bool {
+        lock(&self.0)
+            .iter()
+            .any(|t| t.apps == apps && !t.muted.load(Ordering::Relaxed) && t.refuses_mutes(server))
+    }
+
     /// Sets the mute of each listed tap of `apps` that still runs, each `within` its deadline. A tap
     /// that stopped took its mute with it, and a tap macOS gave its id since belongs to another
     /// share, so neither is touched.
@@ -200,7 +225,7 @@ impl<C: Switch> Taps<C> {
             move |calls| {
                 changes
                     .iter()
-                    .try_for_each(|(tap, muted)| tap.switch(calls, *muted, within))
+                    .try_for_each(|(tap, muted)| tap.switch(server, calls, *muted, within))
             },
             |never: Infallible| match never {},
         )
@@ -227,6 +252,31 @@ impl<C: Switch> TapMixer<C> {
             listed: RefCell::default(),
             apps: RefCell::default(),
         }
+    }
+
+    /// As [`mixer::mute`]. Once this run mutes no more taps it holds nothing, also for a player
+    /// that is silent now, and the person hears why.
+    pub fn mute(
+        &self,
+        apps: &[AppMatch],
+        own_pid: u32,
+        record: &mut dyn FnMut(&Muted) -> bool,
+    ) -> Result<Muted, ControlError> {
+        let off = self.server.mutes_off();
+        match mixer::mute(self, apps, own_pid, record) {
+            Err(ControlError::NotAnswering) => Err(ControlError::NotAnswering),
+            _ if off => Err(ControlError::MutesOff),
+            muted => muted,
+        }
+    }
+
+    /// As [`mixer::check`]. False too, so the hand-off lets go, while Core Audio is stuck and for a
+    /// player that stays audible: no mute is kept or added then.
+    pub fn check(&self, muted: &mut Muted, own_pid: u32) -> Result<bool, ControlError> {
+        if self.server.stuck() || self.taps.stays_audible(self.server, &muted.apps) {
+            return Ok(false);
+        }
+        mixer::check(self, muted, own_pid)
     }
 }
 
@@ -281,7 +331,8 @@ impl<C: Switch> Mixer for TapMixer<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::control::{Muted, Unmuted, mixer};
+    use crate::control::Unmuted;
+    use std::collections::VecDeque;
     use std::sync::mpsc::{Receiver, Sender, channel};
     use std::time::Instant;
 
@@ -301,10 +352,11 @@ mod tests {
     }
 
     /// A tap of a fake macOS. Each switch is told to `says`, and waits for a message from `hang` if
-    /// there is one.
+    /// there is one. It then fails if the next of `refuses` says so.
     struct Fake {
         id: u32,
         says: Sender<bool>,
+        refuses: Mutex<VecDeque<bool>>,
         hang: Option<Mutex<Receiver<()>>>,
     }
 
@@ -317,7 +369,10 @@ mod tests {
             if let Some(hang) = &self.hang {
                 let _ = lock(hang).recv();
             }
-            Ok(())
+            match lock(&self.refuses).pop_front() {
+                Some(true) => Err("refused".into()),
+                _ => Ok(()),
+            }
         }
     }
 
@@ -328,7 +383,12 @@ mod tests {
     fn tap(id: u32, heard: bool, hang: Option<Receiver<()>>) -> (Arc<Tap<Fake>>, Receiver<bool>) {
         let (says, said) = channel();
         let hang = hang.map(Mutex::new);
-        let fake = Fake { id, says, hang };
+        let fake = Fake {
+            id,
+            says,
+            refuses: Mutex::default(),
+            hang,
+        };
         let heard = Arc::new(AtomicBool::new(heard));
         (Arc::new(Tap::new(apps(), fake, heard, false)), said)
     }
@@ -337,6 +397,29 @@ mod tests {
         let list = Arc::new(Taps::new());
         taps.iter().for_each(|t| list.add(Arc::clone(t)));
         list
+    }
+
+    fn mixer_of(server: &'static Server, taps: &[&Arc<Tap<Fake>>]) -> TapMixer<Fake> {
+        let list = Box::leak(Box::new(Taps::new()));
+        taps.iter().for_each(|t| list.add(Arc::clone(t)));
+        TapMixer::new(list, server, LONG)
+    }
+
+    /// A mute held while the player was silent.
+    fn held() -> Muted {
+        Muted {
+            apps: apps(),
+            ours: vec![],
+            theirs: vec![],
+        }
+    }
+
+    /// Has the one mute of `tap` miss its deadline, then lets macOS answer everything again.
+    fn miss(server: &'static Server, tap: &Arc<Tap<Fake>>, release: Sender<()>) {
+        let muted = live(&[tap]).set_muted(server, SHORT, &apps(), &[(tap.control.id(), true)]);
+        assert!(matches!(muted, Err(TestError::NotAnswering)));
+        drop(release);
+        wait_until("macOS answers again", || !server.stuck());
     }
 
     #[test]
@@ -404,11 +487,7 @@ mod tests {
         taps.add(Arc::clone(&tap));
         let mixer = || TapMixer::new(taps, server, LONG);
         // Held while the player was silent, so the check is what mutes it.
-        let held = Muted {
-            apps: apps(),
-            ours: vec![],
-            theirs: vec![],
-        };
+        let held = held();
         let mut checked = held.clone();
         let check = std::thread::spawn(move || mixer::check(&mixer(), &mut checked, 0));
         assert_eq!(said.recv_timeout(LONG), Ok(true));
@@ -433,33 +512,96 @@ mod tests {
         assert_eq!((again.ours, again.theirs), (vec![7], vec![]));
     }
 
-    /// The player may be silent after a mute that failed, so the next one must hold it.
     #[test]
-    fn a_tap_whose_mute_failed_is_ours_and_is_unmuted() {
-        struct Refuses(AtomicBool, Sender<bool>);
-        impl Switch for Refuses {
-            fn id(&self) -> u32 {
-                7
-            }
-            fn set_muted(&self, muted: bool) -> Result<(), String> {
-                let _ = self.1.send(muted);
-                if self.0.swap(false, Ordering::Relaxed) {
-                    return Err("refused".into());
-                }
-                Ok(())
-            }
-        }
-        let (says, said) = channel();
-        let heard = Arc::new(AtomicBool::new(true));
-        let refuses = Refuses(AtomicBool::new(true), says);
-        let taps: &'static _ = Box::leak(Box::new(Taps::new()));
-        taps.add(Arc::new(Tap::new(apps(), refuses, heard, false)));
-        let mixer = TapMixer::new(taps, server(), LONG);
-        assert!(mixer::mute(&mixer, &apps(), 0, &mut |_| true).is_err());
-        let muted = mixer::mute(&mixer, &apps(), 0, &mut |_| true).unwrap();
+    fn a_mute_that_fails_is_taken_back_at_once() {
+        let (tap, said) = tap(7, true, None);
+        lock(&tap.control.refuses).push_back(true);
+        let mixer = mixer_of(server(), &[&tap]);
+        assert!(mixer.mute(&apps(), 0, &mut |_| true).is_err());
+        assert_eq!(said.try_iter().collect::<Vec<_>>(), [true, false]);
+        assert!(!mixer.taps.list()[0].muted);
+        // Nothing hung, so the next one may go out.
+        let muted = mixer.mute(&apps(), 0, &mut |_| true).unwrap();
+        assert_eq!(muted.ours, [7]);
+    }
+
+    /// The player may be silent then, so the next mute must hold it.
+    #[test]
+    fn a_tap_whose_mute_failed_and_stayed_is_ours_and_is_unmuted() {
+        let (tap, said) = tap(7, true, None);
+        lock(&tap.control.refuses).extend([true, true]);
+        let mixer = mixer_of(server(), &[&tap]);
+        assert!(mixer.mute(&apps(), 0, &mut |_| true).is_err());
+        assert!(mixer.taps.list()[0].muted);
+        let muted = mixer.mute(&apps(), 0, &mut |_| true).unwrap();
         assert_eq!((&muted.ours[..], &muted.theirs[..]), (&[7][..], &[][..]));
         mixer::unmute(&mixer, &muted, 0).unwrap();
-        assert_eq!(said.try_iter().collect::<Vec<_>>(), [true, true, false]);
+        let said: Vec<_> = said.try_iter().collect();
+        assert_eq!(said, [true, false, true, false]);
+    }
+
+    #[test]
+    fn a_late_mute_macos_did_not_take_back_is_taken_back_by_the_next_mute() {
+        let server = Server::fake(|| true);
+        let (release, hang) = channel();
+        let (tap, said) = tap(7, true, Some(hang));
+        lock(&tap.control.refuses).extend([false, true]);
+        miss(server, &tap, release);
+        assert_eq!(said.try_iter().collect::<Vec<_>>(), [true, false]);
+        let mixer = mixer_of(server, &[&tap]);
+        assert!(mixer.taps.list()[0].muted, "it may still be muted");
+
+        assert!(mixer.mute(&apps(), 0, &mut |_| true).is_err());
+        assert_eq!(said.try_iter().collect::<Vec<_>>(), [false]);
+        assert!(!mixer.taps.list()[0].muted);
+    }
+
+    /// The hand-off holds a mute with no stream, and its player plays and stays audible.
+    #[test]
+    fn a_check_lets_go_of_a_tap_that_is_not_muted_again() {
+        let server = Server::fake(|| true);
+        let (release, hang) = channel();
+        let (tap, said) = tap(7, true, Some(hang));
+        // macOS did not take the mute back, so the unmute that follows the check has to.
+        lock(&tap.control.refuses).extend([false, true]);
+        miss(server, &tap, release);
+        let mixer = mixer_of(server, &[&tap]);
+        let mut held = held();
+        said.try_iter().for_each(drop);
+        assert!(!mixer.check(&mut held, 0).unwrap());
+        assert!(said.try_recv().is_err());
+        mixer::unmute(&mixer, &held, 0).unwrap();
+        assert_eq!(said.try_iter().collect::<Vec<_>>(), [false]);
+        assert!(!mixer.check(&mut held, 0).unwrap());
+    }
+
+    #[test]
+    fn after_two_missed_mutes_no_tap_is_muted_any_more() {
+        let server = Server::fake(|| true);
+        let (other, _) = tap(1, true, None);
+        let muted_before = mixer_of(server, &[&other]);
+        let mut kept = muted_before.mute(&apps(), 0, &mut |_| true).unwrap();
+        let (third, said) = tap(4, true, None);
+        let mixer = mixer_of(server, &[&third]);
+        for id in [2, 3] {
+            let muted = mixer.mute(&apps(), 0, &mut |_| true).unwrap();
+            mixer::unmute(&mixer, &muted, 0).unwrap();
+            let (release, hang) = channel();
+            miss(server, &tap(id, true, Some(hang)).0, release);
+        }
+        said.try_iter().for_each(drop);
+
+        let off = |m: &TapMixer<Fake>| m.mute(&apps(), 0, &mut |_| true);
+        assert!(matches!(off(&mixer), Err(ControlError::MutesOff)));
+        assert!(!mixer.check(&mut held(), 0).unwrap());
+        assert!(said.try_recv().is_err(), "a third share was muted");
+        third.heard.store(false, Ordering::Relaxed);
+        assert!(matches!(off(&mixer), Err(ControlError::MutesOff)));
+        assert!(!mixer.check(&mut held(), 0).unwrap(), "silent for now");
+        // A mute that holds already is kept, and can end.
+        assert!(muted_before.check(&mut kept, 0).unwrap());
+        mixer::unmute(&muted_before, &kept, 0).unwrap();
+        assert!(!muted_before.taps.list()[0].muted);
     }
 
     #[test]

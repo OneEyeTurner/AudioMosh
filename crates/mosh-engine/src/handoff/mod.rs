@@ -535,10 +535,10 @@ struct Holding {
     /// The mute and its journal entry.
     muted: Option<(Muted, u64)>,
     start: Option<SongStart>,
-    /// Why a mute or unmute of this share may have left its player silent, kept from the first time
-    /// on: a failed unmute is tried again every 2 s, and the person hears of it once.
+    /// What macOS's audio system did to a mute or unmute of this share, and what the person was told
+    /// of it last: a failed unmute is tried again every 2 s, and the person hears of it once.
     trouble: Option<String>,
-    told: bool,
+    told: Option<String>,
 }
 
 /// Ending a watch closes its bus connection, which can block, so it ends on a blocking thread.
@@ -689,7 +689,7 @@ async fn run(mut r: Run) {
 }
 
 /// After an action: lets go of what the machine no longer holds, and tells the UI when what the
-/// share holds changed, or once of trouble.
+/// share holds changed, or once of each trouble.
 fn settle(h: &core::Handoff, held: &mut Held, holding: &mut Holding, r: &Run) {
     if h.held() == Held::Nothing {
         // Given up on, or restored: nothing is left to undo.
@@ -698,10 +698,15 @@ fn settle(h: &core::Handoff, held: &mut Held, holding: &mut Holding, r: &Run) {
             r.journal.orphan(id);
         }
     }
-    let trouble = holding.trouble.clone().filter(|_| !holding.told);
+    let trouble = holding
+        .trouble
+        .take()
+        .filter(|t| holding.told.as_ref() != Some(t));
     if h.held() != *held || trouble.is_some() {
         *held = h.held();
-        holding.told |= trouble.is_some();
+        if trouble.is_some() {
+            holding.told.clone_from(&trouble);
+        }
         // Untracked or replaced, the task no longer speaks for the source: the UI let go of it,
         // or a later share holds it now.
         if let Some(s) = r.shares().get(r.source, r.generation) {
@@ -789,8 +794,8 @@ fn failed<T: std::fmt::Debug>(
     result: Option<Result<T, ControlError>>,
     holding: &mut Holding,
 ) -> Outcome {
-    if let Some(Err(e @ ControlError::NotAnswering)) = &result {
-        holding.trouble.get_or_insert_with(|| e.to_string());
+    if let Some(Err(e @ (ControlError::NotAnswering | ControlError::MutesOff))) = &result {
+        holding.trouble = Some(e.to_string());
     }
     let why = || match &result {
         Some(Ok(answer)) => format!("{action:?} failed: {answer:?}"),
