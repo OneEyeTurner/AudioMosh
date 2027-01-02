@@ -1015,23 +1015,29 @@ async fn a_join_and_the_cards_never_wait_on_each_other() {
     let me = with_friends(&rig).await;
     rig.bix_invites(&me, me.opens().await).await;
     let follow = spawn(follow_invites(me.rail.clone(), |_, _| {}));
-    let (tx, done) = std::sync::mpsc::channel();
     let runtime = tokio::runtime::Handle::current();
-    for n in 0..3 {
-        let (rail, tx, runtime) = (me.rail.clone(), tx.clone(), runtime.clone());
+    let threads = [0, 1, 2].map(|n| {
+        let (rail, runtime) = (me.rail.clone(), runtime.clone());
+        let (tx, steps) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            for _ in 0..300_000 {
-                match n {
-                    0 => drop(rail.0.seen.send_replace(Vec::new())),
-                    _ => drop(runtime.block_on(rail.ticket_to_ask("00"))),
+            for _ in 0..300 {
+                for _ in 0..1_000 {
+                    match n {
+                        0 => drop(rail.0.seen.send_replace(Vec::new())),
+                        _ => drop(runtime.block_on(rail.ticket_to_ask("00"))),
+                    }
                 }
+                let _ = tx.send(());
             }
-            let _ = tx.send(());
         });
-    }
-    for _ in 0..3 {
-        let done = tokio::task::block_in_place(|| done.recv_timeout(Duration::from_secs(20)));
-        done.expect("no thread is stuck");
+        steps
+    });
+    // A busy machine makes the whole run slow. Only a stuck thread takes this long for one step.
+    for steps in threads {
+        for _ in 0..300 {
+            let step = tokio::task::block_in_place(|| steps.recv_timeout(Duration::from_secs(20)));
+            step.expect("no thread is stuck");
+        }
     }
     follow.abort();
 }
