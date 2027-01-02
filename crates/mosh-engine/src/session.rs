@@ -515,6 +515,11 @@ trait Feed: Send {
     /// The player since the last request, and `None` until that one is answered, which takes 2 s
     /// at most. `Silenced` after a restore says that the restore failed.
     fn player(&self) -> Option<Player>;
+    /// Whether a Discord screen share with audio is on, whatever was asked of the player. False
+    /// where nothing can see one.
+    fn discord_share(&self) -> bool {
+        false
+    }
 }
 
 impl Feed for Capture {
@@ -536,6 +541,10 @@ impl Feed for Capture {
             capture::Silence::Off(None) => Player::Audible,
             capture::Silence::Off(Some(why)) => Player::Refused(why),
         })
+    }
+    #[cfg(target_os = "linux")]
+    fn discord_share(&self) -> bool {
+        Capture::discord_share(self)
     }
     #[cfg(not(target_os = "linux"))]
     fn set_silenced(&mut self, _: bool) {}

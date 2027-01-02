@@ -2,11 +2,11 @@
 
 For the owner, on CachyOS, with a real Spotify, real speakers or headphones, and a friend in the room and on a Discord call. Everything so far ran on null sinks in a private PipeWire, against test players. This is the first run with ears.
 
-It takes about 20 minutes. Do the steps in order. Each says what you should hear. If a step fails, stop there and send back what the last section lists.
+It takes about 25 minutes. Do the steps in order. Each says what you should hear. If a step fails, stop there and send back what the last section lists.
 
 ## Before you start
 
-- A build from `main` at or after `0622ea5` (#354), for you and your friend. Your friend needs nothing special: nothing new goes over the network.
+- A build from `main` that holds #370, for you and your friend. Step 10 needs it, and steps 14 to 17 read the figures #364 added. Your friend needs nothing special: nothing new goes over the network.
 - Discord open, both in a voice call, **no screen share with audio** yet.
 - Spotify playing a song with a clear beat, at full volume in Spotify itself.
 - Write down `wireplumber --version` and `pipewire --version`. The tests ran WirePlumber 0.4.17 and 0.5.21 on PipeWire 1.0.5. Yours is likely newer.
@@ -43,7 +43,8 @@ It takes about 20 minutes. Do the steps in order. Each says what you should hear
 
 10. **A Discord screen share.** With the switch on and the late copy playing, start a Discord screen share with audio.
     *Hear:* Spotify plays directly again. The line under the switch says a Discord screen share with audio is on.
-    Stop the screen share. The late copy does **not** come back by itself: turn the switch off and on.
+    Stop the screen share and leave the switch alone.
+    *Hear:* Spotify plays directly for about five more seconds. Then a late copy joins it for a moment, the direct sound stops, and only the late copy plays. This happens once. If the copy comes and goes while the screen share is still on, that is a failure.
 
 11. **A crash.** With the late copy playing, kill the app: `pkill -9 audiomosh-app`. If `pgrep -a audiomosh` still lists it, kill the process it names.
     *Hear:* Spotify plays directly within a second or two. On WirePlumber 0.5 it may be paused once: press play. That one pause is known. Anything else, such as Spotify silent while it shows as playing, is a failure.
@@ -54,6 +55,22 @@ It takes about 20 minutes. Do the steps in order. Each says what you should hear
     *Hear:* the music slides later over about 30 seconds, with no click or skip. On your friend's screen your row in Everyone here reads about 150 ms more than before. Set it back to Balanced.
 
 13. **Bluetooth, if you have it.** Repeat steps 2 and 4 on Bluetooth headphones and write down the Nudge you need. It should be larger. This is the number AudioMosh cannot see.
+
+## The readout
+
+Settings, Network, **Right now** shows what AudioMosh measures while you are in a room. These steps check that the figures match what you can see and hear. Nothing here changes the sound.
+
+14. **As the host.** Host a room and share Spotify, with your friend listening.
+    *See:* To the host and back reads "You host this room, so there is no trip to measure." Buffer reads "AudioMosh is not playing the stage to you right now.", or two figures while the late copy of step 2 plays. Output device reads a figure in ms, a few tens on wired speakers or headphones.
+
+15. **As a listener, on a direct link.** Your friend hosts and shares, you listen on your usual network.
+    *See:* To the host and back reads a figure and the word direct, such as "24 ms, direct". It should sit near what `ping` shows between you two and move by a few ms, not by tens. Packets lost and Packets late both read "none", or well under 1%. Buffer reads within about 20 ms of its target, such as "201 ms of 200 ms". Switch the buffer to Smooth and the target reads 350 ms at once, while the first figure climbs to it over about 30 seconds. Set it back to Balanced.
+
+16. **On a relay.** A relay carries the room only when the two machines find no direct path, so you cannot switch it on. Try a phone hotspot, or a network that blocks UDP, on one side.
+    *See:* the line reads "through the relay" and a name in place of "direct", such as "95 ms, through the relay euw1-1.relay.iroh.network". The figure is larger than in step 15. The music still plays, and the Buffer line still sits near its target. If the line still says direct, the two machines found a path and there is nothing to check: write that down and go on.
+
+17. **Bluetooth headphones.** As a listener, switch your output to Bluetooth headphones.
+    *See:* under Output device a line appears: "Bluetooth adds delay this number may not include. Use Nudge." Write down the Output device figure next to the Nudge from step 13. The gap between them is the delay AudioMosh cannot see. Switch back to wired and the line goes away. If the line never shows on Bluetooth, send `wpctl status` with the headphones connected: an effects sink such as EasyEffects in front of them hides the device from AudioMosh.
 
 ## If a step fails
 
@@ -69,6 +86,7 @@ Send back:
   pw-link -l | grep -i -A3 spotify
   ```
 - For step 4, the Nudge you ended on even if it worked. It is the first real measurement of Discord's delay.
+- For steps 14 to 17, a screenshot of Right now, and for step 15 the `ping` time beside it.
 
 ## What this cannot tell us
 

@@ -529,11 +529,15 @@ fn a_discord_share_or_a_fixed_stream_refuses_parking_and_ends_it() {
     let why = refused(silence(&cap, true));
     println!("Discord first: {why}");
     assert!(why.contains("Discord"));
+    assert!(cap.discord_share());
+    // A restore clears the reason and not the share.
+    silence(&cap, false).unwrap();
+    assert!(cap.discord_share());
     assert_eq!(plays_on("player"), ["speakers"]);
 
     stop(&mut discord);
-    until("the Discord node is gone", || {
-        !node_exists("discord_capture")
+    until("the capture sees the Discord share end", || {
+        !cap.discord_share()
     });
     silence(&cap, true).unwrap();
     until_on("player", "audiomosh-park");
@@ -544,10 +548,13 @@ fn a_discord_share_or_a_fixed_stream_refuses_parking_and_ends_it() {
         cap.silence(),
         Silence::Off(Some(Refusal::DiscordShare))
     ));
+    assert!(cap.discord_share());
     stop(&mut discord);
-    until("the Discord node is gone", || {
-        !node_exists("discord_capture")
+    let stopped = Instant::now();
+    until("the capture sees the Discord share end", || {
+        !cap.discord_share()
     });
+    println!("its end showed after {:.0?}", stopped.elapsed());
 
     silence(&cap, true).unwrap();
     until_on("player", "audiomosh-park");

@@ -5,7 +5,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -77,6 +77,8 @@ pub(super) struct Desk {
     player: Mutex<Player>,
     /// The packets made of the capture so far. A paused player makes none.
     packets: AtomicU64,
+    /// The capture sees a Discord screen share with audio.
+    discord_share: AtomicBool,
 }
 
 /// The desks of my live shares.
@@ -90,6 +92,7 @@ impl Desk {
             run: RUNS.fetch_add(1, Ordering::Relaxed),
             player: Mutex::default(),
             packets: AtomicU64::new(0),
+            discord_share: AtomicBool::new(false),
         });
         desks
             .lock()
@@ -172,6 +175,10 @@ impl LoopBack {
             self.report(wanted);
             return;
         };
+        let discord_share = feed.discord_share();
+        self.desk
+            .discord_share
+            .store(discord_share, Ordering::Relaxed);
         let Some(player) = feed.player() else {
             // A restore does not wait for the silence before it.
             if self.waiting.get() == Some(true) && !silence {
@@ -300,6 +307,10 @@ pub(super) async fn run(
         let frames = frames(fill_ms);
         // With its thread gone the capture is too, and the player has its sound back.
         let source = playing.and_then(|c| desk(&desks, c.source).filter(|d| d.run == c.run));
+        // The share on stage says it, with no copy playing too.
+        let discord_share = mine
+            .as_ref()
+            .is_some_and(|(_, d)| d.discord_share.load(Ordering::Relaxed));
         let now = Inputs {
             wanted: asked.on,
             share,
@@ -309,6 +320,7 @@ pub(super) async fn run(
             delivered_ms: source.as_ref().map_or(0, |d| d.delivered_ms()),
             fill_ms: fill_ms.into(),
             player: source.map_or(Player::Audible, |d| d.player()),
+            discord_share,
         };
         let mut next = playing.map(|c| OwnCopy { frames, ..c });
         let action = monitor.step(&now, start.elapsed().as_millis() as u64);

@@ -60,7 +60,7 @@ export const BUFFERS: { key: BufferChoice; name: string; ms: number; help: strin
 ];
 
 const BLOCKS: Record<HearBlock, string> = {
-  discordShare: "Off while a Discord screen share with audio is on: its viewers would hear your music twice. Once the share has ended, turn this off and on.",
+  discordShare: "Off while a Discord screen share with audio is on: its viewers would hear your music twice. It comes back by itself when the share ends.",
   cannotMove: "This player cannot be moved, so AudioMosh cannot quiet it.",
   oldMac: "Needs macOS 14.2 or later.",
   macos: "Not on macOS yet.",

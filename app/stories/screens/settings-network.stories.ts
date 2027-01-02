@@ -34,7 +34,7 @@ const on = (os: string) =>
 
 export const InTheLobby = on("linux");
 export const HearingMyShareWithTheRoom = inRoom("mine", { kind: "on", heardMs: 370, atFloor: false }, { hearWithRoom: true, nudgeMs: 50 });
-/** The switch still works, so the user can turn it off, or off and on once the Discord share ends. */
+/** It comes back by itself when the Discord share ends. The switch still works, so the user can turn it off. */
 export const DiscordShareLive = inRoom("mine", { kind: "blocked", why: "discordShare" }, { hearWithRoom: true });
 /** A listener on Smooth whose nudge asks for earlier than its buffer. */
 export const ListeningAtTheFloor = inRoom("theirs", { kind: "idle" }, { buffer: "smooth", nudgeMs: -50 });
