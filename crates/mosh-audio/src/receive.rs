@@ -272,7 +272,7 @@ impl StreamPlayer {
             };
             let sounds = match &next {
                 Next::Packet(p) | Next::Skipped(Some(p)) if decoded.is_ok() => self.joining.hear(p),
-                _ => self.joining.in_step(),
+                _ => self.joining.miss(),
             };
             if decoded.is_err() {
                 // A corrupt packet still owns its 20 ms slot. Keep the timeline with concealment, else silence.

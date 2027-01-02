@@ -49,8 +49,10 @@ impl Joining {
         changed
     }
 
-    /// Whether what the decoder makes up for a packet that never came may sound. It brings the decoder no closer.
-    pub fn in_step(&self) -> bool {
+    /// Takes in a packet that never came or did not decode, and says whether what the decoder makes up for it may
+    /// sound. It brings the decoder no closer, and a change of mode across it is one the decoder did not hear.
+    pub fn miss(&mut self) -> bool {
+        self.celt = None;
         self.in_step
     }
 }

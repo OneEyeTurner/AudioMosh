@@ -1235,6 +1235,29 @@ fn a_join_is_over_where_the_mode_changes() {
     }
 }
 
+/// The decoder starts over only at a change it hears. With the packet that brings a voice lost, and the next, a
+/// join that ended there came out 9.8 dB over the click bound.
+#[test]
+fn a_change_of_mode_with_lost_packets_in_it_ends_no_join() {
+    const LOST: usize = 2;
+    for (stream, sender) in by_turns().iter().zip(["this", "an older"]) {
+        let bounds = Bounds::of(stream);
+        let celt = |k: usize| stream.packets[k].1[0] >> 3 >= 16;
+        let to_voice = mode_changes(stream).into_iter().filter(|&k| !celt(k));
+        for change in to_voice {
+            let arrivals = (stream.packets[change - 1..].iter().enumerate())
+                .filter(|(k, _)| !(1..=LOST).contains(k))
+                .map(|(k, p)| (on_time(k), p));
+            let heard = join(arrivals, 110, |_, _| ());
+            // The packet ahead of the change and the voice packets after the lost ones make up the wait.
+            let first = change + LOST + JOIN_PACKETS_VOICE - 1;
+            let added = best((0..=1).map(|n| heard.judge_last_start(stream.from(first + n), FADE)));
+            let what = format!("{sender} sender, change at {change}");
+            bounds.assert_nothing_added(Signal::Voice, &what, added);
+        }
+    }
+}
+
 /// `cargo test -p mosh-audio --test skips -- --ignored --nocapture`
 #[test]
 #[ignore]
