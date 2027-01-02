@@ -31,7 +31,8 @@ import { DONE_MS, PRESS_WAIT_MS, answered, hostLeft, settled, started, type Medi
 import { markOf, shownMark, type MarkId } from "./marks";
 import { parseBusy, type Busy } from "./lasers";
 import { parseLatency } from "./latency";
-import type { Hearing } from "./network";
+import { parseNetwork } from "./network";
+import type { Hearing, NetworkNow } from "./network";
 import { decode } from "./look";
 import { ADDED_MS, PassingLine } from "./passing";
 import type { DiscordWarning } from "./discord";
@@ -218,6 +219,8 @@ class RoomStore {
   /** Each guest's delay to the host, as the host last said. The host has no row. */
   latency = $state<LatencyView[]>([]);
   hearing = $state<Hearing>({ kind: "idle" });
+  /** What Settings shows under Right now, or null until the room's first reading. */
+  network = $state<NetworkNow | null>(null);
   /** Members whose alien flew from its card to the control of their menu on this screen.
    * `MenuPresence` keeps it, so each card's alien fades while it is away. */
   away = $state<Record<number, true>>({});
@@ -461,6 +464,7 @@ class RoomStore {
     const offBusy = await api.onBusy((raw) => (this.busy = parseBusy(raw)));
     const offLatency = await api.onLatency((raw) => (this.latency = parseLatency(raw)));
     const offHearing = await api.onHearing((hearing) => (this.hearing = hearing));
+    const offNetwork = await api.onNetwork((raw) => (this.network = parseNetwork(raw)));
     const offFriends = await api.onFriends((view) => {
       this.#friendEvents++;
       this.friends = view;
@@ -516,6 +520,7 @@ class RoomStore {
       offBusy();
       offLatency();
       offHearing();
+      offNetwork();
       offFriends();
       offDrop();
     };
@@ -1112,6 +1117,7 @@ class RoomStore {
     this.busy = [];
     this.latency = [];
     this.hearing = { kind: "idle" };
+    this.network = null;
     this.away = {};
     this.#heardAt = null;
     this.#limits = FRESH_LIMITS;

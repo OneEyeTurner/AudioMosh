@@ -41,6 +41,8 @@
   };
   const buffer = () => ["low", "balanced", "smooth"].filter((b) => q("settings-buffer-" + b).checked).join(",");
   const controls = () => `hear=${q("settings-hear").checked} nudge=${q("settings-nudge").value} said="${q("settings-nudge").getAttribute("aria-valuetext")}" buffer=${buffer()} line="${text("settings-hear-line")}"`;
+  // Right now, one line: each figure as the page words it.
+  const now = () => [...(q("settings-now")?.querySelectorAll("dt") ?? [])].map((dt) => `${dt.textContent}=[${dt.nextElementSibling.textContent}]`).join(" ");
   const savedAs = (want) => until(async () => { const s = await saved(); return Object.keys(want).every((k) => s[k] === want[k]); }, 10000);
   try {
     await wait("name-input");
@@ -57,6 +59,10 @@
 
     await openNetwork();
     await shown("SETTINGS " + controls());
+    // The room's readings come once a second, and a stream's first says "Counting".
+    await until(() => /Buffer=\[\d/.test(now()) && !now().includes("Counting"), 30000);
+    q("settings-now")?.scrollIntoView({ block: "end" });
+    await shown(`NOW ${now()} wireless=${!!q("settings-wireless")}`);
     await click("settings-buffer-smooth");
     const smooth = await savedAs({ buffer: "smooth" });
     await type("settings-nudge", "200");

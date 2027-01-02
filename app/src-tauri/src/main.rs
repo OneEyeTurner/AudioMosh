@@ -21,6 +21,7 @@ mod library;
 mod links;
 mod log;
 mod member_invite;
+mod network;
 mod playing;
 mod presence;
 mod progress;

@@ -29,12 +29,14 @@ pub enum Next {
 
 /// Counters for stats. `received` counts every `push`, including duplicates and late packets.
 /// `lost` counts sequence numbers skipped without a packet. `late` counts packets that came after their turn, or were
-/// dropped unplayed to cap the delay or by a resync.
+/// dropped unplayed to cap the delay or by a resync, and `dropped` counts only the second kind. A packet that misses its
+/// turn and comes after all is in both `lost` and `late`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct JitterStats {
     pub received: u64,
     pub duplicates: u64,
     pub late: u64,
+    pub dropped: u64,
     pub lost: u64,
 }
 
@@ -142,7 +144,9 @@ impl JitterBuffer {
 
     /// Starts over at `seq`, counting the packets it drops as late.
     fn restart(&mut self, seq: u32) {
-        self.stats.late += self.slots.iter().filter(|s| s.is_some()).count() as u64;
+        let held = self.slots.iter().filter(|s| s.is_some()).count() as u64;
+        self.stats.late += held;
+        self.stats.dropped += held;
         self.slots.fill_with(|| None);
         self.started = true;
         self.expected = seq;
@@ -152,7 +156,10 @@ impl JitterBuffer {
     /// Gives up on the expected sequence number: lost if it never arrived, late if its packet is dropped unplayed.
     fn skip(&mut self) {
         match self.slots[Self::slot(self.expected)].take() {
-            Some(_) => self.stats.late += 1,
+            Some(_) => {
+                self.stats.late += 1;
+                self.stats.dropped += 1;
+            }
             None => self.stats.lost += 1,
         }
         self.expected = self.expected.wrapping_add(1);

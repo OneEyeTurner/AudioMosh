@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
-use iroh::Endpoint;
 use iroh::endpoint::Connection;
+use iroh::{Endpoint, TransportAddr};
 use mosh_core::avatar::Avatar;
 use mosh_core::busy::{self, Menu};
 use mosh_core::chatter::{Feeling, Floor, Said, Say};
@@ -411,6 +411,48 @@ pub(crate) enum Link {
     /// Between hosts. Intents and audio are dropped; subscriptions and sources are replayed to
     /// the next host.
     Down,
+}
+
+/// This member's own way to the host.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum HostLink {
+    /// This member hosts, so there is no way to measure.
+    Hosting,
+    Guest {
+        /// The round trip QUIC measured on the selected path, whole ms, so 0 is under 1.
+        rtt_ms: u16,
+        path: HostPath,
+    },
+    /// Between hosts, or no path is selected yet.
+    #[default]
+    Down,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostPath {
+    Direct,
+    /// Through the relay with this host name.
+    Relay(String),
+}
+
+impl HostLink {
+    fn of(conn: &Connection) -> HostLink {
+        let paths = conn.paths();
+        let Some(selected) = paths.iter().find(|p| p.is_selected()) else {
+            return HostLink::Down;
+        };
+        let path = match selected.remote_addr() {
+            TransportAddr::Ip(_) => HostPath::Direct,
+            // The host name alone: a relay's URL can hold more.
+            TransportAddr::Relay(url) => HostPath::Relay(url.host_str().unwrap_or("").to_owned()),
+            _ => return HostLink::Down,
+        };
+        let rtt = selected.rtt().as_millis();
+        HostLink::Guest {
+            rtt_ms: rtt.min(u128::from(u16::MAX)) as u16,
+            path,
+        }
+    }
 }
 
 /// What every new host hears again from this member.
@@ -833,6 +875,15 @@ impl Room {
         match &*self.shared.link.read().unwrap_or_else(|e| e.into_inner()) {
             Link::Guest { conn, .. } => crate::net::version(conn),
             Link::Host { .. } | Link::Down => Version::NEWEST,
+        }
+    }
+
+    /// The round trip and the path of this member's own connection to the host, as of now.
+    pub fn host_link(&self) -> HostLink {
+        match &*self.shared.link.read().unwrap_or_else(|e| e.into_inner()) {
+            Link::Host { .. } => HostLink::Hosting,
+            Link::Guest { conn, .. } => HostLink::of(conn),
+            Link::Down => HostLink::Down,
         }
     }
 

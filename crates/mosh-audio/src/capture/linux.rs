@@ -265,8 +265,11 @@ pub(crate) struct Graph {
     metadata: Option<(u32, Rc<Metadata>)>,
     /// Mirror of the streams' routes in `metadata`.
     routes: Routes,
-    /// The node each link feeds.
-    feeds: HashMap<u32, u32>,
+    /// The nodes each link joins: the one that plays and the one it feeds.
+    feeds: HashMap<u32, (u32, u32)>,
+    /// Whether an output is a Bluetooth one, by node. A virtual output, which plays on into one
+    /// this does not follow, is left out. Only [`own_output_wireless`] binds outputs for it.
+    wireless: HashMap<u32, bool>,
 }
 
 impl Graph {
@@ -323,8 +326,10 @@ impl Graph {
                 );
             }
             ObjectType::Link => {
-                if let Some(node) = props.get("link.input.node").and_then(|n| n.parse().ok()) {
-                    self.feeds.insert(id, node);
+                let node = |key| props.get(key)?.parse().ok();
+                if let (Some(from), Some(to)) = (node("link.output.node"), node("link.input.node"))
+                {
+                    self.feeds.insert(id, (from, to));
                 }
             }
             _ => {}
@@ -384,6 +389,33 @@ impl Graph {
                 fixed: is("node.dont-reconnect") || !is("node.autoconnect"),
             },
         );
+    }
+
+    /// Records an output's info props.
+    fn sink_info(&mut self, id: u32, props: &DictRef) {
+        let api = props.get("device.api");
+        if api == Some("bluez5")
+            || props.get("device.bus") == Some("bluetooth")
+            || props.iter().any(|(key, _)| key.starts_with("api.bluez5."))
+        {
+            self.wireless.insert(id, true);
+        } else if api.is_some() {
+            self.wireless.insert(id, false);
+        }
+    }
+
+    /// Whether AudioMosh's own sound goes to a Bluetooth output: `None` while none of its streams
+    /// is linked to one that tells.
+    fn own_wireless(&self) -> Option<bool> {
+        let own = |node: &u32| {
+            let client = self.streams.get(node).and_then(|s| s.client);
+            client.is_some_and(|c| self.clients.get(&c).is_some_and(|p| p.own))
+        };
+        self.feeds
+            .values()
+            .filter(|(from, _)| own(from))
+            .filter_map(|(_, to)| self.wireless.get(to).copied())
+            .reduce(|a, b| a || b)
     }
 
     /// Records a change of the `default` metadata. No key means that all of `subject`'s are gone.
@@ -448,6 +480,7 @@ impl Graph {
         self.sinks.remove(&id);
         self.routes.remove(&id);
         self.feeds.remove(&id);
+        self.wireless.remove(&id);
         if self.metadata.as_ref().is_some_and(|m| m.0 == id) {
             self.metadata = None;
             self.routes.clear();
@@ -741,7 +774,7 @@ impl State {
             }
             let mut sinks = self.graph.sinks.iter();
             let node = sinks.find(|(_, s)| s.name == l.name).map(|(id, _)| id);
-            let played = node.is_some_and(|id| self.graph.feeds.values().any(|to| to == id));
+            let played = node.is_some_and(|id| self.graph.feeds.values().any(|(_, to)| to == id));
             let empty = l.empty.filter(|_| !played).unwrap_or(now);
             l.empty = (!played).then_some(empty);
             if now >= empty + EMPTY || now >= l.until {
@@ -976,6 +1009,8 @@ pub(crate) trait Mirror {
     /// Whether the watch subscribes to each app stream's `Props`, for its volume, and binds the
     /// `default` metadata, for its route.
     const PROPS: bool = false;
+    /// Whether the watch reads each output's info props, which name its bus.
+    const OUTPUTS: bool = false;
     fn graph(&mut self) -> &mut Graph;
     fn changed(&mut self) {}
 }
@@ -983,6 +1018,17 @@ pub(crate) trait Mirror {
 impl Mirror for Graph {
     fn graph(&mut self) -> &mut Graph {
         self
+    }
+}
+
+/// A graph that knows its outputs' buses too.
+#[derive(Default)]
+struct WithOutputs(Graph);
+
+impl Mirror for WithOutputs {
+    const OUTPUTS: bool = true;
+    fn graph(&mut self) -> &mut Graph {
+        &mut self.0
     }
 }
 
@@ -1052,7 +1098,10 @@ pub(crate) fn watch<S: Mirror + 'static>(
                     state.borrow_mut().graph().metadata = Some((g.id, m));
                     return;
                 }
-                if !state.borrow_mut().graph().add(g.id, &g.type_, props) {
+                let output = S::OUTPUTS
+                    && g.type_ == ObjectType::Node
+                    && props.get("media.class") == Some(SINK_CLASS);
+                if !state.borrow_mut().graph().add(g.id, &g.type_, props) && !output {
                     state.borrow_mut().changed();
                     return;
                 }
@@ -1067,7 +1116,12 @@ pub(crate) fn watch<S: Mirror + 'static>(
                     })
                 } else {
                     registry.bind::<pw::node::Node, _>(g).ok().map(|n| {
-                        let feed = on_info(&state, g.id, Graph::node_info);
+                        let read = if output {
+                            Graph::sink_info
+                        } else {
+                            Graph::node_info
+                        };
+                        let feed = on_info(&state, g.id, read);
                         let mut l = n.add_listener_local().info(move |i| {
                             let changed = i.change_mask().contains(NodeChangeMask::PROPS);
                             feed(i.props().filter(|_| changed))
@@ -1124,11 +1178,15 @@ fn own_binary() -> Option<String> {
 
 /// An empty graph that knows AudioMosh's own pid and binary, for [`watch`] to fill.
 pub(crate) fn fresh_graph() -> Rc<RefCell<Graph>> {
-    Rc::new(RefCell::new(Graph {
+    Rc::new(RefCell::new(own_graph()))
+}
+
+fn own_graph() -> Graph {
+    Graph {
         own_pid: std::process::id(),
         own_binary: own_binary(),
         ..Graph::default()
-    }))
+    }
 }
 
 fn snapshot() -> Result<Graph, CaptureError> {
@@ -1137,13 +1195,31 @@ fn snapshot() -> Result<Graph, CaptureError> {
 
 /// `None` waits for the server as long as it takes.
 fn snapshot_within(limit: Option<std::time::Duration>) -> Result<Graph, CaptureError> {
+    read_once(own_graph, limit)
+}
+
+/// What the server lists now, in the mirror `empty` makes.
+fn read_once<S: Mirror + Default + 'static>(
+    empty: fn() -> S,
+    limit: Option<std::time::Duration>,
+) -> Result<S, CaptureError> {
+    // libpipewire starts with the connection, and names this process only then.
     let conn = Conn::new()?;
-    let graph = fresh_graph();
-    let _watch = watch(&conn.core, &graph)?;
+    let mirror = Rc::new(RefCell::new(empty()));
+    let _watch = watch(&conn.core, &mirror)?;
     // The first roundtrip lists the globals, the second brings the info of those it bound.
     conn.sync(limit)?;
     conn.sync(limit)?;
-    Ok(graph.take())
+    Ok(mirror.take())
+}
+
+/// Whether this process plays to a Bluetooth output now, from the output its stream is linked to,
+/// wherever the session manager put it. Waits `limit` at most for each of two answers.
+pub(crate) fn own_output_wireless(
+    limit: std::time::Duration,
+) -> Result<Option<bool>, CaptureError> {
+    let seen = read_once(|| WithOutputs(own_graph()), Some(limit))?;
+    Ok(seen.0.own_wireless())
 }
 
 /// The apps, as `list_apps` gives them, from a server that answers within `limit`.
@@ -1872,6 +1948,32 @@ mod tests {
         assert!(g.add(146, &ObjectType::Node, node.dict()));
         g.node_info(146, node.dict());
         g.client_info(166, client_info.dict());
+    }
+
+    #[test]
+    fn the_output_that_my_stream_feeds_says_whether_it_is_bluetooth() {
+        let mut g = Graph {
+            own_pid: 7,
+            ..Graph::default()
+        };
+        game(&mut g);
+        g.client_info(50, props(&[("pipewire.sec.pid", "7")]).dict());
+        g.node_info(51, props(&[("client.id", "50")]).dict());
+        // Outputs 60 to 62: a sound card, a headset, and an equalizer's virtual one.
+        g.sink_info(60, props(&[("device.api", "alsa")]).dict());
+        g.sink_info(61, props(&[("api.bluez5.codec", "sbc")]).dict());
+        g.sink_info(62, props(&[("node.virtual", "true")]).dict());
+        let link = |g: &mut Graph, from: &str, to: &str| {
+            let p = props(&[("link.output.node", from), ("link.input.node", to)]);
+            g.add(70, &ObjectType::Link, p.dict());
+        };
+        assert_eq!(g.own_wireless(), None, "not linked yet");
+        link(&mut g, "202", "61");
+        assert_eq!(g.own_wireless(), None, "the game's headset is not mine");
+        for (output, want) in [("60", Some(false)), ("61", Some(true)), ("62", None)] {
+            link(&mut g, "51", output);
+            assert_eq!(g.own_wireless(), want, "output {output}");
+        }
     }
 
     /// A native client, here a Proton game, that reports a pid other than its socket's.
@@ -2704,6 +2806,9 @@ mod private {
         app
     }
 
+    /// A node's ports, which a session manager would set up.
+    const PORTS: &str = "{ mode=dsp monitor=true control=false position=preserve }";
+
     /// An app stream on a connection of this process, as AudioMosh's own playback makes one. It
     /// lives as long as the result.
     fn own_stream(name: &str) -> (pipewire::node::Node, super::Conn) {
@@ -2717,11 +2822,61 @@ mod private {
                     "node.name" => name,
                     "media.class" => "Stream/Output/Audio",
                     "audio.position" => "[FL FR]",
+                    "adapter.auto-port-config" => PORTS,
                 },
             )
             .unwrap();
         conn.roundtrip().unwrap();
         (node, conn)
+    }
+
+    /// The output my stream plays to, as the server lists it, when the session manager moves it.
+    #[test]
+    #[ignore]
+    fn a_headset_is_told_from_a_sound_card_and_a_virtual_output() {
+        const TEST: &str = "a_headset_is_told_from_a_sound_card_and_a_virtual_output";
+        let Some(_daemon) = private_daemon(TEST) else {
+            return;
+        };
+        let _own = own_stream("mosh-own");
+        let mut outputs = Command::new("pw-cli")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let cases = [
+            ("card", "device.api=alsa", Some(false)),
+            (
+                "headset",
+                "device.api=bluez5 device.bus=bluetooth",
+                Some(true),
+            ),
+            ("equalizer", "node.virtual=true", None),
+        ];
+        for (name, bus, _) in cases {
+            writeln!(
+                outputs.stdin.as_mut().unwrap(),
+                "create-node adapter {{ factory.name=support.null-audio-sink node.name={name} \
+                 media.class=Audio/Sink audio.position=[FL FR] adapter.auto-port-config={PORTS} {bus} }}"
+            )
+            .unwrap();
+        }
+        let wireless = || super::own_output_wireless(Duration::from_secs(2)).unwrap();
+        let link = |args: &[&str], name: &str| {
+            let mut c = Command::new("pw-link");
+            let to = format!("{name}:playback_FL");
+            c.args(args).args(["mosh-own:monitor_FL", &to]);
+            c.stderr(Stdio::null()).status().unwrap().success()
+        };
+        assert_eq!(wireless(), None, "not linked yet");
+        for (name, _, want) in cases {
+            until(&format!("my stream feeds {name}"), || link(&[], name));
+            assert_eq!(wireless(), want, "{name}");
+            assert!(link(&["-d"], name), "{name} unlinks");
+        }
+        let _ = outputs.kill();
+        let _ = outputs.wait();
     }
 
     fn node_exists(name: &str) -> bool {

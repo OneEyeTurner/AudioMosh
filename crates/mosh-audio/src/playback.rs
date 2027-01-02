@@ -57,6 +57,16 @@ pub fn list_output_devices() -> Result<Vec<String>> {
         .collect())
 }
 
+/// Whether this process's sound goes to a Bluetooth output now. `None` when that is not known: while
+/// nothing plays, behind a virtual sink such as an equalizer's, without PipeWire, and always on
+/// macOS and Windows. Blocks for up to 2 s, so never call it on an audio thread.
+pub fn wireless() -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    return crate::capture::linux::own_output_wireless(Duration::from_secs(1)).unwrap_or(None);
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 enum Command {
     Packet(StreamKey, u32, Vec<u8>),
     Gain(StreamKey, f32),

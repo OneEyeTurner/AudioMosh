@@ -95,6 +95,8 @@ pub struct StreamStats {
     pub jitter: JitterStats,
     /// Smoothed buffer fill minus the stream's target. Positive means too full.
     pub error_ms: f64,
+    /// The buffer target the stream plays at.
+    pub target_ms: f64,
     /// Times the PCM queue ran dry after playback started.
     pub underruns: u64,
     /// The 10 ms blocks the stream put into the mix. It stands still while the stream is silent
@@ -217,6 +219,7 @@ impl StreamPlayer {
         StreamStats {
             jitter: self.jitter.stats(),
             error_ms: self.drift.error_ms(),
+            target_ms: self.target as f64 * 1_000.0 / f64::from(SAMPLE_RATE),
             underruns: self.underruns,
             blocks: self.blocks,
         }

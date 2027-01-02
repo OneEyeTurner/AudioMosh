@@ -2,7 +2,7 @@
   // Settings, Network and buffer. It draws a `NetworkView` and reports each change, so a story
   // can show every state with no room behind it. docs/design/hear-with-room.md, section 5.
   import { vars } from "./actions";
-  import { BUFFERS, NUDGE_MAX_MS, NUDGE_MIN_MS, NUDGE_STEP_MS, hearLine, nudgeText, pathText, pctText, switchDisabled } from "./network";
+  import { BUFFERS, NUDGE_MAX_MS, NUDGE_MIN_MS, NUDGE_STEP_MS, NOTHING_HEARD, NO_DEVICE, hearLine, nudgeText, pctText, switchDisabled, tripText } from "./network";
   import type { BufferChoice, NetworkView } from "./network";
 
   interface Props {
@@ -92,11 +92,15 @@
     <div class="setting">
       <span class="setting-label" id="settings-now-label">Right now</span>
       <dl class="now" aria-labelledby="settings-now-label" data-testid="settings-now">
-        <dt>To the host and back</dt><dd><span class="num">{n.rttMs} ms</span>, {pathText(n.path)}</dd>
-        <dt>Packets lost</dt><dd class="num">{pctText(n.lostPct)}</dd>
-        <dt>Packets late</dt><dd class="num">{pctText(n.latePct)}</dd>
-        <dt>Buffer</dt><dd><span class="num">{n.bufferMs} ms</span> of {n.targetMs} ms</dd>
-        <dt>Output device</dt><dd><span class="num">{n.outputMs} ms</span></dd>
+        <dt>To the host and back</dt><dd class="num">{tripText(n.trip)}</dd>
+        {#if n.heard}
+          <dt>Packets lost, last 10 s</dt><dd class="num">{pctText(n.heard.loss?.lostPct ?? null)}</dd>
+          <dt>Packets late, last 10 s</dt><dd class="num">{pctText(n.heard.loss?.latePct ?? null)}</dd>
+          <dt>Buffer</dt><dd class="num">{n.heard.bufferMs} ms of {n.heard.targetMs} ms</dd>
+        {:else}
+          <dt>Buffer</dt><dd>{NOTHING_HEARD}</dd>
+        {/if}
+        <dt>Output device</dt><dd class="num">{n.outputMs === null ? NO_DEVICE : `${n.outputMs} ms`}</dd>
       </dl>
       {#if n.wireless}<p class="status warn flush" data-testid="settings-wireless">Bluetooth adds delay this number may not include. Use Nudge.</p>{/if}
     </div>

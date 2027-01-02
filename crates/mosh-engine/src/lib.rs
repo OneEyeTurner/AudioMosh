@@ -34,13 +34,13 @@ pub use looks::LooksTable;
 pub use mosh_core::wire::{CLOSE_LEFT, CLOSE_MOVED, CLOSE_ROOM_ENDED};
 pub use net::{IDENTITY_FILE, Relays, bind, load_or_create_identity};
 pub use room::{
-    AtWork, AudioIn, Bubble, Contact, Delays, Handover, Press, Presses, Progresses, RejoinError,
-    Room, RoomEvent, Timed, TransferError,
+    AtWork, AudioIn, Bubble, Contact, Delays, Handover, HostLink, HostPath, Press, Presses,
+    Progresses, RejoinError, Room, RoomEvent, Timed, TransferError,
 };
 pub use router::DropStats;
 pub use session::{
-    KeptTrack, Listen, NUDGE_MS, NotListed, Output, QueuedDownload, Session, SessionStats,
-    SourceInput, TrackHold, subscription_set,
+    Heard, KeptTrack, Listen, NUDGE_MS, NetworkNow, NotListed, Output, QueuedDownload, Session,
+    SessionStats, SourceInput, TrackHold, subscription_set,
 };
 pub use ticket::{
     DEV_SCHEME, InviteParseError, JOIN_PAGE, MAX_JOIN_CODE_CHARS, MAX_TICKET_CHARS, RoomTicket,

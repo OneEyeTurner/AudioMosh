@@ -1,5 +1,6 @@
 what  the app sets how late it hears the room in Settings, Network: Smooth and a 200 ms nudge put it 350 ms later for everyone, Balanced and no nudge put it back
 shot  network-settings Settings, Network as a new install shows it: the switch off, no nudge, and Balanced, 200 ms, picked
+shot  network-now Right now, in the same room: the trip to the host, the packets lost and late, and the buffer against its target
 shot  network-smooth Smooth, 350 ms, picked and the Nudge at 200 ms later
 shot  network-room Everyone here once the buffer has filled: ada, the app, now hears the host about 550 ms late, in amber
 shot  network-hear Hear it with the room turned on while the app shares nothing: the line says it starts when an app you share is on stage

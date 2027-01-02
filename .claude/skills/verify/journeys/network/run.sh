@@ -23,6 +23,13 @@ network_line() {
   has_line "$OUT/network-app.log" "$2 "
 }
 
+# network_now <log>: true when Right now shows every figure, each in a range that only a wrong one
+# leaves: a loopback trip under 500 ms, at most half the packets lost or late, 100 to 400 ms of buffer.
+network_now() {
+  local pct='(none|under 0\.1 %|([0-9]\.[0-9]|[1-4]?[0-9]) %)'
+  grep -Eqx "E2E NOW To the host and back=\[(Under 1|[1-9]|[1-9][0-9]|[1-4][0-9][0-9]) ms, direct\] Packets lost, last 10 s=\[$pct\] Packets late, last 10 s=\[$pct\] Buffer=\[[1-3][0-9][0-9] ms of 200 ms\] Output device=\[AudioMosh is not playing to a device\.\] wireless=false" "$1"
+}
+
 # network_file <filter>: true when settings.json passes the jq filter.
 network_file() { jq -e "$1" "$SECRET/network-app.key.settings.json" >/dev/null 2>&1; }
 network_kept() { jq -c '{hearWithRoom, nudgeMs, buffer}' "$SECRET/network-app.key.settings.json" 2>/dev/null; }
@@ -51,6 +58,7 @@ run() {
   wait_for 60 has_line "$log" LOBBY && shot network-lobby
   network_line 200 BEFORE && network_read r1; before=$READ READ=
   network_line 60 SETTINGS && shot network-settings
+  network_line 60 NOW && shot network-now
   network_line 30 SMOOTH && shot network-smooth
   network_file '.buffer == "smooth" and .nudgeMs == 200 and .hearWithRoom == false'
   check "network settings.json keeps Smooth and a nudge of 200 ms, the switch off" $? "$(network_kept)"
@@ -69,6 +77,8 @@ run() {
 
   grep -qx 'E2E SETTINGS hear=false nudge=0 said="No nudge" buffer=balanced line=""' "$log"
   check "network a new install has the switch off, no nudge and Balanced" $? "$(grep '^E2E SETTINGS ' "$log")"
+  network_now "$log"
+  check "network Right now shows the trip, the packets and the buffer as figures in range, and no device for a WAV" $? "$(grep '^E2E NOW ' "$log")"
   grep -qx 'E2E SMOOTH saved=true hear=false nudge=200 said="200 ms later" buffer=smooth line=""' "$log"
   check "network Smooth and a nudge of 200 ms show as picked and are saved" $? "$(grep '^E2E SMOOTH ' "$log")"
   # Smooth alone adds 150 ms and the nudge alone 200, so 60 ms either way still needs both.
