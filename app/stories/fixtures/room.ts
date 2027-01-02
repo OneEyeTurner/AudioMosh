@@ -172,5 +172,6 @@ export function resumed(view: RoomView, art: string | null = COVER): Resumed {
     showPlaying: mine.map((s) => ({ source: s.id, show: true })),
     playing: songs,
     progress: songs.map((s) => ({ member: s.member, source: s.source, atMs: 71_000, lengthMs: 215_000, paused: false })),
+    hearing: { kind: "idle" },
   };
 }

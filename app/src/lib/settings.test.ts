@@ -131,6 +131,9 @@ test("the defaults match the Rust defaults", () => {
     chatHandOnly: false,
     youtubeSignIn: false,
     youtubeBrowser: "firefox",
+    hearWithRoom: false,
+    nudgeMs: 0,
+    buffer: "balanced",
   });
 });
 

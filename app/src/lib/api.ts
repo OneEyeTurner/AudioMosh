@@ -17,6 +17,7 @@ import type { Loved } from "./notice";
 import type { MediaKey, PressedEvent } from "./presses";
 import type { LibraryView } from "./library";
 import type { MenuName } from "./lasers";
+import type { Hearing } from "./network";
 import type { FriendSeen, FriendsView } from "./friends";
 import type { FriendInviteView, InviteFriendsView } from "./friendInvites";
 
@@ -199,6 +200,7 @@ export interface Resumed extends Joined {
   playing: SongView[];
   showPlaying: ShowView[];
   progress: ProgressView[];
+  hearing: Hearing;
 }
 
 export interface AppPick { name: string; binary: string | null }
@@ -395,12 +397,16 @@ export interface LatencyView {
 /** `room://latency`: each guest's delay to the host, `[LatencyView]`, each time the host's table
  * changes. The host has no row. Raw: `latency.ts` parses it. */
 export const onLatency = (f: (raw: unknown) => void) => listen<unknown>("room://latency", (e) => f(e.payload));
+/** `room://hearing`: whether I hear my share with the room, as the room opens and on each change. */
+export const onHearing = (f: (hearing: Hearing) => void) => listen<Hearing>("room://hearing", (e) => f(e.payload));
 /** The menu that covers the room on this screen, or null. Rust sends none while "Show the room
  * when I'm in a menu" is off. */
 export const setMenu = (menu: MenuName | null) => call<void>("set_menu", { menu });
 /** This device's level for the stage, in every mode, 0 to 200 percent. It plays at once, is kept in
  * settings and never goes on the wire. */
 export const setStageLevel = (level: number) => call<void>("set_stage_level", { level });
+/** Moves what I hear of the stage by `ms`, and keeps it in settings. */
+export const setNudge = (ms: number) => call<void>("set_nudge", { ms });
 export const setOutput = (device: string | null) => call<void>("set_output", { device });
 export const roomIntent = (intent: Intent) => call<void>("room_intent", { intent });
 /** Presses a media key on the live share on stage. The answer comes as `room://pressed`. */

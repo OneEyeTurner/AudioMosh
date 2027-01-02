@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use mosh_core::ids::{SourceId, StreamKey};
+use mosh_core::latency::MAX_TARGET_MS;
 use mosh_core::playout::{DriftController, JitterBuffer, JitterStats, Next};
 use mosh_core::wire::{
     CHANNELS, FRAME_SAMPLES, MAX_OPUS_PAYLOAD, MAX_STAGE, MAX_SUBSCRIPTIONS, SAMPLE_RATE,
@@ -24,7 +25,7 @@ pub const TARGET_FRAMES: usize = SAMPLE_RATE as usize / 5;
 /// The least and the most a stream's buffer target can be: 100 ms and 1200 ms. The jitter buffer
 /// needs more than its reorder window, and holds 64 packets.
 pub const MIN_TARGET_FRAMES: usize = SAMPLE_RATE as usize / 10;
-pub const MAX_TARGET_FRAMES: usize = SAMPLE_RATE as usize * 6 / 5;
+pub const MAX_TARGET_FRAMES: usize = MAX_TARGET_MS as usize * SAMPLE_RATE as usize / 1_000;
 
 /// `frames` in whole 20 ms packets, rounded up.
 fn whole_packets(frames: usize) -> u32 {

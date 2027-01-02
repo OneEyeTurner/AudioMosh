@@ -45,6 +45,7 @@ const COMMANDS: &[&str] = &[
     "share",
     "stop_share",
     "set_stage_level",
+    "set_nudge",
     "set_volume",
     "set_output",
     "room_intent",

@@ -10,6 +10,7 @@ use crate::capture::{Route, Silence};
 use crate::playback::{Playback, PlaybackHandle};
 use crate::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
+use mosh_core::monitor::Refusal;
 use std::sync::Arc;
 
 /// What follows [`CONF`]'s list of modules: two more that WirePlumber needs, and two sinks. `speakers` is the default.
@@ -261,7 +262,7 @@ fn cost(cap: &mut Capture, change: impl FnOnce(&Capture)) -> (f32, f32) {
 }
 
 /// Asks for a silence or a restore and waits for the answer.
-fn silence(cap: &Capture, on: bool) -> Result<(), String> {
+fn silence(cap: &Capture, on: bool) -> Result<(), Refusal> {
     cap.set_silenced(on);
     let end = Instant::now() + Duration::from_secs(3);
     loop {
@@ -276,8 +277,8 @@ fn silence(cap: &Capture, on: bool) -> Result<(), String> {
     }
 }
 
-fn refused(result: Result<(), String>) -> String {
-    result.expect_err("not refused")
+fn refused(result: Result<(), Refusal>) -> String {
+    result.expect_err("not refused").to_string()
 }
 
 /// The level of the tone at the speakers and in the capture, in dB, over the same second.
@@ -539,7 +540,10 @@ fn a_discord_share_or_a_fixed_stream_refuses_parking_and_ends_it() {
     let mut discord = discord_node();
     until_on("player", "speakers");
     println!("Discord second: {:?}", cap.silence());
-    assert!(matches!(cap.silence(), Silence::Off(Some(why)) if why.contains("Discord")));
+    assert!(matches!(
+        cap.silence(),
+        Silence::Off(Some(Refusal::DiscordShare))
+    ));
     stop(&mut discord);
     until("the Discord node is gone", || {
         !node_exists("discord_capture")
@@ -612,7 +616,9 @@ fn a_request_returns_at_once_and_a_server_that_hangs_is_reported() {
         cap.silence()
     );
     assert!(call < AT_ONCE && answer > 1_900.0);
-    assert!(matches!(cap.silence(), Silence::Off(Some(why)) if why.contains("in time")));
+    assert!(
+        matches!(cap.silence(), Silence::Off(Some(why)) if why.to_string().contains("in time"))
+    );
     signal("-CONT");
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(plays_on("player"), ["speakers"]);
@@ -797,7 +803,7 @@ fn a_capture_that_ends_by_itself_gives_the_player_back_for_good() {
     assert!(heard > -7.0);
     assert_eq!(paused, 0);
     for now in &answers {
-        let stopped = matches!(now, Silence::Off(Some(why)) if why.contains("stopped"));
+        let stopped = matches!(now, Silence::Off(Some(why)) if why.to_string().contains("stopped"));
         assert!(
             stopped || matches!(now, Silence::On(_) | Silence::Pending),
             "{now:?}"

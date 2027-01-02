@@ -7,7 +7,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -20,10 +20,10 @@ use mosh_audio::control::Target;
 use mosh_audio::levels::{Analyzer, BANDS, CarriedBeats, Levels, Meter, Reading};
 use mosh_audio::log;
 use mosh_audio::playback::{Playback, PlaybackHandle};
-use mosh_audio::receive::{Measured, Mixer, SeatLevels, StreamStats, TARGET_FRAMES};
+use mosh_audio::receive::{Measured, Mixer, SeatLevels, StreamStats};
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
-use mosh_core::latency;
+use mosh_core::latency::{self, Buffer};
 use mosh_core::monitor::{Player, Status};
 use mosh_core::room::{Intent, Reject, RoomState, SourceInfo};
 use mosh_core::wire::{
@@ -213,7 +213,7 @@ type Gains = Arc<Mutex<HashMap<StreamKey, f32>>>;
 /// The most a listener may turn the stage up: its own level for whatever holds the stage.
 pub const MAX_STAGE_GAIN: f32 = 2.0;
 
-/// How far [`Session::set_hear_with_room`] can move what the sharer hears, in ms.
+/// How far [`Session::set_hear_with_room`] can move what this member hears, in ms.
 pub const NUDGE_MS: std::ops::RangeInclusive<i16> = -100..=400;
 
 /// A seated stream plays at its seat's level times this listener's stage gain, in every mode.
@@ -412,19 +412,20 @@ impl Sink {
         }
     }
 
-    /// The buffer target a stream starts with plus the output's own delay, and no stream's fill.
-    fn natural_ms(&self) -> Option<f64> {
+    /// A buffer target of `target_ms` plus the output's own delay, and no stream's fill.
+    fn natural_ms(&self, target_ms: u16) -> Option<f64> {
         let device = match self {
             Sink::None => return None,
             Sink::Device { handle, .. } => handle.output_ms(),
             Sink::Wav { .. } => 0.0,
         };
-        Some(TARGET_FRAMES as f64 * 1_000.0 / f64::from(SAMPLE_RATE) + device)
+        Some(f64::from(target_ms) + device)
     }
 
-    /// How late this member hears the others. Its own copy of its share is not one of them.
-    fn own_delay_ms(&self, hold: Duration) -> Option<u16> {
-        let natural = self.natural_ms()?;
+    /// How late this member hears the others, whose streams aim at `target_ms`. Its own copy of its
+    /// share is not one of them.
+    fn own_delay_ms(&self, target_ms: u16, hold: Duration) -> Option<u16> {
+        let natural = self.natural_ms(target_ms)?;
         let over_target = self
             .streams()
             .iter()
@@ -775,7 +776,8 @@ impl Session {
         let (measure, measure_rx) = watch::channel(Measure::default());
         let received = Arc::new(AtomicU64::new(0));
         let sent = Arc::<AtomicU64>::default();
-        let queue = Queue::start(room.clone(), sent.clone());
+        let own_ms = Arc::<AtomicU16>::default();
+        let queue = Queue::start(room.clone(), sent.clone(), own_ms.clone());
         let (wish, wish_rx) = watch::channel(Wish::default());
         let (copy_tx, copy) = watch::channel(None);
         let (status_tx, hear_with_room) = watch::channel(Status::Idle);
@@ -793,10 +795,11 @@ impl Session {
             listen_rx,
             sink_rx.clone(),
             gains.clone(),
-            Volumes {
+            Tuning {
                 default: default_rx,
                 stage: stage_rx,
                 gain_set: gain_set_rx,
+                wish: wish.subscribe(),
             },
             measure_rx,
             copy.clone(),
@@ -806,6 +809,9 @@ impl Session {
             room.clone(),
             sink_rx.clone(),
             hold_rx.clone(),
+            wish.subscribe(),
+            copy.clone(),
+            own_ms,
         ));
         let receive = tokio::spawn(receive(room.clone(), sink_rx, received.clone(), hold_rx));
         let (stopped_tx, stopped) = tmpsc::unbounded_channel();
@@ -1116,11 +1122,21 @@ impl Session {
 
     /// While `on` and an app share of mine is on stage, I hear AudioMosh's own copy of it, as late
     /// as the middle friend does, and the shared player is silent at my speakers. `nudge_ms`, held
-    /// to [`NUDGE_MS`], moves it later or earlier. Local: nothing goes to the room. Off until set.
-    /// [`Session::hear_with_room`] says how it goes.
+    /// to [`NUDGE_MS`], moves it later or earlier. While no copy plays, `on` or not, a `nudge_ms`
+    /// over 0 moves the others' streams on stage later instead. Local: nothing goes to the room.
+    /// Off until set. [`Session::hear_with_room`] says how it goes.
     pub fn set_hear_with_room(&self, on: bool, nudge_ms: i16) {
         let nudge_ms = nudge_ms.clamp(*NUDGE_MS.start(), *NUDGE_MS.end());
-        self.wish.send_replace(Wish { on, nudge_ms });
+        self.wish.send_modify(|w| {
+            w.on = on;
+            w.nudge_ms = nudge_ms;
+        });
+    }
+
+    /// Sets how much of every stream I hear is buffered before it plays. A stream that sounds
+    /// slews to it, 5 ms a second. `Balanced` until set.
+    pub fn set_buffer(&self, buffer: Buffer) {
+        self.wish.send_modify(|w| w.buffer = buffer);
     }
 
     /// Whether I hear my share with the room, and why not.
@@ -1381,22 +1397,43 @@ async fn report_own_delay(
     room: Arc<Room>,
     sink: watch::Receiver<Arc<Sink>>,
     hold: watch::Receiver<Duration>,
+    wish: watch::Receiver<Wish>,
+    copy: watch::Receiver<Option<OwnCopy>>,
+    own_ms: Arc<AtomicU16>,
 ) {
     let mut every = tokio::time::interval(Duration::from_millis(latency::EVERY_MS));
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         every.tick().await;
-        let own = sink.borrow().own_delay_ms(*hold.borrow());
+        // The nudge moves the streams on stage. A member that hears only streams off stage, as in
+        // Solo, hears at its buffer alone, and says so: a sharer's copy and a queue owner's tail
+        // wait for the delay reported here.
+        let heard: Vec<StreamKey> = sink.borrow().streams().iter().map(|(k, _)| *k).collect();
+        let staged = {
+            let state = room.state();
+            let state = state.borrow();
+            monitor::hears_stage(&heard, |k| state.seat(k).is_some())
+        };
+        let wish = *wish.borrow();
+        let target_ms = if staged {
+            wish.stage_ms(copy.borrow().is_some())
+        } else {
+            wish.buffer.ms()
+        };
+        let own = sink.borrow().own_delay_ms(target_ms, *hold.borrow());
+        own_ms.store(own.unwrap_or(0), Ordering::Relaxed);
         if let Some(ms) = own {
             room.set_own_delay(ms);
         }
     }
 }
 
-struct Volumes {
+/// How this member set what it hears.
+struct Tuning {
     default: watch::Receiver<f32>,
     stage: watch::Receiver<f32>,
     gain_set: watch::Receiver<()>,
+    wish: watch::Receiver<Wish>,
 }
 
 async fn follow(
@@ -1404,7 +1441,7 @@ async fn follow(
     mut listen: watch::Receiver<Listen>,
     mut sink: watch::Receiver<Arc<Sink>>,
     gains: Gains,
-    mut volumes: Volumes,
+    mut tuning: Tuning,
     mut measure: watch::Receiver<Measure>,
     mut copy: watch::Receiver<Option<OwnCopy>>,
 ) {
@@ -1419,9 +1456,9 @@ async fn follow(
     loop {
         let mut pending = false;
         {
-            let default = *volumes.default.borrow_and_update();
-            let stage_gain = *volumes.stage.borrow_and_update();
-            volumes.gain_set.borrow_and_update();
+            let default = *tuning.default.borrow_and_update();
+            let stage_gain = *tuning.stage.borrow_and_update();
+            tuning.gain_set.borrow_and_update();
             let sink = sink.borrow_and_update();
             let state = state.borrow_and_update();
             let want = if sink.plays() {
@@ -1457,10 +1494,16 @@ async fn follow(
                 sink.set_target(monitor::KEY, copy.frames);
             }
             {
+                let wish = *tuning.wish.borrow_and_update();
                 let gains = gains.lock().unwrap_or_else(|e| e.into_inner());
                 for k in &applied {
                     let own = gains.get(k).copied();
                     sink.set_gain(*k, gain_for(&state, *k, own, default, stage_gain));
+                    let target_ms = match state.seat(*k) {
+                        Some(_) => wish.stage_ms(copy.is_some()),
+                        None => wish.buffer.ms(),
+                    };
+                    sink.set_target(*k, monitor::frames(target_ms));
                 }
             }
             // The bars measure every seat this member hears, and the alien only the first.
@@ -1488,11 +1531,12 @@ async fn follow(
             r = state.changed() => if r.is_err() { return },
             r = listen.changed() => if r.is_err() { return },
             r = sink.changed() => if r.is_err() { return } else { new_sink = true; played = None; analyzed = None },
-            r = volumes.default.changed() => if r.is_err() { return },
-            r = volumes.stage.changed() => if r.is_err() { return },
-            r = volumes.gain_set.changed() => if r.is_err() { return },
+            r = tuning.default.changed() => if r.is_err() { return },
+            r = tuning.stage.changed() => if r.is_err() { return },
+            r = tuning.gain_set.changed() => if r.is_err() { return },
             r = measure.changed() => if r.is_err() { return },
             r = copy.changed() => if r.is_err() { return },
+            r = tuning.wish.changed() => if r.is_err() { return },
             _ = tokio::time::sleep(SUBSCRIBE_RETRY), if pending => {}
         }
     }

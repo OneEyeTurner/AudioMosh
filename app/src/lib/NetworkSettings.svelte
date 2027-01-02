@@ -2,31 +2,35 @@
   // Settings, Network and buffer. It draws a `NetworkView` and reports each change, so a story
   // can show every state with no room behind it. docs/design/hear-with-room.md, section 5.
   import { vars } from "./actions";
-  import { BUFFERS, NUDGE_MAX_MS, NUDGE_MIN_MS, NUDGE_STEP_MS, hearLine, nudgeText, pathText, pctText } from "./network";
+  import { BUFFERS, NUDGE_MAX_MS, NUDGE_MIN_MS, NUDGE_STEP_MS, hearLine, nudgeText, pathText, pctText, switchDisabled } from "./network";
   import type { BufferChoice, NetworkView } from "./network";
 
   interface Props {
     view: NetworkView;
     onhear: (on: boolean) => void;
-    onnudge: (ms: number) => void;
+    onnudge: (ms: number, released: boolean) => void;
     onbuffer: (choice: BufferChoice) => void;
   }
   let { view, onhear, onnudge, onbuffer }: Props = $props();
 
   const blocked = $derived(view.status.kind === "blocked");
+  const disabled = $derived(switchDisabled(view.status));
   const line = $derived(hearLine(view.hear, view.status));
   const picked = $derived(BUFFERS.find((b) => b.key === view.buffer) ?? BUFFERS[1]);
-  const fill = $derived(((view.nudgeMs - NUDGE_MIN_MS) / (NUDGE_MAX_MS - NUDGE_MIN_MS)) * 100);
+  // The slider's own place while it moves, as the stage volume keeps one.
+  let draft = $state<number | null>(null);
+  const nudge = $derived(draft ?? view.nudgeMs);
+  const fill = $derived(((nudge - NUDGE_MIN_MS) / (NUDGE_MAX_MS - NUDGE_MIN_MS)) * 100);
 </script>
 
 <div class="net">
   <div class="setting">
-    <label class="check" class:off={blocked}>
+    <label class="check" class:off={disabled}>
       <input
         type="checkbox"
         data-testid="settings-hear"
-        checked={view.hear && !blocked}
-        disabled={blocked}
+        checked={view.hear && !disabled}
+        {disabled}
         aria-describedby="settings-hear-help settings-hear-line"
         onchange={(e) => onhear(e.currentTarget.checked)}
       />
@@ -48,14 +52,21 @@
         min={NUDGE_MIN_MS}
         max={NUDGE_MAX_MS}
         step={NUDGE_STEP_MS}
-        value={view.nudgeMs}
+        value={nudge}
         data-testid="settings-nudge"
         aria-describedby="settings-nudge-help"
-        aria-valuetext={nudgeText(view.nudgeMs)}
+        aria-valuetext={nudgeText(nudge)}
         use:vars={{ "--fill": `${fill}%` }}
-        oninput={(e) => onnudge(e.currentTarget.valueAsNumber)}
+        oninput={(e) => {
+          draft = e.currentTarget.valueAsNumber;
+          onnudge(draft, false);
+        }}
+        onchange={(e) => {
+          onnudge(e.currentTarget.valueAsNumber, true);
+          draft = null;
+        }}
       />
-      <span class="num muted amount" aria-hidden="true">{nudgeText(view.nudgeMs)}</span>
+      <span class="num muted amount" aria-hidden="true">{nudgeText(nudge)}</span>
     </div>
     <p class="help" id="settings-nudge-help">
       Moves the stage later or earlier for you. Ask friends to count along: later if they sound late, earlier if they sound early.
@@ -76,10 +87,10 @@
     <p class="help" id="settings-buffer-help">{picked.name}: {picked.help} Friends who share line up with the delay you report, so it stays where you set it.</p>
   </fieldset>
 
-  <div class="setting">
-    <span class="setting-label" id="settings-now-label">Right now</span>
-    {#if view.now}
-      {@const n = view.now}
+  {#if view.now}
+    {@const n = view.now}
+    <div class="setting">
+      <span class="setting-label" id="settings-now-label">Right now</span>
       <dl class="now" aria-labelledby="settings-now-label" data-testid="settings-now">
         <dt>To the host and back</dt><dd><span class="num">{n.rttMs} ms</span>, {pathText(n.path)}</dd>
         <dt>Packets lost</dt><dd class="num">{pctText(n.lostPct)}</dd>
@@ -88,10 +99,8 @@
         <dt>Output device</dt><dd><span class="num">{n.outputMs} ms</span></dd>
       </dl>
       {#if n.wireless}<p class="status warn flush" data-testid="settings-wireless">Bluetooth adds delay this number may not include. Use Nudge.</p>{/if}
-    {:else}
-      <p class="help" data-testid="settings-now-empty">Join a room to see your connection.</p>
-    {/if}
-  </div>
+    </div>
+  {/if}
 </div>
 
 <style>

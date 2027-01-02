@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -20,6 +20,7 @@ use mosh_audio::loudness::Meter;
 use mosh_audio::receive::TARGET_FRAMES;
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId};
+use mosh_core::latency;
 use mosh_core::progress::{self, Progress};
 use mosh_core::room::{
     Effects, Intent, Repeat, RoomState, SourceInfo, SourceKind, apply, may_enqueue,
@@ -33,12 +34,9 @@ use crate::fetch::TempDownload;
 
 const FRAME: Duration = Duration::from_millis(20);
 const ENQUEUE_WAIT: Duration = Duration::from_secs(5);
-/// A track not followed by one of mine waits this long after its last frame, so listeners play
-/// out their buffers before the stage moves: their jitter target plus 50 ms.
-const TAIL: Duration = Duration::from_millis(TARGET_FRAMES as u64 * 1000 / SAMPLE_RATE as u64 + 50);
 /// Playback further behind its clock than this goes on from now. Up to here it sends the frames
-/// it held back at once. A listener holds this much of a stream before it plays, their jitter
-/// target, so a wake up to about 180 ms late leaves no gap. Further behind, the listeners have
+/// it held back at once. A listener on the default buffer holds this much of a stream before it
+/// plays, so a wake up to about 180 ms late leaves no gap. Further behind, those listeners have
 /// run dry, and a longer burst would near the host's per-source rate limit and cut holes in the
 /// song.
 const MAX_LAG: Duration = Duration::from_millis(TARGET_FRAMES as u64 * 1000 / SAMPLE_RATE as u64);
@@ -393,11 +391,19 @@ fn measurer(files: mpsc::Receiver<Arc<TrackFile>>) {
 }
 
 impl Queue {
-    pub(super) fn start(room: Arc<Room>, sent: Arc<AtomicU64>) -> Self {
+    /// `own_ms` is this member's own delay, 0 while it plays nothing.
+    pub(super) fn start(room: Arc<Room>, sent: Arc<AtomicU64>, own_ms: Arc<AtomicU16>) -> Self {
         let files = Arc::new(Files::default());
         let stop = Arc::new(Notify::new());
         let seek = Arc::new(AtomicU64::new(NO_SEEK));
-        let task = tokio::spawn(run(room, files.clone(), sent, seek.clone(), stop.clone()));
+        let task = tokio::spawn(run(
+            room,
+            files.clone(),
+            sent,
+            own_ms,
+            seek.clone(),
+            stop.clone(),
+        ));
         let (measure, measuring) = mpsc::channel();
         // A thread that does not start drops its receiver, and then `play` measures each file.
         let _ = thread::Builder::new()
@@ -495,6 +501,7 @@ async fn run(
     room: Arc<Room>,
     files: Arc<Files>,
     sent: Arc<AtomicU64>,
+    own_ms: Arc<AtomicU16>,
     seek: Arc<AtomicU64>,
     stop: Arc<Notify>,
 ) {
@@ -608,10 +615,11 @@ async fn run(
                 let (r, sender, sent) = (room.clone(), sender.clone(), sent.clone());
                 let unplayable = Arc::new(AtomicBool::new(false));
                 let (id, n, file, bad) = (t.id, t.play, t.file.clone(), unplayable.clone());
-                let seek = seek.clone();
+                let (own_ms, seek) = (own_ms.clone(), seek.clone());
                 match Worker::spawn("mosh-queue", move |stop| {
                     let cells = Cells {
                         sent: &sent,
+                        own_ms: &own_ms,
                         unplayable: &bad,
                         seek: &seek,
                         stop,
@@ -673,6 +681,8 @@ fn next_due(due: Instant, now: Instant) -> Instant {
 struct Cells<'a> {
     /// Frames sent.
     sent: &'a AtomicU64,
+    /// See [`Queue::start`].
+    own_ms: &'a AtomicU16,
     /// Set when the file does not open.
     unplayable: &'a AtomicBool,
     /// See [`Queue::seek`].
@@ -739,6 +749,7 @@ fn play(
 ) {
     let Cells {
         sent,
+        own_ms,
         unplayable,
         seek,
         stop,
@@ -832,11 +843,12 @@ fn play(
     let end = Intent::TrackEnded { id, play: n };
     let (next_is_mine, repeats) = after_end(&room.state().borrow(), room.me(), &end);
     // Listeners play out their buffers before the stage moves to someone else.
-    let mut until = if next_is_mine {
-        Instant::now()
-    } else {
-        Instant::now() + TAIL
-    };
+    let mut until = Instant::now();
+    if !next_is_mine {
+        let mine = own_ms.load(Ordering::Relaxed);
+        let tail_ms = latency::tail_ms(&room.delays().borrow(), Some(mine));
+        until += Duration::from_millis(tail_ms.into());
+    }
     if repeats {
         until = until.max(started + MIN_REPEAT_PLAY);
     }

@@ -4,7 +4,7 @@
 use std::sync::atomic::AtomicBool;
 
 use iroh::SecretKey;
-use mosh_audio::receive::MAX_TARGET_FRAMES;
+use mosh_audio::receive::StreamStats;
 use mosh_core::ids::{PeerAddr, PeerId};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::invite::InviteToken;
@@ -196,7 +196,7 @@ async fn until(session: &Session, what: &str, done: impl Fn(&Status) -> bool) ->
 
 async fn until_on(session: &Session) -> u16 {
     match until(session, "on", |s| matches!(s, Status::On { .. })).await {
-        Status::On { heard_ms } => heard_ms,
+        Status::On { heard_ms, .. } => heard_ms,
         other => panic!("{other:?}"),
     }
 }
@@ -584,7 +584,7 @@ fn a_silence_or_a_restore_that_fails_waits_before_it_is_tried_again() {
     let ask = |silence| {
         Some(OwnCopy {
             source: SHARE,
-            frames: TARGET_FRAMES,
+            frames: frames(200),
             run: desk.run,
             silence,
         })
@@ -770,7 +770,7 @@ async fn a_sharing_guest_reports_the_same_own_delay_with_and_without_the_copy() 
     let host = Session::start(room, Output::None).await.unwrap();
     let (s, _wav, _) = recorded(guest(&ticket, "sharer").await, "own").await;
     share(&s).await;
-    let own = || s.sink.borrow().own_delay_ms(Duration::ZERO);
+    let own = || s.sink.borrow().own_delay_ms(200, Duration::ZERO);
     let off = own();
     s.set_hear_with_room(true, 0);
     until_on(&s).await;
@@ -819,8 +819,150 @@ async fn the_bars_read_the_copy_while_it_sounds() {
     s.close().await;
 }
 
+/// What the host's table says each of `who` adds to the way out, once `ready`.
+async fn own_delays(host: &Session, who: &[&Session], ready: impl Fn(&[u16]) -> bool) -> Vec<u16> {
+    let own = |t: &crate::Delays| -> Option<Vec<u16>> {
+        who.iter()
+            .map(|s| {
+                let me = s.room().me();
+                t.iter().find(|(m, _)| *m == me)?.1.own_ms
+            })
+            .collect()
+    };
+    let mut table = host.room().delays();
+    let found = tokio::time::timeout(LONG, table.wait_for(|t| own(t).is_some_and(|o| ready(&o))));
+    let Ok(t) = found.await else {
+        panic!(
+            "the figures never came: {:?}",
+            host.room().delays().borrow()
+        );
+    };
+    own(&t.unwrap()).unwrap()
+}
+
+/// Waits for 3 s with every stream that `who` hears within 10 ms of its target at both ends, and
+/// returns when they ended. A thread that wakes late as a stream starts, or runs a buffer dry,
+/// leaves the stream off its target, and the sink then slews it back at 5 ms a second.
+async fn settled(who: &[&Session]) -> Instant {
+    let on_target = || {
+        who.iter().all(|s| {
+            let streams = s.sink.borrow().streams();
+            let near = |s: &StreamStats| s.blocks > 0 && s.error_ms.abs() <= 10.0;
+            !streams.is_empty() && streams.iter().all(|(_, s)| near(s))
+        })
+    };
+    let held = async {
+        loop {
+            if on_target() {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                if on_target() {
+                    return Instant::now();
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::time::timeout(6 * LONG, held)
+        .await
+        .expect("the streams never settled")
+}
+
+/// Ears `a` after ears `b`, in ms, over the 3 s before `end`, which is in seconds as they are.
+fn apart(a: &[f64], b: &[f64], end: f64) -> f64 {
+    let a: Vec<f64> = a
+        .iter()
+        .copied()
+        .filter(|a| (end - 3.0..end).contains(a))
+        .collect();
+    let apart = after(&a, b, a.len());
+    apart.iter().sum::<f64>() / apart.len() as f64
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lone_sharer_hears_itself_at_its_own_buffer_and_no_earlier() {
+    let (s, _wav, _) = recorded(host().await.0, "alone").await;
+    s.set_buffer(Buffer::Smooth);
+    s.set_hear_with_room(true, 50);
+    share(&s).await;
+    until_on(&s).await;
+    let on = |heard_ms, at_floor| Status::On { heard_ms, at_floor };
+    until(&s, "50 ms later", |now| *now == on(400, false)).await;
+    s.set_hear_with_room(true, -100);
+    until(&s, "at the floor", |now| *now == on(350, true)).await;
+    s.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_listener_hears_the_stage_as_late_as_its_buffer_and_nudge_ask() {
+    let (room, ticket) = host().await;
+    let host = Session::start(room, Output::None).await.unwrap();
+    let (plain, plain_wav, t0) = recorded(guest(&ticket, "plain").await, "plain").await;
+    let (smooth, smooth_wav, t1) = recorded(guest(&ticket, "smooth").await, "smooth").await;
+    let (later, later_wav, t2) = recorded(guest(&ticket, "later").await, "later").await;
+    let (floor, floor_wav, t3) = recorded(guest(&ticket, "floor").await, "floor").await;
+    smooth.set_buffer(Buffer::Smooth);
+    later.set_hear_with_room(false, 200);
+    // On, but it shares nothing, so it listens like the others.
+    floor.set_hear_with_room(true, -100);
+    share(&host).await;
+    let all = [&plain, &smooth, &later, &floor];
+    let end = (settled(&all).await - t0).as_secs_f64();
+    let own = own_delays(&host, &all, |o| o[1] > 300).await;
+    // The files then hold all up to `end`: they are brought up to date every 100 ms.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let base = bursts(&plain_wav, t0, t0);
+    let ears = [(&smooth_wav, t1), (&later_wav, t2), (&floor_wav, t3)]
+        .map(|(wav, started)| apart(&bursts(wav, started, t0), &base, end));
+    println!(
+        "own delay (ms): balanced {}, smooth {}, nudged +200 {}, nudged -100 {}; \
+         ears after balanced (ms): smooth {:.0}, +200 {:.0}, -100 {:.0}",
+        own[0], own[1], own[2], own[3], ears[0], ears[1], ears[2]
+    );
+    let more = |i: usize| i32::from(own[i]) - i32::from(own[0]);
+    for (i, want) in [(1, 150), (2, 200), (3, 0)] {
+        assert!((more(i) - want).abs() <= 45, "own {own:?}");
+        assert!((ears[i - 1] - f64::from(want)).abs() <= 45.0, "{ears:?}");
+    }
+
+    // A new output starts the stream again, at the chosen buffer.
+    let again = TempWav::new("monitor-smooth-again");
+    let t4 = Instant::now();
+    smooth
+        .set_output(Output::Wav(again.to_path_buf()))
+        .await
+        .unwrap();
+    // And a stream that sounds slews: 80 ms at 5 ms a second.
+    plain.set_buffer(Buffer::Low);
+    let end = (settled(&all).await - t0).as_secs_f64();
+    let own = own_delays(&host, &all, |o| o[0] < 160).await;
+    for s in [smooth, plain, later, floor, host] {
+        s.close().await;
+    }
+    let base = bursts(&floor_wav, t3, t0);
+    let again = apart(&bursts(&again, t4, t0), &base, end);
+    let low = apart(&bursts(&plain_wav, t0, t0), &base, end);
+    println!(
+        "smooth on a new output {again:.0} ms after balanced; balanced moved to low {low:.0} ms, \
+         own delay {} ms",
+        own[0]
+    );
+    assert!((again - 150.0).abs() <= 45.0, "{again}");
+    assert!((low + 80.0).abs() <= 45.0, "{low}");
+}
+
 #[test]
-fn the_most_the_rule_and_the_nudge_ask_fits_the_buffer() {
-    let most = usize::from(latency::MAX_EXTRA_MS) + *super::super::NUDGE_MS.end() as usize;
-    assert!(TARGET_FRAMES + most * SAMPLE_RATE as usize / 1_000 <= MAX_TARGET_FRAMES);
+fn the_nudge_counts_only_for_a_member_that_hears_the_stage() {
+    let key = |member, source| StreamKey {
+        member: MemberIdx(member),
+        source: SourceId(source),
+    };
+    let (on_stage, solo) = (key(1, 0), key(2, 0));
+    let seated = |k| k == on_stage;
+    assert!(hears_stage(&[], seated), "nothing plays yet");
+    assert!(hears_stage(&[KEY], seated), "only my own copy plays");
+    assert!(hears_stage(&[on_stage], seated));
+    assert!(hears_stage(&[solo, on_stage], seated));
+    assert!(!hears_stage(&[solo], seated), "a stream off stage alone");
+    assert!(!hears_stage(&[KEY, solo], seated));
 }

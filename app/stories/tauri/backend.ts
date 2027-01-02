@@ -195,6 +195,7 @@ const commands: Record<string, (args: Args) => unknown> = {
   stop_share: () => {},
   set_menu: () => {},
   set_stage_level: ({ level }) => void (world.settings.stageLevel = level),
+  set_nudge: ({ ms }) => void (world.settings.nudgeMs = ms),
   set_output: () => {},
   room_intent: ({ intent }) => roomIntent(intent),
   press: () => {},

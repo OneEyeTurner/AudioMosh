@@ -5,6 +5,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(target_os = "linux")]
+use mosh_core::monitor::Refusal;
+
 #[cfg(any(not(target_os = "linux"), test))]
 mod convert;
 #[cfg(not(target_os = "linux"))]
@@ -185,7 +188,7 @@ pub enum Silence {
     Pending,
     /// With the reason when the request was refused, or when the capture turned it off itself, as
     /// it does when a Discord screen share with audio starts.
-    Off(Option<String>),
+    Off(Option<Refusal>),
     /// The streams silenced so far, each with the route it gets back.
     On(Vec<ParkedStream>),
     /// The audio server did not answer a restore in time, so the apps may still be silent. Ask

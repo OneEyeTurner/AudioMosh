@@ -11,6 +11,7 @@ pub(super) mod park;
 
 use super::gain;
 use super::{AppInfo, CaptureError, CaptureTarget, Silence, selected};
+use mosh_core::monitor::Refusal;
 use park::{Meta, Park, Routes, Sink};
 use pipewire as pw;
 use pw::client::ClientChangeMask;
@@ -426,12 +427,12 @@ impl Graph {
 
     /// Why the `captured` apps cannot be silenced now, if they cannot. Discord's nodes link to
     /// parked streams too, so its viewers would hear the app and AudioMosh's copy of it.
-    fn blocked(&self, captured: &[AppInfo]) -> Option<String> {
+    fn blocked(&self, captured: &[AppInfo]) -> Option<Refusal> {
         if !self.discord_capture.is_empty() {
-            return Some("a Discord screen share with audio is on".into());
+            return Some(Refusal::DiscordShare);
         }
         if let Some(fixed) = captured.iter().find(|a| self.streams[&a.node].fixed) {
-            return Some(format!("{} cannot be moved to another output", fixed.name));
+            return Some(Refusal::Fixed(fixed.name.clone()));
         }
         let missing = self.metadata.is_none();
         missing.then(|| "no session manager is running".into())
@@ -761,7 +762,7 @@ impl State {
 
     /// Silences the captured apps, or says why it cannot. Changes nothing when they are silenced.
     /// The sink has no `object.linger`, so it dies with this connection.
-    fn park(&mut self) -> Result<(), String> {
+    fn park(&mut self) -> Result<(), Refusal> {
         if self.park.is_some() {
             return Ok(());
         }
@@ -791,7 +792,7 @@ impl State {
                 "priority.driver" => PARK_PRIORITY,
             },
         );
-        let sink = sink.map_err(|e| e.to_string())?;
+        let sink = sink.map_err(|e| Refusal::Other(e.to_string()))?;
         self.park = Some((Park::new(name), sink));
         // The streams move once the registry shows the sink.
         self.sync_park();
@@ -809,7 +810,9 @@ impl State {
         let mut writes = vec![];
         let plan = match blocked {
             Some(why) => Err(why),
-            None => park.follow(&captured, &mut g.routes, &g.sinks, &mut writes),
+            None => park
+                .follow(&captured, &mut g.routes, &g.sinks, &mut writes)
+                .map_err(Refusal::Other),
         };
         if plan.is_ok() {
             let streams = park.streams();
@@ -822,7 +825,7 @@ impl State {
     }
 
     /// Gives every parked stream its own route back. The sink goes once they have left it.
-    fn unpark(&mut self, why: Option<String>) {
+    fn unpark(&mut self, why: Option<Refusal>) {
         let Some((park, sink)) = self.park.take() else {
             return;
         };
@@ -1500,20 +1503,20 @@ mod tests {
         g.node_info(2, movable.dict());
         // Nothing but the session manager, which a unit test has not, stands in the way.
         let why = |g: &Graph| g.blocked(&g.apps()).unwrap();
-        assert!(why(&g).contains("session manager"));
+        assert!(why(&g).to_string().contains("session manager"));
         let mut fixed = movable.clone();
         fixed.insert("node.dont-reconnect", "true");
         g.node_info(3, fixed.dict());
-        assert!(why(&g).contains("cannot be moved"));
+        assert!(why(&g).to_string().contains("cannot be moved"));
         g.add(
             4,
             &stream,
             properties! { "node.name" => "discord_capture" }.dict(),
         );
-        assert!(why(&g).contains("Discord"));
+        assert!(why(&g).to_string().contains("Discord"));
         g.remove(4);
         g.remove(3);
-        assert!(why(&g).contains("session manager"));
+        assert!(why(&g).to_string().contains("session manager"));
     }
 
     #[test]

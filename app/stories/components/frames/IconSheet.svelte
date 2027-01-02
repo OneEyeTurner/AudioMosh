@@ -7,7 +7,7 @@
   const all: Record<Name, true> = {
     apps: true, system: true, device: true, file: true, headphones: true, stage: true, check: true, ballot: true, list: true, heart: true,
     kick: true, copy: true, leave: true, upload: true, download: true, refresh: true, stop: true, close: true, skip: true, previous: true,
-    playPause: true, play: true, pause: true, trash: true, warning: true, speaker: true, plus: true, minus: true, sliders: true, repeat: true,
+    playPause: true, play: true, pause: true, trash: true, warning: true, speaker: true, network: true, plus: true, minus: true, sliders: true, repeat: true,
     chevron: true, link: true, crown: true, external: true, library: true, search: true, favorites: true, queue: true, bookmark: true,
     gear: true, user: true, users: true, palette: true, chat: true, grip: true, info: true, lock: true,
   };

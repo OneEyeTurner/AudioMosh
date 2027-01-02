@@ -9,9 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use mosh_audio::receive::TARGET_FRAMES;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
-use mosh_core::latency;
+use mosh_core::latency::{self, Buffer};
 use mosh_core::monitor::{Action, Inputs, Monitor, Player, Share, Status};
 use mosh_core::room::{RoomState, SourceKind};
 use mosh_core::wire::{FRAME_SAMPLES, SAMPLE_RATE};
@@ -36,6 +35,27 @@ const RETRY: Duration = Duration::from_secs(1);
 pub(super) struct Wish {
     pub on: bool,
     pub nudge_ms: i16,
+    pub buffer: Buffer,
+}
+
+impl Wish {
+    /// The buffer target of the others' streams on stage. The nudge moves my own copy instead
+    /// while one plays (`copied`).
+    pub fn stage_ms(self, copied: bool) -> u16 {
+        let nudge_ms = if copied { 0 } else { self.nudge_ms };
+        self.buffer.target_ms(0, nudge_ms)
+    }
+}
+
+/// Whether the nudge moves what this member hears: a stream of `heard` holds a seat, or nothing
+/// plays yet. The copy is not the stage.
+pub(super) fn hears_stage(heard: &[StreamKey], seated: impl Fn(StreamKey) -> bool) -> bool {
+    let mut others = heard.iter().filter(|k| **k != KEY).peekable();
+    others.peek().is_none() || others.any(|k| seated(*k))
+}
+
+pub(super) fn frames(ms: u16) -> usize {
+    usize::from(ms) * SAMPLE_RATE as usize / 1_000
 }
 
 /// The copy that plays now.
@@ -227,8 +247,8 @@ struct Lateness {
 }
 
 impl Lateness {
-    /// The copy's buffer target in frames, and how long after my send I then hear it.
-    fn follow(&mut self, room: &Room, natural_ms: f64, nudge_ms: i16) -> (usize, u16) {
+    /// The copy's buffer target in ms, and how long after my send I then hear it.
+    fn follow(&mut self, room: &Room, natural_ms: f64, wish: Wish) -> (u16, u16) {
         let natural = natural_ms.round().clamp(0.0, f64::from(latency::MAX_MS)) as u16;
         // The output's own delay wobbles by a few ms with each callback.
         if natural.abs_diff(self.natural_ms) >= latency::HOLD_MS {
@@ -237,11 +257,8 @@ impl Lateness {
         let table = room.delays();
         let (me, hosts) = (room.me(), room.is_host());
         self.extra_ms = latency::extra_ms(&table.borrow(), me, hosts, natural, self.extra_ms);
-        let extra = latency::nudged_ms(self.extra_ms, nudge_ms);
-        (
-            TARGET_FRAMES + usize::from(extra) * SAMPLE_RATE as usize / 1_000,
-            self.natural_ms + extra,
-        )
+        let target = wish.buffer.target_ms(self.extra_ms, wish.nudge_ms);
+        (target, self.natural_ms + target - wish.buffer.ms())
     }
 }
 
@@ -260,7 +277,7 @@ pub(super) async fn run(
     let mut monitor = Monitor::default();
     let mut late = Lateness::default();
     loop {
-        let Wish { on, nudge_ms } = *wish.borrow_and_update();
+        let asked = *wish.borrow_and_update();
         // The channel closes when the room does, and keeps its last state.
         let (share, mine) = if state.has_changed().is_ok() {
             seated(&state.borrow(), room.me(), &desks)
@@ -273,19 +290,24 @@ pub(super) async fn run(
         // open.
         let (natural, rendered, sounded) = {
             let out = sink.borrow();
-            (out.natural_ms(), out.rendered(), sounded(&out))
+            (
+                out.natural_ms(asked.buffer.ms()),
+                out.rendered(),
+                sounded(&out),
+            )
         };
-        let (frames, heard_ms) = late.follow(&room, natural.unwrap_or(0.0), nudge_ms);
+        let (fill_ms, heard_ms) = late.follow(&room, natural.unwrap_or(0.0), asked);
+        let frames = frames(fill_ms);
         // With its thread gone the capture is too, and the player has its sound back.
         let source = playing.and_then(|c| desk(&desks, c.source).filter(|d| d.run == c.run));
         let now = Inputs {
-            wanted: on,
+            wanted: asked.on,
             share,
             plays: natural.is_some(),
             rendered,
             sounded,
             delivered_ms: source.as_ref().map_or(0, |d| d.delivered_ms()),
-            fill_ms: frames as u64 * 1_000 / u64::from(SAMPLE_RATE),
+            fill_ms: fill_ms.into(),
             player: source.map_or(Player::Audible, |d| d.player()),
         };
         let mut next = playing.map(|c| OwnCopy { frames, ..c });
@@ -312,14 +334,15 @@ pub(super) async fn run(
         if next != playing {
             copy.send_replace(next);
         }
-        let now = monitor.status(heard_ms);
+        let at_floor = i32::from(late.extra_ms) + i32::from(asked.nudge_ms) < 0;
+        let now = monitor.status(heard_ms, at_floor);
         status.send_if_modified(|s| {
             let changed = *s != now;
             *s = now;
             changed
         });
         // A step that did nothing has settled: the switch is off and the copy has stopped.
-        if !on && action.is_none() && next.is_none() {
+        if !asked.on && action.is_none() && next.is_none() {
             if wish.changed().await.is_err() {
                 return;
             }

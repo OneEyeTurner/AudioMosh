@@ -924,7 +924,7 @@ fn describe_at_work(s: &RoomState, at_work: &mosh_engine::AtWork) -> String {
 /// The switch of `--hear-with-room` is always on, so an idle monitor waits for the stage.
 fn describe_hearing(status: &Status) -> String {
     match status {
-        Status::On { heard_ms } => format!("hear-with-room on {heard_ms} ms"),
+        Status::On { heard_ms, .. } => format!("hear-with-room on {heard_ms} ms"),
         Status::Idle => "hear-with-room off: your share is not on stage".into(),
         Status::Blocked(why) => format!("hear-with-room off: {why}"),
     }
@@ -1056,10 +1056,14 @@ mod tests {
 
     #[test]
     fn hearing_says_how_late_or_why_not() {
-        use mosh_core::monitor::Blocked;
-        let refused = Blocked::Refused("a Discord screen share with audio is on".into());
+        use mosh_core::monitor::{Blocked, Refusal};
+        let refused = Blocked::Refused(Refusal::DiscordShare);
+        let on = Status::On {
+            heard_ms: 320,
+            at_floor: false,
+        };
         for (status, line) in [
-            (Status::On { heard_ms: 320 }, "on 320 ms"),
+            (on, "on 320 ms"),
             (Status::Idle, "off: your share is not on stage"),
             (
                 Status::Blocked(refused),

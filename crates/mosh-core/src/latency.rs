@@ -24,9 +24,47 @@ pub const FAIR_MS: u16 = 350;
 /// A figure keeps the level it showed until it is this far across an edge, so one that wobbles
 /// on an edge keeps its color.
 pub const HOLD_MS: u16 = 20;
+/// No stream's buffer target is over this: the jitter buffer holds 64 packets of 20 ms.
+pub const MAX_TARGET_MS: u16 = 1_200;
 /// The most the room's figures add to what a sharer hears of its own share, so a broken figure
 /// never puts it far behind.
 pub const MAX_EXTRA_MS: u16 = 500;
+/// The least and the most [`tail_ms`] says: the default buffer and its margin, and a bound, so a
+/// broken figure never stalls the queue.
+pub const MIN_TAIL_MS: u16 = 250;
+pub const MAX_TAIL_MS: u16 = 1_500;
+/// What the wait adds to the latest listener's own delay, for what its network path wobbles.
+const TAIL_MARGIN_MS: u16 = 50;
+
+/// How much of each stream this member buffers before it plays: its own trade of delay against
+/// dropouts, in Settings under Network.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Buffer {
+    Low,
+    #[default]
+    Balanced,
+    Smooth,
+}
+
+impl Buffer {
+    /// The base buffer target.
+    pub fn ms(self) -> u16 {
+        match self {
+            Buffer::Low => 120,
+            Buffer::Balanced => 200,
+            Buffer::Smooth => 350,
+        }
+    }
+
+    /// The target of a stream that waits `extra_ms` for the room (0 for a listener) and that its
+    /// listener moved by `nudge_ms`. Never under the base, so a negative nudge only takes back
+    /// extra, and never over [`MAX_TARGET_MS`].
+    pub fn target_ms(self, extra_ms: u16, nudge_ms: i16) -> u16 {
+        let asked = i32::from(self.ms()) + i32::from(extra_ms) + i32::from(nudge_ms);
+        asked.clamp(i32::from(self.ms()), i32::from(MAX_TARGET_MS)) as u16
+    }
+}
 
 /// What the host knows of one member: the network round trip it measured, and the member's own
 /// buffer and output delay when it reports one.
@@ -213,10 +251,15 @@ pub fn extra_ms(
     }
 }
 
-/// `extra_ms` moved by the sharer's own nudge. Never under 0: a stream's buffer stays at its own
-/// target at least, so a negative nudge only takes back extra.
-pub fn nudged_ms(extra_ms: u16, nudge_ms: i16) -> u16 {
-    extra_ms.saturating_add_signed(nudge_ms)
+/// How long after the last frame of a queued track its owner ends it, so that the latest listener
+/// has played it out before the stage moves. `mine` is the owner's own delay, as an owner that
+/// hosts has no row. A member that reports no own delay counts for nothing.
+pub fn tail_ms(table: &[(MemberIdx, Delay)], mine: Option<u16>) -> u16 {
+    let owns = table.iter().filter_map(|(_, d)| d.own_ms).chain(mine);
+    let latest = owns.max().unwrap_or(0);
+    latest
+        .saturating_add(TAIL_MARGIN_MS)
+        .clamp(MIN_TAIL_MS, MAX_TAIL_MS)
 }
 
 /// Whether a table from a peer is within the limits: at most [`MAX_MEMBERS`] rows, members that
@@ -421,12 +464,56 @@ mod tests {
 
     #[test]
     fn a_nudge_moves_the_extra_and_stops_at_the_floor() {
-        assert_eq!(nudged_ms(120, 0), 120);
-        assert_eq!(nudged_ms(120, 400), 520);
-        assert_eq!(nudged_ms(120, -50), 70);
-        assert_eq!(nudged_ms(120, 10), 130, "a step under the hold");
-        assert_eq!(nudged_ms(40, -100), 0);
-        assert_eq!(nudged_ms(0, -100), 0);
+        for (buffer, extra, nudge, want) in [
+            (Buffer::Balanced, 120, 0, 320),
+            (Buffer::Balanced, 120, 400, 720),
+            (Buffer::Balanced, 120, -50, 270),
+            (Buffer::Balanced, 120, 10, 330), // a step under the hold
+            (Buffer::Balanced, 40, -100, 200),
+            (Buffer::Low, 120, -50, 190),
+            (Buffer::Smooth, 120, -50, 420),
+            // A listener waits for no one, so only a positive nudge moves it.
+            (Buffer::Low, 0, 200, 320),
+            (Buffer::Low, 0, -100, 120),
+            (Buffer::Balanced, 0, 200, 400),
+            (Buffer::Balanced, 0, -100, 200),
+            (Buffer::Smooth, 0, 400, 750),
+            (Buffer::Smooth, 0, -100, 350),
+            // 1250 ms asked.
+            (Buffer::Smooth, MAX_EXTRA_MS, 400, MAX_TARGET_MS),
+        ] {
+            let got = buffer.target_ms(extra, nudge);
+            assert_eq!(got, want, "{buffer:?} {extra} {nudge}");
+        }
+    }
+
+    #[test]
+    fn the_tail_waits_for_the_latest_listener_within_its_bounds() {
+        for (owns, mine, want) in [
+            (&[][..], None, MIN_TAIL_MS),
+            (&[None], None, MIN_TAIL_MS),
+            (&[Some(120)], Some(120), MIN_TAIL_MS),
+            (&[Some(200)], None, 250),
+            (&[Some(201)], None, 251),
+            // The latest counts, wherever it stands, and a silent member does not.
+            (&[Some(550), Some(200), None], None, 600),
+            (&[Some(200), None, Some(550)], Some(400), 600),
+            // The owner itself is the latest, or the only one that says.
+            (&[Some(200)], Some(550), 600),
+            (&[], Some(350), 400),
+            // Smooth and the largest nudge.
+            (&[Some(Buffer::Smooth.target_ms(0, 400))], None, 800),
+            (&[Some(1_450)], None, MAX_TAIL_MS),
+            (&[Some(200), Some(MAX_MS)], None, MAX_TAIL_MS),
+            (&[], Some(u16::MAX), MAX_TAIL_MS),
+        ] {
+            // The network's way is the same for the track and for the word that it ended.
+            let table: Vec<_> = (1..)
+                .zip(owns)
+                .map(|(i, own)| (m(i), d(900, *own)))
+                .collect();
+            assert_eq!(tail_ms(&table, mine), want, "{owns:?} {mine:?}");
+        }
     }
 
     /// The rule and the drift controller that carries it out, on a clock: a guest 120 ms later
