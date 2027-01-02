@@ -1068,3 +1068,39 @@ async fn the_muted_list_loads_every_picture_at_once() {
         asked = tokio::time::timeout(Duration::from_secs(3), asked) => asked.expect("both asked"),
     }
 }
+
+/// A new friends list may come at any time. The cards borrow the friends and then the answers,
+/// so a join that borrowed them the other way round would wait on the cards, and they on it, as
+/// soon as a writer stood between the two borrows of each.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_friends_list_stalls_neither_a_join_nor_the_cards() {
+    let rig = Rig::new().await;
+    let me = with_friends(&rig).await;
+    rig.bix_invites(&me, me.opens().await).await;
+    let follow = spawn(follow_invites(me.rail.clone(), |_, _| {}));
+    let threads = [0, 1, 2].map(|n| {
+        let rail = me.rail.clone();
+        let (tx, steps) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..300 {
+                for _ in 0..1_000 {
+                    match n {
+                        0 => drop(rail.0.seen.send_replace(Vec::new())),
+                        1 => rail.0.friends.send_modify(|_| {}),
+                        _ => drop(rail.door("00")),
+                    }
+                }
+                let _ = tx.send(());
+            }
+        });
+        steps
+    });
+    // A busy machine makes the whole run slow. Only a stuck thread takes this long for one step.
+    for steps in threads {
+        for _ in 0..300 {
+            let step = tokio::task::block_in_place(|| steps.recv_timeout(Duration::from_secs(20)));
+            step.expect("no thread is stuck");
+        }
+    }
+    follow.abort();
+}
