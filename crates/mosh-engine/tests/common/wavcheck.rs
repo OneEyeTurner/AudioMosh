@@ -123,20 +123,22 @@ impl Wav {
     /// 2% at that offset, and its main lobe still ends 5% either side of `hz`.
     pub fn amplitude_at(&self, hz: f64) -> f64 {
         let l = self.left();
-        let w = std::f64::consts::TAU * hz / RATE;
         let blocks = l.chunks_exact((20.0 * RATE / hz).round() as usize);
         let n = blocks.len();
         assert!(n > 0, "the audio is shorter than 20 cycles of {hz} Hz");
-        let magnitude = |b: &[f32]| {
-            let (mut re, mut im) = (0.0, 0.0);
-            for (i, s) in b.iter().enumerate() {
-                re += f64::from(*s) * (w * i as f64).cos();
-                im += f64::from(*s) * (w * i as f64).sin();
-            }
-            2.0 * (re * re + im * im).sqrt() / b.len() as f64
-        };
-        blocks.map(magnitude).sum::<f64>() / n as f64
+        blocks.map(|b| magnitude(b, hz)).sum::<f64>() / n as f64
     }
+}
+
+/// Amplitude of the `hz` component over all of `mono`: one Goertzel magnitude.
+pub fn magnitude(mono: &[f32], hz: f64) -> f64 {
+    let w = std::f64::consts::TAU * hz / RATE;
+    let (mut re, mut im) = (0.0, 0.0);
+    for (i, s) in mono.iter().enumerate() {
+        re += f64::from(*s) * (w * i as f64).cos();
+        im += f64::from(*s) * (w * i as f64).sin();
+    }
+    2.0 * (re * re + im * im).sqrt() / mono.len() as f64
 }
 
 pub fn write_tone(path: &std::path::Path, hz: f64, secs: f64) {
