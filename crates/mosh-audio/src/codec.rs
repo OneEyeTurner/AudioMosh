@@ -17,13 +17,41 @@ fn is_celt(packet: &[u8]) -> bool {
     packet.first().is_some_and(|toc| toc >> 3 >= 16)
 }
 
-/// Packets a decoder that joined a stream must have heard, `packet` among them, to be in step with it. A change of mode
-/// starts the new mode's half of the decoder over on both sides, so what it heard in the other mode counts.
-pub fn join_packets(packet: &[u8]) -> usize {
-    if is_celt(packet) {
-        JOIN_PACKETS
-    } else {
-        JOIN_PACKETS_VOICE
+/// How far a decoder that joined a stream under way is from being in step with the encoder.
+#[derive(Debug, Default)]
+pub struct Joining {
+    in_step: bool,
+    /// The packets it decoded so far.
+    heard: usize,
+    /// Whether the last of them was CELT.
+    celt: Option<bool>,
+}
+
+impl Joining {
+    /// Takes in a packet that the decoder has just decoded, and says whether that packet may sound.
+    ///
+    /// Where the mode changes, libopus starts the half that codes the new mode over, in the encoder and in a decoder
+    /// that hears the packets on both sides. So a change puts any decoder in step at once. Otherwise it takes
+    /// [`JOIN_PACKETS`] or [`JOIN_PACKETS_VOICE`], and the last of them does not sound yet.
+    pub fn hear(&mut self, packet: &[u8]) -> bool {
+        if self.in_step {
+            return true;
+        }
+        let celt = is_celt(packet);
+        let changed = self.celt.replace(celt).is_some_and(|last| last != celt);
+        let enough = if celt {
+            JOIN_PACKETS
+        } else {
+            JOIN_PACKETS_VOICE
+        };
+        self.heard += 1;
+        self.in_step = changed || self.heard >= enough;
+        changed
+    }
+
+    /// Whether what the decoder makes up for a packet that never came may sound. It brings the decoder no closer.
+    pub fn in_step(&self) -> bool {
+        self.in_step
     }
 }
 

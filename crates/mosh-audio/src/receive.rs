@@ -14,7 +14,7 @@ use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Adjustable, Async, FixedAsync, Resampler};
 use thiserror::Error;
 
-use crate::codec::{FRAME_LEN, OpusDecoder, join_packets};
+use crate::codec::{FRAME_LEN, Joining, OpusDecoder};
 use crate::effects::Limiter;
 use crate::levels::{Analyzer, Levels};
 use crate::loudness::METER_MAKEUP_DB;
@@ -123,8 +123,8 @@ pub struct StreamStats {
 pub struct StreamPlayer {
     jitter: JitterBuffer,
     decoder: OpusDecoder,
-    /// The packets the decoder has heard of a stream it joined, until it is in step with the encoder. None of them sounds.
-    joining: Option<usize>,
+    /// Keeps the first packets of a stream silent, until the decoder is in step with the encoder.
+    joining: Joining,
     /// Interleaved 48 kHz stereo, oldest first.
     queue: VecDeque<f32>,
     /// What would have played next where the packets being skipped begin. It fades into the next frame that plays.
@@ -169,7 +169,7 @@ impl StreamPlayer {
         Ok(Self {
             jitter: JitterBuffer::new(whole_packets(TARGET_FRAMES)),
             decoder: OpusDecoder::new()?,
-            joining: Some(0),
+            joining: Joining::default(),
             queue: VecDeque::with_capacity((TARGET_FRAMES + 2 * FRAME_SAMPLES) * CHANNELS),
             tail: None,
             rise: SPLICE_FRAMES,
@@ -253,7 +253,7 @@ impl StreamPlayer {
     /// Decodes until the queue holds the cap plus one frame, or the jitter buffer has nothing ready. The decoder also
     /// hears the packets a skip leaves out, at most [`SETTLE`](mosh_core::playout::SETTLE) and one of them, because
     /// each packet says only how the sound moved on from the one before. For the same reason the first
-    /// [`join_packets`] of a stream stay out of the queue: most listeners join one that is already under way.
+    /// packets of a stream ([`Joining`]) stay out of the queue: most listeners join one that is already under way.
     fn decode_ahead(&mut self) {
         while self.queue.len() / CHANNELS < (self.cap as usize + 1) * FRAME_SAMPLES {
             let queued = (self.queue.len() / CHANNELS / FRAME_SAMPLES) as u32;
@@ -270,17 +270,10 @@ impl StreamPlayer {
                     self.decoder.reset().and(concealed)
                 }
             };
-            let unheard = self.joining.is_some();
-            // What the decoder made up for a lost packet brings it no closer.
-            if let Some(heard) = &mut self.joining
-                && let Next::Packet(p) | Next::Skipped(Some(p)) = &next
-                && decoded.is_ok()
-            {
-                *heard += 1;
-                if *heard >= join_packets(p) {
-                    self.joining = None;
-                }
-            }
+            let sounds = match &next {
+                Next::Packet(p) | Next::Skipped(Some(p)) if decoded.is_ok() => self.joining.hear(p),
+                _ => self.joining.in_step(),
+            };
             if decoded.is_err() {
                 // A corrupt packet still owns its 20 ms slot. Keep the timeline with concealment, else silence.
                 if self.decoder.conceal(&mut self.pcm).is_err() {
@@ -295,11 +288,11 @@ impl StreamPlayer {
                 }
                 // While the stream sounds, only a new encoder jumps this far, and a reset decoder is in step with it.
                 if !self.playing && next == Next::Resync {
-                    self.joining = Some(0);
+                    self.joining = Joining::default();
                 }
                 continue;
             }
-            if unheard {
+            if !sounds {
                 continue;
             }
             if let Some(tail) = self.tail.take()

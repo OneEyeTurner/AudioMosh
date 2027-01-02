@@ -177,6 +177,10 @@ impl Stream {
     /// As senders coded it before #372: every packet leans on the one before. Rooms still hold such senders, and a skip
     /// does the most harm in their streams.
     fn new(signal: Signal, frames: usize, first_seq: u32) -> Self {
+        Self::coded_before_372(&signal.mono(frames * FRAME_SAMPLES), first_seq)
+    }
+
+    fn coded_before_372(mono: &[f32], first_seq: u32) -> Self {
         let mut encoder = opus::Encoder::new(
             RATE as u32,
             opus::Channels::Stereo,
@@ -188,7 +192,7 @@ impl Stream {
             .and_then(|()| encoder.set_inband_fec(true))
             .and_then(|()| encoder.set_packet_loss_perc(5))
             .unwrap();
-        let pcm = stereo(&signal.mono(frames * FRAME_SAMPLES));
+        let pcm = stereo(mono);
         let frames = pcm.as_chunks::<FRAME_LEN>().0.iter();
         let code = |(seq, frame): (u32, &[f32; FRAME_LEN])| {
             let mut payload = vec![0; MAX_OPUS_PAYLOAD];
@@ -732,11 +736,16 @@ fn hand_over(old: &Stream, next: &Stream, age: usize) -> Added {
     judge(&heard.out, &stage, switch - 40 * MS..at + 200 * MS)
 }
 
-/// A track begins after `before`, which its owner's encoder coded too. It sends `JOIN_PACKETS` frames of silence first, as
-/// the queue does, and the listener gets every packet from those on.
+/// Frames of silence ahead of a track: what a join waits for in CELT, and the two that a listener can miss.
+const LEAD: usize = JOIN_PACKETS + MAY_MISS;
+const MAY_MISS: usize = 2;
+
+/// A track begins after `before`, which its owner's encoder coded too. It sends `LEAD` frames of silence first, as the
+/// queue does.
 struct Opening {
     stream: Stream,
-    added: Added,
+    /// The packet where the silence begins.
+    first: usize,
 }
 
 impl Opening {
@@ -746,17 +755,25 @@ impl Opening {
         let (mut sender, mut packets) = (Sender::new(7), Vec::new());
         let mut emit = |seq, p: &[u8]| packets.push((seq, p.to_vec()));
         sender.push(&stereo(&before), &mut emit);
-        for _ in 0..JOIN_PACKETS {
+        for _ in 0..LEAD {
             sender.push_silence(&mut emit);
         }
         sender.push(&stereo(&track.mono(50 * FRAME_SAMPLES)), &mut emit);
-        let stream = Stream::of(packets);
-        let first = before.len() / FRAME_SAMPLES;
-        let arrivals = stream.packets[first..].iter().enumerate();
+        Self {
+            stream: Stream::of(packets),
+            first: before.len() / FRAME_SAMPLES,
+        }
+    }
+
+    /// How the track opens for a listener whose subscription comes `missed` packets late, and how many packets of the
+    /// track itself it does not hear.
+    fn heard_from(&self, missed: usize) -> (Added, usize) {
+        let from = self.first + missed;
+        let arrivals = self.stream.packets[from..].iter().enumerate();
         let heard = join(arrivals.map(|(k, p)| (on_time(k), p)), 60, |_, _| ());
-        // A player that does not wait plays the silence too, and then the track.
-        let added = heard.judge_last_start(stream.from(first + heard.waited()), FADE);
-        Self { stream, added }
+        let clean = self.stream.from(from + heard.waited());
+        let lost = (missed + heard.waited()).saturating_sub(LEAD);
+        (heard.judge_last_start(clean, FADE), lost)
     }
 }
 
@@ -1156,14 +1173,64 @@ fn a_lost_packet_of_a_voice_is_made_good_by_the_next() {
 /// What an owner's encoder coded before a track: nothing, or another track.
 const BEFORE: [Option<Signal>; 3] = [None, Some(Signal::Music), Some(Signal::Voice)];
 
-/// A listener who waits longer than the silence lasts misses some of the track, and that reads as far too quiet.
+/// The host forwards nothing to a listener until its subscription comes, and a listener learns of the track with everyone
+/// else, so it misses the first packets.
 #[test]
-fn a_track_heard_from_its_first_packet_opens_whole_and_clean() {
+fn a_track_opens_whole_and_clean_for_a_listener_who_misses_some_of_the_silence() {
     for before in BEFORE {
         for signal in SIGNALS {
-            let Opening { stream, added } = Opening::new(before, signal);
-            let what = format!("after {before:?}");
-            Bounds::of(&stream).assert_nothing_added(signal, &what, added);
+            let opening = Opening::new(before, signal);
+            let bounds = Bounds::of(&opening.stream);
+            for missed in 0..LEAD {
+                let what = format!("after {before:?}, {missed} missed");
+                let (added, lost) = opening.heard_from(missed);
+                let most = missed.saturating_sub(MAY_MISS);
+                assert!(lost <= most, "{signal:?}, {what}: {lost} packets unheard");
+                bounds.assert_nothing_added(signal, &what, added);
+            }
+        }
+    }
+}
+
+/// Music and a voice by turns, so the encoder changes its mode, as `Sender` codes it and as senders did before #372.
+fn by_turns() -> [Stream; 2] {
+    let mut mono = Vec::new();
+    for turn in 0..4 {
+        for (signal, frames) in [
+            (Signal::Music, 90 + 7 * turn),
+            (Signal::Voice, 100 + 5 * turn),
+            (Signal::Kick, 80),
+            (Signal::Voice, 60),
+        ] {
+            mono.extend(signal.mono(frames * FRAME_SAMPLES));
+        }
+    }
+    [Stream::sent(&mono), Stream::coded_before_372(&mono, 7)]
+}
+
+/// The first packets of each run of one mode, but for those too near the ends to judge.
+fn mode_changes(stream: &Stream) -> Vec<usize> {
+    let celt = |k: usize| stream.packets[k].1[0] >> 3 >= 16;
+    (20..stream.packets.len() - 45)
+        .filter(|&k| celt(k) != celt(k - 1))
+        .collect()
+}
+
+/// libopus starts the half of the decoder that a new mode uses over at the change, as the encoder did.
+#[test]
+fn a_join_is_over_where_the_mode_changes() {
+    for (stream, sender) in by_turns().iter().zip(["this", "an older"]) {
+        let (bounds, changes) = (Bounds::of(stream), mode_changes(stream));
+        assert!(changes.len() > 10, "{changes:?}");
+        for change in changes {
+            for before in 1..JOIN_PACKETS {
+                let arrivals = stream.packets[change - before..].iter().enumerate();
+                let heard = join(arrivals.map(|(k, p)| (on_time(k), p)), 80, |_, _| ());
+                let what = format!("{sender} sender, {before} before the change at {change}");
+                assert_eq!(heard.waited(), before, "{what}");
+                let added = heard.judge_last_start(stream.from(change), FADE);
+                bounds.assert_nothing_added(Signal::Voice, &what, added);
+            }
         }
     }
 }
@@ -1233,8 +1300,15 @@ fn report() {
         let old = Stream::sent(&Signal::Tone(440.0).mono(80 * FRAME_SAMPLES));
         show("one lost packet", each(&|n| lose_one(&sent, n)));
         show("joins mid-stream", each(&|n| join_mid_stream(&sent, n)));
-        let opens = BEFORE.map(|before| Opening::new(before, signal).added);
-        show("opens a track", opens.to_vec());
+        for before in BEFORE {
+            let opening = Opening::new(before, signal);
+            let lost: Vec<_> = (0..=LEAD).map(|n| opening.heard_from(n).1).collect();
+            println!(
+                "  after {before:?}, packets of a track lost to who misses 0, 1, ... {LEAD}: {lost:?}"
+            );
+            let opens = (0..=MAY_MISS).map(|n| opening.heard_from(n).0);
+            show("opens a track", opens.collect());
+        }
         show("hand-over", each(&|n| hand_over(&old, &sent, n)));
         show(
             "back after an outage",
