@@ -312,16 +312,17 @@ impl Person {
     /// friend wait. `at` stands in for the address lookup, which loopback has none of.
     async fn joins(
         &self,
+        name: &str,
         room: &view::FriendRoom,
         at: &iroh::EndpointAddr,
         knocking: Option<oneshot::Sender<()>>,
     ) -> Room {
-        let door = self.rail.door(&room.key).expect("the rail names a door");
+        let ticket = self.rail.ticket_to_ask(&room.key).await;
+        let mut ticket = ticket.expect("the rail has a ticket to ask with");
         let _hold = self.rail.hold().await;
-        let mut ticket = mosh_engine::RoomTicket::asking(door).unwrap();
         assert_eq!(ticket.addr.id, at.id);
         ticket.addr = at.clone();
-        let me = self.profile("bix");
+        let me = self.profile(name);
         Room::join_knocking(endpoint(&self.key()).await, &ticket, me, knocking)
             .await
             .expect("the host lets a friend in")
@@ -345,7 +346,7 @@ async fn a_friend_found_by_the_directory_walks_into_the_room() {
     assert_eq!(shown.host_name.as_deref(), Some("ada"));
     assert!(shown.can_join);
     assert!(!shown.can_ask);
-    let joined = bix.joins(&shown, &hosted.at, None).await;
+    let joined = bix.joins("bix", &shown, &hosted.at, None).await;
 
     let state = hosted.room.state().borrow().clone();
     let bix_there = &state.members[&joined.me()];
@@ -374,7 +375,7 @@ async fn with_walk_in_off_a_friend_found_by_the_directory_asks_and_the_host_admi
     assert_eq!((shown.can_join, shown.can_ask), (false, true));
 
     let (knocking, knocked) = oneshot::channel();
-    let joining = bix.joins(&shown, &hosted.at, Some(knocking));
+    let joining = bix.joins("bix", &shown, &hosted.at, Some(knocking));
     let admits = async {
         tokio::time::timeout(WAIT, knocked)
             .await
@@ -398,4 +399,86 @@ async fn with_walk_in_off_a_friend_found_by_the_directory_asks_and_the_host_admi
     let (joined, ()) = tokio::join!(joining, admits);
     let state = hosted.room.state().borrow().clone();
     assert!(state.members[&joined.me()].verified);
+}
+
+/// Cy sees his friend Bix in a room. Its host, Ada, is nobody Cy knows: no friend, no shared
+/// room. The rail still offers Ask to join, because Bix's app gives the code Ada shares for her
+/// members' friends. Cy's app fetches it from Bix, knocks at Ada's gate, and her Admit lets him
+/// in. Ada's device is never told to Cy's page, and Cy learns it only from his own friend.
+#[tokio::test]
+async fn a_friend_who_sees_a_guest_asks_the_host_it_never_met_through_that_guest() {
+    let hints = Hints::default();
+    let ada = Person::new(USER_ID, "ada", (BIX, "bix"), &hints).await;
+    let bix = Person::new(BIX, "bix", (CY, "cy"), &hints).await;
+    let cy = Person::new(CY, "cy", (BIX, "bix"), &hints).await;
+    for (person, friend) in [(&ada, BIX), (&bix, CY), (&cy, BIX)] {
+        person.directory_lists(friend, &[]);
+    }
+    ada.sign_in().await;
+    let hosted = ada.hosts("ada", false, &hints).await;
+    let everyone_knocks = mosh_core::invite::InvitePolicy {
+        ttl_ms: Some(15 * 60_000),
+        max_uses: None,
+        approval: true,
+        always_ask: true,
+        shared_knocks: true,
+    };
+    let open = mosh_core::invite::InvitePolicy::OPEN;
+    let (_, mut way_in) = hosted.room.invite(open, None).await.unwrap();
+    way_in.addr = hosted.at.clone();
+    let (offer, shared) = hosted.room.invite(everyone_knocks, None).await.unwrap();
+
+    // Bix is Ada's guest, on his own device's key, as the app joins.
+    bix.sign_in().await;
+    let _bix_hold = bix.rail.hold().await;
+    let bix_ep = endpoint(&bix.key()).await;
+    hints.lock().unwrap().insert(bix.device, hint(&bix_ep));
+    let bix_room = Room::join(bix_ep, &way_in, bix.profile("bix"))
+        .await
+        .unwrap();
+    hosted
+        .room
+        .set_member_invite(Some(shared.join_code()))
+        .unwrap();
+    let mut code = bix_room.member_invite();
+    tokio::time::timeout(WAIT, code.wait_for(Option::is_some))
+        .await
+        .expect("Bix holds Ada's code")
+        .unwrap();
+
+    cy.directory_lists(BIX, &[bix.device]);
+    cy.sign_in().await;
+    let mut shown = cy.shown.subscribe();
+    let asks = shown.wait_for(
+        |v| matches!(v, FriendsView::Friends { rooms, .. } if rooms.iter().any(|r| r.can_ask)),
+    );
+    tokio::time::timeout(WAIT, asks)
+        .await
+        .unwrap_or_else(|_| panic!("no room to ask at: {:?}", cy.rail.view()))
+        .unwrap();
+    let room = cy.sees_room().await;
+    assert_eq!((room.host_name.as_deref(), room.can_join), (None, false));
+    let page = serde_json::to_string(&cy.rail.view()).unwrap();
+    assert!(!page.contains(&hex(&ada.device)), "{page}");
+
+    let (knocking, knocked) = oneshot::channel();
+    let joining = cy.joins("cy", &room, &hosted.at, Some(knocking));
+    let admits = async {
+        tokio::time::timeout(WAIT, knocked)
+            .await
+            .expect("Cy heard that he waits for the host")
+            .unwrap();
+        let mut gate = hosted.room.gate_watch();
+        let gate = gate
+            .wait_for(|g| !g.knocks.is_empty())
+            .await
+            .unwrap()
+            .clone();
+        assert_eq!(gate.knocks[0].via.invite(), Some(offer));
+        hosted.room.admit(gate.knocks[0].id).unwrap();
+    };
+    let (joined, ()) = tokio::join!(joining, admits);
+    let state = hosted.room.state().borrow().clone();
+    assert_eq!(state.members.len(), 3);
+    assert!(state.members.contains_key(&joined.me()));
 }

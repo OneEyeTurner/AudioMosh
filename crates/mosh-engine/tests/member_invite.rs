@@ -11,7 +11,7 @@ use iroh::endpoint::{ConnectOptions, RecvStream, SendStream, presets};
 use iroh::{EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
 use mosh_core::avatar::Avatar;
 use mosh_core::friend::{
-    ALPN, HostTag, MemberCode, Msg, RoomNow, Seen, WATCH_ALPN, WalkIn, WatchMsg,
+    ALPN, HostTag, MemberCode, Msg, RoomNow, Seen, SeenRoom, WATCH_ALPN, WalkIn, WatchMsg,
 };
 use mosh_core::friend_invite::{Pending, Via};
 use mosh_core::ids::{PeerAddr, PeerId};
@@ -527,6 +527,63 @@ async fn a_members_friend_knocks_at_the_host_and_is_admitted() {
     let joined = join.await.unwrap().unwrap();
     wait_state(&rig.host, |s| s.members.len() == 3).await;
     assert!(!joined.is_host());
+}
+
+/// Nova sees her friend Bix in a room whose host she has never met, and asks to join from her
+/// lobby: no invite came first. The code she fetches is held to the host Bix's own answer named.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_friend_who_sees_a_guest_fetches_the_hosts_code_with_no_invite_and_knocks() {
+    let (ada, bix, nova) = (person(ADA), person(BIX), person(NOVA));
+    let rig = Rig::new(&ada, &bix).await;
+    rig.share().await;
+    let lobby = nova.lobby().await;
+    bix.knows(&[(&nova, lobby.hint())]);
+    nova.knows(&[(&bix, rig.member_at.clone())]);
+    let saw = seen_when(&mut lobby.seen(), |s| {
+        s.iter().any(|s| s.room.is_some() && s.member_invites)
+    })
+    .await;
+    let bix_seen = saw[0];
+    let room = bix_seen.room.unwrap();
+    assert_eq!((bix_seen.device, room.host), (bix.device, None));
+    assert_eq!(room.tag, HostTag::of(ada.device, nova.device));
+
+    // An answer that named another host, and a friend whose app gives no code.
+    let elsewhere = SeenRoom {
+        tag: HostTag::of(bix.device, nova.device),
+        ..room
+    };
+    let other_host = Seen {
+        room: Some(elsewhere),
+        ..bix_seen
+    };
+    assert_eq!(lobby.fetch_seen(&other_host).await, None);
+    let old_app = Seen {
+        member_invites: false,
+        ..bix_seen
+    };
+    assert_eq!(lobby.fetch_seen(&old_app).await, None);
+
+    let code = lobby.fetch_seen(&bix_seen).await.expect("a code");
+    assert_eq!(code.host, ada.device);
+    let ticket = knock_ticket(code, &rig.host_at);
+    lobby.close().await;
+
+    let (knocking, knocked) = oneshot::channel();
+    let endpoint = nova.endpoint().await;
+    let join = tokio::spawn(async move {
+        Room::join_knocking(endpoint, &ticket, "nova".into(), Some(knocking)).await
+    });
+    tokio::time::timeout(WAIT, knocked).await.unwrap().unwrap();
+    let mut gate = rig.host.gate_watch();
+    let waiting = gate.wait_for(|g| !g.knocks.is_empty());
+    let waiting = tokio::time::timeout(WAIT, waiting).await.unwrap().unwrap();
+    let knock = (waiting.knocks[0].id, waiting.knocks[0].via.invite());
+    drop(waiting);
+    assert_eq!(knock.1, Some(rig.offer));
+    rig.host.admit(knock.0).unwrap();
+    join.await.unwrap().unwrap();
+    wait_state(&rig.host, |s| s.members.len() == 3).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

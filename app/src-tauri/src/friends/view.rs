@@ -50,9 +50,11 @@ pub struct FriendRoom {
     pub cap: u8,
     /// The host is a friend who answered, and says this device may walk in.
     pub can_join: bool,
-    /// The host is a friend who answered, and does not say this device may walk in: it can ask,
-    /// and the host lets it in or not. A host on a build before friends could ask, or one that
-    /// will not have this friend, closes without a word.
+    /// This device can ask, and the host lets it in or not. Either the host is a friend who
+    /// answered and does not say this device may walk in, or the host is nobody this device
+    /// knows and a friend in the room gives out the host's code for its members' friends. A
+    /// host on a build before friends could ask, or one that will not have this friend, closes
+    /// without a word.
     pub can_ask: bool,
     pub friends: Vec<FriendSeen>,
 }
@@ -66,7 +68,19 @@ struct Room {
     count: u8,
     cap: u8,
     can_join: bool,
+    /// A friend in the room whose app gives the code its host shares for members' friends,
+    /// looked for only when the host is no friend who answered.
+    through: Option<Seen>,
     friends: Vec<DiscordId>,
+}
+
+/// How this device reaches the host of a room the rail shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Door {
+    /// The host is a friend who answered: dial its device.
+    Host(PeerId),
+    /// The host is nobody this device knows: fetch its code from this friend, a guest there.
+    Through(Seen),
 }
 
 /// Where each friend is: once each, in one room or in none. A friend with several devices is in a
@@ -117,6 +131,10 @@ fn room_of(tag: HostTag, seen: &[&Seen]) -> Room {
         count: numbers.map_or(0, |r| r.headcount),
         cap: numbers.map_or(0, |r| r.capacity),
         can_join: host.is_some_and(|(_, r)| r.walk_in),
+        through: match host {
+            Some(_) => None,
+            None => reports().map(|(s, _)| *s).find(|s| s.member_invites),
+        },
         friends: Vec::new(),
     }
 }
@@ -188,7 +206,7 @@ pub fn view(
             count: r.count,
             cap: r.cap,
             can_join: r.can_join,
-            can_ask: r.host.is_some() && !r.can_join,
+            can_ask: !r.can_join && (r.host.is_some() || r.through.is_some()),
             friends: faces(&r.friends),
         })
         .collect();
@@ -203,13 +221,15 @@ pub fn view(
     }
 }
 
-/// The host to dial for the room the rail shows as `key`, if the room is still there and its host
-/// is still a friend who answers: it lets this device walk in, or the device asks. The page
-/// names a room and never a device.
-pub fn door(seen: &[Seen], friends: &Friends, key: &str) -> Option<PeerId> {
+/// The way to the host of the room the rail shows as `key`, if the room is still there: its
+/// host when that is a friend who answers, who lets this device walk in or has it ask, and
+/// else a friend in the room who gives the host's code. The page names a room and never a
+/// device.
+pub fn door(seen: &[Seen], friends: &Friends, key: &str) -> Option<Door> {
     let (rooms, _) = place(seen, friends);
     let room = rooms.iter().find(|r| room_key(r.tag) == key)?;
-    room.host.map(|(device, _)| device)
+    let host = room.host.map(|(device, _)| Door::Host(device));
+    host.or(room.through.map(Door::Through))
 }
 
 #[cfg(test)]
@@ -327,7 +347,10 @@ mod tests {
             (Some("Ada"), 2, 16)
         );
         assert!(room.can_join);
-        assert_eq!(door(&seen, &friends, &room.key), Some(device(1)));
+        assert_eq!(
+            door(&seen, &friends, &room.key),
+            Some(Door::Host(device(1)))
+        );
         assert_eq!(door(&seen, &friends, "00"), None);
     }
 
@@ -346,7 +369,10 @@ mod tests {
             (Some("Ada"), false, true)
         );
         // The door is the host's own device, where this friend asks.
-        assert_eq!(door(&shut, &friends, &room.key), Some(device(1)));
+        assert_eq!(
+            door(&shut, &friends, &room.key),
+            Some(Door::Host(device(1)))
+        );
         // A host that is no friend who answered: nobody to ask, and no device to dial.
         let unknown = [inside(BIX, device(2), device(9), false, false)];
         let (rooms, _) = shown(&unknown, &friends);
@@ -356,6 +382,21 @@ mod tests {
             (None, false, false)
         );
         assert_eq!(door(&unknown, &friends, &room.key), None);
+        // The same room once that friend's app gives its host's code: ask through the friend.
+        let gives = [Seen {
+            member_invites: true,
+            ..unknown[0]
+        }];
+        let (rooms, _) = shown(&gives, &friends);
+        let room = &rooms[0];
+        assert_eq!(
+            (room.host_name.as_deref(), room.can_join, room.can_ask),
+            (None, false, true)
+        );
+        assert_eq!(
+            door(&gives, &friends, &room.key),
+            Some(Door::Through(gives[0]))
+        );
     }
 
     #[test]

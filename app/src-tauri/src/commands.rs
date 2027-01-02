@@ -677,18 +677,12 @@ pub async fn join_friend_room(
     app: AppHandle,
     state: State<'_, AppState>,
     joining: State<'_, Joining>,
-    rail: State<'_, Rail>,
     room: String,
     name: String,
     output: Option<String>,
 ) -> Result<Joined, JoinFailed> {
     let name = self::name(&name)?;
-    // Read before the join takes its hold, which shuts the lobby.
-    let ticket = rail
-        .door_to_ask(&room)
-        .and_then(mosh_engine::RoomTicket::asking)
-        .ok_or_else(|| String::from(SHUT_ROOM))?;
-    join(&app, &state, &joining, Door::Friend(&ticket), name, output).await
+    join(&app, &state, &joining, Door::Ask(&room), name, output).await
 }
 
 /// Joins the room of the friend who invited this member. `id` is the friend's key on the
@@ -727,11 +721,13 @@ struct Knocking {
 }
 
 /// How a join gets in: through an invite link, into a friend's room on its host's key, or back
-/// into a recent room on this device's key. `Card` is a friend's invite, which becomes `Invite`
-/// once there is something to dial, with what to run once the host lets this member in.
+/// into a recent room on this device's key. `Ask` is the room the rail shows under a key, which
+/// becomes `Friend` once there is something to dial. `Card` is a friend's invite, which becomes
+/// `Invite` the same way, with what to run once the host lets this member in.
 enum Door<'a> {
     Ticket(&'a mosh_engine::RoomTicket),
     Friend(&'a mosh_engine::RoomTicket),
+    Ask(&'a str),
     Card(Pending, &'a (dyn Fn() + Send + Sync)),
     Invite(&'a mosh_engine::RoomTicket, &'a (dyn Fn() + Send + Sync)),
     Back(RoomId, Vec<Contact>),
@@ -754,14 +750,22 @@ async fn join(
         return Err(String::from("You are already in a room.").into());
     }
     let dialed;
-    // A member's invite needs the host's code from that member. The lobby asks for it, so this
-    // comes before the room's endpoint, which shuts the lobby.
+    // A member's invite needs the host's code from that member, and so does a room the rail
+    // shows where a friend is a guest. The lobby asks for it, so this comes before the room's
+    // endpoint, which shuts the lobby, and after the join is registered, so Cancel and Quit end
+    // a fetch from a friend who is slow to answer.
     let door = match door {
         Door::Card(invite, used) => {
             let rail = app.state::<Rail>();
             let ticket = crate::friends::invites::invite_ticket(&rail, &invite);
             dialed = or_cancel(ticket, &mut cancelled).await??;
             Door::Invite(&dialed, used)
+        }
+        Door::Ask(room) => {
+            let rail = app.state::<Rail>();
+            let found = or_cancel(rail.ticket_to_ask(room), &mut cancelled).await?;
+            dialed = found.ok_or_else(|| String::from(SHUT_ROOM))?;
+            Door::Friend(&dialed)
         }
         door => door,
     };
@@ -795,6 +799,7 @@ async fn join(
         }
         // Made into `Invite` above.
         Door::Card(..) => return Err(String::from(crate::friends::invites::NO_INVITE).into()),
+        Door::Ask(_) => return Err(String::from(SHUT_ROOM).into()),
         Door::Back(id, contacts) => {
             let back = Room::rejoin(endpoint, id, &contacts, me);
             tokio::select! {
