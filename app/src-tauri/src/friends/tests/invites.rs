@@ -595,6 +595,28 @@ async fn a_host_lists_a_friend_who_comes_with_a_renewed_pass() {
 }
 
 #[tokio::test]
+async fn a_host_may_invite_before_its_room_says_it_hosts() {
+    let me = Me::new();
+    let _hold = me.rail.hold().await;
+    me.sign_in().await;
+    let room = Room::host(endpoint(&me.key).await, "ada".into())
+        .await
+        .unwrap();
+    // The room's own task has not run yet, as on a busy machine. It says so a moment later.
+    assert!(!room.gate_watch().borrow().hosting, "not hosting yet");
+
+    let (tx, mut said) = mpsc::unbounded_channel::<InviteFriendsView>();
+    let page = watch::Sender::new(Page::default());
+    let follow = follow_invitable(&room, &me.rail, page.subscribe(), PACE, move |view| {
+        let _ = tx.send(view.clone());
+    });
+    tokio::select! {
+        () = follow => panic!("the follow runs while the room does"),
+        first = next(&mut said) => assert_eq!(blocked(&first), None),
+    }
+}
+
+#[tokio::test]
 async fn nothing_is_invitable_once_the_rooms_follow_stops() {
     let me = Me::new();
     let _hold = me.rail.hold().await;
