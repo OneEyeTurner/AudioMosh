@@ -58,10 +58,11 @@ struct Inner {
     path: Option<PathBuf>,
     /// What an earlier process left, until the person says how the player fared.
     left: Mutex<Option<Marker>>,
-    /// A test that waits for what the person heard.
-    asked: Mutex<Option<Reading>>,
-    /// The way that last silenced a player in this run of the app. The crash test uses it.
-    worked: Mutex<Option<Way>>,
+    /// A test that waits for what the person heard, and the player it silenced.
+    asked: Mutex<Option<(String, Reading)>>,
+    /// The player the person last heard go silent in this run of the app, and the way that did
+    /// it. The crash test runs only on that player, that way.
+    worked: Mutex<Option<(String, Way)>>,
 }
 
 #[derive(Clone, Default)]
@@ -98,6 +99,11 @@ impl TapTest {
 
     /// False when the file could not be written: the player must not be muted then.
     fn record(&self, marker: &Marker) -> bool {
+        // The next start removes a file it cannot read, with no cleanup and no question.
+        if !marker.is_valid() {
+            log::note("silencing", || format!("{FILE} would not read back"));
+            return false;
+        }
         let written = match &self.0.path {
             Some(path) => to_json(marker)
                 .map_err(std::io::Error::from)
@@ -149,10 +155,12 @@ impl TapTest {
         way: Way,
         running: Running,
     ) -> Res<Outcome> {
-        let ended = self.marked(name, |record| tap::run(app, way, record, &running.stop))?;
+        let ended = self.marked(name.clone(), |record| {
+            tap::run(app, way, record, &running.stop)
+        })?;
         match ended {
             Ok(Measured::Muted(reading)) => {
-                *lock(&self.0.asked) = Some(reading);
+                *lock(&self.0.asked) = Some((name, reading));
                 Ok(Outcome::Ask)
             }
             Ok(Measured::Refused(verdict)) => Ok(said(verdict, false)),
@@ -169,7 +177,13 @@ impl TapTest {
         alone: &dyn Fn() -> bool,
         running: Running,
     ) -> Res<()> {
-        let worked = *lock(&self.0.worked);
+        let worked = lock(&self.0.worked).clone();
+        let Some(worked) = worked
+            .filter(|(heard, _)| *heard == name)
+            .map(|(_, way)| way)
+        else {
+            return Err(no_verdict(NOT_PROVEN));
+        };
         let ended = self.marked(name, |record| {
             tap::crash(app, worked, record, alone, &running.stop)
         })?;
@@ -182,8 +196,8 @@ impl TapTest {
     /// The verdict of the test that waits for `heard`. A player that played on through the first
     /// way is worth a try with the second.
     pub(super) fn heard(&self, heard: Heard) -> Res<Outcome> {
-        let reading = lock(&self.0.asked).take();
-        let reading = reading.ok_or("There is no test to answer for. Run it again.")?;
+        let asked = lock(&self.0.asked).take();
+        let (name, reading) = asked.ok_or("There is no test to answer for. Run it again.")?;
         log::note("silencing", || {
             format!(
                 "did the music go silent with {}? {}. macOS reported the tap as muted: {}",
@@ -198,7 +212,7 @@ impl TapTest {
         });
         let verdict = tap::judge(reading, heard);
         if verdict == tap::Verdict::Works {
-            *lock(&self.0.worked) = Some(reading.way);
+            *lock(&self.0.worked) = Some((name, reading.way));
         }
         let second_way = heard == Heard::Music && reading.way == Way::Switched;
         Ok(said(verdict, second_way))
@@ -249,6 +263,10 @@ fn said(verdict: tap::Verdict, second_way: bool) -> Outcome {
         second_way,
     }
 }
+
+/// A kill with nothing muted would say nothing about a crash, and macOS's own report of the mute
+/// may only repeat what AudioMosh asked for. So the person's ears decide.
+const NOT_PROVEN: &str = "First run Test silencing on this Mac with this player, and answer that the music went silent. Then run this test.";
 
 fn no_verdict(e: impl std::fmt::Display) -> String {
     log::note("silencing", || format!("no verdict: {e}"));
@@ -413,15 +431,18 @@ mod tests {
 
     /// `test` after a mute in `way` that waits for the person's answer.
     fn measured(test: &TapTest, way: Way) {
-        *lock(&test.0.asked) = Some(Reading {
-            way,
-            applied: true,
-            levels: Levels {
-                before_db: -18.0,
-                muted_db: -18.0,
-                after_db: -18.0,
+        *lock(&test.0.asked) = Some((
+            "Music".into(),
+            Reading {
+                way,
+                applied: true,
+                levels: Levels {
+                    before_db: -18.0,
+                    muted_db: -18.0,
+                    after_db: -18.0,
+                },
             },
-        });
+        ));
     }
 
     #[test]
@@ -449,7 +470,7 @@ mod tests {
         assert_eq!(*lock(&test.0.worked), None);
         measured(&test, Way::Created);
         test.heard(Heard::Silence).unwrap();
-        assert_eq!(*lock(&test.0.worked), Some(Way::Created));
+        assert_eq!(*lock(&test.0.worked), Some(("Music".into(), Way::Created)));
     }
 
     #[test]

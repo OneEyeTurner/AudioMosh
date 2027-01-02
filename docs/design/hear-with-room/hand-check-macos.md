@@ -39,7 +39,7 @@ If you clicked Don't Allow, open System Settings, Privacy & Security, Screen & S
 
 ## Test 2, the crash
 
-In this test AudioMosh ends itself in the middle, on purpose. Do test 1 first, and do not restart AudioMosh in between: this test then uses the way that silenced your player.
+In this test AudioMosh ends itself in the middle, on purpose. Do test 1 first, with the same player, and answer that the music went silent. Do not restart AudioMosh in between. This test refuses to run otherwise, because ending AudioMosh with nothing silenced would tell us nothing. After it ends, open the same dev build again, not the release: only the dev build asks the question.
 
 1. Keep the music playing. In Settings, About, click **Test a crash while silenced** and read the warning. If you still see the result of test 1, click **Close** first.
 2. Pick your player and click **Silence it and end AudioMosh**.

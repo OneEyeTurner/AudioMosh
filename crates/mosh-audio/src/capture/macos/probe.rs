@@ -304,7 +304,7 @@ pub(crate) fn run(
 
 pub(crate) fn crash(
     app: &[AppMatch],
-    worked: Option<Way>,
+    way: Way,
     record: &mut dyn FnMut(&Uids) -> bool,
     alone: &dyn Fn() -> bool,
     stop: &AtomicBool,
@@ -313,22 +313,20 @@ pub(crate) fn crash(
         Ok(opened) => opened,
         Err(verdict) => return Err(TestError::Refused(verdict.says())),
     };
-    let way = worked.unwrap_or(Way::Switched);
     // Held to the end: dropping it gives the player its sound back.
     let muted = muted(share, way, record, stop)?;
     if stop.load(Ordering::Relaxed) {
         return Err(TestError::Stopped);
     }
-    if let Some(why) = spared(muted.applied, worked.is_some(), alone()) {
+    if let Some(why) = spared(alone()) {
         return Err(TestError::Refused(why));
     }
     log::note("silencing", || {
         format!(
             "AudioMosh kills itself now with SIGKILL, the player muted by {} that still runs. \
-             macOS reports it as muted: {}. The person heard this way go silent before: {}",
+             macOS reports it as muted: {}. The person heard this way silence this player before",
             way.text(),
-            muted.applied,
-            worked.is_some()
+            muted.applied
         )
     });
     hal::kill_self()
@@ -357,7 +355,7 @@ mod tests {
         };
         for way in [Way::Switched, Way::Created] {
             assert!(run(&app, way, &mut record, &stop).is_err());
-            assert!(crash(&app, Some(way), &mut record, &|| false, &stop).is_err());
+            assert!(crash(&app, way, &mut record, &|| false, &stop).is_err());
         }
         assert!(!recorded);
     }

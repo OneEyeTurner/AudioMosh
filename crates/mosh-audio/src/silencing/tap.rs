@@ -194,21 +194,12 @@ pub fn judge(reading: Reading, heard: Heard) -> Verdict {
     }
 }
 
-/// Why AudioMosh must not kill itself now, if it must not. A kill with nothing muted would say
-/// nothing about a crash, so macOS must report the tap as `applied`, or the person must have heard
-/// the same way go silent earlier (`proven`). `alone` is false when a room is open or opens.
-pub fn spared(applied: bool, proven: bool, alone: bool) -> Option<&'static str> {
-    if !alone {
-        Some(
-            "A room is open or opening, so AudioMosh did not end itself. The player has its sound back. Leave the room and test again.",
-        )
-    } else if !applied && !proven {
-        Some(
-            "macOS did not report the player as muted, so AudioMosh did not end itself. The player has its sound back. Run Test silencing on this Mac first, then this test again.",
-        )
-    } else {
-        None
-    }
+/// Why AudioMosh must not kill itself now, if it must not: `alone` is false when a room is open
+/// or opens. The caller has made sure that the person heard this way silence this player.
+pub fn spared(alone: bool) -> Option<&'static str> {
+    (!alone).then_some(
+        "A room is open or opening, so AudioMosh did not end itself. The player has its sound back. Leave the room and test again.",
+    )
 }
 
 /// The names of a tap and of the aggregate device that reads it. Both are random UUIDs, so they
@@ -276,22 +267,22 @@ pub fn run(
     }
 }
 
-/// Mutes the player as [`run`] does, and after 4 s kills this process with SIGKILL. `worked` is the
-/// way that silenced a player earlier, and without one the running tap is switched. `alone` says
+/// Mutes the player as [`run`] does, and after 4 s kills this process with SIGKILL. `way` is the one
+/// the person heard silence this player earlier. `alone` says
 /// right before the kill whether this member is still outside a room. It returns only when it did
 /// not kill ([`spared`] has the rule): then the tap is destroyed.
 pub fn crash(
     app: &[AppMatch],
-    worked: Option<Way>,
+    way: Way,
     record: &mut dyn FnMut(&Uids) -> bool,
     alone: &dyn Fn() -> bool,
     stop: &AtomicBool,
 ) -> Result<Infallible, TestError> {
     #[cfg(target_os = "macos")]
-    return crate::capture::macos::probe::crash(app, worked, record, alone, stop);
+    return crate::capture::macos::probe::crash(app, way, record, alone, stop);
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (app, worked, record, alone, stop);
+        let _ = (app, way, record, alone, stop);
         Err(TestError::Unsupported)
     }
 }
@@ -360,12 +351,9 @@ mod tests {
     }
 
     #[test]
-    fn audiomosh_ends_itself_only_alone_and_with_a_player_muted() {
-        for (applied, proven) in [(true, false), (false, true), (true, true)] {
-            assert_eq!(spared(applied, proven, true), None);
-            assert!(spared(applied, proven, false).is_some(), "in a room");
-        }
-        assert!(spared(false, false, true).is_some(), "nothing was muted");
+    fn audiomosh_ends_itself_only_outside_a_room() {
+        assert_eq!(spared(true), None);
+        assert!(spared(false).is_some(), "in a room");
     }
 
     #[test]
