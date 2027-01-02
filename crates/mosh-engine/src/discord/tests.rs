@@ -9,7 +9,8 @@ use mosh_core::discord::{AccessToken, Account, PassRefusal, Scopes};
 use mosh_core::friends::{AvatarHash, FriendId};
 use mosh_core::ids::PeerId;
 use mosh_core::pass::{KeyId, ServiceKey};
-use tokio::net::TcpStream;
+use tokio::io::AsyncReadExt;
+use tokio::net::{TcpListener, TcpStream};
 use url::Url;
 
 use super::stub::{AVATAR, CODE, LISTED, PNG, Stub, USER_ID, service_public, unix_ms};
@@ -559,22 +560,38 @@ async fn a_directory_answer_is_read_under_its_cap_and_no_redirect_is_followed() 
     assert!(elsewhere.record().requests.is_empty());
 }
 
+/// What `call` gives, and after how many seconds, when `silent` takes its request and never
+/// answers. The clock runs until the request is there, and only then stops: a stopped clock jumps
+/// to the next timer whenever the runtime has nothing to do, and while the kernel still connects
+/// that timer is the client's `CONNECT_TIMEOUT`.
+async fn unanswered<T>(silent: &TcpListener, call: impl Future<Output = T>) -> (T, u64) {
+    let started = tokio::time::Instant::now();
+    let silence = async {
+        let (mut stream, _) = silent.accept().await.unwrap();
+        stream.read_u8().await.unwrap();
+        tokio::time::pause();
+        std::future::pending::<()>().await
+    };
+    tokio::select! {
+        got = call => (got, started.elapsed().as_secs()),
+        () = silence => unreachable!("it holds the connection until the call ends"),
+    }
+}
+
 /// Sign-out waits on a removal, so it gives up as fast as a revoke does.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_directory_that_never_answers_is_given_up_on() {
-    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut config = Stub::start().await.config();
     config.pass_url = format!("http://{}/v1/pass", silent.local_addr().unwrap());
     let discord = Discord::new(config).unwrap();
     let token = AccessToken::parse("access-1").unwrap();
     let (key, _) = device();
 
-    let started = tokio::time::Instant::now();
-    let got = discord.check_in(&token, &key, unix_ms()).await;
-    assert_eq!(got.err(), Some(DirectoryError::TryLater));
-    assert_eq!(started.elapsed().as_secs(), 20);
-    let started = tokio::time::Instant::now();
-    let got = discord.remove_account(&token, &key, unix_ms()).await;
-    assert_eq!(got, Err(DirectoryError::TryLater));
-    assert_eq!(started.elapsed().as_secs(), 5);
+    let (got, waited) = unanswered(&silent, discord.check_in(&token, &key, unix_ms())).await;
+    assert_eq!((got.err(), waited), (Some(DirectoryError::TryLater), 20));
+    tokio::time::resume();
+    let removal = discord.remove_account(&token, &key, unix_ms());
+    let (got, waited) = unanswered(&silent, removal).await;
+    assert_eq!((got, waited), (Err(DirectoryError::TryLater), 5));
 }

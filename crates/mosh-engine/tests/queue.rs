@@ -8,11 +8,24 @@ use common::stalls::Stalls;
 use common::wavcheck::{self, write_tone};
 use common::*;
 use mosh_core::ids::SourceId;
-use mosh_core::room::{Effects, Intent, ModeKind, Reject, Repeat, SourceInfo, SourceKind};
+use mosh_core::room::{
+    Effects, Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo, SourceKind,
+};
 use mosh_core::wire::{MAX_QUEUE, MAX_SOURCES_PER_MEMBER};
-use mosh_engine::{Listen, Output, RoomTicket, Session, SourceInput};
+use mosh_engine::{Listen, Output, Room, RoomEvent, RoomTicket, Session, SourceInput};
 
 const QUEUE: SourceId = SourceId(255);
+
+/// Bounds a wait for something that must come, and is no claim about speed. Every play opens its
+/// file, and the disk of a Windows CI runner has held that up for 4 s (2026-12-09, 2026-12-29),
+/// which with the play itself passes [`WAIT`]. Under nextest's 120 s, so the panic still names
+/// the wait.
+const PLAY_WAIT: Duration = Duration::from_secs(60);
+
+/// [`common::wait_state`] with room for a play whose file opens late.
+async fn wait_state(room: &Room, pred: impl FnMut(&RoomState) -> bool) -> RoomState {
+    wait_within(room, PLAY_WAIT, pred).await
+}
 
 struct Dir(PathBuf);
 
@@ -50,7 +63,7 @@ async fn sent(s: &Session) -> u64 {
 /// Waits until the session has sent more than `n` packets. A slow runner can take hundreds of
 /// milliseconds to open a file and send its first frames, so a positive check never uses a fixed sleep.
 async fn sent_over(s: &Session, n: u64, what: &str) {
-    tokio::time::timeout(WAIT, async {
+    tokio::time::timeout(PLAY_WAIT, async {
         while sent(s).await <= n {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -288,6 +301,21 @@ async fn a_file_that_cannot_play_is_refused_before_anything_is_sent() {
     s.close().await;
 }
 
+/// The refusals `room` has shown since the last call. The host shows each before it applies the
+/// next intent, so once a state holds an intent, every refusal ahead of it is here.
+async fn refusals(room: &Room) -> Vec<Reject> {
+    let mut refused = Vec::new();
+    // `timeout` polls for an event before it looks at the time, so zero takes only those here.
+    while let Ok(Some(event)) = tokio::time::timeout(Duration::ZERO, room.next_event()).await {
+        if let RoomEvent::Rejected(reject) = event {
+            refused.push(reject);
+        }
+    }
+    refused
+}
+
+/// The app knows a ninth source is refused, so it removes the track instead of asking for one and
+/// waiting `PUBLISH_WAIT` for a source that never comes.
 #[tokio::test]
 async fn a_member_with_8_sources_skips_its_track_at_once() {
     let dir = Dir::new("full");
@@ -302,14 +330,9 @@ async fn a_member_with_8_sources_skips_its_track_at_once() {
             .await
             .unwrap();
     }
-    let start = Instant::now();
     s.enqueue(dir.tone("full.wav", 440.0, 30.0)).await.unwrap();
     let st = wait_state(s.room(), |st| st.queue.is_empty()).await;
-    assert!(
-        start.elapsed() < Duration::from_secs(1),
-        "skipped after {:?}",
-        start.elapsed()
-    );
+    assert_eq!(refusals(s.room()).await, [], "asked for a ninth source");
     assert!(!st.members[&s.room().me()].sources.contains_key(&QUEUE));
 
     // A looping track that cannot play leaves too, rather than coming straight back.
@@ -324,14 +347,10 @@ async fn a_member_with_8_sources_skips_its_track_at_once() {
         st.queue.first().is_some_and(|e| e.repeat == Repeat::Loop)
     })
     .await;
-    let (start, epoch) = (Instant::now(), s.room().state().borrow().epoch);
+    let epoch = s.room().state().borrow().epoch;
     s.room().intent(Intent::SetMode(ModeKind::Queue));
     let st = wait_state(s.room(), |st| st.queue.is_empty()).await;
-    assert!(
-        start.elapsed() < Duration::from_secs(1),
-        "skipped after {:?}",
-        start.elapsed()
-    );
+    assert_eq!(refusals(s.room()).await, [], "asked for a ninth source");
     assert!(st.epoch - epoch < 10, "{} state changes", st.epoch - epoch);
     s.close().await;
 }
@@ -493,7 +512,16 @@ async fn a_looping_track_plays_until_it_is_turned_off() {
         id,
         repeat: Repeat::Off,
     });
-    let st = wait_state(s.room(), |st| st.queue.is_empty()).await;
+    // The play that is on when the host takes the Off is the last. That is this one, or the next
+    // when this one's end was on its way to the host ahead of the Off.
+    let on = s.room().state().borrow().queue.first().map(|e| e.played);
+    let st = wait_state(s.room(), |st| {
+        if let (Some(on), Some(e)) = (on, st.queue.first()) {
+            assert!(e.played <= on + 1, "play {} began after the Off", e.played);
+        }
+        st.queue.is_empty()
+    })
+    .await;
     assert_eq!(st.next_queue_id, 1);
     let n = sent(&s).await;
     // 30 packets a play; turning it off lets the play that is on finish.
