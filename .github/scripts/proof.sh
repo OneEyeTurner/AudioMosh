@@ -198,7 +198,7 @@ stubs() {
     { echo "GitHub's listing of $BRANCH does not match the fetched commit" >&2; return 1; }
   # A second run of the same commit writes over its files in $DEST, so those are no stand-ins.
   for path in "$P"/*; do
-    "${g[@]}" rm -q --cached --ignore-unmatch -- "$DEST/$(basename "$path")"
+    "${g[@]}" rm -q --cached --ignore-unmatch -- ":(literal)$DEST/$(basename "$path")"
   done
   "${g[@]}" ls-files -s -- README.md main/HISTORY main/LATEST ':(glob)pr-*/KEPT' ':(glob)*/*/proof.json' >"$work/read"
   if [ -s "$work/read" ]; then

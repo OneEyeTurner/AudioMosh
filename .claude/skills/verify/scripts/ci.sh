@@ -81,30 +81,31 @@ lit() {
 # gif <mkv> <out> [fps...]: two-pass palette GIF in real time at the recording's full size, at each
 # frame rate in turn (default 8 6 4 3 2) until it fits GIF_MAX, without the solid frames at either
 # end (lit). It never shrinks the picture, so proof-scan.sh reads text at the size its canary
-# proves. On failure it leaves no GIF behind. Several run at once, each with files of its own.
-# It tries the lowest rate first and stops there when even that is too big: most whole-journey
+# proves. On failure it leaves no GIF behind. Several run at once, each with a palette of its own.
+# It tries the lowest rate first and stops there when that is over GIF_MAX by half: most whole-journey
 # recordings are, and the five encodes each of them got took most of the gallery's 13 to 18 minutes.
+# The margin is for a pulsing picture, whose GIF can be up to an eighth bigger at a lower rate.
 gif() {
-  local src=$1 dst=$2 fps pal low cut
+  local src=$1 dst=$2 fps pal cut probe=1
   pal=$OUT/palette-$(basename "$dst" .gif).png
-  low=$OUT/lowest-$(basename "$dst")
   shift 2; [ $# -gt 0 ] || set -- 8 6 4 3 2
   cut=$(lit "$src")
-  # encode <fps> <out>
-  encode() {
+  for fps in "${!#}" "$@"; do
     # $cut is unquoted on purpose: it is zero or four words.
-    ffmpeg -nostdin -loglevel error $cut -i "$src" -vf "fps=$1,palettegen=stats_mode=diff" -y "$pal" &&
+    if ! { ffmpeg -nostdin -loglevel error $cut -i "$src" -vf "fps=$fps,palettegen=stats_mode=diff" -y "$pal" &&
       ffmpeg -nostdin -loglevel error $cut -i "$src" -i "$pal" \
-        -lavfi "fps=$1[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" -y "$2"
-  }
-  if encode "${!#}" "$low" && [ "$(stat -c %s "$low")" -le "$GIF_MAX" ]; then
-    for fps in "${@:1:$#-1}"; do
-      encode "$fps" "$dst" || { rm -f "$dst" "$pal" "$low"; return 1; }
-      [ "$(stat -c %s "$dst")" -le "$GIF_MAX" ] && { rm -f "$pal" "$low"; return 0; }
-    done
-    rm -f "$pal"; mv "$low" "$dst"; return 0
-  fi
-  rm -f "$dst" "$pal" "$low"; return 1
+        -lavfi "fps=$fps[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" -y "$dst"; }; then
+      break
+    fi
+    # The first encode, at the last rate, only asks whether the others are worth it.
+    if [ "$probe" = 1 ]; then
+      probe=0
+      [ "$(stat -c %s "$dst")" -le $((GIF_MAX * 3 / 2)) ] || break
+      continue
+    fi
+    [ "$(stat -c %s "$dst")" -le "$GIF_MAX" ] && { rm -f "$pal"; return 0; }
+  done
+  rm -f "$dst" "$pal"; return 1
 }
 
 # A journey's files: id, tone Hz, the WAV that recorded it, its room screenshot, what it shows. D is
