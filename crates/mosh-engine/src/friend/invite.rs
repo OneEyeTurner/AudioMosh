@@ -210,11 +210,11 @@ impl FriendLink {
             .await
     }
 
-    /// The code of the room a friend who answered is a guest in, when their app gives codes.
+    /// The code of the room a friend who answered is a guest in, when they said they hold one.
     /// `None` for a friend in no room, and for a code that names another host than their answer
     /// did.
     pub(crate) async fn fetch_seen(&self, endpoint: &Endpoint, seen: &Seen) -> Option<MemberCode> {
-        let room = seen.room.filter(|_| seen.member_invites)?;
+        let room = seen.room.filter(|room| room.gives_code)?;
         self.fetch_tagged(endpoint, seen.device, seen.discord, room.tag)
             .await
     }

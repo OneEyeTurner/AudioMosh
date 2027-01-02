@@ -436,6 +436,12 @@ async fn a_friend_who_sees_a_guest_asks_the_host_it_never_met_through_that_guest
     let bix_room = Room::join(bix_ep, &way_in, bix.profile("bix"))
         .await
         .unwrap();
+    cy.directory_lists(BIX, &[bix.device]);
+    cy.sign_in().await;
+    // Ada shares no code yet, so Bix's app holds none and Cy's card offers nothing to press.
+    let room = cy.sees_room().await;
+    assert_eq!((room.can_join, room.can_ask), (false, false));
+    assert!(cy.rail.ticket_to_ask(&room.key).await.is_none());
     hosted
         .room
         .set_member_invite(Some(shared.join_code()))
@@ -446,8 +452,6 @@ async fn a_friend_who_sees_a_guest_asks_the_host_it_never_met_through_that_guest
         .expect("Bix holds Ada's code")
         .unwrap();
 
-    cy.directory_lists(BIX, &[bix.device]);
-    cy.sign_in().await;
     let mut shown = cy.shown.subscribe();
     let asks = shown.wait_for(
         |v| matches!(v, FriendsView::Friends { rooms, .. } if rooms.iter().any(|r| r.can_ask)),

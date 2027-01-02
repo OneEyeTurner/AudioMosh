@@ -164,6 +164,7 @@ fn the_modal_lists_who_is_online_outside_the_room_and_who_is_not_online() {
             headcount: 2,
             capacity: 16,
             walk_in: false,
+            gives_code: false,
         }),
     };
     let answered = [

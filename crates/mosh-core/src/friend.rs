@@ -120,6 +120,11 @@ pub const WATCH_ALPN: &[u8] = b"audiomosh/34";
 /// reads kinds 6 to 8. An endpoint lists it ahead of [`WATCH_ALPN`].
 pub const WATCH2_ALPN: &[u8] = b"audiomosh/37";
 
+/// The watch's third name: [`WATCH2_ALPN`], and picking it says this build also reads
+/// [`WalkIn::AskWithCode`] in an Answer and a Now. Only a connection that settled on it is sent
+/// that value, which an older build refuses as an unknown byte. An endpoint lists it first.
+pub const WATCH3_ALPN: &[u8] = b"audiomosh/39";
+
 /// The longest frame either side reads. The longest kind today is 191 bytes.
 pub const MAX_FRAME: usize = 256;
 
@@ -154,6 +159,10 @@ pub enum WalkIn {
     /// host's own answer among its friends ([`settle`]). A host that does not count the asker as
     /// a friend never answers, and then the asker may not walk in.
     AskHost,
+    /// [`WalkIn::AskHost`] from a guest who holds its host's code for its members' friends right
+    /// now: an asker who does not know the host can fetch the code from this guest and knock.
+    /// Said only over [`WATCH3_ALPN`].
+    AskWithCode,
 }
 
 /// Names a room's host to one asker without giving the host's device key away.
@@ -192,12 +201,15 @@ impl RoomNow {
 }
 
 /// What `me` answers `asker` about the room it is in. `walk_in_open` is the host's own word that
-/// the asker would pass its gate; a guest's answer never uses it.
+/// the asker would pass its gate; a guest's answer never uses it. `says_code` is a guest's word
+/// that it holds its host's code now, for an asker whose connection reads that; a host's answer
+/// never uses it.
 pub fn room_now(
     state: &RoomState,
     me: MemberIdx,
     asker: PeerId,
     walk_in_open: bool,
+    says_code: bool,
 ) -> Option<RoomNow> {
     let host = state.members.get(&state.host)?.peer;
     let headcount = u8::try_from(state.members.len()).ok().filter(|n| *n > 0)?;
@@ -206,6 +218,7 @@ pub fn room_now(
         (false, _) => WalkIn::No,
         (true, true) if walk_in_open => WalkIn::Yes,
         (true, true) => WalkIn::No,
+        (true, false) if says_code => WalkIn::AskWithCode,
         (true, false) => WalkIn::AskHost,
     };
     Some(RoomNow {
@@ -427,6 +440,7 @@ fn push_room(out: &mut Vec<u8>, room: &Option<RoomNow>) {
             WalkIn::No => 0,
             WalkIn::Yes => 1,
             WalkIn::AskHost => 2,
+            WalkIn::AskWithCode => 3,
         });
     }
 }
@@ -444,6 +458,7 @@ fn parse_room(bytes: &[u8]) -> Result<RoomNow, FrameError> {
         0 => WalkIn::No,
         1 => WalkIn::Yes,
         2 => WalkIn::AskHost,
+        3 => WalkIn::AskWithCode,
         other => return Err(FrameError::WalkIn(other)),
     };
     Ok(RoomNow {
@@ -651,7 +666,7 @@ pub struct Heard {
     pub who: VerifiedPass,
     pub room: Option<RoomNow>,
     /// The friend's app reads a member's invite. No frame says so, only a watch that settled on
-    /// [`WATCH2_ALPN`], so [`hear_answer`] and [`hear_now`] leave it false for the caller to set.
+    /// [`WATCH2_ALPN`] or [`WATCH3_ALPN`], so [`hear_answer`] and [`hear_now`] leave it false for the caller to set.
     pub member_invites: bool,
 }
 
@@ -677,6 +692,9 @@ pub struct SeenRoom {
     pub capacity: u8,
     /// The host itself told this app it may walk in.
     pub walk_in: bool,
+    /// The friend is a guest who holds its host's code for its members' friends right now, so
+    /// this app can fetch it and knock at a host it does not know.
+    pub gives_code: bool,
 }
 
 /// Turns the answers the lobby holds into what it shows. `me` is this app's own device, the
@@ -707,6 +725,7 @@ pub fn settle(heard: &[Heard], me: PeerId) -> Vec<Seen> {
                     headcount: r.headcount,
                     capacity: r.capacity,
                     walk_in: r.walk_in != WalkIn::No && host.is_some_and(|(.., yes)| *yes),
+                    gives_code: r.walk_in == WalkIn::AskWithCode,
                 }
             }),
         })
@@ -873,7 +892,12 @@ mod tests {
     fn every_message_reads_back_as_written() {
         let pass = pass(ADA, device(1));
         let mut msgs = vec![Msg::Ask { pass }, Msg::Answer { pass, room: None }];
-        for walk_in in [WalkIn::No, WalkIn::Yes, WalkIn::AskHost] {
+        for walk_in in [
+            WalkIn::No,
+            WalkIn::Yes,
+            WalkIn::AskHost,
+            WalkIn::AskWithCode,
+        ] {
             let room = Some(RoomNow { walk_in, ..room() });
             msgs.push(Msg::Answer { pass, room });
         }
@@ -1031,7 +1055,7 @@ mod tests {
                 capacity: 16
             })
         );
-        assert_eq!(with(178, 3), Err(FrameError::WalkIn(3)));
+        assert_eq!(with(178, 4), Err(FrameError::WalkIn(4)));
     }
 
     #[test]
@@ -1284,7 +1308,12 @@ mod tests {
             (WatchMsg::Watch { pass }, 143, 4),
             (WatchMsg::Now { room: None }, 2, 5),
         ];
-        for walk_in in [WalkIn::No, WalkIn::Yes, WalkIn::AskHost] {
+        for walk_in in [
+            WalkIn::No,
+            WalkIn::Yes,
+            WalkIn::AskHost,
+            WalkIn::AskWithCode,
+        ] {
             let room = Some(RoomNow { walk_in, ..room() });
             msgs.push((WatchMsg::Now { room }, 37, 5));
         }
@@ -1330,7 +1359,7 @@ mod tests {
                 })
             );
         }
-        assert_eq!(with(36, 3), Err(FrameError::WalkIn(3)));
+        assert_eq!(with(36, 4), Err(FrameError::WalkIn(4)));
         let mut bad_pass = watch(ADA, device(1));
         bad_pass[1] ^= 1;
         assert_eq!(
@@ -1510,7 +1539,7 @@ mod tests {
 
     #[test]
     fn a_host_says_yes_only_with_space_and_an_open_gate() {
-        let told = room_now(&state(3), MemberIdx(0), me(), true).unwrap();
+        let told = room_now(&state(3), MemberIdx(0), me(), true, false).unwrap();
         assert_eq!(
             told,
             RoomNow {
@@ -1520,15 +1549,15 @@ mod tests {
                 walk_in: WalkIn::Yes
             }
         );
-        let shut = room_now(&state(3), MemberIdx(0), me(), false).unwrap();
+        let shut = room_now(&state(3), MemberIdx(0), me(), false, false).unwrap();
         assert_eq!(shut.walk_in, WalkIn::No);
-        let full = room_now(&state(MAX_MEMBERS), MemberIdx(0), me(), true).unwrap();
+        let full = room_now(&state(MAX_MEMBERS), MemberIdx(0), me(), true, false).unwrap();
         assert_eq!((full.walk_in, full.has_space()), (WalkIn::No, false));
     }
 
     #[test]
     fn a_guest_names_the_host_and_sends_the_asker_to_it() {
-        let told = room_now(&state(3), MemberIdx(2), me(), true).unwrap();
+        let told = room_now(&state(3), MemberIdx(2), me(), true, false).unwrap();
         assert_eq!(
             (told.host, told.walk_in),
             (HostTag::of(device(1), me()), WalkIn::AskHost)
@@ -1539,14 +1568,14 @@ mod tests {
             "another asker sees another tag"
         );
         assert_ne!(told.host.0, device(1).0, "the key itself is never sent");
-        let full = room_now(&state(MAX_MEMBERS), MemberIdx(2), me(), true).unwrap();
+        let full = room_now(&state(MAX_MEMBERS), MemberIdx(2), me(), true, false).unwrap();
         assert_eq!(full.walk_in, WalkIn::No);
     }
 
     #[test]
     fn a_state_without_its_host_gives_no_answer() {
         assert_eq!(
-            room_now(&RoomState::default(), MemberIdx(0), me(), true),
+            room_now(&RoomState::default(), MemberIdx(0), me(), true, false),
             None
         );
     }

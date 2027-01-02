@@ -68,8 +68,8 @@ struct Room {
     count: u8,
     cap: u8,
     can_join: bool,
-    /// A friend in the room whose app gives the code its host shares for members' friends,
-    /// looked for only when the host is no friend who answered.
+    /// A friend in the room who holds, right now, the code its host shares for members'
+    /// friends, looked for only when the host is no friend who answered.
     through: Option<Seen>,
     friends: Vec<DiscordId>,
 }
@@ -133,7 +133,7 @@ fn room_of(tag: HostTag, seen: &[&Seen]) -> Room {
         can_join: host.is_some_and(|(_, r)| r.walk_in),
         through: match host {
             Some(_) => None,
-            None => reports().map(|(s, _)| *s).find(|s| s.member_invites),
+            None => reports().find(|(_, r)| r.gives_code).map(|(s, _)| *s),
         },
         friends: Vec::new(),
     }
@@ -288,6 +288,7 @@ mod tests {
                 headcount: 2,
                 capacity: 16,
                 walk_in,
+                gives_code: false,
             }),
             ..idle(who, from)
         }
@@ -382,10 +383,21 @@ mod tests {
             (None, false, false)
         );
         assert_eq!(door(&unknown, &friends, &room.key), None);
-        // The same room once that friend's app gives its host's code: ask through the friend.
-        let gives = [Seen {
+        // An app that reads a member's invite holds no code by that alone.
+        let reads = [Seen {
             member_invites: true,
             ..unknown[0]
+        }];
+        assert_eq!(door(&reads, &friends, &room.key), None);
+        assert!(!shown(&reads, &friends).0[0].can_ask);
+        // The same room once that friend says it holds its host's code: ask through the friend.
+        let holds = unknown[0].room.map(|r| SeenRoom {
+            gives_code: true,
+            ..r
+        });
+        let gives = [Seen {
+            room: holds,
+            ..reads[0]
         }];
         let (rooms, _) = shown(&gives, &friends);
         let room = &rooms[0];
