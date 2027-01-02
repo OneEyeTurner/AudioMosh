@@ -8,11 +8,24 @@ use common::stalls::Stalls;
 use common::wavcheck::{self, write_tone};
 use common::*;
 use mosh_core::ids::SourceId;
-use mosh_core::room::{Effects, Intent, ModeKind, Reject, Repeat, SourceInfo, SourceKind};
+use mosh_core::room::{
+    Effects, Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo, SourceKind,
+};
 use mosh_core::wire::{MAX_QUEUE, MAX_SOURCES_PER_MEMBER};
-use mosh_engine::{Listen, Output, RoomTicket, Session, SourceInput};
+use mosh_engine::{Listen, Output, Room, RoomTicket, Session, SourceInput};
 
 const QUEUE: SourceId = SourceId(255);
+
+/// Bounds a wait for something that must come, and is no claim about speed. Every play opens its
+/// file, and the disk of a Windows CI runner has held that up for 4 s (2026-12-09, 2026-12-29),
+/// which with the play itself passes [`WAIT`]. Under nextest's 120 s, so the panic still names
+/// the wait.
+const PLAY_WAIT: Duration = Duration::from_secs(60);
+
+/// [`common::wait_state`] with room for a play whose file opens late.
+async fn wait_state(room: &Room, pred: impl FnMut(&RoomState) -> bool) -> RoomState {
+    wait_within(room, PLAY_WAIT, pred).await
+}
 
 struct Dir(PathBuf);
 
@@ -50,7 +63,7 @@ async fn sent(s: &Session) -> u64 {
 /// Waits until the session has sent more than `n` packets. A slow runner can take hundreds of
 /// milliseconds to open a file and send its first frames, so a positive check never uses a fixed sleep.
 async fn sent_over(s: &Session, n: u64, what: &str) {
-    tokio::time::timeout(WAIT, async {
+    tokio::time::timeout(PLAY_WAIT, async {
         while sent(s).await <= n {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -493,7 +506,16 @@ async fn a_looping_track_plays_until_it_is_turned_off() {
         id,
         repeat: Repeat::Off,
     });
-    let st = wait_state(s.room(), |st| st.queue.is_empty()).await;
+    // The play that is on when the host takes the Off is the last. That is this one, or the next
+    // when this one's end was on its way to the host ahead of the Off.
+    let on = s.room().state().borrow().queue.first().map(|e| e.played);
+    let st = wait_state(s.room(), |st| {
+        if let (Some(on), Some(e)) = (on, st.queue.first()) {
+            assert!(e.played <= on + 1, "play {} began after the Off", e.played);
+        }
+        st.queue.is_empty()
+    })
+    .await;
     assert_eq!(st.next_queue_id, 1);
     let n = sent(&s).await;
     // 30 packets a play; turning it off lets the play that is on finish.
