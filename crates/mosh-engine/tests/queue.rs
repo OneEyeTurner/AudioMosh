@@ -1121,8 +1121,10 @@ async fn silence_comes_ahead_of_a_track_at_its_pace() {
     for _ in 0..5 {
         h.enqueue(dir.tone("a.wav", 440.0, 0.3)).await.unwrap();
         let packets = packets_of_a_play(&ear).await;
-        // The first may still ring with the play before it.
-        assert_eq!(silence_ahead(&packets[1..]), SILENT as usize - 1);
+        // The first may still ring with the play before it. The lead grows by a frame for each 20 ms of the ear's
+        // round trip as the host measured it: none on loopback, unless the runner stalls while QUIC measures.
+        let silent = silence_ahead(&packets[1..]) + 1;
+        assert!((SILENT..=SILENT + 2).contains(&(silent as u64)), "{silent}");
         spans.push(packets[SILENT as usize].0 - packets[0].0);
         if spans.last() >= Some(&PACE) {
             break;
