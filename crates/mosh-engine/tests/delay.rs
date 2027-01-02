@@ -17,6 +17,98 @@ const BURST_SAMPLES: u64 = 2_400; // 50 ms
 const FRAME: u64 = 960;
 const HZ: f64 = 440.0;
 
+/// The least delay the playout target allows, and the most when every packet left on time.
+const ON_TIME_MS: std::ops::RangeInclusive<f64> = 150.0..=250.0;
+/// A packet this late left with the one after it: a backlog the stall rules may have to trim.
+const FRAME_MS: f64 = 20.0;
+/// The stall rules trim a delay of 260 ms or more and leave less to drift correction
+/// (`ARCHITECTURE.md`, Stalls).
+const UNTRIMMED_MS: f64 = 260.0;
+/// How long a late packet can hold the delay up: the trim waits for a second of playback, and the
+/// 200 ms already queued plays before the cut is heard. A second late packet in that time starts
+/// the wait again, so it counts twice.
+const HEAL_MS: f64 = 2.0 * 1_200.0;
+/// The receiver skips audio only after a stall ran its queue dry, or nearly: after a packet this
+/// late.
+const SKIP_MS: f64 = 150.0;
+
+/// One 20 ms frame, in ms on the WAV's clock. Audio is as old as its frame, as a capture device
+/// records it, so `due` is when its first sample was made and `sent` is when it left.
+struct Sent {
+    due: f64,
+    sent: f64,
+}
+
+/// How late the latest packet was that left in `during`.
+fn worst_late(sends: &[Sent], during: std::ops::RangeInclusive<f64>) -> f64 {
+    sends
+        .iter()
+        .filter(|s| during.contains(&s.sent))
+        .map(|s| s.sent - s.due)
+        .fold(0.0, f64::max)
+}
+
+/// When each burst in `left` starts, in ms: the first loud sample after 50 ms of quiet.
+fn onsets(left: &[f32]) -> Vec<f64> {
+    let (mut found, mut loud) = (Vec::new(), f64::NEG_INFINITY);
+    for (i, s) in left.iter().enumerate() {
+        let ms = i as f64 * 1_000.0 / wavcheck::RATE;
+        if s.abs() > 0.15 {
+            if ms - loud >= 50.0 {
+                found.push(ms);
+            }
+            loud = ms;
+        }
+    }
+    found
+}
+
+/// Each burst's delay in ms, `None` for one that was not heard. `dues` are the bursts' own times.
+/// A sound that comes once the next burst could be heard belongs to the next burst.
+fn delays(dues: &[f64], onsets: &[f64]) -> Vec<Option<f64>> {
+    let mut onsets = onsets.iter().peekable();
+    dues.iter()
+        .enumerate()
+        .map(|(i, due)| {
+            while onsets.next_if(|at| *at < due).is_some() {}
+            let end = dues
+                .get(i + 1)
+                .map_or(f64::INFINITY, |next| next + ON_TIME_MS.start());
+            onsets.next_if(|at| **at < end).map(|at| at - due)
+        })
+        .collect()
+}
+
+/// Checks a burst against what the sender did. The receiver cannot play audio before it comes, so
+/// it adds the lateness of a late sender to the delay. An average hides that: one long stall
+/// empties the buffer, and the delay then follows the latest packets until the stall rules trim it.
+fn check(due: f64, delay: Option<f64>, sends: &[Sent]) -> Result<(), String> {
+    let Some(delay) = delay else {
+        let late = worst_late(sends, due - HEAL_MS..=due + HEAL_MS);
+        return if late >= SKIP_MS {
+            Ok(())
+        } else {
+            Err(format!(
+                "not heard, and no packet near it was over {late:.1} ms late"
+            ))
+        };
+    };
+    let heard = due + delay;
+    let most = if worst_late(sends, f64::NEG_INFINITY..=heard) < FRAME_MS {
+        *ON_TIME_MS.end()
+    } else {
+        UNTRIMMED_MS + worst_late(sends, heard - HEAL_MS..=heard)
+    };
+    if (*ON_TIME_MS.start()..=most).contains(&delay) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{delay:.1} ms, and the sender allows {} to {most:.1} ms",
+            ON_TIME_MS.start()
+        ))
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn burst_delay_is_inside_the_playout_target() {
     let (host_room, ticket) = host().await;
@@ -37,11 +129,11 @@ async fn burst_delay_is_inside_the_playout_target() {
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     let frames = (BURSTS + 1) * SAMPLE_RATE as u64 / FRAME;
-    let (sends, sender_late) = tokio::task::block_in_place(|| {
+    let sends = tokio::task::block_in_place(|| {
         let room = host.room();
         let mut sender = Sender::new(rand::random());
-        let mut onsets = Vec::new();
-        let mut late = Duration::ZERO;
+        let mut sends = Vec::new();
+        let ms = |at: Instant| at.duration_since(t0).as_secs_f64() * 1_000.0;
         let start = Instant::now();
         let mut frame = vec![0.0; FRAME_LEN];
         for n in 0..frames {
@@ -59,17 +151,15 @@ async fn burst_delay_is_inside_the_playout_target() {
                 };
                 pair.fill(v);
             }
-            if first >= SAMPLE_RATE as u64 && first.is_multiple_of(SAMPLE_RATE as u64) {
-                // Audio is as old as its frame, as a capture device records it. A sender that
-                // wakes late sends it late, and the receiver's buffer absorbs the wait.
-                onsets.push(due);
-            }
             sender.push(&frame, |seq, p| {
-                late += Instant::now().saturating_duration_since(due);
+                sends.push(Sent {
+                    due: ms(due),
+                    sent: ms(Instant::now()),
+                });
                 room.send_audio(SourceId(1), seq, p);
             });
         }
-        (onsets, late.as_secs_f64() * 1000.0 / frames as f64)
+        sends
     });
     tokio::time::sleep(Duration::from_millis(600)).await;
     let streams = guest.stats().streams;
@@ -79,29 +169,22 @@ async fn burst_delay_is_inside_the_playout_target() {
     host.close().await;
 
     let wav = wavcheck::read(&path);
-    let left = wav.left();
-    let mut delays = Vec::new();
-    for sent in sends {
-        let from = ((sent - t0).as_secs_f64() * wavcheck::RATE) as usize;
-        let at = left[from..]
-            .iter()
-            .position(|s| s.abs() > 0.15)
-            .expect("burst missing from the WAV");
-        delays.push(((from + at) as f64 / wavcheck::RATE - (sent - t0).as_secs_f64()) * 1000.0);
-    }
+    assert_eq!(sends.len() as u64, frames);
+    let dues: Vec<f64> = (1..=BURSTS as usize)
+        .map(|s| sends[s * (SAMPLE_RATE as usize / FRAME as usize)].due)
+        .collect();
+    let delays = delays(&dues, &onsets(&wav.left()));
+    let heard: Vec<f64> = delays.iter().map(|d| d.unwrap_or(f64::NAN)).collect();
+    let sender_late: Vec<f64> = dues
+        .iter()
+        .map(|due| worst_late(&sends, due - 800.0..=due + 200.0))
+        .collect();
     println!(
-        "delay per burst (ms): {delays:.1?}, sender {sender_late:.1} ms late on average, underruns {underruns} (1 is the stream's end), late {late} (backlog skips on loopback)"
+        "delay per burst (ms): {heard:.1?} (NaN was not heard), latest packet in the second before each (ms): {sender_late:.1?}, underruns {underruns} (1 is the stream's end), late {late} (backlog skips on loopback)"
     );
-    assert_eq!(delays.len() as u64, BURSTS);
-    // Drift correction holds the queue at the target, not the delay, so a sender that runs late on
-    // average adds that lateness to the delay, up to 5 ms more per second. This thread's 20 ms
-    // sleeps wake 20 to 50 ms late on average on a macOS runner. The same slack also lets through a
-    // backlog that lands just after playback starts, which the start trim cannot see. Linux CI,
-    // where the sender is about 0.3 ms late, still holds the receive path to 250 ms.
-    for d in &delays {
-        assert!(
-            (150.0..=250.0 + sender_late).contains(d),
-            "{d} ms, sender {sender_late:.1} ms late on average"
-        );
+    for (i, (due, delay)) in dues.iter().zip(&delays).enumerate() {
+        if let Err(e) = check(*due, *delay, &sends) {
+            panic!("burst {i}: {e}");
+        }
     }
 }
