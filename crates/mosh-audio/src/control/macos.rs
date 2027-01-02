@@ -10,8 +10,11 @@
 //! **Mute.** A tap holds exactly the processes its share picked, and `CATapMuteBehavior::
 //! MutedWhenTapped` keeps them off the speakers while AudioMosh reads the tap. So the stream the
 //! mixer rules mute is the share's tap, which the capture lists while it runs
-//! (`capture::macos::taps`). The tap still hands the app's audio over, so a friend on 0.4.0 who
-//! listens in Mix or Solo keeps hearing it. The mute ends with the tap, so repair has
+//! (`capture::macos::taps`). A tap is a stream only once it has delivered sound, which proves that
+//! macOS lets AudioMosh record: a switch without that permission once stopped Core Audio. So a
+//! silent player is not muted at first, and the check every 2 s mutes it once it plays. Each switch
+//! has a deadline (`capture::macos_shared`). The tap still hands the app's audio over, so a friend
+//! on 0.4.0 who listens in Mix or Solo keeps hearing it. The mute ends with the tap, so repair has
 //! nothing to do. That a crash ends it too is expected and unproven (`silencing::tap::crash`).
 
 use std::cell::RefCell;
@@ -30,6 +33,7 @@ use super::{
 };
 use crate::capture::{self, AppInfo, AppMatch};
 use crate::playing::osa;
+use crate::silencing::tap;
 
 const OSASCRIPT: &str = "/usr/bin/osascript";
 /// A script that takes longer counts as unanswered. A first script waits on macOS's prompt.
@@ -101,8 +105,13 @@ impl Players for Scripts {
 
 /// The players `target` captures that run now.
 fn refs(target: &Target) -> Vec<PlayerRef> {
-    // Only to match an app share by bundle id, so a failure falls back to names.
-    let apps = capture::list_apps().unwrap_or_default();
+    // Only to match an app share by bundle id, so a failure falls back to names. The listing has
+    // no deadline, so it does not start while another call may hang in Core Audio.
+    let apps = if tap::unanswered() {
+        Vec::new()
+    } else {
+        capture::list_apps().unwrap_or_default()
+    };
     osa::candidates(target, &apps)
         .into_iter()
         .filter_map(|p| {
@@ -199,7 +208,11 @@ pub fn mute(
     }
 }
 
+/// False too once Core Audio is stuck: no mute is kept or added then, so the hand-off lets go.
 pub fn check_muted(muted: &mut Muted) -> Result<bool, ControlError> {
+    if tap::stuck() {
+        return Ok(false);
+    }
     mixer::check(&Taps::default(), muted, std::process::id())
 }
 

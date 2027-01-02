@@ -6,32 +6,74 @@
 //! `model` holds the pure rules, `hal` every call into Core Audio.
 //!
 //! An app share's tap is listed while it runs, so the stage hand-off can mute the app through it
-//! (`control::macos`).
+//! (`control::macos`). `shared` holds that list and its rules.
 
 mod hal;
 pub(crate) mod probe;
 
 use super::convert::Convert;
 use super::macos_model as model;
+use super::macos_shared::{Tap, Taps};
 use super::{AppInfo, AppMatch, CaptureError, CaptureTarget};
+use crate::silencing::TestError;
+use crate::silencing::tap::{CALL, CORE_AUDIO, NOT_ANSWERING, Uids};
 use hal::{IoState, Running, State, TapControl};
 use model::{Next, Process, app_info, supports_process_tap};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-/// `_listed` drops first, so the hand-off never changes a tap that is being destroyed. `running`
-/// must drop before `_state`: the IO proc writes through `_state` until `running` stops it.
+pub use super::macos_shared::LiveTap;
+
+/// Dropping it waits for Core Audio up to [`CALL`], and not at all once Core Audio is stuck: the tap
+/// then goes, and its mute with it, whenever Core Audio answers.
 pub struct Handle {
-    _listed: Option<Listed>,
-    running: Running,
-    _state: State,
+    tap: Arc<Tap<TapControl>>,
+    uids: Uids,
+    /// `None` only while it drops. `Running` must drop before `State`: the IO proc writes through
+    /// `State` until `Running` stops it.
+    io: Option<(Running, State)>,
     panicked: Arc<AtomicBool>,
     nominal_rate: f64,
 }
 
 impl Handle {
+    /// It makes no call into Core Audio while one may hang there.
     pub fn is_running(&self) -> bool {
-        !self.panicked.load(Ordering::Relaxed) && self.running.delivers_at(self.nominal_rate)
+        !self.panicked.load(Ordering::Relaxed) && self.tap.goes_on(&CORE_AUDIO, || self.delivers())
+    }
+
+    /// As [`Handle::is_running`], from what Core Audio says now, for a caller with a deadline.
+    fn delivers(&self) -> bool {
+        !self.panicked.load(Ordering::Relaxed)
+            && self
+                .io
+                .as_ref()
+                .is_some_and(|(running, _)| running.delivers_at(self.nominal_rate))
+    }
+
+    fn tap(&self) -> Option<TapControl> {
+        self.io.as_ref().map(|(running, _)| running.tap())
+    }
+
+    /// Destroys the tap on this thread, for a caller with a deadline.
+    fn end_here(mut self) {
+        LIVE.remove(&self.tap);
+        self.tap.end();
+        self.io = None;
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        LIVE.remove(&self.tap);
+        let Some(io) = self.io.take() else {
+            return;
+        };
+        let tap = Arc::clone(&self.tap);
+        CORE_AUDIO.let_go("ending a share's tap", CALL, move || {
+            tap.end();
+            drop(io);
+        });
     }
 }
 
@@ -46,6 +88,9 @@ fn check_os() -> Result<(), CaptureError> {
 
 fn processes() -> Result<Vec<(Process, AppInfo)>, CaptureError> {
     check_os()?;
+    if CORE_AUDIO.stuck() {
+        return Err(CaptureError::Backend(NOT_ANSWERING.into()));
+    }
     let objects =
         hal::process_objects().map_err(|s| hal::error("listing the audio processes", s))?;
     Ok(hal::pooled(|| {
@@ -106,6 +151,7 @@ fn open_with(
     let mut plan = model::plan(&target, &apps, own_pid)?;
 
     let panicked = Arc::new(AtomicBool::new(false));
+    let heard = Arc::new(AtomicBool::new(false));
     let uids = hal::new_uids();
     // `running` comes last, so it drops before the `state` its IO proc writes through.
     let (nominal_rate, state, mut running) = model::start(
@@ -117,6 +163,7 @@ fn open_with(
             let state = State::new(IoState {
                 convert: Convert::new(rate.round() as u32, ring, dropped)?,
                 panicked: panicked.clone(),
+                heard: heard.clone(),
             });
             let running = Running::start(device, &state)?;
             Ok((rate, state, running))
@@ -138,89 +185,40 @@ fn open_with(
             |device| Running::start(device, &state),
         )?;
     }
-    let listed = match &target {
-        CaptureTarget::Apps(apps) => Some(Listed::new(apps.clone(), running.tap(), muted)),
+    let apps = match target {
+        CaptureTarget::Apps(apps) => Some(apps),
         _ => None,
     };
+    let listed = apps.is_some();
+    let tap = Tap::new(apps.unwrap_or_default(), running.tap(), heard, muted);
+    let tap = Arc::new(tap);
+    if listed {
+        LIVE.add(Arc::clone(&tap));
+    }
     Ok(Handle {
-        _listed: listed,
-        running,
-        _state: state,
+        tap,
+        uids: running.uids(),
+        io: Some((running, state)),
         panicked,
         nominal_rate,
     })
 }
 
-/// The taps of the app shares that run. A tap holds exactly the processes its share picked, so
-/// muting it mutes just the shared app. Every change to a tap is made under the lock, and a tap
-/// leaves the list before it is destroyed.
-static LIVE: Mutex<Vec<Live>> = Mutex::new(Vec::new());
-
-struct Live {
-    apps: Vec<AppMatch>,
-    tap: TapControl,
-    muted: bool,
-}
-
-fn live() -> MutexGuard<'static, Vec<Live>> {
-    LIVE.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Keeps a share's tap on the list while its capture runs.
-struct Listed(hal::Object);
-
-impl Listed {
-    fn new(apps: Vec<AppMatch>, tap: TapControl, muted: bool) -> Listed {
-        let id = tap.id();
-        live().push(Live { apps, tap, muted });
-        Listed(id)
-    }
-}
-
-impl Drop for Listed {
-    fn drop(&mut self) {
-        live().retain(|l| l.tap.id() != self.0);
-    }
-}
-
-/// A running tap of an app share, as the stage hand-off sees it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LiveTap {
-    pub id: u32,
-    /// The matches the share was opened with.
-    pub apps: Vec<AppMatch>,
-    pub muted: bool,
-}
+static LIVE: Taps<TapControl> = Taps::new();
 
 /// Whether this Mac can make process taps at all.
 pub fn can_tap() -> bool {
     check_os().is_ok()
 }
 
+/// The running taps of app shares that the hand-off may mute.
 pub fn taps() -> Vec<LiveTap> {
-    live()
-        .iter()
-        .map(|l| LiveTap {
-            id: l.tap.id(),
-            apps: l.apps.clone(),
-            muted: l.muted,
-        })
-        .collect()
+    LIVE.list()
 }
 
-/// Sets the mute of each listed tap of `apps` that still runs. A tap that stopped took its mute
-/// with it, and a tap the HAL gave its id since belongs to another share, so neither is touched.
-pub fn set_taps_muted(apps: &[AppMatch], changes: &[(u32, bool)]) -> Result<(), CaptureError> {
-    let mut live = live();
-    for &(id, muted) in changes {
-        if let Some(l) = live.iter_mut().find(|l| l.tap.id() == id && l.apps == apps) {
-            l.tap
-                .set_muted(muted)
-                .map_err(|s| hal::error("muting the shared app", s))?;
-            l.muted = muted;
-        }
-    }
-    Ok(())
+/// Sets the mute of each listed tap of `apps` that still runs, with a deadline.
+pub fn set_taps_muted(apps: &[AppMatch], changes: &[(u32, bool)]) -> Result<(), TestError> {
+    LIVE.set_muted(&CORE_AUDIO, CALL, apps, changes)
 }
 
 #[cfg(test)]

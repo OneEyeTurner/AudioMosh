@@ -29,6 +29,9 @@ pub(crate) mod macos;
 #[cfg(any(target_os = "macos", test))]
 #[path = "macos/model.rs"]
 mod macos_model;
+#[cfg(any(target_os = "macos", test))]
+#[path = "macos/shared.rs"]
+mod macos_shared;
 #[cfg(target_os = "macos")]
 use macos as sys;
 #[cfg(target_os = "windows")]

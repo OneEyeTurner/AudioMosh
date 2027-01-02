@@ -9,13 +9,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use super::super::macos_shared::Switch;
 use super::super::{AppInfo, AppMatch, Capture, CaptureError, CaptureTarget, Handle, RING_SAMPLES};
 use super::model::Next;
 use super::{check_os, hal, model, open_with, processes};
 use crate::log;
-use crate::silencing::deadline::{self, Ended, Left};
+use crate::silencing::deadline;
 use crate::silencing::tap::{
-    self, Levels, Measured, Reading, TOO_OLD, Uids, Verdict, Way, refusal, spared,
+    CALL, CORE_AUDIO, Levels, Measured, Reading, TOO_OLD, Uids, Verdict, Way, refusal, spared,
 };
 use crate::silencing::{TestError, level_db};
 
@@ -30,9 +31,6 @@ const SECOND: usize = 48_000 * 2;
 /// How long the end of a share waits for macOS to forget the tap, before it looks for leftovers.
 const GONE: Duration = Duration::from_millis(500);
 
-/// For a call, or the few that build or destroy a tap. macOS needs well under a second for them:
-/// on a CI runner a whole test that builds a tap and destroys it takes 0.1 to 0.4 s.
-const CALL: Duration = Duration::from_secs(10);
 /// For the first start of a tap, which waits while macOS asks whether AudioMosh may record audio.
 /// Nothing public tells that wait from a hang. Core Audio gives up on the question after 60 s
 /// (Chromium, `catap_audio_input_stream.mm`), and this leaves it the time to say so.
@@ -53,12 +51,6 @@ type Calls = deadline::Calls<Ask, bool>;
 
 const LISTING: &str = "listing the apps that play";
 
-impl From<Left> for TestError {
-    fn from(_: Left) -> Self {
-        TestError::NotAnswering
-    }
-}
-
 /// Runs `test` with a deadline for each of its calls. Once one is missed, no later test of this
 /// process starts.
 fn bounded<T: Send + 'static>(
@@ -66,28 +58,10 @@ fn bounded<T: Send + 'static>(
     alone: &dyn Fn() -> bool,
     test: impl FnOnce(&Calls) -> Result<T, TestError> + Send + 'static,
 ) -> Result<T, TestError> {
-    if tap::stuck() {
-        return Err(TestError::NotAnswering);
-    }
-    let _in_flight = tap::InFlight::begin();
-    let ended = deadline::run(test, |ask| match ask {
+    CORE_AUDIO.bounded(test, |ask| match ask {
         Ask::Record(uids) => record(&uids),
         Ask::Alone => alone(),
-    });
-    let ended = match ended {
-        Ok(ended) => ended,
-        Err(Ended::Late(what, within)) => {
-            log::note("silencing", || {
-                format!("macOS did not answer within {} s: {what}", within.as_secs())
-            });
-            Err(TestError::NotAnswering)
-        }
-        Err(Ended::Died) => Err(TestError::Backend("AudioMosh made a mistake".into())),
-    };
-    if matches!(ended, Err(TestError::NotAnswering)) {
-        tap::set_stuck();
-    }
-    ended
+    })
 }
 
 const NOT_WRITTEN: TestError = TestError::Refused(
@@ -225,7 +199,7 @@ impl<'a> Share<'a> {
                 _ => failed(e),
             }
         })?;
-        let uids = handle.running.uids();
+        let uids = handle.uids.clone();
         let rate = handle.nominal_rate;
         // From here its drop destroys the tap, whatever fails.
         let share = Share {
@@ -247,11 +221,15 @@ impl<'a> Share<'a> {
         Ok(share)
     }
 
+    fn handle(&self) -> Option<&super::Handle> {
+        match &self.capture.as_ref()?.handle {
+            Handle::Sys(handle) => Some(handle),
+            Handle::Device(_) => None,
+        }
+    }
+
     fn tap(&self) -> Option<hal::TapControl> {
-        let Some(Handle::Sys(handle)) = self.capture.as_ref().map(|c| &c.handle) else {
-            return None;
-        };
-        Some(handle.running.tap())
+        self.handle()?.tap()
     }
 
     /// Whether macOS reports the tap as muted, with what it reports in the log.
@@ -271,15 +249,15 @@ impl<'a> Share<'a> {
         Ok(read == Ok(model::MUTED_WHEN_TAPPED))
     }
 
-    /// Switches the running tap. Not through the list of live taps: a call that hangs would hold
-    /// its lock, and the hand-off needs that.
+    /// Switches the running tap. [`before`] heard sound in it, as the hand-off asks for too. Not
+    /// through the list of live taps: this thread has a deadline already.
     fn switch(&self, muted: bool) -> Result<(), TestError> {
         let Some(tap) = self.tap() else {
             return Ok(());
         };
         self.calls
             .call("switching the running tap", CALL, || tap.set_muted(muted))?
-            .map_err(|s| failed(hal::error("switching the running tap", s)))
+            .map_err(|e| TestError::Backend(format!("switching the running tap: {e}")))
     }
 
     /// The next `secs` seconds of the tap, from [`SETTLE`] on, which a slow tap may fill only in
@@ -294,7 +272,7 @@ impl<'a> Share<'a> {
             }
             std::thread::sleep(Duration::from_millis(20));
             let running = self.calls.call("asking whether the tap runs", CALL, || {
-                self.capture.as_ref().is_some_and(Capture::is_running)
+                self.handle().is_some_and(super::Handle::delivers)
             })?;
             let Some(capture) = self.capture.as_mut().filter(|_| running) else {
                 return Err(TestError::Backend(
@@ -331,7 +309,9 @@ impl Drop for Share<'_> {
     fn drop(&mut self) {
         let (capture, uids) = (self.capture.take(), &self.uids);
         self.calls.clean_up("destroying the tap", CALL, || {
-            drop(capture);
+            if let Some(Handle::Sys(handle)) = capture.map(|c| c.handle) {
+                handle.end_here();
+            }
             gone(uids, GONE);
             let left = hal::remove_named(uids);
             log::note("silencing", || {
@@ -573,6 +553,7 @@ mod tests {
 #[cfg(test)]
 mod live {
     use super::super::live::tone_of_afplay;
+    use super::super::{set_taps_muted, taps};
     use super::*;
     use crate::codec::testutil::{left, peak};
 
@@ -581,20 +562,25 @@ mod live {
     /// 15 s to find afplay, this, 7 s of listening, and 10 s for the last call.
     const TEST_FIRST_START: Duration = Duration::from_secs(30);
 
-    /// The 440 Hz of the next 2 seconds of a tap of afplay, and whether macOS reports the tap as
-    /// muted. The tap is gone when this returns.
+    /// The 440 Hz of the next 2 seconds of a tap.
+    fn tone(share: &mut Share) -> Result<f64, TestError> {
+        let samples = share.listen(2, &AtomicBool::new(false))?;
+        assert!(samples.len() >= SECOND, "only {} samples", samples.len());
+        Ok(peak(&left(&samples), 48_000.0, 430.0, 450.0).1)
+    }
+
+    /// The 440 Hz of 2 seconds of a tap of afplay, and whether macOS reports the tap as muted. The
+    /// tap is gone when this returns.
     fn heard(calls: &Calls, app: &[AppMatch], muted: bool) -> Result<(f64, bool), TestError> {
         let start = if muted { CALL } else { TEST_FIRST_START };
         let mut share = Share::open(calls, app, muted, start)?;
-        let samples = share.listen(2, &AtomicBool::new(false))?;
+        let level = tone(&mut share)?;
         let reads_muted = share.reads_muted("while it is read")?;
         let uids = share.uids.clone();
         drop(share);
         let gone = calls.call("looking for the tap", CALL, || gone(&uids, GONE))?;
         assert!(gone, "the tap outlived its end");
-        assert!(samples.len() >= SECOND, "only {} samples", samples.len());
-        let (hz, level) = peak(&left(&samples), 48_000.0, 430.0, 450.0);
-        println!("muted {muted}: {level:.3} at {hz:.1} Hz, macOS reports it muted: {reads_muted}");
+        println!("muted {muted}: {level:.3}, macOS reports it muted: {reads_muted}");
         Ok((level, reads_muted))
     }
 
@@ -623,5 +609,43 @@ mod live {
             "the muted tap hears the tone {db:+.1} dB from the open one"
         );
         assert!(reads_muted && !open_reads_muted);
+    }
+
+    /// The stage hand-off's own mute and unmute of a share that runs. It never switches a tap that
+    /// has heard nothing: without the permission that once stopped Core Audio on a CI runner.
+    /// It sorts after the test above, so CI runs the riskier one last.
+    #[test]
+    #[ignore = "plays a tone out loud: stop any screen share with audio, then run with \
+                MOSH_TEST_TONE=1; needs macOS 14.2 and audio capture permission"]
+    fn a_tap_switched_while_it_runs_hears_the_tone_at_its_level() {
+        let Some(_player) = tone_of_afplay() else {
+            return;
+        };
+        let levels = bounded(&mut |_| true, &|| false, |calls| {
+            let app = [AppMatch::Binary("afplay".into())];
+            let mut share = Share::open(calls, &app, false, TEST_FIRST_START)?;
+            let open = tone(&mut share)?;
+            assert!(
+                open > 0.1,
+                "440 Hz amplitude {open}, so nothing is switched"
+            );
+            let mut levels = vec![open];
+            for muted in [true, false] {
+                let listed = taps().into_iter().find(|t| t.apps == app);
+                let id = listed.expect("a tap with sound is listed").id;
+                let asked = Instant::now();
+                set_taps_muted(&app, &[(id, muted)])?;
+                println!("switched to muted {muted} in {:?}", asked.elapsed());
+                assert_eq!(share.reads_muted("after the switch")?, muted);
+                levels.push(tone(&mut share)?);
+            }
+            Ok(levels)
+        });
+        let levels = levels.unwrap();
+        println!("440 Hz open, muted and open again: {levels:.3?}");
+        for level in &levels[1..] {
+            let db = 20.0 * (level / levels[0]).log10();
+            assert!(db.abs() < 4.0, "{db:+.1} dB from the open tap");
+        }
     }
 }

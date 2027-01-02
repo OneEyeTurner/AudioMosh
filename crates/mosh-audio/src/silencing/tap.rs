@@ -24,11 +24,17 @@
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(any(target_os = "macos", test))]
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(any(target_os = "macos", test))]
+use super::deadline::{self, Calls, Ended};
 use super::{SONG_MOVES_DB, STEP_DB, TOO_QUIET_DB, TestError};
 use crate::capture::{AppInfo, AppMatch};
+#[cfg(any(target_os = "macos", test))]
+use crate::log;
 
 /// What macOS needs for a process tap. `AudioHardwareCreateProcessTap` arrived in 14.2.
 pub const TOO_OLD: &str = "This test needs macOS 14.2 or later. Update macOS to run it.";
@@ -43,48 +49,117 @@ const TAP_LOST_DB: f64 = -20.0;
 /// about the permission with it. The app then ends with [`exit_now`], so an update cannot reopen it.
 pub const NOT_ANSWERING: &str = "macOS's audio system stopped answering AudioMosh. Quit AudioMosh. If sound does not come back within a few minutes, restart the Mac. Or open Terminal, type sudo killall coreaudiod, press Return and enter your password. That restarts only the audio system. Other apps may stay quiet until you quit them and open them again. Then open AudioMosh again yourself: Restart to update only quits it now. If macOS asked whether AudioMosh may record audio and the question stayed open, that is the likely cause: answer it right away next time.";
 
-/// Set for good once a call missed its deadline: nothing in this process may count on Core Audio
-/// then.
-static STUCK: AtomicBool = AtomicBool::new(false);
-
-/// Whether a test of this process ended with [`TestError::NotAnswering`]. Its thread may still wait
-/// inside Core Audio.
-pub fn stuck() -> bool {
-    STUCK.load(Ordering::Relaxed)
-}
-
+/// For a call, or the few that build or destroy a tap. macOS needs well under a second for them:
+/// on a CI runner a whole test that builds a tap and destroys it takes 0.1 to 0.4 s. A miss refuses
+/// every room until AudioMosh is restarted, so a Mac that is only slow must not reach it.
 #[cfg(target_os = "macos")]
-pub(crate) fn set_stuck() {
-    STUCK.store(true, Ordering::Relaxed);
+pub(crate) const CALL: Duration = Duration::from_secs(10);
+
+/// What this process knows about an audio server that can stop answering. Tests have their own.
+pub(crate) struct Server {
+    /// Set for good once a call missed its deadline: nothing in this process may count on the
+    /// server then.
+    stuck: AtomicBool,
+    /// How many runs with a deadline wait for the server now.
+    in_flight: AtomicUsize,
 }
 
-/// How many runs with a deadline wait for Core Audio now.
-static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+pub(crate) static CORE_AUDIO: Server = Server::new();
 
-/// One run with a deadline. It ends with its drop, after a miss has set [`STUCK`].
+/// One run with a deadline. It ends with its drop, after a miss has set `stuck`.
 #[cfg(any(target_os = "macos", test))]
-pub(crate) struct InFlight(());
-
-#[cfg(any(target_os = "macos", test))]
-impl InFlight {
-    pub(crate) fn begin() -> InFlight {
-        IN_FLIGHT.fetch_add(1, Ordering::Relaxed);
-        InFlight(())
-    }
-}
+struct InFlight<'a>(&'a Server);
 
 #[cfg(any(target_os = "macos", test))]
-impl Drop for InFlight {
+impl Drop for InFlight<'_> {
     fn drop(&mut self) {
-        IN_FLIGHT.fetch_sub(1, Ordering::Release);
+        self.0.in_flight.fetch_sub(1, Ordering::Release);
     }
+}
+
+impl Server {
+    pub(crate) const fn new() -> Server {
+        Server {
+            stuck: AtomicBool::new(false),
+            in_flight: AtomicUsize::new(0),
+        }
+    }
+
+    pub(crate) fn stuck(&self) -> bool {
+        self.stuck.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn unanswered(&self) -> bool {
+        // In this order: a run that is over has set `stuck` if it had to.
+        self.in_flight.load(Ordering::Acquire) > 0 || self.stuck()
+    }
+
+    /// Runs `work` with a deadline for each of its calls. Once one is missed, nothing more starts.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn bounded<T, Q, A>(
+        &self,
+        work: impl FnOnce(&Calls<Q, A>) -> Result<T, TestError> + Send + 'static,
+        answer: impl FnMut(Q) -> A,
+    ) -> Result<T, TestError>
+    where
+        T: Send + 'static,
+        Q: Send + 'static,
+        A: Send + 'static,
+    {
+        if self.stuck() {
+            return Err(TestError::NotAnswering);
+        }
+        self.in_flight.fetch_add(1, Ordering::Relaxed);
+        let _in_flight = InFlight(self);
+        let ended = match deadline::run(work, answer) {
+            Ok(ended) => ended,
+            Err(Ended::Late(what, within)) => {
+                log::note("silencing", || {
+                    format!("macOS did not answer within {within:?}: {what}")
+                });
+                Err(TestError::NotAnswering)
+            }
+            Err(Ended::Died) => Err(TestError::Backend("AudioMosh made a mistake".into())),
+        };
+        if matches!(ended, Err(TestError::NotAnswering)) {
+            self.stuck.store(true, Ordering::Relaxed);
+        }
+        ended
+    }
+
+    /// Runs `f`, which gives something back to the server, and waits for it `within` at most. Once
+    /// the server is stuck it does not wait: `f` is done whenever the server answers.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn let_go(
+        &self,
+        what: &'static str,
+        within: Duration,
+        f: impl FnOnce() + Send + 'static,
+    ) {
+        if self.stuck() {
+            let _ = std::thread::Builder::new().spawn(f);
+            return;
+        }
+        let _ = self.bounded(
+            move |calls: &Calls<Infallible, ()>| {
+                calls.clean_up(what, within, f);
+                Ok(())
+            },
+            |never| match never {},
+        );
+    }
+}
+
+/// Whether a call of this process missed its deadline, in a test or at a share's mute or end. Its
+/// thread may still wait inside Core Audio.
+pub fn stuck() -> bool {
+    CORE_AUDIO.stuck()
 }
 
 /// Whether a thread may wait inside Core Audio now: a run with a deadline is not through, or one
 /// missed it.
 pub fn unanswered() -> bool {
-    // In this order: a run that is over has set `STUCK` if it had to.
-    IN_FLIGHT.load(Ordering::Acquire) > 0 || stuck()
+    CORE_AUDIO.unanswered()
 }
 
 /// How the tap comes to be muted.
@@ -427,15 +502,38 @@ mod tests {
 
     #[test]
     fn a_run_is_unanswered_until_it_is_through() {
-        let run = InFlight::begin();
-        assert!(unanswered());
-        drop(run);
-        // On a Mac other tests have runs of their own at the same time.
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while unanswered() {
-            assert!(std::time::Instant::now() < end);
-            std::thread::yield_now();
-        }
+        let server = Server::new();
+        let during = server.bounded(
+            |calls: &Calls<(), bool>| Ok(calls.ask(())?),
+            |()| server.unanswered(),
+        );
+        assert!(during.unwrap());
+        assert!(!server.unanswered());
+    }
+
+    #[test]
+    fn after_one_miss_nothing_more_starts_and_nothing_waits() {
+        let server = Server::new();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        server.let_go("ending a tap", Duration::from_millis(50), move || {
+            let _ = released.recv();
+        });
+        assert!(server.stuck() && server.unanswered());
+        let next = server.bounded(
+            |_: &Calls<(), ()>| -> Result<(), TestError> { panic!("it must not start") },
+            |()| (),
+        );
+        assert!(matches!(next, Err(TestError::NotAnswering)));
+
+        let (hold, held) = std::sync::mpsc::channel::<()>();
+        let (say, said) = std::sync::mpsc::channel();
+        server.let_go("ending another tap", Duration::from_secs(60), move || {
+            let _ = held.recv();
+            let _ = say.send("ended");
+        });
+        assert!(said.try_recv().is_err(), "nobody waited for it");
+        drop((release, hold));
+        assert_eq!(said.recv_timeout(Duration::from_secs(60)), Ok("ended"));
     }
 
     #[test]
