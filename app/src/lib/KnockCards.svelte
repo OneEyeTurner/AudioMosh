@@ -68,7 +68,9 @@
 {/if}
 
 <style>
-  .knocks { display: flex; flex-direction: column; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--surface); }
+  /* The window does not scroll, so a long list scrolls in about half of it and the room stays in view. At the
+     window's default size the fifth card shows its edge, so the host sees that there are more. */
+  .knocks { display: flex; flex-direction: column; gap: 8px; max-height: 55%; overflow-y: auto; padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--surface); }
   .knock { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--accent); font-size: 13px; }
   .knock p { margin: 0; }
   .knock code { white-space: nowrap; }
