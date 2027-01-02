@@ -50,7 +50,8 @@ pub struct Calls<Q, A> {
 }
 
 impl<Q, A> Calls<Q, A> {
-    fn check(&self) -> Result<(), Left> {
+    /// An error once nobody waits for this thread any more.
+    pub fn check(&self) -> Result<(), Left> {
         if self.left.load(Ordering::Acquire) {
             Err(Left)
         } else {

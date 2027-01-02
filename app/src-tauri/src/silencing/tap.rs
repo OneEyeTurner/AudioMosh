@@ -65,6 +65,10 @@ struct Inner {
     left: Mutex<Option<Marker>>,
     /// Whether macOS answered the cleanup of `left`. Until then the file stays for the next start.
     cleaned: AtomicBool,
+    /// Whether macOS left a test of this run unanswered. Rooms open again once macOS answers, and
+    /// the tests only at the next start: another one would write over the file, which is what has
+    /// that start clean up and ask.
+    unanswered: AtomicBool,
     /// A test that waits for what the person heard, and the player it silenced.
     asked: Mutex<Option<(String, Reading)>>,
     /// The player the person last heard go silent in this run of the app, and the way that did
@@ -145,6 +149,9 @@ impl TapTest {
         if self.left().is_some() {
             return Err("First answer what happened to the music the last time.".into());
         }
+        if self.0.unanswered.load(Ordering::Acquire) {
+            return Err("macOS did not answer the last test. Quit AudioMosh and open it again, then test again.".into());
+        }
         *lock(&self.0.asked) = None;
         let forget = Forget {
             test: self,
@@ -160,6 +167,7 @@ impl TapTest {
         });
         if matches!(ended, Err(TestError::NotAnswering)) {
             forget.written.set(false);
+            self.0.unanswered.store(true, Ordering::Release);
         }
         Ok(ended)
     }
@@ -425,9 +433,11 @@ mod tests {
             Err::<(), _>(TestError::NotAnswering)
         };
         assert!(test.marked("Spotify".into(), hangs).unwrap().is_err());
-        // Another try in the same run is refused before it writes anything.
-        let refused = |_: &mut dyn FnMut(&Uids) -> bool| Err::<(), _>(TestError::NotAnswering);
-        assert!(test.marked("Music".into(), refused).unwrap().is_err());
+        // Another try in the same run is refused, even once macOS answers again.
+        let again = |_: &mut dyn FnMut(&Uids) -> bool| -> Result<(), TestError> {
+            panic!("it must not start")
+        };
+        assert!(test.marked("Music".into(), again).is_err());
         assert_eq!(open(&dir).left().as_deref(), Some("Spotify"));
     }
 
@@ -435,7 +445,8 @@ mod tests {
     fn a_test_macos_never_answered_says_how_to_get_the_sound_back() {
         let says = no_verdict(TestError::NotAnswering);
         for step in [
-            "Quit AudioMosh",
+            "Wait a minute",
+            "quit AudioMosh",
             "within a few minutes, restart the Mac",
             "sudo killall coreaudiod",
             "open AudioMosh again yourself",

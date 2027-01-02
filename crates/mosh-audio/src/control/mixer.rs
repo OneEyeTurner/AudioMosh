@@ -52,6 +52,10 @@ pub fn gather<T, E>(parts: impl IntoIterator<Item = Result<Vec<T>, E>>) -> (Vec<
 
 /// What the hand-off needs from the audio server.
 pub trait Mixer {
+    /// Whether only AudioMosh can mute a stream here. A stream that a mute finds muted is then no
+    /// choice of the user's: it is muted again and held as ours.
+    const ONLY_OURS: bool = false;
+
     /// Every app stream with whether it is muted. A stream whose mute is unknown is left out, and
     /// so are the streams of a part that cannot be read. Nothing read at all is `unread` with no
     /// streams.
@@ -88,14 +92,16 @@ fn streams_of(
 /// Mutes every stream of `apps` that is not muted. Streams the user muted already are noted as
 /// theirs, so an unmute leaves them muted. `record` gets the plan before anything changes, and
 /// stops it by returning false.
-pub fn mute(
-    mixer: &impl Mixer,
+pub fn mute<M: Mixer>(
+    mixer: &M,
     apps: &[AppMatch],
     own_pid: u32,
     record: &mut dyn FnMut(&Muted) -> bool,
 ) -> Result<Muted, ControlError> {
     let streams = streams_of(mixer, mixer.streams().whole()?, apps, &[], own_pid);
-    let (theirs, ours): (Vec<_>, Vec<_>) = streams.into_iter().partition(|(_, muted)| *muted);
+    let (theirs, ours): (Vec<_>, Vec<_>) = streams
+        .into_iter()
+        .partition(|(_, muted)| *muted && !M::ONLY_OURS);
     let muted = Muted {
         apps: apps.to_vec(),
         ours: ours.into_iter().map(|(n, _)| n).collect(),
@@ -113,7 +119,7 @@ pub fn mute(
 /// Keeps `muted` in place: mutes the streams the app opened since and takes them as ours, since
 /// WirePlumber gives a new stream the app's stored mute. Returns false when the user unmuted one
 /// of ours: the hand-off then unmutes the rest.
-pub fn check(mixer: &impl Mixer, muted: &mut Muted, own_pid: u32) -> Result<bool, ControlError> {
+pub fn check<M: Mixer>(mixer: &M, muted: &mut Muted, own_pid: u32) -> Result<bool, ControlError> {
     let all = mixer.streams().whole()?;
     let streams = streams_of(mixer, all, &muted.apps, &muted.ours, own_pid);
     let live: Vec<u32> = streams.iter().map(|(n, _)| *n).collect();
@@ -128,7 +134,7 @@ pub fn check(mixer: &impl Mixer, muted: &mut Muted, own_pid: u32) -> Result<bool
         .collect();
     let to_mute: Vec<(u32, bool)> = new
         .iter()
-        .filter(|(_, m)| !m)
+        .filter(|(_, m)| !m || M::ONLY_OURS)
         .map(|&(n, _)| (n, true))
         .collect();
     mixer.set_mute(&to_mute)?;

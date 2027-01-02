@@ -20,6 +20,8 @@ struct Fake {
     resume_fails: Mutex<u32>,
     resume_refused: Mutex<u32>,
     unmute_fails: Mutex<u32>,
+    /// A macOS whose audio system does not answer a mute or an unmute.
+    hangs: AtomicBool,
     unmuted: Mutex<Unmuted>,
     /// What the player says it can do. `None`: this system cannot press keys.
     can: Mutex<Option<Can>>,
@@ -60,6 +62,7 @@ impl Fake {
             resume_fails: Mutex::new(0),
             resume_refused: Mutex::new(0),
             unmute_fails: Mutex::new(0),
+            hangs: AtomicBool::new(false),
             unmuted: Mutex::new(Unmuted::Whole(1)),
             can: Mutex::new(Some(Can {
                 next: true,
@@ -167,6 +170,9 @@ impl Control for Fake {
         if !record(&muted) {
             return Err(ControlError::Backend("not recorded".into()));
         }
+        if self.hangs.load(Relaxed) {
+            return Err(ControlError::NotAnswering);
+        }
         *self.muted.lock().unwrap() = true;
         Ok(muted)
     }
@@ -176,6 +182,9 @@ impl Control for Fake {
     }
     fn unmute(&self, _: &Muted) -> Result<Unmuted, ControlError> {
         self.log("unmute");
+        if self.hangs.load(Relaxed) {
+            return Err(ControlError::NotAnswering);
+        }
         let mut fails = self.unmute_fails.lock().unwrap();
         if *fails > 0 {
             *fails -= 1;
@@ -562,6 +571,50 @@ async fn a_player_that_will_not_play_is_tried_three_times_then_let_go() {
     assert_eq!(fake.calls().iter().filter(|c| **c == "resume").count(), 5);
     h.close().await;
     assert_eq!(fake.calls().iter().filter(|c| **c == "resume").count(), 5);
+}
+
+#[tokio::test]
+async fn a_mute_macos_never_answered_is_told_and_holds_nothing() {
+    let (tx, state) = watch::channel(room());
+    let fake = Fake::new(BOTH);
+    fake.hangs.store(true, Relaxed);
+    let (h, mut events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
+    h.track(MINE, spotify(), Policy::Mute);
+    take_stage(&tx, 0);
+    let told = next_event(&mut events).await;
+    assert_eq!(told.held, Held::Nothing);
+    assert!(
+        told.trouble
+            .unwrap()
+            .contains("may be silent at your speakers")
+    );
+    h.close().await;
+}
+
+#[tokio::test]
+async fn an_unmute_macos_does_not_answer_is_told_once_and_tried_until_it_does() {
+    let (tx, state) = watch::channel(room());
+    let fake = Fake::new(BOTH);
+    let (h, mut events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
+    h.track(MINE, spotify(), Policy::Mute);
+    take_stage(&tx, 0);
+    let muted = next_event(&mut events).await;
+    assert_eq!((muted.held, muted.trouble), (Held::Muted, None));
+    fake.hangs.store(true, Relaxed);
+    take_stage(&tx, 1);
+    let told = next_event(&mut events).await;
+    assert_eq!(told.held, Held::Muted);
+    assert!(told.trouble.is_some());
+    let unmutes = || fake.calls().iter().filter(|c| **c == "unmute").count();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while unmutes() < 2 {
+        assert!(Instant::now() < deadline, "the unmute is not tried again");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    fake.hangs.store(false, Relaxed);
+    let back = next_event(&mut events).await;
+    assert_eq!((back.held, back.trouble), (Held::Nothing, None));
+    h.close().await;
 }
 
 #[tokio::test]

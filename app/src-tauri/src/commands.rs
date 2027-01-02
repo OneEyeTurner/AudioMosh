@@ -536,7 +536,7 @@ fn dedupe(apps: Vec<capture::AppInfo>) -> Vec<AppEntry> {
 
 /// `silencing` asks for the list of the silencing test, which has a deadline on macOS. The share
 /// picker's has none: macOS may ask about recording audio while that is open, and a miss refuses
-/// every room until AudioMosh is restarted.
+/// every room until macOS answers again.
 #[tauri::command]
 pub async fn list_apps(silencing: bool) -> Res<Vec<AppEntry>> {
     // The list comes from Core Audio, which would not answer this either.

@@ -10,14 +10,13 @@
 //! **Mute.** A tap holds exactly the processes its share picked, and `CATapMuteBehavior::
 //! MutedWhenTapped` keeps them off the speakers while AudioMosh reads the tap. So the stream the
 //! mixer rules mute is the share's tap, which the capture lists while it runs
-//! (`capture::macos::taps`). A tap is a stream only once it has delivered sound, which proves that
+//! (`capture::macos::mixer`). A tap is a stream only once it has delivered sound, which proves that
 //! macOS lets AudioMosh record: a switch without that permission once stopped Core Audio. So a
 //! silent player is not muted at first, and the check every 2 s mutes it once it plays. Each switch
 //! has a deadline (`capture::macos_shared`). The tap still hands the app's audio over, so a friend
 //! on 0.4.0 who listens in Mix or Solo keeps hearing it. The mute ends with the tap, so repair has
 //! nothing to do. That a crash ends it too is expected and unproven (`silencing::tap::crash`).
 
-use std::cell::RefCell;
 use std::time::Duration;
 
 use objc2::rc::autoreleasepool;
@@ -26,12 +25,12 @@ use objc2_foundation::NSString;
 
 use super::apple;
 use super::media::{self, Players, Status};
-use super::mixer::{self, Listing, Mixer};
+use super::mixer;
 use super::{
     Can, ControlError, MediaAction, Muted, PauseResult, Paused, PlayResult, PlayerRef, PressResult,
     ResumeResult, Support, Target, Unmuted,
 };
-use crate::capture::{self, AppInfo, AppMatch};
+use crate::capture;
 use crate::playing::osa;
 use crate::silencing::tap;
 
@@ -150,75 +149,32 @@ pub fn check_paused(paused: &mut Paused) -> Result<bool, ControlError> {
     Ok(media::check(&Scripts, paused))
 }
 
-/// The taps of the app shares that run, one stream each. `pick` reads what `streams` listed, and
-/// `set_mute` touches only taps of the apps `pick` was asked for.
-#[derive(Default)]
-struct Taps {
-    listed: RefCell<Vec<capture::macos::LiveTap>>,
-    apps: RefCell<Vec<AppMatch>>,
-}
-
-impl Mixer for Taps {
-    fn streams(&self) -> Listing {
-        let taps = capture::macos::taps();
-        let streams = taps
-            .iter()
-            .map(|t| {
-                let info = AppInfo {
-                    node: t.id,
-                    name: String::new(),
-                    node_name: String::new(),
-                    binary: None,
-                    pid: None,
-                };
-                (info, t.muted)
-            })
-            .collect();
-        *self.listed.borrow_mut() = taps;
-        Listing {
-            streams,
-            unread: None,
-        }
-    }
-
-    fn set_mute(&self, changes: &[(u32, bool)]) -> Result<(), ControlError> {
-        capture::macos::set_taps_muted(&self.apps.borrow(), changes).map_err(backend)
-    }
-
-    /// A share's tap, found by the matches the share was opened with: the hand-off's target is
-    /// made from the same capture target.
-    fn pick(&self, _: &[AppInfo], apps: &[AppMatch], _: &[u32], _: u32) -> Vec<u32> {
-        *self.apps.borrow_mut() = apps.to_vec();
-        self.listed
-            .borrow()
-            .iter()
-            .filter(|t| t.apps == apps)
-            .map(|t| t.id)
-            .collect()
-    }
-}
-
 pub fn mute(
     target: &Target,
     record: &mut dyn FnMut(&Muted) -> bool,
 ) -> Result<Muted, ControlError> {
     match target {
-        Target::Apps(matches) => mixer::mute(&Taps::default(), matches, std::process::id(), record),
+        Target::Apps(matches) => mixer::mute(
+            &capture::macos::mixer(),
+            matches,
+            std::process::id(),
+            record,
+        ),
         Target::Everything { .. } => Err(ControlError::Unsupported),
     }
 }
 
-/// False too once Core Audio is stuck: no mute is kept or added then, so the hand-off lets go.
+/// False too while Core Audio is stuck: no mute is kept or added then, so the hand-off lets go.
 pub fn check_muted(muted: &mut Muted) -> Result<bool, ControlError> {
     if tap::stuck() {
         return Ok(false);
     }
-    mixer::check(&Taps::default(), muted, std::process::id())
+    mixer::check(&capture::macos::mixer(), muted, std::process::id())
 }
 
 /// Never `Whole(0)`: a mute ends with its tap, so with no tap left nothing is muted.
 pub fn unmute(muted: &Muted) -> Result<Unmuted, ControlError> {
-    let unmuted = mixer::unmute(&Taps::default(), muted, std::process::id())?;
+    let unmuted = mixer::unmute(&capture::macos::mixer(), muted, std::process::id())?;
     Ok(match unmuted {
         Unmuted::Whole(n) => Unmuted::Whole(n.max(1)),
         part => part,

@@ -58,6 +58,9 @@ pub enum ControlError {
     /// The player or the system did not answer in time. The call may still land.
     #[error("the player did not answer in time")]
     Timeout,
+    /// macOS's audio system did not answer. The app may be silent until it does.
+    #[error("{}", crate::silencing::tap::MUTE_NOT_ANSWERED)]
+    NotAnswering,
     #[error("{0}")]
     Backend(String),
 }

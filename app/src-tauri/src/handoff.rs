@@ -139,6 +139,8 @@ pub fn status(handoff: &Handoff) -> Vec<HandoffView> {
 struct HeldEvent {
     source: u8,
     held: HeldName,
+    /// What to tell the person when the shared app may be silent.
+    trouble: Option<String>,
 }
 
 /// The hand-off for a room the app just entered. It tells the room which keys each share's
@@ -178,6 +180,7 @@ pub fn forward(
             let held = HeldEvent {
                 source: e.source.0,
                 held: e.held.into(),
+                trouble: e.trouble,
             };
             let _ = app.emit("share://handoff", held);
         }

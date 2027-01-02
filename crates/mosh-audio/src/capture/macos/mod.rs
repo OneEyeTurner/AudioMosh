@@ -11,10 +11,13 @@
 mod hal;
 pub(crate) mod probe;
 
+#[cfg(test)]
+use super::AppMatch;
 use super::convert::Convert;
 use super::macos_model as model;
-use super::macos_shared::{Tap, Taps};
-use super::{AppInfo, AppMatch, CaptureError, CaptureTarget};
+use super::macos_shared::{Tap, TapMixer, Taps};
+use super::{AppInfo, CaptureError, CaptureTarget};
+#[cfg(test)]
 use crate::silencing::TestError;
 use crate::silencing::tap::{CALL, CORE_AUDIO, NOT_ANSWERING, Uids};
 use hal::{IoState, Running, State, TapControl};
@@ -22,9 +25,10 @@ use model::{Next, Process, app_info, supports_process_tap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+#[cfg(test)]
 pub use super::macos_shared::LiveTap;
 
-/// Dropping it waits for Core Audio up to [`CALL`], and not at all once Core Audio is stuck: the tap
+/// Dropping it waits for Core Audio up to [`CALL`], and not at all while Core Audio is stuck: the tap
 /// then goes, and its mute with it, whenever Core Audio answers.
 pub struct Handle {
     tap: Arc<Tap<TapControl>>,
@@ -211,12 +215,26 @@ pub fn can_tap() -> bool {
     check_os().is_ok()
 }
 
+/// Whether Core Audio answers at all. Listing the processes changes nothing and asks the person
+/// nothing, and every share begins with it.
+pub(crate) fn answers() -> bool {
+    hal::process_objects().is_ok()
+}
+
+/// The running taps of app shares as the streams that the hand-off mutes, each switch with a
+/// deadline.
+pub fn mixer() -> TapMixer<TapControl> {
+    TapMixer::new(&LIVE, &CORE_AUDIO, CALL)
+}
+
 /// The running taps of app shares that the hand-off may mute.
+#[cfg(test)]
 pub fn taps() -> Vec<LiveTap> {
     LIVE.list()
 }
 
 /// Sets the mute of each listed tap of `apps` that still runs, with a deadline.
+#[cfg(test)]
 pub fn set_taps_muted(apps: &[AppMatch], changes: &[(u32, bool)]) -> Result<(), TestError> {
     LIVE.set_muted(&CORE_AUDIO, CALL, apps, changes)
 }

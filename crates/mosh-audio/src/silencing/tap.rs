@@ -22,10 +22,14 @@
 //! (`capture::macos::probe`).
 
 use std::convert::Infallible;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[cfg(any(target_os = "macos", test))]
-use std::time::Duration;
+use std::mem::ManuallyDrop;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+#[cfg(any(target_os = "macos", test))]
+use std::sync::{Mutex, MutexGuard, PoisonError};
+#[cfg(any(target_os = "macos", test))]
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -45,59 +49,102 @@ const NOTHING_DB: f64 = -150.0;
 const TAP_LOST_DB: f64 = -20.0;
 
 /// What to tell the person when macOS's audio system stopped answering, in the test and wherever
-/// AudioMosh then refuses to use it. Quitting comes first: it takes the tap and any open question
+/// AudioMosh then refuses to use it. Waiting comes first, as it may only be slow. Then quitting: it takes the tap and any open question
 /// about the permission with it. The app then ends with [`exit_now`], so an update cannot reopen it.
-pub const NOT_ANSWERING: &str = "macOS's audio system stopped answering AudioMosh. Quit AudioMosh. If sound does not come back within a few minutes, restart the Mac. Or open Terminal, type sudo killall coreaudiod, press Return and enter your password. That restarts only the audio system. Other apps may stay quiet until you quit them and open them again. Then open AudioMosh again yourself: Restart to update only quits it now. If macOS asked whether AudioMosh may record audio and the question stayed open, that is the likely cause: answer it right away next time.";
+pub const NOT_ANSWERING: &str = "macOS's audio system stopped answering AudioMosh. Wait a minute and try again: AudioMosh goes on once macOS answers. If it does not, or an app stays silent, quit AudioMosh. If sound does not come back within a few minutes, restart the Mac. Or open Terminal, type sudo killall coreaudiod, press Return and enter your password. That restarts only the audio system. Other apps may stay quiet until you quit them and open them again. Then open AudioMosh again yourself: Restart to update only quits it now. If macOS asked whether AudioMosh may record audio and the question stayed open, that is the likely cause: answer it right away next time.";
+
+/// What to tell the person once when the stage hand-off's mute or unmute of the app they share got
+/// no answer. Both come right by themselves: a late mute is taken back, and a late unmute lands.
+pub(crate) const MUTE_NOT_ANSWERED: &str = "macOS's audio system did not answer in time when AudioMosh muted or unmuted the app you share, so that app may be silent at your speakers. AudioMosh gives it its sound back once macOS answers. If it stays silent, quit AudioMosh. If that does not help within a few minutes, restart the Mac.";
 
 /// For a call, or the few that build or destroy a tap. macOS needs well under a second for them:
 /// on a CI runner a whole test that builds a tap and destroys it takes 0.1 to 0.4 s. A miss refuses
-/// every room until AudioMosh is restarted, so a Mac that is only slow must not reach it.
+/// every room until macOS answers again, so a Mac that is only slow should not reach it.
 #[cfg(target_os = "macos")]
 pub(crate) const CALL: Duration = Duration::from_secs(10);
 
+#[cfg(target_os = "macos")]
+pub(crate) static CORE_AUDIO: Server = Server::new(crate::capture::macos::answers, CALL);
+
 /// What this process knows about an audio server that can stop answering. Tests have their own.
+///
+/// A missed deadline makes it stuck: nothing in this process may count on the server then. It is
+/// over once every thread that may be inside the server has come back and the server answers a
+/// question ([`Server::wait_for_answer`]).
+#[cfg(any(target_os = "macos", test))]
 pub(crate) struct Server {
-    /// Set for good once a call missed its deadline: nothing in this process may count on the
-    /// server then.
-    stuck: AtomicBool,
-    /// How many runs with a deadline wait for the server now.
-    in_flight: AtomicUsize,
+    state: Mutex<State>,
+    /// Asks the server something that changes nothing and needs no permission, and says whether it
+    /// answered.
+    answers: fn() -> bool,
+    /// An answer that takes longer does not count. Also the pause before the next question.
+    patience: Duration,
 }
 
-pub(crate) static CORE_AUDIO: Server = Server::new();
-
-/// One run with a deadline. It ends with its drop, after a miss has set `stuck`.
 #[cfg(any(target_os = "macos", test))]
-struct InFlight<'a>(&'a Server);
+struct State {
+    health: Health,
+    /// The threads that may be inside the server now, those nobody waits for included.
+    inside: usize,
+    /// Whether a thread runs [`Server::wait_for_answer`].
+    asking: bool,
+}
 
 #[cfg(any(target_os = "macos", test))]
-impl Drop for InFlight<'_> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Health {
+    Answers,
+    /// A call missed its deadline.
+    Stuck,
+    /// A test found that the question about recording audio ran out with nobody answering it. Every
+    /// call came back, and Chromium found that none gets through to Core Audio any more.
+    StuckForGood,
+}
+
+/// A thread that may be inside the server. It lives on that thread and ends with it.
+#[cfg(any(target_os = "macos", test))]
+struct Inside(&'static Server);
+
+#[cfg(any(target_os = "macos", test))]
+impl Drop for Inside {
     fn drop(&mut self) {
-        self.0.in_flight.fetch_sub(1, Ordering::Release);
+        let mut state = self.0.lock();
+        state.inside -= 1;
+        self.0.ask_again(state);
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl Server {
-    pub(crate) const fn new() -> Server {
+    pub(crate) const fn new(answers: fn() -> bool, patience: Duration) -> Server {
         Server {
-            stuck: AtomicBool::new(false),
-            in_flight: AtomicUsize::new(0),
+            state: Mutex::new(State {
+                health: Health::Answers,
+                inside: 0,
+                asking: false,
+            }),
+            answers,
+            patience,
         }
     }
 
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn stuck(&self) -> bool {
-        self.stuck.load(Ordering::Relaxed)
+        self.lock().health != Health::Answers
     }
 
     pub(crate) fn unanswered(&self) -> bool {
-        // In this order: a run that is over has set `stuck` if it had to.
-        self.in_flight.load(Ordering::Acquire) > 0 || self.stuck()
+        let state = self.lock();
+        state.inside > 0 || state.health != Health::Answers
     }
 
-    /// Runs `work` with a deadline for each of its calls. Once one is missed, nothing more starts.
-    #[cfg(any(target_os = "macos", test))]
+    /// Runs `work` with a deadline for each of its calls. While the server is stuck, nothing
+    /// starts.
     pub(crate) fn bounded<T, Q, A>(
-        &self,
+        &'static self,
         work: impl FnOnce(&Calls<Q, A>) -> Result<T, TestError> + Send + 'static,
         answer: impl FnMut(Q) -> A,
     ) -> Result<T, TestError>
@@ -106,60 +153,151 @@ impl Server {
         Q: Send + 'static,
         A: Send + 'static,
     {
-        if self.stuck() {
-            return Err(TestError::NotAnswering);
-        }
-        self.in_flight.fetch_add(1, Ordering::Relaxed);
-        let _in_flight = InFlight(self);
-        let ended = match deadline::run(work, answer) {
+        let inside = {
+            let mut state = self.lock();
+            if state.health != Health::Answers {
+                return Err(TestError::NotAnswering);
+            }
+            state.inside += 1;
+            Inside(self)
+        };
+        let work = move |calls: &Calls<Q, A>| {
+            let _inside = inside;
+            work(calls)
+        };
+        match deadline::run(work, answer) {
+            Ok(Err(TestError::NotAnswering)) => {
+                let mut state = self.lock();
+                if state.health == Health::Answers {
+                    state.health = Health::StuckForGood;
+                }
+                Err(TestError::NotAnswering)
+            }
             Ok(ended) => ended,
             Err(Ended::Late(what, within)) => {
                 log::note("silencing", || {
                     format!("macOS did not answer within {within:?}: {what}")
                 });
+                let mut state = self.lock();
+                if state.health == Health::Answers {
+                    state.health = Health::Stuck;
+                }
+                // The thread may have come back before this.
+                self.ask_again(state);
                 Err(TestError::NotAnswering)
             }
             Err(Ended::Died) => Err(TestError::Backend("AudioMosh made a mistake".into())),
-        };
-        if matches!(ended, Err(TestError::NotAnswering)) {
-            self.stuck.store(true, Ordering::Relaxed);
         }
-        ended
     }
 
-    /// Runs `f`, which gives something back to the server, and waits for it `within` at most. Once
-    /// the server is stuck it does not wait: `f` is done whenever the server answers.
-    #[cfg(any(target_os = "macos", test))]
+    /// Runs `f`, which gives something back to the server, and waits for it `within` at most. Where
+    /// that cannot start, because the server is stuck or has no thread to spare, `f` runs on a
+    /// thread nobody waits for. It never runs, and is never dropped, on the caller's thread: either
+    /// could block there for good.
     pub(crate) fn let_go(
-        &self,
+        &'static self,
         what: &'static str,
         within: Duration,
         f: impl FnOnce() + Send + 'static,
     ) {
-        if self.stuck() {
-            let _ = std::thread::Builder::new().spawn(f);
-            return;
-        }
+        let waiting = Arc::new(Mutex::new(Some(f)));
+        let take =
+            |from: &Mutex<Option<_>>| from.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let started = Arc::clone(&waiting);
         let _ = self.bounded(
             move |calls: &Calls<Infallible, ()>| {
-                calls.clean_up(what, within, f);
+                if let Some(f) = take(&started) {
+                    calls.clean_up(what, within, f);
+                }
                 Ok(())
             },
             |never| match never {},
         );
+        let Some(f) = take(&waiting) else {
+            return;
+        };
+        // A spawn that fails drops its closure here, and with it only the wrapper: `f` leaks. What
+        // it holds then stays with the server until AudioMosh quits, which is better than a hang.
+        let f = ManuallyDrop::new(f);
+        self.lock().inside += 1;
+        let inside = Inside(self);
+        let spawned = std::thread::Builder::new().spawn(move || {
+            let _inside = inside;
+            ManuallyDrop::into_inner(f)();
+        });
+        if let Err(e) = spawned {
+            log::note("silencing", || format!("{what} waits for the quit: {e}"));
+        }
+    }
+
+    /// A server of a test, which lives as long as the test's threads may.
+    #[cfg(test)]
+    pub(crate) fn fake(answers: fn() -> bool) -> &'static Server {
+        Box::leak(Box::new(Server::new(answers, Duration::from_millis(50))))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inside(&self) -> usize {
+        self.lock().inside
+    }
+
+    /// Starts to ask a stuck server whether it answers, once no thread is inside it.
+    fn ask_again(&'static self, mut state: MutexGuard<'_, State>) {
+        if state.health != Health::Stuck || state.inside > 0 || state.asking {
+            return;
+        }
+        state.asking = true;
+        drop(state);
+        let asks = std::thread::Builder::new().spawn(|| self.wait_for_answer());
+        if asks.is_err() {
+            // It stays stuck until the next thread comes back, or AudioMosh quits.
+            self.lock().asking = false;
+        }
+    }
+
+    /// Asks until the server answers in time, which ends being stuck. A question that hangs keeps
+    /// the server stuck, and only this thread waits for it.
+    fn wait_for_answer(&'static self) {
+        loop {
+            let asked = Instant::now();
+            let answered = (self.answers)() && asked.elapsed() < self.patience;
+            let mut state = self.lock();
+            // The end of a tap went in meanwhile, and asks again when it comes back.
+            if state.inside > 0 {
+                state.asking = false;
+                return;
+            }
+            if answered {
+                state.health = Health::Answers;
+                state.asking = false;
+                drop(state);
+                log::note("silencing", || {
+                    "macOS answers again, so rooms and shares open again".into()
+                });
+                return;
+            }
+            drop(state);
+            std::thread::sleep(self.patience);
+        }
     }
 }
 
-/// Whether a call of this process missed its deadline, in a test or at a share's mute or end. Its
-/// thread may still wait inside Core Audio.
+/// Whether a call of this process missed its deadline, in a test or at a share's mute or end, and
+/// macOS has not answered since.
 pub fn stuck() -> bool {
-    CORE_AUDIO.stuck()
+    #[cfg(target_os = "macos")]
+    return CORE_AUDIO.stuck();
+    #[cfg(not(target_os = "macos"))]
+    false
 }
 
-/// Whether a thread may wait inside Core Audio now: a run with a deadline is not through, or one
-/// missed it.
+/// Whether a thread may wait inside Core Audio now: a run with a deadline is not through, or Core
+/// Audio is [`stuck`].
 pub fn unanswered() -> bool {
-    CORE_AUDIO.unanswered()
+    #[cfg(target_os = "macos")]
+    return CORE_AUDIO.unanswered();
+    #[cfg(not(target_os = "macos"))]
+    false
 }
 
 /// How the tap comes to be muted.
@@ -448,6 +586,8 @@ pub fn remove_left(uids: &Uids) -> Result<(), TestError> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering::Relaxed;
+
     use super::*;
 
     const LEVELS: Levels = Levels {
@@ -500,9 +640,33 @@ mod tests {
         }
     }
 
+    const SHORT: Duration = Duration::from_millis(50);
+    const LONG: Duration = Duration::from_secs(60);
+
+    fn wait_until(what: &str, done: impl Fn() -> bool) {
+        let end = Instant::now() + LONG;
+        while !done() {
+            assert!(Instant::now() < end, "never: {what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// A call that hangs until the sender is dropped, and misses its deadline.
+    fn miss(server: &'static Server) -> std::sync::mpsc::Sender<()> {
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        server.let_go("ending a tap", SHORT, move || {
+            let _ = released.recv();
+        });
+        release
+    }
+
+    fn runs(server: &'static Server) -> Result<(), TestError> {
+        server.bounded(|_: &Calls<(), ()>| Ok(()), |()| ())
+    }
+
     #[test]
     fn a_run_is_unanswered_until_it_is_through() {
-        let server = Server::new();
+        let server = Server::fake(|| false);
         let during = server.bounded(
             |calls: &Calls<(), bool>| Ok(calls.ask(())?),
             |()| server.unanswered(),
@@ -511,13 +675,18 @@ mod tests {
         assert!(!server.unanswered());
     }
 
+    /// What ends a tap holds the tap, so even its drop must not happen on the caller's thread.
     #[test]
     fn after_one_miss_nothing_more_starts_and_nothing_waits() {
-        let server = Server::new();
-        let (release, released) = std::sync::mpsc::channel::<()>();
-        server.let_go("ending a tap", Duration::from_millis(50), move || {
-            let _ = released.recv();
-        });
+        struct Tap(std::sync::mpsc::Sender<std::thread::ThreadId>);
+        impl Drop for Tap {
+            fn drop(&mut self) {
+                let _ = self.0.send(std::thread::current().id());
+            }
+        }
+
+        let server = Server::fake(|| false);
+        let release = miss(server);
         assert!(server.stuck() && server.unanswered());
         let next = server.bounded(
             |_: &Calls<(), ()>| -> Result<(), TestError> { panic!("it must not start") },
@@ -527,13 +696,65 @@ mod tests {
 
         let (hold, held) = std::sync::mpsc::channel::<()>();
         let (say, said) = std::sync::mpsc::channel();
-        server.let_go("ending another tap", Duration::from_secs(60), move || {
+        let tap = Tap(say);
+        server.let_go("ending another tap", LONG, move || {
             let _ = held.recv();
-            let _ = say.send("ended");
+            drop(tap);
         });
         assert!(said.try_recv().is_err(), "nobody waited for it");
         drop((release, hold));
-        assert_eq!(said.recv_timeout(Duration::from_secs(60)), Ok("ended"));
+        let ended_on = said.recv_timeout(LONG).unwrap();
+        assert_ne!(ended_on, std::thread::current().id());
+    }
+
+    #[test]
+    fn a_stuck_server_is_used_again_once_every_late_call_is_back_and_it_answers() {
+        static ANSWERS: AtomicBool = AtomicBool::new(true);
+        static ASKED: AtomicBool = AtomicBool::new(false);
+        let server = Server::fake(|| {
+            ASKED.store(true, Relaxed);
+            ANSWERS.load(Relaxed)
+        });
+        let first = miss(server);
+        // The end of another tap, which nobody waits for.
+        let second = miss(server);
+        drop(first);
+        wait_until("the first call is back", || server.inside() == 1);
+        std::thread::sleep(SHORT);
+        assert!(!ASKED.load(Relaxed), "asked while a call hangs");
+        assert!(server.stuck());
+
+        ANSWERS.store(false, Relaxed);
+        drop(second);
+        wait_until("it is asked", || ASKED.load(Relaxed));
+        std::thread::sleep(SHORT * 2);
+        assert!(server.stuck(), "the server did not answer");
+        assert!(matches!(runs(server), Err(TestError::NotAnswering)));
+
+        ANSWERS.store(true, Relaxed);
+        wait_until("it answers", || !server.stuck());
+        assert!(!server.unanswered());
+        assert!(runs(server).is_ok());
+
+        // And a later miss counts like the first.
+        let again = miss(server);
+        assert!(server.stuck());
+        drop(again);
+        wait_until("it answers once more", || !server.stuck());
+    }
+
+    #[test]
+    fn a_permission_question_left_open_is_not_waited_out() {
+        let server = Server::fake(|| true);
+        let left_open = server.bounded(
+            |_: &Calls<(), ()>| -> Result<(), TestError> { Err(TestError::NotAnswering) },
+            |()| (),
+        );
+        assert!(left_open.is_err());
+        server.let_go("ending a tap", LONG, || ());
+        wait_until("the tap ended", || server.inside() == 0);
+        std::thread::sleep(SHORT * 2);
+        assert!(server.stuck());
     }
 
     #[test]

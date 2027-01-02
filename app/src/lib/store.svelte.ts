@@ -419,6 +419,7 @@ class RoomStore {
         const h = this.handoff[e.source];
         if (!h) return; // a share that already stopped
         h.held = e.held;
+        if (e.trouble) this.toast(e.trouble);
         if (e.held !== "nothing" && !this.handoffExplained) this.handoffExplain = true;
       },
       // A room sends its songs as it opens, before the join returns, so they count in any phase.
