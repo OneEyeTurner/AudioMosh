@@ -863,6 +863,10 @@ async fn the_copy_comes_back_by_itself_when_a_discord_share_ends() {
         silent > Duration::from_millis(DISCORD_GONE_MS - 1_000),
         "{silent:?}"
     );
+    assert!(
+        started < Duration::from_millis(DISCORD_GONE_MS + 3_000),
+        "{started:?}"
+    );
     until_on(&s).await;
     s.close().await;
 }

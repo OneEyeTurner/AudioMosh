@@ -6,7 +6,7 @@ It takes about 25 minutes. Do the steps in order. Each says what you should hear
 
 ## Before you start
 
-- A build from `main` at or after `af2bc78` (#364), for you and your friend. Steps 14 to 17 read the figures that build added. Your friend needs nothing special: nothing new goes over the network.
+- A build from `main` that holds #370, for you and your friend. Step 10 needs it, and steps 14 to 17 read the figures #364 added. Your friend needs nothing special: nothing new goes over the network.
 - Discord open, both in a voice call, **no screen share with audio** yet.
 - Spotify playing a song with a clear beat, at full volume in Spotify itself.
 - Write down `wireplumber --version` and `pipewire --version`. The tests ran WirePlumber 0.4.17 and 0.5.21 on PipeWire 1.0.5. Yours is likely newer.
