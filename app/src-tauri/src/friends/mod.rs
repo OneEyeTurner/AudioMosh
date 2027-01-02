@@ -281,7 +281,10 @@ impl Rail {
 
     /// The way to the host of the room the rail shows as `key`. See [`view::door`].
     pub fn door(&self, key: &str) -> Option<Door> {
-        view::door(&self.0.seen.borrow(), &self.0.friends.borrow(), key)
+        // The friends first, as `follow_invites` borrows them: a writer that waits between two
+        // borrows taken in opposite orders would hold both readers for good.
+        let friends = self.0.friends.borrow();
+        view::door(&self.0.seen.borrow(), &friends, key)
     }
 
     /// What to dial for a join of the room `key` that the person asked for: the host's key
