@@ -511,6 +511,7 @@ async fn run(
     let sender = Arc::new(Mutex::new(Sender::new(rand::random())));
     let mut playing: Option<Playing> = None;
     let mut label: Option<String> = None;
+    let takes_stage = Arc::new(AtomicBool::new(true));
     // The entry the sources-full message last named, so a resent end does not print it again.
     let mut warned_full = None;
     loop {
@@ -616,12 +617,14 @@ async fn run(
                 let unplayable = Arc::new(AtomicBool::new(false));
                 let (id, n, file, bad) = (t.id, t.play, t.file.clone(), unplayable.clone());
                 let (own_ms, seek) = (own_ms.clone(), seek.clone());
+                let takes_stage = takes_stage.clone();
                 match Worker::spawn("mosh-queue", move |stop| {
                     let cells = Cells {
                         sent: &sent,
                         own_ms: &own_ms,
                         unplayable: &bad,
                         seek: &seek,
+                        takes_stage: &takes_stage,
                         stop,
                     };
                     play(&r, (id, n), &file, &sender, cells)
@@ -642,6 +645,7 @@ async fn run(
             }
             Head::Orphan => {}
             Head::NotMine => {
+                takes_stage.store(true, Ordering::Relaxed);
                 if label.take().is_some() {
                     room.intent(Intent::Unpublish(SourceId::QUEUE));
                 }
@@ -687,6 +691,8 @@ struct Cells<'a> {
     unplayable: &'a AtomicBool,
     /// See [`Queue::seek`].
     seek: &'a AtomicU64,
+    /// Set until a track of mine has begun since the stage was last not mine.
+    takes_stage: &'a AtomicBool,
     stop: &'a AtomicBool,
 }
 
@@ -752,6 +758,7 @@ fn play(
         own_ms,
         unplayable,
         seek,
+        takes_stage,
         stop,
     } = cells;
     // A seek asked for before this play is not for it.
@@ -794,19 +801,20 @@ fn play(
     // The track's frame where the chain began: a seek starts a new chain there.
     let mut from = 0;
     let (mut due, mut frame) = (Instant::now(), vec![0.0; FRAME_LEN]);
-    let mut send = |frame: &[f32]| {
-        let mut sender = sender.lock().unwrap_or_else(|e| e.into_inner());
-        sender.push(frame, &mut emit);
-    };
-    // A player does not sound the first packets of a stream it joins, so the track begins after them. They keep the
-    // pace of the track, because a player that came late to a burst of them would miss its opening.
-    for _ in 0..JOIN_PACKETS {
-        if stopped_before(due, stop) {
-            told.tell(room, None);
-            return;
+    // A player does not sound the first packets of a stream it joins, so a track that takes the stage begins after them.
+    // They keep the pace of the track, because a player that came late to a burst of them would miss its opening. Who
+    // heard my track before this one has a player in step, and would only hear a gap.
+    if takes_stage.load(Ordering::Relaxed) {
+        for _ in 0..JOIN_PACKETS {
+            if stopped_before(due, stop) {
+                told.tell(room, None);
+                return;
+            }
+            let mut sender = sender.lock().unwrap_or_else(|e| e.into_inner());
+            sender.push_silence(&mut emit);
+            due = next_due(due, Instant::now());
         }
-        send(&frame);
-        due = next_due(due, Instant::now());
+        takes_stage.store(false, Ordering::Relaxed);
     }
     loop {
         if stopped_before(due, stop) {
@@ -847,7 +855,10 @@ fn play(
         if !chain.frame(&mut read, &mut frame) {
             break;
         }
-        send(&frame);
+        sender
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(&frame, &mut emit);
         due = next_due(due, Instant::now());
     }
     told.tell(room, None);

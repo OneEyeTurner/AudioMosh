@@ -12,7 +12,7 @@ use std::f64::consts::{PI, TAU};
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
-use mosh_audio::codec::{FRAME_LEN, OpusDecoder};
+use mosh_audio::codec::{FRAME_LEN, JOIN_PACKETS, JOIN_PACKETS_VOICE, OpusDecoder};
 use mosh_audio::receive::{Mixer, StreamStats};
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
@@ -28,9 +28,6 @@ const FADE: usize = 5 * MS;
 const TARGET: usize = 10;
 /// A start after packets that never came rises for this long.
 const GAP_RISE: usize = 40 * MS;
-/// The most packets a listener who joins a stream waits for before it hears it: 60 ms. A queued track begins with as
-/// many frames of silence, so the wait costs none of the track.
-const WAIT: usize = 3;
 const KEY: StreamKey = StreamKey {
     member: MemberIdx(1),
     source: SourceId(0),
@@ -276,7 +273,7 @@ fn play<'a>(
     const SILENT: [u8; 3] = [0xfc, 0xff, 0xfe];
     let arrivals: Vec<_> = arrivals.into_iter().collect();
     let (block, &(seq, _)) = arrivals[0];
-    let silence: Vec<_> = (seq - WAIT as u32..seq)
+    let silence: Vec<_> = (seq - JOIN_PACKETS as u32..seq)
         .map(|seq| (seq, SILENT.to_vec()))
         .collect();
     let silence = silence.iter().map(|p| (block, p));
@@ -506,7 +503,7 @@ fn on_time(k: usize) -> usize {
 /// The packets a player kept to itself when its first sound is in this block, and packet 0 came in block 1.
 fn waited(block: usize) -> usize {
     let waited = (block - on_time(TARGET - 1)) / 2;
-    assert!(waited <= WAIT, "{waited} packets go unheard");
+    assert!(waited <= JOIN_PACKETS_VOICE, "{waited} packets go unheard");
     waited
 }
 
@@ -672,8 +669,19 @@ fn restarted(stream: &Stream, n: usize, judge: impl Fn(&[f32]) -> Added) -> Adde
 /// A listener who subscribes at packet `age`, as at a turn change: a new player with a new decoder.
 fn join_mid_stream(stream: &Stream, age: usize) -> Added {
     let arrivals = (stream.packets[age..].iter().enumerate()).map(|(k, p)| (on_time(k), p));
-    let heard = join(arrivals, 60, |_, _| ());
+    let heard = join(arrivals, 80, |_, _| ());
     heard.judge_last_start(stream.from(age + heard.waited()), FADE)
+}
+
+/// A join at packet `age` that loses the last packet of its wait.
+fn join_with_a_loss(stream: &Stream, age: usize) -> Added {
+    const LOST: usize = JOIN_PACKETS - 1;
+    let arrivals = (stream.packets[age..].iter().enumerate())
+        .filter(|(k, _)| *k != LOST)
+        .map(|(k, p)| (on_time(k), p));
+    let heard = join(arrivals, 80, |_, _| ());
+    // The packet after the lost one sounds, or ends the wait in its place.
+    best((1..=2).map(|n| heard.judge_last_start(stream.from(age + LOST + n), FADE)))
 }
 
 /// 70 packets never came, more than the buffer looks back over, so it started over and its decoder with it.
@@ -682,10 +690,10 @@ fn back_after_outage(stream: &Stream, age: usize) -> Added {
     let arrivals = (stream.packets.iter().enumerate())
         .filter(|(k, _)| !(age..back).contains(k))
         .map(|(k, p)| (on_time(k), p));
-    let heard = play(arrivals, on_time(back) + 60, |_, _| ());
+    let heard = play(arrivals, on_time(back) + 80, |_, _| ());
     assert_eq!((heard.underruns, heard.lost), (1, 0));
     best(
-        (back..=back + WAIT)
+        (back..=back + JOIN_PACKETS_VOICE)
             .map(|n| restarted(stream, n, |clean| heard.judge_last_start(clean, GAP_RISE))),
     )
 }
@@ -698,7 +706,7 @@ fn hand_over(old: &Stream, next: &Stream, age: usize) -> Added {
     let start = Cell::new(None);
     let arrivals = old.packets.iter().enumerate();
     let arrivals = arrivals.map(|(k, p)| (on_time(k), p));
-    let heard = play(arrivals, SWITCH + 60, |b, mixer| {
+    let heard = play(arrivals, SWITCH + 80, |b, mixer| {
         if b == SWITCH {
             mixer.subscribe(&[NEXT]);
         }
@@ -724,8 +732,8 @@ fn hand_over(old: &Stream, next: &Stream, age: usize) -> Added {
     judge(&heard.out, &stage, switch - 40 * MS..at + 200 * MS)
 }
 
-/// A track begins after `before`, which its owner's encoder coded too. It sends `WAIT` frames of silence first, as the
-/// queue does, and the listener gets every packet from those on.
+/// A track begins after `before`, which its owner's encoder coded too. It sends `JOIN_PACKETS` frames of silence first, as
+/// the queue does, and the listener gets every packet from those on.
 struct Opening {
     stream: Stream,
     added: Added,
@@ -735,9 +743,14 @@ impl Opening {
     fn new(before: Option<Signal>, track: Signal) -> Self {
         const OLD: usize = 100;
         let before = before.map_or(Vec::new(), |s| s.mono(OLD * FRAME_SAMPLES));
-        let silence = [0.0; WAIT * FRAME_SAMPLES];
-        let track = track.mono(50 * FRAME_SAMPLES);
-        let stream = Stream::sent(&[&before[..], &silence, &track].concat());
+        let (mut sender, mut packets) = (Sender::new(7), Vec::new());
+        let mut emit = |seq, p: &[u8]| packets.push((seq, p.to_vec()));
+        sender.push(&stereo(&before), &mut emit);
+        for _ in 0..JOIN_PACKETS {
+            sender.push_silence(&mut emit);
+        }
+        sender.push(&stereo(&track.mono(50 * FRAME_SAMPLES)), &mut emit);
+        let stream = Stream::of(packets);
         let first = before.len() / FRAME_SAMPLES;
         let arrivals = stream.packets[first..].iter().enumerate();
         let heard = join(arrivals.map(|(k, p)| (on_time(k), p)), 60, |_, _| ());
@@ -1026,16 +1039,20 @@ fn a_new_encoder_under_the_same_key_starts_clean() {
     }
 }
 
-/// Holds a run of joins to `bounds`. Which packets lean on which is the encoder's choice and differs between builds, so
-/// one in ten may leave a trace, but none may play over the level.
-fn assert_clean_joins(what: &str, bounds: &Bounds, joins: &[(usize, Added)]) {
+/// Holds a run of joins to `bounds`. Only a voice may leave a trace, at one join in twelve and never over the level: one in
+/// 19 did of 939, and no longer wait changes that, since two decoders of hybrid packets never agree to the last bit.
+fn assert_clean_joins(signal: Signal, bounds: &Bounds, joins: &[(usize, Added)]) {
+    let allowed = match signal {
+        Signal::Voice => joins.len() / 12,
+        _ => 0,
+    };
     let traces: Vec<_> = (joins.iter())
         .filter(|(_, a)| !bounds.keeps_level(a) || !bounds.has_no_click(a))
         .collect();
     let over = joins.iter().find(|(_, a)| a.peak > bounds.0.peak);
     assert!(
-        over.is_none() && 10 * traces.len() <= joins.len(),
-        "{what}: {} of {} joins are not clean, and the first over the level is {over:.2?}: {traces:.2?}, at most {:.2?}",
+        over.is_none() && traces.len() <= allowed,
+        "{signal:?}: {} of {} joins are not clean, and the first over the level is {over:.2?}: {traces:.2?}, at most {:.2?}",
         traces.len(),
         joins.len(),
         bounds.0
@@ -1050,22 +1067,59 @@ fn ages() -> impl Iterator<Item = usize> {
 #[test]
 fn a_listener_who_joins_mid_stream_hears_a_clean_start() {
     for signal in SIGNALS {
-        let stream = Stream::sent(&signal.mono(225 * FRAME_SAMPLES));
-        let joins: Vec<_> = ages().map(|n| (n, join_mid_stream(&stream, n))).collect();
-        assert_clean_joins(&format!("{signal:?}"), &Bounds::of(&stream), &joins);
+        // A voice may leave a trace now and then, so it takes more joins to tell how often.
+        let ages: Vec<usize> = if signal == Signal::Voice {
+            (1..640).step_by(4).collect()
+        } else {
+            ages().collect()
+        };
+        let stream = Stream::sent(&signal.mono((ages[ages.len() - 1] + 45) * FRAME_SAMPLES));
+        let joins = ages.iter().map(|&n| (n, join_mid_stream(&stream, n)));
+        let joins: Vec<_> = joins.collect();
+        assert_clean_joins(signal, &Bounds::of(&stream), &joins);
     }
 }
 
-/// The rise of 40 ms after a gap hides what a join adds to most signals, and a sender that codes packets alone leaves
-/// little of it. These two from an older sender show it.
+/// Every packet more is 20 ms in which a listener who joins hears nothing.
+#[test]
+fn a_join_waits_as_long_as_the_mode_of_the_stream_needs() {
+    for (signal, wait) in [
+        (Signal::Music, JOIN_PACKETS),
+        (Signal::Voice, JOIN_PACKETS_VOICE),
+    ] {
+        let stream = Stream::sent(&signal.mono(160 * FRAME_SAMPLES));
+        let arrivals = stream.packets[100..].iter().enumerate();
+        let heard = join(arrivals.map(|(k, p)| (on_time(k), p)), 60, |_, _| ());
+        assert_eq!(heard.waited(), wait, "{signal:?}");
+    }
+}
+
+/// The decoder makes something up for a packet that never came, and that puts it in step with nothing.
+#[test]
+fn a_join_that_loses_a_packet_waits_for_one_more() {
+    for signal in [Signal::Music, Signal::Kick] {
+        let stream = Stream::sent(&signal.mono(225 * FRAME_SAMPLES));
+        let joins = (60..190).step_by(7);
+        let joins: Vec<_> = joins.map(|n| (n, join_with_a_loss(&stream, n))).collect();
+        assert_clean_joins(signal, &Bounds::of(&stream), &joins);
+    }
+}
+
+/// The rise of 40 ms after a gap hides what a join adds to most signals. These show it.
 #[test]
 fn a_stream_back_after_a_long_outage_starts_clean() {
-    for signal in [Signal::Tone(880.0), Signal::Tone(3_000.0)] {
-        let stream = Stream::new(signal, 300, 7);
+    let sent = |signal: Signal| Stream::sent(&signal.mono(300 * FRAME_SAMPLES));
+    let (low, high) = (Signal::Tone(880.0), Signal::Tone(3_000.0));
+    for (signal, stream) in [
+        (low, Stream::new(low, 300, 7)),
+        (high, Stream::new(high, 300, 7)),
+        (low, sent(low)),
+        (Signal::Music, sent(Signal::Music)),
+    ] {
         // It can only run dry once it sounds.
         let joins = ages().step_by(3).map(|n| n + TARGET + 2);
         let joins: Vec<_> = joins.map(|n| (n, back_after_outage(&stream, n))).collect();
-        assert_clean_joins(&format!("{signal:?}"), &Bounds::of(&stream), &joins);
+        assert_clean_joins(signal, &Bounds::of(&stream), &joins);
     }
 }
 
@@ -1075,7 +1129,7 @@ fn a_hand_over_to_a_running_stream_is_clean() {
     for signal in [Signal::Music, Signal::Voice, Signal::Kick] {
         let next = Stream::sent(&signal.mono(225 * FRAME_SAMPLES));
         let joins: Vec<_> = ages().map(|n| (n, hand_over(&old, &next, n))).collect();
-        assert_clean_joins(&format!("{signal:?}"), &Bounds::of(&next), &joins);
+        assert_clean_joins(signal, &Bounds::of(&next), &joins);
     }
 }
 

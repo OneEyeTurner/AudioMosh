@@ -14,7 +14,7 @@ use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Adjustable, Async, FixedAsync, Resampler};
 use thiserror::Error;
 
-use crate::codec::{FRAME_LEN, JOIN_PACKETS, OpusDecoder};
+use crate::codec::{FRAME_LEN, OpusDecoder, join_packets};
 use crate::effects::Limiter;
 use crate::levels::{Analyzer, Levels};
 use crate::loudness::METER_MAKEUP_DB;
@@ -123,8 +123,8 @@ pub struct StreamStats {
 pub struct StreamPlayer {
     jitter: JitterBuffer,
     decoder: OpusDecoder,
-    /// Packets to decode unheard before the decoder is in step with the encoder.
-    unheard: usize,
+    /// The packets the decoder has heard of a stream it joined, until it is in step with the encoder. None of them sounds.
+    joining: Option<usize>,
     /// Interleaved 48 kHz stereo, oldest first.
     queue: VecDeque<f32>,
     /// What would have played next where the packets being skipped begin. It fades into the next frame that plays.
@@ -169,7 +169,7 @@ impl StreamPlayer {
         Ok(Self {
             jitter: JitterBuffer::new(whole_packets(TARGET_FRAMES)),
             decoder: OpusDecoder::new()?,
-            unheard: JOIN_PACKETS,
+            joining: Some(0),
             queue: VecDeque::with_capacity((TARGET_FRAMES + 2 * FRAME_SAMPLES) * CHANNELS),
             tail: None,
             rise: SPLICE_FRAMES,
@@ -253,7 +253,7 @@ impl StreamPlayer {
     /// Decodes until the queue holds the cap plus one frame, or the jitter buffer has nothing ready. The decoder also
     /// hears the packets a skip leaves out, at most [`SETTLE`](mosh_core::playout::SETTLE) and one of them, because
     /// each packet says only how the sound moved on from the one before. For the same reason the first
-    /// [`JOIN_PACKETS`] of a stream stay out of the queue: most listeners join one that is already under way.
+    /// [`join_packets`] of a stream stay out of the queue: most listeners join one that is already under way.
     fn decode_ahead(&mut self) {
         while self.queue.len() / CHANNELS < (self.cap as usize + 1) * FRAME_SAMPLES {
             let queued = (self.queue.len() / CHANNELS / FRAME_SAMPLES) as u32;
@@ -270,14 +270,23 @@ impl StreamPlayer {
                     self.decoder.reset().and(concealed)
                 }
             };
+            let unheard = self.joining.is_some();
+            // What the decoder made up for a lost packet brings it no closer.
+            if let Some(heard) = &mut self.joining
+                && let Next::Packet(p) | Next::Skipped(Some(p)) = &next
+                && decoded.is_ok()
+            {
+                *heard += 1;
+                if *heard >= join_packets(p) {
+                    self.joining = None;
+                }
+            }
             if decoded.is_err() {
                 // A corrupt packet still owns its 20 ms slot. Keep the timeline with concealment, else silence.
                 if self.decoder.conceal(&mut self.pcm).is_err() {
                     self.pcm.fill(0.0);
                 }
             }
-            let in_step = self.unheard == 0;
-            self.unheard = self.unheard.saturating_sub(1);
             if matches!(next, Next::Skipped(_) | Next::Resync) {
                 let begin = self.pcm.first_chunk().expect("a frame is 20 ms");
                 self.tail.get_or_insert(*begin);
@@ -286,11 +295,11 @@ impl StreamPlayer {
                 }
                 // While the stream sounds, only a new encoder jumps this far, and a reset decoder is in step with it.
                 if !self.playing && next == Next::Resync {
-                    self.unheard = JOIN_PACKETS;
+                    self.joining = Some(0);
                 }
                 continue;
             }
-            if !in_step {
+            if unheard {
                 continue;
             }
             if let Some(tail) = self.tail.take()
@@ -593,6 +602,7 @@ impl Mixer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codec::JOIN_PACKETS_VOICE;
     use crate::codec::testutil::*;
     use crate::levels::BANDS;
     use crate::send::Sender;
@@ -686,9 +696,9 @@ mod tests {
         let mut mixer = keyed_mixer();
         let out = run(&mut mixer, &packets(520, 0.05, 60.0, 7), 1000);
         let first = out.iter().position(|&s| s != 0.0).expect("audio played");
-        // Prebuffer is about 200 ms, after 60 ms for the decoder alone.
+        // Prebuffer is about 200 ms, after 240 ms for the decoder alone, and as much again as the packets lost there.
         assert!(
-            (10_600..14_600).contains(&first),
+            (18_500..22_500).contains(&first),
             "started at sample {first}"
         );
         let play = &out[first..];
@@ -708,7 +718,7 @@ mod tests {
         // Feed 1 s of audio and let the stream starve, then deliver the rest at once.
         let out = run(&mut mixer, &pkts[..50], 300);
         assert!(out[..7_000].iter().all(|&s| s == 0.0));
-        assert!(out[8_000..15_000].iter().any(|&s| s != 0.0));
+        assert!(out[18_000..25_000].iter().any(|&s| s != 0.0));
         assert_eq!(mixer.stats()[0].1.underruns, 1);
         assert_eq!(*out.last().unwrap(), 0.0);
         let late: Vec<_> = pkts[50..]
@@ -817,7 +827,8 @@ mod tests {
 
     #[test]
     fn a_stream_whose_every_other_packet_comes_late_still_starts() {
-        // Sequences still in flight hold no audio yet, so the start must not count them as buffered.
+        // Sequences still in flight hold no audio yet, so the start must not count them as buffered. Late ones are lost to
+        // a stream that is silent yet, and bring the decoder no closer to being in step.
         for extra in [70.0, 90.0] {
             let mut pkts = packets(300, 0.0, 0.0, 1);
             for p in pkts.iter_mut().filter(|p| p.1 % 2 == 0) {
@@ -832,7 +843,7 @@ mod tests {
                 .map(|i| i * 1000 / RATE as usize);
             let underruns = mixer.stats()[0].1.underruns;
             assert!(
-                start_ms.is_some_and(|ms| ms <= 360) && underruns == 0,
+                start_ms.is_some_and(|ms| ms <= 640) && underruns == 0,
                 "even packets {extra} ms late: first sound at {start_ms:?} ms, underruns {underruns}"
             );
         }
@@ -1205,7 +1216,7 @@ mod tests {
     fn two_mixers_mid_tone(pkts: &[Packet]) -> [(Mixer, usize); 2] {
         std::array::from_fn(|_| {
             let (mut mixer, mut rendered) = (keyed_mixer(), 0);
-            render_tones(&mut mixer, &[(KEY, pkts)], &mut rendered, 40);
+            render_tones(&mut mixer, &[(KEY, pkts)], &mut rendered, 60);
             (mixer, rendered)
         })
     }
@@ -1281,7 +1292,7 @@ mod tests {
 
     #[test]
     fn a_flood_of_subscriptions_keeps_the_fading_players_bounded() {
-        let pkts = tone(440.0, 12 + JOIN_PACKETS);
+        let pkts = tone(440.0, 12 + JOIN_PACKETS_VOICE);
         let many: Vec<StreamKey> = (0..MAX_SUBSCRIPTIONS)
             .map(|i| StreamKey {
                 member: MemberIdx((i / 8) as u8),
@@ -1406,13 +1417,13 @@ mod tests {
             let block = p.render(&mut out)?.to_vec();
             Some((block, out.clone()))
         };
-        for b in 0..40 {
+        for b in 0..60 {
             block_at(&mut p, b);
         }
         p.set_gain(0.25);
         let mut gains = Vec::new();
         for b in 0..5 {
-            let (block, mixed) = block_at(&mut p, 40 + b).expect("playing");
+            let (block, mixed) = block_at(&mut p, 60 + b).expect("playing");
             for f in 0..block.len() / CHANNELS {
                 if block[f * CHANNELS].abs() > 0.2 {
                     let at = b * p.block_frames + f;
@@ -1533,9 +1544,9 @@ mod tests {
         let out = run(&mut mixer, &packets(100, 0.0, 0.0, 4), 100);
         let first = out.iter().position(|&s| s != 0.0).expect("audio played");
         // The 15th packet the decoder does not keep to itself fills 300 ms and arrives in the block that
-        // ends at 360 ms: sample 15 435 at 44.1 kHz. The default target starts near 11 000.
+        // ends at 540 ms: sample 23 373 at 44.1 kHz. The default target starts near 19 000.
         assert!(
-            (14_900..16_300).contains(&first),
+            (22_900..24_300).contains(&first),
             "started at sample {first}"
         );
     }
