@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(target_os = "linux")]
 use mosh_core::monitor::Refusal;
 
 #[cfg(any(not(target_os = "linux"), test))]
