@@ -139,6 +139,10 @@ export const ModeNotice = {
   name: "Mode: Someone Changed It",
 };
 
+/** The fullest bar a host has: the invite link, its menu and the open-link chip. The smoke run checks it stays one row at 1100 px. */
+export const HostOpenLink = screen(
+  inRoom({}, { gate: { invites: [{ id: 2, label: null, createdMs: Date.now() - 60_000, expiresMs: null, onePerson: false, uses: 0, approval: false }], knocks: [], known: 2 } }),
+);
 export const Crew = screen(inRoom(), inRoomClick("crew-button"));
 /** Ada and Cleo signed in with Discord, and the host checked their passes. Bix and Dot did not. Cleo's name is cut short and keeps its mark. */
 export const CrewVerified = screen(

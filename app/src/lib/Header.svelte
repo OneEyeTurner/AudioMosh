@@ -55,7 +55,7 @@
   {#if discordWords}<span class="sr-only" role="status" id="discord-said" data-testid="discord-said">{discordWords.lead} {discordWords.rest}</span>{/if}
   {#if !narrow}{@render audio()}{/if}
   <CrewButton />
-  <button class="btn" data-testid="invite-friends-open" aria-haspopup="dialog" onclick={() => (store.inviteFriendsOpen = true)}><Icon name="users" /><span class="wide">Invite friends</span></button>
+  <button class="btn" data-testid="invite-friends-open" aria-haspopup="dialog" title="Invite friends" onclick={() => (store.inviteFriendsOpen = true)}><Icon name="users" /><span class={isHost ? "wide roomy" : "wide"}>Invite friends</span></button>
   {#if isHost}
     <div class="invite" use:pop.box={"invite"}>
       <button class="btn" data-testid="copy-invite" onclick={() => void store.copyInvite()}><Icon name="link" /><span class="wide">Copy invite link</span></button>
@@ -113,6 +113,14 @@
   .confirm { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; font-size: 13px; }
   @media (max-width: 719px) {
     .audio { flex: 1 1 100%; max-width: none; margin-left: 0; }
+  }
+  /* A host's bar also holds the invite link and its chip: under 1280 px the words would wrap it,
+     and your audio gives up width before a control moves to a second row. */
+  @media (min-width: 720px) and (max-width: 1279px) {
+    .audio { flex-basis: 120px; }
+  }
+  @media (max-width: 1279px) {
+    .roomy { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
   }
   @media (max-width: 999px) {
     .wide { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }

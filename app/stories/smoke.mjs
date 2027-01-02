@@ -105,6 +105,25 @@ if (missing.length || !invoked.size) failures.push({ id: "commands", problems: [
   console.log(`${problems.length ? "FAIL" : "ok  "} screen to screen`);
 }
 
+// A host's bar that wraps takes the open space under a one-row room, where the saucers fly.
+{
+  const page = await browser.newPage({ viewport: { width: 1100, height: 720 } });
+  const problems = [];
+  watch(page, problems);
+  try {
+    await page.goto(`${base}/iframe.html?id=screens-room--host-open-link&viewMode=story`);
+    await finished(page, "screens-room--host-open-link");
+    await page.getByTestId("open-links").waitFor({ timeout: 10_000 });
+    const tops = await page.locator(".header > *").evaluateAll((els) => [...new Set(els.filter((el) => el.getBoundingClientRect().width > 0).map((el) => Math.round(el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2)))]);
+    if (tops.length !== 1) problems.push(`the bar's controls sit on ${tops.length} rows at 1100 px: ${tops.join(", ")}`);
+  } catch (e) {
+    problems.push(e.message);
+  }
+  await page.close();
+  if (problems.length) failures.push({ id: "host bar in one row", problems });
+  console.log(`${problems.length ? "FAIL" : "ok  "} host bar in one row`);
+}
+
 await browser.close();
 server.close();
 console.log(`\n${stories.length} stories, ${invoked.size} commands, pictures in ${shots}`);
