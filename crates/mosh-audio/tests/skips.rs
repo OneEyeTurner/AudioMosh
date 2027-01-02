@@ -1,4 +1,4 @@
-//! What a listener hears where the jitter buffer leaves packets out (#365).
+//! What a listener hears where the jitter buffer leaves packets out (#365), and where it joins a stream (#372).
 //!
 //! Each run is held against the best a skip can sound: two clean decodes of the same packets, joined
 //! by a 5 ms crossfade, or faded in over 5 ms from silence. `Added` says what the receiver put on top,
@@ -7,15 +7,16 @@
 //! it does not.
 //! `cargo test -p mosh-audio --test skips -- --ignored --nocapture` prints the figures per signal.
 
+use std::cell::Cell;
 use std::f64::consts::{PI, TAU};
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
 use mosh_audio::codec::{FRAME_LEN, OpusDecoder};
-use mosh_audio::receive::Mixer;
+use mosh_audio::receive::{Mixer, StreamStats};
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
-use mosh_core::wire::{CHANNELS, FRAME_SAMPLES};
+use mosh_core::wire::{CHANNELS, FRAME_SAMPLES, MAX_OPUS_PAYLOAD};
 use realfft::{RealFftPlanner, RealToComplex};
 
 const RATE: usize = 48_000;
@@ -27,8 +28,16 @@ const FADE: usize = 5 * MS;
 const TARGET: usize = 10;
 /// A start after packets that never came rises for this long.
 const GAP_RISE: usize = 40 * MS;
+/// The most packets a listener who joins a stream waits for before it hears it: 60 ms. A queued track begins with as
+/// many frames of silence, so the wait costs none of the track.
+const WAIT: usize = 3;
 const KEY: StreamKey = StreamKey {
     member: MemberIdx(1),
+    source: SourceId(0),
+};
+/// The stream that takes the stage from `KEY`.
+const NEXT: StreamKey = StreamKey {
+    member: MemberIdx(2),
     source: SourceId(0),
 };
 
@@ -157,6 +166,10 @@ impl Signal {
     }
 }
 
+fn stereo(mono: &[f32]) -> Vec<f32> {
+    mono.iter().flat_map(|&s| [s; CHANNELS]).collect()
+}
+
 /// A signal's packets, and what a decoder that got every one of them plays.
 struct Stream {
     packets: Vec<(u32, Vec<u8>)>,
@@ -164,14 +177,39 @@ struct Stream {
 }
 
 impl Stream {
+    /// As senders coded it before #372: every packet leans on the one before. Rooms still hold such senders, and a skip
+    /// does the most harm in their streams.
     fn new(signal: Signal, frames: usize, first_seq: u32) -> Self {
-        let pcm: Vec<f32> = signal
-            .mono(frames * FRAME_SAMPLES)
-            .iter()
-            .flat_map(|&s| [s; CHANNELS])
-            .collect();
-        let (mut sender, mut packets) = (Sender::new(first_seq), Vec::new());
-        sender.push(&pcm, |seq, p| packets.push((seq, p.to_vec())));
+        let mut encoder = opus::Encoder::new(
+            RATE as u32,
+            opus::Channels::Stereo,
+            opus::Application::Audio,
+        )
+        .unwrap();
+        encoder
+            .set_bitrate(opus::Bitrate::Bits(128_000))
+            .and_then(|()| encoder.set_inband_fec(true))
+            .and_then(|()| encoder.set_packet_loss_perc(5))
+            .unwrap();
+        let pcm = stereo(&signal.mono(frames * FRAME_SAMPLES));
+        let frames = pcm.as_chunks::<FRAME_LEN>().0.iter();
+        let code = |(seq, frame): (u32, &[f32; FRAME_LEN])| {
+            let mut payload = vec![0; MAX_OPUS_PAYLOAD];
+            let len = encoder.encode_float(frame, &mut payload).unwrap();
+            payload.truncate(len);
+            (seq, payload)
+        };
+        Self::of((first_seq..).zip(frames).map(code).collect())
+    }
+
+    /// As `Sender` codes it.
+    fn sent(mono: &[f32]) -> Self {
+        let (mut sender, mut packets) = (Sender::new(7), Vec::new());
+        sender.push(&stereo(mono), |seq, p| packets.push((seq, p.to_vec())));
+        Self::of(packets)
+    }
+
+    fn of(packets: Vec<(u32, Vec<u8>)>) -> Self {
         let (mut decoder, mut frame) = (OpusDecoder::new().unwrap(), [0.0; FRAME_LEN]);
         let mut clean = Vec::new();
         for (_, p) in &packets {
@@ -605,7 +643,86 @@ fn restarted(stream: &Stream, n: usize, judge: impl Fn(&[f32]) -> Added) -> Adde
 fn join_mid_stream(stream: &Stream, age: usize) -> Added {
     let arrivals = (stream.packets[age..].iter().enumerate()).map(|(k, p)| (on_time(k), p));
     let heard = play(arrivals, 60, |_, _| ());
-    heard.judge_last_start(stream.from(age), FADE)
+    assert!(heard.last_start() <= on_time(TARGET + WAIT - 1) * BLOCK);
+    joined(stream, age, &heard)
+}
+
+/// Judges the last start against one in step with the encoder, at whichever packet of the wait from `first` on it fell.
+fn joined(stream: &Stream, first: usize, heard: &Heard) -> Added {
+    best((first..=first + WAIT).map(|n| heard.judge_last_start(stream.from(n), FADE)))
+}
+
+/// 70 packets never came, more than the buffer looks back over, so it started over and its decoder with it.
+fn back_after_outage(stream: &Stream, age: usize) -> Added {
+    let back = age + 70;
+    let arrivals = (stream.packets.iter().enumerate())
+        .filter(|(k, _)| !(age..back).contains(k))
+        .map(|(k, p)| (on_time(k), p));
+    let heard = play(arrivals, on_time(back) + 60, |_, _| ());
+    assert_eq!((heard.underruns, heard.lost), (1, 0));
+    best(
+        (back..=back + WAIT)
+            .map(|n| restarted(stream, n, |clean| heard.judge_last_start(clean, GAP_RISE))),
+    )
+}
+
+/// `next` takes the stage from `old` when it is `age` packets old: the old stream fades over 20 ms, and the new one
+/// starts once its buffer holds enough. Judged from before the switch to after the start.
+fn hand_over(old: &Stream, next: &Stream, age: usize) -> Added {
+    const SWITCH: usize = 70;
+    const FADES: usize = 20 * MS;
+    let start = Cell::new(None);
+    let arrivals = old.packets.iter().enumerate();
+    let arrivals = arrivals.map(|(k, p)| (on_time(k), p));
+    let heard = play(arrivals, SWITCH + 60, |b, mixer| {
+        if b == SWITCH {
+            mixer.subscribe(&[NEXT]);
+        }
+        if b >= SWITCH && (b - SWITCH) % 2 == 1 {
+            let (seq, p) = &next.packets[age + (b - SWITCH) / 2];
+            mixer.push_packet(NEXT, *seq, p.clone());
+        }
+        let sounds = |(k, s): &(StreamKey, StreamStats)| *k == NEXT && s.blocks > 0;
+        if start.get().is_none() && mixer.stats().iter().any(sounds) {
+            start.set(Some(b - 1));
+        }
+    });
+    let first = heard.sounded.iter().position(|s| *s).unwrap() * BLOCK;
+    let (switch, start) = (SWITCH * BLOCK, start.get().expect("it starts") * BLOCK);
+    best((age..=age + WAIT).map(|n| {
+        let mut stage = splice(None, first, old.from(0), FADE);
+        stage.truncate(switch + FADES);
+        for (i, s) in stage[switch..].iter_mut().enumerate() {
+            *s *= 1.0 - i as f32 / FADES as f32;
+        }
+        stage.resize(start, 0.0);
+        stage.extend(splice(None, 0, next.from(n), FADE));
+        judge(&heard.out, &stage, switch - 40 * MS..start + 200 * MS)
+    }))
+}
+
+/// A track begins after `before`, which its owner's encoder coded too. It sends `WAIT` frames of silence first, as the
+/// queue does, and the listener gets every packet from those on.
+struct Opening {
+    stream: Stream,
+    added: Added,
+}
+
+impl Opening {
+    fn new(before: Option<Signal>, track: Signal) -> Self {
+        const OLD: usize = 100;
+        let before = before.map_or(Vec::new(), |s| s.mono(OLD * FRAME_SAMPLES));
+        let silence = [0.0; WAIT * FRAME_SAMPLES];
+        let track = track.mono(50 * FRAME_SAMPLES);
+        let stream = Stream::sent(&[&before[..], &silence, &track].concat());
+        let first = before.len() / FRAME_SAMPLES;
+        let arrivals = stream.packets[first..].iter().enumerate();
+        let heard = play(arrivals.map(|(k, p)| (on_time(k), p)), 60, |_, _| ());
+        // A player that does not wait plays the silence too, and then the track. One that waits longer than the
+        // silence lasts fits none of these.
+        let added = joined(&stream, first, &heard);
+        Self { stream, added }
+    }
 }
 
 /// The listener's buffer target moves from 200 ms to `to_ms` while the stream sounds. Each half
@@ -875,6 +992,72 @@ fn a_new_encoder_under_the_same_key_starts_clean() {
     }
 }
 
+/// Holds a run of joins to `bounds`. Which packets lean on which is the encoder's choice and differs between builds, so
+/// one in ten may leave a trace, but none may play over the level.
+fn assert_clean_joins(what: &str, bounds: &Bounds, joins: &[(usize, Added)]) {
+    let traces: Vec<_> = (joins.iter())
+        .filter(|(_, a)| !bounds.keeps_level(a) || !bounds.has_no_click(a))
+        .collect();
+    let over = joins.iter().find(|(_, a)| a.peak > bounds.0.peak);
+    assert!(
+        over.is_none() && 10 * traces.len() <= joins.len(),
+        "{what}: {} of {} joins are not clean, and the first over the level is {over:.2?}: {traces:.2?}, at most {:.2?}",
+        traces.len(),
+        joins.len(),
+        bounds.0
+    );
+}
+
+/// Ages from a stream's second packet to past the point where every signal but the voice is out of hybrid mode.
+fn ages() -> impl Iterator<Item = usize> {
+    (1..190).step_by(7)
+}
+
+#[test]
+fn a_listener_who_joins_mid_stream_hears_a_clean_start() {
+    for signal in SIGNALS {
+        let stream = Stream::sent(&signal.mono(225 * FRAME_SAMPLES));
+        let joins: Vec<_> = ages().map(|n| (n, join_mid_stream(&stream, n))).collect();
+        assert_clean_joins(&format!("{signal:?}"), &Bounds::of(&stream), &joins);
+    }
+}
+
+#[test]
+fn a_stream_back_after_a_long_outage_starts_clean() {
+    for signal in SIGNALS {
+        let stream = Stream::sent(&signal.mono(300 * FRAME_SAMPLES));
+        // It can only run dry once it sounds.
+        let joins = ages().map(|n| n + TARGET + 2);
+        let joins: Vec<_> = joins.map(|n| (n, back_after_outage(&stream, n))).collect();
+        assert_clean_joins(&format!("{signal:?}"), &Bounds::of(&stream), &joins);
+    }
+}
+
+#[test]
+fn a_hand_over_to_a_running_stream_is_clean() {
+    let old = Stream::sent(&Signal::Tone(440.0).mono(80 * FRAME_SAMPLES));
+    for signal in [Signal::Music, Signal::Voice, Signal::Kick] {
+        let next = Stream::sent(&signal.mono(225 * FRAME_SAMPLES));
+        let joins: Vec<_> = ages().map(|n| (n, hand_over(&old, &next, n))).collect();
+        assert_clean_joins(&format!("{signal:?}"), &Bounds::of(&next), &joins);
+    }
+}
+
+/// What an owner's encoder coded before a track: nothing, or another track.
+const BEFORE: [Option<Signal>; 3] = [None, Some(Signal::Music), Some(Signal::Voice)];
+
+/// A listener who waits longer than the silence lasts misses some of the track, and that reads as far too quiet.
+#[test]
+fn a_track_heard_from_its_first_packet_opens_whole_and_clean() {
+    for before in BEFORE {
+        for signal in SIGNALS {
+            let Opening { stream, added } = Opening::new(before, signal);
+            let what = format!("after {before:?}");
+            Bounds::of(&stream).assert_nothing_added(signal, &what, added);
+        }
+    }
+}
+
 /// `cargo test -p mosh-audio --test skips -- --ignored --nocapture`
 #[test]
 #[ignore]
@@ -932,8 +1115,19 @@ fn report() {
         println!("  burst {burst:.2} times the peak");
         show("new encoder", each(&|age| new_encoder(&stream, age, &next)));
         show(
-            "joins mid-stream",
+            "joins an older sender",
             each(&|age| join_mid_stream(&stream, age)),
+        );
+        let sent = Stream::sent(&signal.mono(240 * FRAME_SAMPLES));
+        println!("  bounds, this sender {:.2?}", Bounds::of(&sent).0);
+        let old = Stream::sent(&Signal::Tone(440.0).mono(80 * FRAME_SAMPLES));
+        show("joins mid-stream", each(&|n| join_mid_stream(&sent, n)));
+        let opens = BEFORE.map(|before| Opening::new(before, signal).added);
+        show("opens a track", opens.to_vec());
+        show("hand-over", each(&|n| hand_over(&old, &sent, n)));
+        show(
+            "back after an outage",
+            each(&|n| back_after_outage(&sent, n)),
         );
         let long = Stream::new(signal, 600, 7);
         show("target to 160 ms", vec![slide(&long, 160)]);

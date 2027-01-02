@@ -1,5 +1,6 @@
 //! The mixer builds its four seat analyzers with itself, so following streams from seat to seat
-//! and measuring every block allocate nothing. Neither does a stream that skips packets.
+//! and measuring every block allocate nothing. Neither does a stream that skips packets, or one that a
+//! listener joins.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -160,4 +161,34 @@ fn a_skip_a_restart_and_a_new_encoder_allocate_nothing() {
     let what = (stats.jitter.dropped, stats.jitter.lost);
     assert_eq!(what, (20, 20), "packets dropped and lost: {stats:?}");
     assert!(stats.underruns > 0, "the stream never ran dry: {stats:?}");
+}
+
+/// A new stream's player is built as its first packet comes, and from there on it needs no more memory: not for the
+/// packets it decodes before it sounds, nor to start.
+#[test]
+fn a_listener_who_joins_a_running_stream_allocates_nothing() {
+    const JOINS: usize = 60;
+    let (old, new) = (packets(440.0, 80), packets(880.0, 120));
+    let mut mixer = Mixer::new(48_000).unwrap();
+    mixer.subscribe(&[key(1)]);
+    let mut out = vec![0.0; mixer.block_frames() * CHANNELS];
+    for block in 0..160 {
+        if block == JOINS {
+            mixer.subscribe(&[key(2)]);
+        }
+        if block % 2 == 0 {
+            let (to, (seq, p)) = if block < JOINS {
+                (key(1), &old[block / 2])
+            } else {
+                (key(2), &new[40 + (block - JOINS) / 2])
+            };
+            mixer.push_packet(to, *seq, p.clone());
+        }
+        let n = allocs(|| mixer.render(&mut out));
+        if block >= WARMUP_BLOCKS {
+            assert_eq!(n, 0, "block {block} allocated {n} times");
+        }
+    }
+    let (joined, stats) = mixer.stats()[0];
+    assert!(joined == key(2) && stats.blocks > 50, "{stats:?}");
 }

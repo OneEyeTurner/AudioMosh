@@ -1011,6 +1011,67 @@ fn write_track(path: &std::path::Path, body_hz: f64, last_hz: f64) {
 
 const LAST_BURST: Duration = Duration::from_millis(250);
 
+/// A player does not sound the first packets of a stream it joins, and it can join at a track's first one. This track
+/// follows another on the same encoder, so nothing in its packets says that it opens there.
+#[tokio::test]
+async fn a_new_listener_hears_a_track_from_its_first_sample() {
+    const OPENING_MS: usize = 60;
+    let dir = Dir::new("opening");
+    let (h, ticket) = queue_session().await;
+    let ear = guest(&ticket, "ear").await;
+    let queue = key(h.room().me(), QUEUE.0);
+    assert!(ear.subscribe(vec![queue]));
+    let path = dir.0.join("b.wav");
+    let samples = (0..(0.6 * wavcheck::RATE) as usize).map(|i| {
+        let t = i as f64 / wavcheck::RATE;
+        let hz = if t * 1_000.0 < OPENING_MS as f64 {
+            880.0
+        } else {
+            440.0
+        };
+        (0.5 * (std::f64::consts::TAU * hz * t).sin()) as f32
+    });
+    write_song(&path, &samples.collect::<Vec<_>>());
+    let mut packets = Vec::new();
+    for (n, track) in [dir.tone("a.wav", 440.0, 0.6), path]
+        .into_iter()
+        .enumerate()
+    {
+        h.enqueue(track).await.unwrap();
+        wait_state(h.room(), |st| {
+            st.queue.is_empty() && st.next_queue_id == n as u32 + 1
+        })
+        .await;
+        packets.clear();
+        while let Ok(p) = tokio::time::timeout(Duration::from_millis(300), ear.recv_audio()).await {
+            packets.push(p.expect("the room is open"));
+        }
+    }
+    h.close().await;
+
+    let mut mixer = mosh_audio::receive::Mixer::new(wavcheck::RATE as u32).unwrap();
+    mixer.subscribe(&[queue]);
+    let (mut block, mut left) = (vec![0.0; mixer.block_frames() * 2], Vec::new());
+    for p in &packets {
+        mixer.push_packet(queue, p.seq, p.payload.to_vec());
+        for _ in 0..2 {
+            mixer.render(&mut block);
+            left.extend(block.iter().step_by(2).copied());
+        }
+    }
+    let opens = |w: &&[f32; 480]| {
+        let opening = wavcheck::magnitude(*w, 880.0);
+        opening > 0.01 && opening > wavcheck::magnitude(*w, 440.0)
+    };
+    let windows = left.as_chunks().0.iter();
+    let heard_ms = windows.filter(opens).count() * 10;
+    assert!(
+        heard_ms + 10 >= OPENING_MS,
+        "heard {heard_ms} ms of the first {OPENING_MS}, from {} packets",
+        packets.len()
+    );
+}
+
 /// A listener on Smooth with a nudge of +200 ms hears everything 550 ms late. The host's track
 /// gives way to a guest's and that one to the host's again, so an owner of each kind waits for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
