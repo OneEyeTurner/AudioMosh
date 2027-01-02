@@ -612,7 +612,10 @@ async fn a_host_may_invite_before_its_room_says_it_hosts() {
     });
     tokio::select! {
         () = follow => panic!("the follow runs while the room does"),
-        first = next(&mut said) => assert_eq!(blocked(&first), None),
+        first = next(&mut said) => assert!(
+            matches!(first, InviteFriendsView::Friends { blocked: None, .. }),
+            "{first:?}"
+        ),
     }
 }
 
