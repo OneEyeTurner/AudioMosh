@@ -111,6 +111,8 @@ impl Drop for Folder {
     }
 }
 
+/// Signs in. The store stamps the check-in or removal it ends with from the real clock, so a
+/// test reads its own `now` after this: an earlier `now` is a clock set back, and that is due.
 async fn sign_in(store: &DiscordStore, stub: &Stub) -> DiscordAccount {
     let approve = format!("code={CODE}");
     store.sign_in(stub.browser(&[&approve])).await.unwrap()
@@ -971,8 +973,8 @@ async fn a_sign_in_checks_in_and_keeps_the_devices_listed_for_friends() {
     let stub = Stub::start().await;
     let folder = Folder::new();
     let store = folder.store(&stub);
-    let now = unix_ms();
     let account = sign_in(&store, &stub).await;
+    let now = unix_ms();
     assert_eq!(asked(&stub, CHECK_IN), 1);
     assert_eq!(folder.listed(11), [LISTED]);
     assert_eq!(folder.listed(12), []);
@@ -1019,8 +1021,8 @@ async fn with_the_setting_off_nothing_checks_in_and_this_device_is_removed() {
     let stub = Stub::start().await;
     let folder = Folder::new();
     let store = folder.unlisted_store(&stub);
-    let now = unix_ms();
     sign_in(&store, &stub).await;
+    let now = unix_ms();
     assert_eq!((asked(&stub, CHECK_IN), asked(&stub, REMOVE)), (0, 1));
     assert!(!body(&stub, REMOVE).contains("token"), "this device alone");
     // Done once, it is not asked again.
@@ -1037,8 +1039,8 @@ async fn a_removal_that_failed_is_tried_again_on_the_same_clock() {
         .insert(REMOVE.into(), down(502, "discord_unavailable"));
     let folder = Folder::new();
     let store = folder.unlisted_store(&stub);
-    let now = unix_ms();
     sign_in(&store, &stub).await;
+    let now = unix_ms();
     store.refresh(now + 1000).await;
     assert_eq!(asked(&stub, REMOVE), 1);
     stub.record().instead.clear();
@@ -1108,8 +1110,8 @@ async fn a_failed_check_in_keeps_the_listed_devices_and_waits_five_minutes() {
     let stub = Stub::start().await;
     let folder = Folder::new();
     let store = folder.store(&stub);
-    let now = unix_ms();
     sign_in(&store, &stub).await;
+    let now = unix_ms();
 
     stub.record()
         .instead
@@ -1221,8 +1223,8 @@ async fn no_check_in_follows_the_removal_of_a_sign_out() {
     let stub = Stub::start().await;
     let folder = Folder::new();
     let store = folder.store(&stub);
-    let now = unix_ms();
     sign_in(&store, &stub).await;
+    let now = unix_ms();
     stub.record().slow.insert(REMOVE.into());
 
     let opening = async {
