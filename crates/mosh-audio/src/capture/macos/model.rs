@@ -4,6 +4,7 @@
 
 use crate::capture::convert::Convert;
 use crate::capture::{AppInfo, CaptureError, CaptureTarget, selected};
+use crate::silencing::tap::Uids;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Process {
@@ -71,6 +72,28 @@ impl Plan {
             _ => false,
         }
     }
+}
+
+/// What [`start`] does next, which its caller may refuse.
+pub enum Next<'a> {
+    /// Create a tap and its device with these names. Nothing of either exists yet.
+    Create(&'a Uids),
+    /// Read the tap, which is when a muted one mutes.
+    Read,
+}
+
+/// Creates a tap device and starts to read it, each only once `next` agreed. So a caller that
+/// writes the names down has them even when the creation never returns.
+pub fn start<D, R>(
+    uids: &Uids,
+    mut next: impl FnMut(Next) -> Result<(), CaptureError>,
+    create: impl FnOnce() -> Result<D, CaptureError>,
+    read: impl FnOnce(D) -> Result<R, CaptureError>,
+) -> Result<R, CaptureError> {
+    next(Next::Create(uids))?;
+    let device = create()?;
+    next(Next::Read)?;
+    read(device)
 }
 
 /// A tap built from a paused player picks it up when it starts, so `all_processes` includes the
@@ -188,6 +211,7 @@ pub fn mute_text(read: Result<isize, i32>) -> String {
 mod tests {
     use super::*;
     use crate::capture::{AppMatch, default_exclusions};
+    use std::cell::RefCell;
     use std::sync::Arc;
 
     fn process(object: u32, pid: u32, bundle: Option<&str>) -> Process {
@@ -427,5 +451,48 @@ mod tests {
                 16.0
             ]
         );
+    }
+
+    /// The steps [`start`] takes when its caller refuses the step `refused`.
+    fn steps(refused: &str) -> Vec<String> {
+        let steps = RefCell::new(Vec::new());
+        let step = |s: String| steps.borrow_mut().push(s);
+        let uids = Uids {
+            tap: "T".into(),
+            device: "D".into(),
+        };
+        let _ = start(
+            &uids,
+            |next| {
+                let what = match next {
+                    Next::Create(uids) => format!("write down {} {}", uids.tap, uids.device),
+                    Next::Read => "may read".into(),
+                };
+                step(what.clone());
+                if what == refused {
+                    return Err(CaptureError::Backend("refused".into()));
+                }
+                Ok(())
+            },
+            || {
+                step("create".into());
+                Ok(())
+            },
+            |()| {
+                step("read".into());
+                Ok(())
+            },
+        );
+        steps.into_inner()
+    }
+
+    /// A hang while a muted tap is created must leave its names in the file, or the next start
+    /// would neither clean up nor ask.
+    #[test]
+    fn a_taps_names_are_written_down_before_it_is_created() {
+        let all = ["write down T D", "create", "may read", "read"];
+        assert_eq!(steps("nothing"), all);
+        assert_eq!(steps("write down T D"), all[..1], "nothing was created");
+        assert_eq!(steps("may read"), all[..3], "nothing was read");
     }
 }

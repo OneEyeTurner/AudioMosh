@@ -292,7 +292,8 @@ export const discordCancelSignIn = () => call<void>("discord_cancel_sign_in");
 export const discordSignOut = () => call<DiscordAccount>("discord_sign_out");
 /** Asks Discord again about the signed-in account. Rust does so at most once in 5 minutes. */
 export const discordRefresh = () => call<DiscordAccount>("discord_refresh");
-export const listApps = () => call<AppEntry[]>("list_apps");
+/** `silencing` asks for the silencing test's own list, which gives up on a Mac that does not answer. */
+export const listApps = (silencing: boolean) => call<AppEntry[]>("list_apps", { silencing });
 export const listInputDevices = () => call<string[]>("list_input_devices");
 export const listOutputDevices = () => call<string[]>("list_output_devices");
 export const currentRoom = () => call<Resumed | null>("current_room");

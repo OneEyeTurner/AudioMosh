@@ -46,7 +46,7 @@
       <p>AudioMosh silences one player and then ends itself at once, as if it had crashed. The window disappears after about 7 seconds. The player should come back by itself. If it does not, pause it and play again, or quit it and open it again.</p>
     {:else if mac}
       {#if view.test === "muteSwitched"}<p>This time AudioMosh asks macOS for the silence in a second way.</p>{/if}
-      <p>One player goes silent at your speakers for about 4 seconds and then comes back. The test takes about 9 seconds. Then AudioMosh asks you what you heard. No other app is touched.</p>
+      <p>One player goes silent at your speakers for about 4 seconds and then comes back. The test takes about 10 seconds. Then AudioMosh asks you what you heard. No other app is touched.</p>
     {:else}
       <p>AudioMosh turns one player down and up again a few times, for about 12 seconds. Twice it is almost silent for a moment. Then AudioMosh puts its volume back where it was. No other app is touched.</p>
     {/if}
@@ -54,7 +54,7 @@
       <div class="risk" data-testid="silencing-risk">
         <p><strong>{view.test === "muteSwitched" ? "This way carries more risk than the first." : "This can stop your Mac's sound for a while."}</strong> {view.test === "muteSwitched" ? "On one test machine macOS's audio stopped answering for at least two minutes after this step." : "On one test machine macOS's audio stopped answering for at least two minutes after a similar step."} If that happens, sound in other apps may pause too.</p>
         {#if view.test === "muteSwitched"}<p>Nobody had allowed that machine to record audio, and you have, so we do not expect it here. We have not proven that. You can skip this test.</p>{/if}
-        <p>To get the sound back, quit AudioMosh and wait two minutes. If it is still wrong, restart the Mac.</p>
+        <p>To get the sound back, quit AudioMosh. If it does not come back within a few minutes, restart the Mac.</p>
       </div>
     {/if}
     <ul>
@@ -95,7 +95,7 @@
       <button type="button" class="btn btn-sm" data-testid="silencing-cancel" onclick={onclose}>Cancel</button>
     </div>
   {:else if view.kind === "running"}
-    <p class="busy" role="status"><span class="spinner"></span><span>{#if view.stopping}{mac ? "Stopping and giving the player its sound back." : "Stopping and putting the volume back."}{:else if crash}Silencing <bdi>{view.app}</bdi>. AudioMosh ends itself in about 7 seconds. Then listen for 10 seconds and open it again.{:else}Testing with <bdi>{view.app}</bdi>. Keep the music playing. This takes about {mac ? 9 : 12} seconds.{/if}{#if mac && !view.stopping} If macOS asks whether AudioMosh may record audio, click Allow right away.{/if}</span></p>
+    <p class="busy" role="status"><span class="spinner"></span><span>{#if view.stopping}{mac ? "Stopping and giving the player its sound back." : "Stopping and putting the volume back."}{:else if crash}Silencing <bdi>{view.app}</bdi>. AudioMosh ends itself in about 7 seconds. Then listen for 10 seconds and open it again.{:else}Testing with <bdi>{view.app}</bdi>. Keep the music playing. This takes about {mac ? 10 : 12} seconds.{/if}{#if mac && !view.stopping} If macOS asks whether AudioMosh may record audio, click Allow right away.{/if}</span></p>
     <div class="actions"><button type="button" class="btn btn-sm" data-testid="silencing-stop" disabled={view.stopping} onclick={onstop}>Stop</button></div>
   {:else if view.kind === "asking"}
     <p class="says" role="status">Did the music in <bdi>{view.app}</bdi> go silent for a few seconds?</p>

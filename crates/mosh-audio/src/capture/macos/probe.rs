@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use super::super::{AppMatch, Capture, CaptureError, CaptureTarget, Handle, RING_SAMPLES};
+use super::super::{AppInfo, AppMatch, Capture, CaptureError, CaptureTarget, Handle, RING_SAMPLES};
+use super::model::Next;
 use super::{check_os, hal, model, open_with, processes};
 use crate::log;
 use crate::silencing::deadline::{self, Ended, Left};
@@ -50,6 +51,8 @@ enum Ask {
 
 type Calls = deadline::Calls<Ask, bool>;
 
+const LISTING: &str = "listing the apps that play";
+
 impl From<Left> for TestError {
     fn from(_: Left) -> Self {
         TestError::NotAnswering
@@ -66,6 +69,7 @@ fn bounded<T: Send + 'static>(
     if tap::stuck() {
         return Err(TestError::NotAnswering);
     }
+    let _in_flight = tap::InFlight::begin();
     let ended = deadline::run(test, |ask| match ask {
         Ask::Record(uids) => record(&uids),
         Ask::Alone => alone(),
@@ -98,12 +102,21 @@ pub(crate) fn system() -> String {
     format!("macOS {}", hal::os_text())
 }
 
+/// The apps that play, for the test's own list.
+pub(crate) fn list_apps() -> Result<Vec<AppInfo>, TestError> {
+    bounded(&mut |_| false, &|| false, |calls| {
+        calls
+            .call(LISTING, CALL, crate::capture::list_apps)?
+            .map_err(failed)
+    })
+}
+
 /// Logs what plays and where, and refuses when `app` does not play.
 fn check_playing(calls: &Calls, app: &[AppMatch]) -> Result<(), TestError> {
     check_os().map_err(|_| TestError::Refused(TOO_OLD))?;
     let own = std::process::id();
     let playing: Vec<_> = calls
-        .call("listing the apps that play", CALL, processes)?
+        .call(LISTING, CALL, processes)?
         .map_err(failed)?
         .into_iter()
         .filter(|(p, a)| p.running_output && p.pid != own && app.iter().any(|m| m.matches(a)))
@@ -158,8 +171,8 @@ struct Share<'a> {
 
 impl<'a> Share<'a> {
     /// Opens an ordinary share, or one whose tap is created `muted`. The names of a muted one are
-    /// written down before anything reads it, or the open ends with nothing muted. `start` is how
-    /// long the start of the reading may take.
+    /// written down before macOS is asked for it, or the open ends with nothing created. `start` is
+    /// how long the start of the reading may take.
     fn open(
         calls: &'a Calls,
         app: &[AppMatch],
@@ -170,27 +183,35 @@ impl<'a> Share<'a> {
         let dropped = Arc::default();
         let mut refused = None;
         let mut started = None;
-        calls.begin("building a tap", CALL)?;
+        calls.begin("finding the app's processes", CALL)?;
         let opened = open_with(
             CaptureTarget::Apps(app.to_vec()),
             producer,
             Arc::clone(&dropped),
             muted,
-            |uids| {
-                let written = if muted {
-                    write_down(calls, uids)
-                } else {
-                    Ok(())
+            |next| {
+                let may = match next {
+                    Next::Create(uids) => {
+                        let written = if muted {
+                            write_down(calls, uids)
+                        } else {
+                            Ok(())
+                        };
+                        written.and_then(|()| Ok(calls.begin("building a tap", CALL)?))
+                    }
+                    Next::Read => {
+                        started = Some(Instant::now());
+                        let may = calls.begin("starting to read the tap", start);
+                        if may.is_err() {
+                            let _ = calls.begin("destroying a tap nothing read", CALL);
+                        }
+                        may.map_err(TestError::from)
+                    }
                 };
-                let next =
-                    written.and_then(|()| Ok(calls.begin("starting to read the tap", start)?));
-                if let Err(e) = next {
-                    let _ = calls.begin("destroying a tap nothing read", CALL);
+                may.map_err(|e| {
                     refused = Some(e);
-                    return Err(CaptureError::Backend("refused".into()));
-                }
-                started = Some(Instant::now());
-                Ok(())
+                    CaptureError::Backend("refused".into())
+                })
             },
         );
         let answered = calls.end();
@@ -320,7 +341,8 @@ impl Drop for Share<'_> {
     }
 }
 
-/// Has the names of the tap that will mute written down, before it does.
+/// Has the names of the tap that will mute written down, before it does: before a muted one is
+/// created, or before a running one is switched.
 fn write_down(calls: &Calls, uids: &Uids) -> Result<(), TestError> {
     if calls.ask(Ask::Record(uids.clone()))? {
         Ok(())
@@ -526,7 +548,7 @@ mod tests {
         if !super::super::can_tap() {
             return;
         }
-        let device = hal::open_tap(&model::Plan::AllBut(vec![]), false).unwrap();
+        let device = hal::open_tap(&model::Plan::AllBut(vec![]), &hal::new_uids(), false).unwrap();
         let uids = device.uids();
         assert!(uids.is_valid(), "the next start would not read {uids:?}");
         assert!(hal::tap_named(&uids.tap).is_some());
@@ -543,7 +565,7 @@ mod tests {
         if !super::super::can_tap() {
             return;
         }
-        let device = hal::open_tap(&model::Plan::AllBut(vec![]), false).unwrap();
+        let device = hal::open_tap(&model::Plan::AllBut(vec![]), &hal::new_uids(), false).unwrap();
         assert_eq!(device.tap().mute_behavior(), Ok(0));
     }
 }
@@ -554,10 +576,15 @@ mod live {
     use super::*;
     use crate::codec::testutil::{left, peak};
 
+    /// Shorter than the app's [`FIRST_START`]: the tone ends after 20 s, and nextest ends a test
+    /// after 120 s. The first call that hangs ends the test, so it takes about 65 s at most:
+    /// 15 s to find afplay, this, 7 s of listening, and 10 s for the last call.
+    const TEST_FIRST_START: Duration = Duration::from_secs(30);
+
     /// The 440 Hz of the next 2 seconds of a tap of afplay, and whether macOS reports the tap as
     /// muted. The tap is gone when this returns.
     fn heard(calls: &Calls, app: &[AppMatch], muted: bool) -> Result<(f64, bool), TestError> {
-        let start = if muted { CALL } else { FIRST_START };
+        let start = if muted { CALL } else { TEST_FIRST_START };
         let mut share = Share::open(calls, app, muted, start)?;
         let samples = share.listen(2, &AtomicBool::new(false))?;
         let reads_muted = share.reads_muted("while it is read")?;

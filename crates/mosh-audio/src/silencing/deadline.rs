@@ -141,6 +141,8 @@ where
                 let _ = reply.send(answer(question));
             }
             (Err(RecvTimeoutError::Timeout), Some((what, within, _))) => {
+                // A call that comes back right now may pass its check first. The thread then
+                // makes one more call before it finds out, and `ask` still refuses it.
                 left.store(true, Ordering::Release);
                 return Err(Ended::Late(what, within));
             }

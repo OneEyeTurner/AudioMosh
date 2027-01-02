@@ -11,7 +11,7 @@ class Silencing {
 
   explain(test: SilencingKind) {
     this.view = { kind: "explaining", test };
-    void store.loadApps();
+    void store.loadApps(true);
   }
 
   async run(test: SilencingKind, app: api.AppPick) {

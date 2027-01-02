@@ -23,7 +23,7 @@ test("the stories show how Rust says to get the sound back", () => {
 test("a Mac's test warns of the risk and the recovery before it can run", () => {
   const page = source("app/src/lib/SilencingTest.svelte");
   const before = page.slice(page.indexOf('view.kind === "explaining"}'), page.indexOf('data-testid="silencing-run"'));
-  for (const said of ["stopped answering for at least two minutes", "sound in other apps may pause", "quit AudioMosh and wait two minutes", "restart the Mac", "carries more risk than the first"]) assert.ok(before.includes(said), said);
+  for (const said of ["stopped answering for at least two minutes", "sound in other apps may pause", "To get the sound back, quit AudioMosh", "within a few minutes, restart the Mac", "carries more risk than the first"]) assert.ok(before.includes(said), said);
 });
 
 test("the stories show what Rust says to each answer about a crash", () => {

@@ -82,7 +82,7 @@
     view={silencing.view}
     apps={{ list: store.apps, loading: store.appsLoading, error: store.appsError }}
     onexplain={(test) => silencing.explain(test)}
-    onrefresh={() => void store.loadApps()}
+    onrefresh={() => void store.loadApps(true)}
     onrun={(test, app) => void silencing.run(test, app)}
     onanswer={(heard) => void silencing.answer(heard)}
     oncameback={(back) => void silencing.cameBack(back)}

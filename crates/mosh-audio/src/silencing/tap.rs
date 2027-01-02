@@ -23,12 +23,12 @@
 
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 
 use super::{SONG_MOVES_DB, STEP_DB, TOO_QUIET_DB, TestError};
-use crate::capture::AppMatch;
+use crate::capture::{AppInfo, AppMatch};
 
 /// What macOS needs for a process tap. `AudioHardwareCreateProcessTap` arrived in 14.2.
 pub const TOO_OLD: &str = "This test needs macOS 14.2 or later. Update macOS to run it.";
@@ -38,9 +38,10 @@ const NOTHING_DB: f64 = -150.0;
 /// A tap that falls this far with the mute lost the player. No song is taken for that.
 const TAP_LOST_DB: f64 = -20.0;
 
-/// What to tell the person when macOS's audio system stopped answering. Quitting comes first: it
-/// takes the tap and any open question about the permission with it.
-pub const NOT_ANSWERING: &str = "macOS's audio system stopped answering, so AudioMosh stopped the test. Quit AudioMosh and wait two minutes. If sound is still wrong then, restart the Mac. Or open Terminal, type sudo killall coreaudiod, press Return and enter your password. That restarts only the audio system. Other apps may stay quiet until you quit them and open them again. If macOS asked whether AudioMosh may record audio and the question stayed open, that is the likely cause: answer it right away next time.";
+/// What to tell the person when macOS's audio system stopped answering, in the test and wherever
+/// AudioMosh then refuses to use it. Quitting comes first: it takes the tap and any open question
+/// about the permission with it. The app then ends with [`exit_now`], so an update cannot reopen it.
+pub const NOT_ANSWERING: &str = "macOS's audio system stopped answering AudioMosh. Quit AudioMosh. If sound does not come back within a few minutes, restart the Mac. Or open Terminal, type sudo killall coreaudiod, press Return and enter your password. That restarts only the audio system. Other apps may stay quiet until you quit them and open them again. Then open AudioMosh again yourself: Restart to update only quits it now. If macOS asked whether AudioMosh may record audio and the question stayed open, that is the likely cause: answer it right away next time.";
 
 /// Set for good once a call missed its deadline: nothing in this process may count on Core Audio
 /// then.
@@ -55,6 +56,35 @@ pub fn stuck() -> bool {
 #[cfg(target_os = "macos")]
 pub(crate) fn set_stuck() {
     STUCK.store(true, Ordering::Relaxed);
+}
+
+/// How many runs with a deadline wait for Core Audio now.
+static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+/// One run with a deadline. It ends with its drop, after a miss has set [`STUCK`].
+#[cfg(any(target_os = "macos", test))]
+pub(crate) struct InFlight(());
+
+#[cfg(any(target_os = "macos", test))]
+impl InFlight {
+    pub(crate) fn begin() -> InFlight {
+        IN_FLIGHT.fetch_add(1, Ordering::Relaxed);
+        InFlight(())
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        IN_FLIGHT.fetch_sub(1, Ordering::Release);
+    }
+}
+
+/// Whether a thread may wait inside Core Audio now: a run with a deadline is not through, or one
+/// missed it.
+pub fn unanswered() -> bool {
+    // In this order: a run that is over has set `STUCK` if it had to.
+    IN_FLIGHT.load(Ordering::Acquire) > 0 || stuck()
 }
 
 /// How the tap comes to be muted.
@@ -281,9 +311,17 @@ pub fn system() -> String {
     std::env::consts::OS.into()
 }
 
-/// Mutes the player that `app` matches for about 4 s in the given `way`, in a test of about 9 s, and
+/// The apps that play, for the person to pick from. It blocks for 10 s at most.
+pub fn list_apps() -> Result<Vec<AppInfo>, TestError> {
+    #[cfg(target_os = "macos")]
+    return crate::capture::macos::probe::list_apps();
+    #[cfg(not(target_os = "macos"))]
+    Err(TestError::Unsupported)
+}
+
+/// Mutes the player that `app` matches for about 4 s in the given `way`, in a test of about 10 s, and
 /// logs every number and the mute behavior macOS reports. `record` gets the names of the tap before
-/// the mute, and stops the test by returning false. `stop` ends it early. However it ends, the tap
+/// a muted one is created or a running one is switched, and stops the test by returning false. `stop` ends it early. However it ends, the tap
 /// is destroyed first, except with [`TestError::NotAnswering`].
 pub fn run(
     app: &[AppMatch],
@@ -384,6 +422,19 @@ mod tests {
                 assert_eq!(judge(levels, Heard::Silence), Verdict::Unclear, "{db:?}");
             }
             assert!(refusal(bad).is_some(), "{bad} is never muted");
+        }
+    }
+
+    #[test]
+    fn a_run_is_unanswered_until_it_is_through() {
+        let run = InFlight::begin();
+        assert!(unanswered());
+        drop(run);
+        // On a Mac other tests have runs of their own at the same time.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while unanswered() {
+            assert!(std::time::Instant::now() < end);
+            std::thread::yield_now();
         }
     }
 

@@ -14,9 +14,8 @@ pub(crate) mod probe;
 use super::convert::Convert;
 use super::macos_model as model;
 use super::{AppInfo, AppMatch, CaptureError, CaptureTarget};
-use crate::silencing::tap::Uids;
 use hal::{IoState, Running, State, TapControl};
-use model::{Process, app_info, supports_process_tap};
+use model::{Next, Process, app_info, supports_process_tap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -93,27 +92,36 @@ pub fn open(
 }
 
 /// As [`open`], with a tap that is created `muted`. Such a tap mutes its apps as soon as it is
-/// read, so `ready` gets its names before that, and an error from it ends the open.
+/// read. `next` hears of each step before it happens, the tap's names before the tap exists, and
+/// an error from it ends the open.
 fn open_with(
     target: CaptureTarget,
     ring: rtrb::Producer<f32>,
     dropped: Arc<AtomicU64>,
     muted: bool,
-    ready: impl FnOnce(&Uids) -> Result<(), CaptureError>,
+    mut next: impl FnMut(Next) -> Result<(), CaptureError>,
 ) -> Result<Handle, CaptureError> {
     let own_pid = std::process::id();
     let apps: Vec<AppInfo> = processes()?.into_iter().map(|(_, app)| app).collect();
     let mut plan = model::plan(&target, &apps, own_pid)?;
 
-    let device = hal::open_tap(&plan, muted)?;
-    ready(&device.uids())?;
-    let nominal_rate = device.nominal_rate;
     let panicked = Arc::new(AtomicBool::new(false));
-    let state = State::new(IoState {
-        convert: Convert::new(nominal_rate.round() as u32, ring, dropped)?,
-        panicked: panicked.clone(),
-    });
-    let mut running = Running::start(device, &state)?;
+    let uids = hal::new_uids();
+    // `running` comes last, so it drops before the `state` its IO proc writes through.
+    let (nominal_rate, state, mut running) = model::start(
+        &uids,
+        &mut next,
+        || hal::open_tap(&plan, &uids, muted),
+        |device| {
+            let rate = device.nominal_rate;
+            let state = State::new(IoState {
+                convert: Convert::new(rate.round() as u32, ring, dropped)?,
+                panicked: panicked.clone(),
+            });
+            let running = Running::start(device, &state)?;
+            Ok((rate, state, running))
+        },
+    )?;
 
     // AudioMosh has no process object until it first talks to Core Audio, and the calls above
     // did. If it had none when the plan was made, the global tap lacks it, so build it again with
@@ -122,7 +130,13 @@ fn open_with(
         && plan.exclude_own(own)
     {
         drop(running);
-        running = Running::start(hal::open_tap(&plan, muted)?, &state)?;
+        let uids = hal::new_uids();
+        running = model::start(
+            &uids,
+            &mut next,
+            || hal::open_tap(&plan, &uids, muted),
+            |device| Running::start(device, &state),
+        )?;
     }
     let listed = match &target {
         CaptureTarget::Apps(apps) => Some(Listed::new(apps.clone(), running.tap(), muted)),
@@ -245,12 +259,12 @@ mod tests {
         let (major, minor) = hal::os_version();
         if !supports_process_tap(major, minor) {
             assert!(matches!(
-                hal::open_tap(&plan, false),
+                hal::open_tap(&plan, &hal::new_uids(), false),
                 Err(CaptureError::Unsupported)
             ));
             return;
         }
-        let device = hal::open_tap(&plan, false).unwrap();
+        let device = hal::open_tap(&plan, &hal::new_uids(), false).unwrap();
         let channels = hal::input_channels(device.aggregate.id).unwrap();
         assert_eq!(
             channels.iter().sum::<u32>(),
@@ -262,7 +276,8 @@ mod tests {
 
 #[cfg(test)]
 mod live {
-    use super::super::{AppMatch, CaptureTarget, list_apps, open};
+    use super::super::{AppMatch, CaptureTarget, open};
+    use super::probe;
     use crate::codec::testutil::{left, peak, sine_stereo, wav};
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
@@ -278,7 +293,8 @@ mod live {
 
     /// Plays a 440 Hz tone of amplitude 0.2 out loud for 20 s, as macOS has no null sink, and
     /// returns once macOS lists afplay. `None` when the tester did not allow sound. Long enough that
-    /// a slow start never ends the tone inside a measured window.
+    /// a slow start never ends the tone inside a measured window. It panics when Core Audio does
+    /// not list the apps in time.
     pub(super) fn tone_of_afplay() -> Option<Player> {
         if std::env::var_os("MOSH_TEST_TONE").is_none() {
             println!("skipped: set MOSH_TEST_TONE to play the test tone out loud");
@@ -296,7 +312,7 @@ mod live {
                 .expect("afplay"),
         );
         let end = Instant::now() + Duration::from_secs(5);
-        while !list_apps()
+        while !probe::list_apps()
             .unwrap()
             .iter()
             .any(|a| a.binary.as_deref() == Some("afplay"))

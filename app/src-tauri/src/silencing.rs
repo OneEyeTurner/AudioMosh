@@ -148,13 +148,11 @@ impl SilencingTest {
         lock(&self.0.running).is_some()
     }
 
-    /// Refuses what friends would hear, or what the end of AudioMosh would cut off, while a test
-    /// runs.
+    /// Refuses a room or a share while a test runs, because friends would hear it or the end of
+    /// AudioMosh would cut them off. Refuses them too once macOS's audio system stopped answering:
+    /// both would wait for it with no deadline.
     pub fn check_done(&self) -> Res<()> {
-        if self.running() {
-            return Err("Wait until the silencing test in Settings is done.".into());
-        }
-        Ok(())
+        may_open_audio(self.running(), silencing::tap::stuck())
     }
 
     fn begin(&self) -> Res<Running> {
@@ -333,6 +331,16 @@ fn read(path: &Path) -> Vec<Entry> {
     left
 }
 
+fn may_open_audio(running: bool, stuck: bool) -> Res<()> {
+    if stuck {
+        Err(silencing::tap::NOT_ANSWERING.into())
+    } else if running {
+        Err("Wait until the silencing test in Settings is done.".into())
+    } else {
+        Ok(())
+    }
+}
+
 /// Opens the files and puts back what a crash left behind: a volume for as long as the app runs, a
 /// tap once. Both happen on threads of their own, so the app starts whatever they meet.
 pub fn setup(app: &AppHandle) {
@@ -433,7 +441,7 @@ fn claim(
 }
 
 /// Silences one playing app for a few moments and says whether that works here: on Windows by its
-/// volume, in about 12 seconds, and on macOS by a mute, in about 9. Only macOS has more than one
+/// volume, in about 12 seconds, and on macOS by a mute, in about 10. Only macOS has more than one
 /// `way`.
 #[tauri::command]
 pub async fn test_silencing(
@@ -706,6 +714,16 @@ mod tests {
             (&*left[0].lowered.session, &*left[31].lowered.session),
             ("8", "39")
         );
+    }
+
+    #[test]
+    fn no_room_or_share_opens_once_macos_stopped_answering() {
+        assert!(may_open_audio(false, false).is_ok());
+        assert!(may_open_audio(true, false).is_err());
+        for running in [false, true] {
+            let refused = may_open_audio(running, true);
+            assert_eq!(refused, Err(silencing::tap::NOT_ANSWERING.into()));
+        }
     }
 
     #[tokio::test]

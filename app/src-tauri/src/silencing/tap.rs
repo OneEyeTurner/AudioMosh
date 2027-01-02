@@ -11,6 +11,7 @@
 use std::cell::Cell;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mosh_audio::capture::AppMatch;
@@ -62,6 +63,8 @@ struct Inner {
     path: Option<PathBuf>,
     /// What an earlier process left, until the person says how the player fared.
     left: Mutex<Option<Marker>>,
+    /// Whether macOS answered the cleanup of `left`. Until then the file stays for the next start.
+    cleaned: AtomicBool,
     /// A test that waits for what the person heard, and the player it silenced.
     asked: Mutex<Option<(String, Reading)>>,
     /// The player the person last heard go silent in this run of the app, and the way that did
@@ -94,6 +97,7 @@ impl TapTest {
         let marker = lock(&self.0.left).clone();
         if let Some(m) = marker {
             let answered = tap::remove_left(&m.uids).is_ok();
+            self.0.cleaned.store(answered, Ordering::Release);
             if answered && !asks {
                 *lock(&self.0.left) = None;
                 self.forget();
@@ -160,7 +164,7 @@ impl TapTest {
         Ok(ended)
     }
 
-    /// Mutes the player for a moment. Blocks for its 9 seconds.
+    /// Mutes the player for a moment. Blocks for its 10 seconds.
     pub(super) fn run(
         &self,
         name: String,
@@ -231,11 +235,19 @@ impl TapTest {
         Ok(said(verdict, second_way))
     }
 
-    /// Logs whether the player came back by itself after AudioMosh died, and forgets the crash.
+    /// Logs whether the player came back by itself after AudioMosh died, and forgets the crash,
+    /// unless what is left of its tap may still be there: then the next start cleans up and asks
+    /// again.
     pub(super) fn came_back(&self, back: CameBack) -> Res<String> {
         let marker = lock(&self.0.left).take();
         let marker = marker.ok_or("There is no crash to answer for.")?;
-        self.forget();
+        if self.0.cleaned.load(Ordering::Acquire) {
+            self.forget();
+        } else {
+            log::note("silencing", || {
+                format!("macOS has not answered the cleanup, so {FILE} stays for the next start")
+            });
+        }
         log::note("silencing", || {
             format!(
                 "AudioMosh died with a player muted ({}, at {} ms) on {}. Did it come back by itself? {}",
@@ -353,6 +365,7 @@ mod tests {
         // The process ends here with the player muted.
         assert_eq!(open(&dir).left().as_deref(), Some("Spotify"));
         let next = open(&dir);
+        next.remove_left(true);
         assert!(next.came_back(CameBack::Yes).is_ok());
         assert_eq!(next.left(), None);
         assert!(next.came_back(CameBack::Yes).is_err());
@@ -363,8 +376,20 @@ mod tests {
     fn not_knowing_is_an_answer_too() {
         let dir = Dir::new("tap-unknown");
         assert!(open(&dir).record(&marker()));
-        assert!(open(&dir).came_back(CameBack::Unknown).is_ok());
+        let next = open(&dir);
+        next.remove_left(true);
+        assert!(next.came_back(CameBack::Unknown).is_ok());
         assert_eq!(open(&dir).left(), None);
+    }
+
+    #[test]
+    fn a_cleanup_macos_never_answered_is_tried_again_at_the_next_start() {
+        let dir = Dir::new("tap-not-cleaned");
+        assert!(open(&dir).record(&marker()));
+        let next = open(&dir);
+        assert!(next.came_back(CameBack::No).is_ok());
+        assert_eq!(next.left(), None, "one answer is enough for this run");
+        assert_eq!(open(&dir).left().as_deref(), Some("Spotify"));
     }
 
     #[test]
@@ -411,9 +436,9 @@ mod tests {
         let says = no_verdict(TestError::NotAnswering);
         for step in [
             "Quit AudioMosh",
-            "two minutes",
-            "restart the Mac",
+            "within a few minutes, restart the Mac",
             "sudo killall coreaudiod",
+            "open AudioMosh again yourself",
         ] {
             assert!(says.contains(step), "{step}");
         }

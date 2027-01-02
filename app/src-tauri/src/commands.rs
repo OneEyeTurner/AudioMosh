@@ -534,16 +534,20 @@ fn dedupe(apps: Vec<capture::AppInfo>) -> Vec<AppEntry> {
     out
 }
 
+/// `silencing` asks for the list of the silencing test, which has a deadline on macOS. The share
+/// picker's has none: macOS may ask about recording audio while that is open, and a miss refuses
+/// every room until AudioMosh is restarted.
 #[tauri::command]
-pub async fn list_apps() -> Res<Vec<AppEntry>> {
+pub async fn list_apps(silencing: bool) -> Res<Vec<AppEntry>> {
     // The list comes from Core Audio, which would not answer this either.
     if tap::stuck() {
-        return Err(
-            "macOS's audio system stopped answering AudioMosh. Quit AudioMosh and open it again."
-                .into(),
-        );
+        return Err(tap::NOT_ANSWERING.into());
     }
-    let apps = blocking(capture::list_apps).await?.map_err(capture_err)?;
+    let apps = if silencing && cfg!(target_os = "macos") {
+        blocking(tap::list_apps).await?.map_err(err)?
+    } else {
+        blocking(capture::list_apps).await?.map_err(capture_err)?
+    };
     Ok(dedupe(apps))
 }
 

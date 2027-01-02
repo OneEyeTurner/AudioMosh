@@ -392,7 +392,6 @@ pub fn remove_named(uids: &Uids) -> String {
 }
 
 pub struct Tap {
-    uid: String,
     api: &'static TapApi,
     control: TapControl,
 }
@@ -515,17 +514,26 @@ fn describe(plan: &Plan, uuid: &NSUUID, muted: bool) -> Retained<CATapDescriptio
     desc
 }
 
-fn create_tap(plan: &Plan, muted: bool) -> Result<Tap, CaptureError> {
+/// Names for a tap and its aggregate device that nothing else has. It makes no call to Core Audio.
+pub fn new_uids() -> Uids {
+    let new = || NSUUID::new().UUIDString().to_string();
+    Uids {
+        tap: new(),
+        device: new(),
+    }
+}
+
+fn create_tap(plan: &Plan, uid: &str, muted: bool) -> Result<Tap, CaptureError> {
     let api = tap_api()?;
     pooled(|| {
-        let uuid = NSUUID::new();
+        let uuid = NSUUID::from_string(&NSString::from_str(uid))
+            .ok_or_else(|| CaptureError::Backend(format!("{uid} is no name for a tap")))?;
         let desc = describe(plan, &uuid, muted);
         let mut id: Object = 0;
         // SAFETY: `desc` is a valid description and `id` a live out slot.
         check(unsafe { (api.create)(Some(&desc), &mut id) })
             .map_err(|s| error("creating the process tap", s))?;
         Ok(Tap {
-            uid: uuid.UUIDString().to_string(),
             api,
             control: TapControl {
                 id,
@@ -551,7 +559,6 @@ fn tap_rate(tap: &Tap) -> Result<f64, CaptureError> {
 
 pub struct Aggregate {
     pub id: Object,
-    uid: String,
 }
 
 impl Drop for Aggregate {
@@ -567,9 +574,9 @@ fn key(name: &CStr) -> Retained<NSString> {
 
 /// No sub-device: a real device there would add its own input streams, a headset's microphone or
 /// BlackHole's loopback, to the IO proc's input next to the tap.
-fn create_aggregate(tap: &Tap) -> Result<Aggregate, CaptureError> {
+fn create_aggregate(uids: &Uids) -> Result<Aggregate, CaptureError> {
     pooled(|| {
-        let tap_uid = NSString::from_str(&tap.uid);
+        let tap_uid = NSString::from_str(&uids.tap);
         let yes = NSNumber::new_bool(true);
         let no = NSNumber::new_bool(false);
         let sub_tap = NSDictionary::<NSString, AnyObject>::from_slices(
@@ -580,7 +587,7 @@ fn create_aggregate(tap: &Tap) -> Result<Aggregate, CaptureError> {
             &[&*tap_uid, &*yes],
         );
         let taps = NSArray::from_retained_slice(&[sub_tap]);
-        let uid = NSUUID::new().UUIDString();
+        let uid = NSString::from_str(&uids.device);
         let name = ns_string!("AudioMosh capture");
         let description = NSDictionary::<NSString, AnyObject>::from_slices(
             &[
@@ -605,10 +612,7 @@ fn create_aggregate(tap: &Tap) -> Result<Aggregate, CaptureError> {
         if status != 0 {
             return Err(error("creating the aggregate device", status));
         }
-        Ok(Aggregate {
-            id,
-            uid: uid.to_string(),
-        })
+        Ok(Aggregate { id })
     })
 }
 
@@ -624,14 +628,12 @@ pub struct TapDevice {
     pub aggregate: Aggregate,
     tap: Tap,
     pub nominal_rate: f64,
+    uids: Uids,
 }
 
 impl TapDevice {
     pub fn uids(&self) -> Uids {
-        Uids {
-            tap: self.tap.uid.clone(),
-            device: self.aggregate.uid.clone(),
-        }
+        self.uids.clone()
     }
 
     #[cfg(test)]
@@ -640,16 +642,18 @@ impl TapDevice {
     }
 }
 
-/// A tap created `muted` mutes its processes from the moment something reads it.
-pub fn open_tap(plan: &Plan, muted: bool) -> Result<TapDevice, CaptureError> {
-    let tap = create_tap(plan, muted)?;
+/// Creates a tap and the aggregate device that reads it, with these names. A tap created `muted`
+/// mutes its processes from the moment something reads it.
+pub fn open_tap(plan: &Plan, uids: &Uids, muted: bool) -> Result<TapDevice, CaptureError> {
+    let tap = create_tap(plan, &uids.tap, muted)?;
     let tap_rate = tap_rate(&tap)?;
-    let aggregate = create_aggregate(&tap)?;
+    let aggregate = create_aggregate(uids)?;
     let nominal_rate = aggregate.nominal_rate().unwrap_or(tap_rate);
     Ok(TapDevice {
         aggregate,
         tap,
         nominal_rate,
+        uids: uids.clone(),
     })
 }
 

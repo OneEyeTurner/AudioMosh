@@ -32,7 +32,7 @@ If you clicked Don't Allow, open System Settings, Privacy & Security, Screen & S
 1. In Settings, About, click **Test silencing on this Mac**. Read what it will do. Nothing has changed yet.
 2. Pick your player from the list. If it is missing, start the music and click **Refresh**.
 3. Click **Silence it and test**. Keep the music playing and leave every volume alone.
-   *Hear:* the music plays on for about 2 seconds. Then it is silent for about 4 seconds. Then it comes back as loud as before. The whole test takes about 9 seconds.
+   *Hear:* the music plays on for about 2 seconds. Then it is silent for about 4 seconds. Then it comes back as loud as before. The whole test takes about 10 seconds.
 4. AudioMosh asks whether the music went silent. Click the answer that fits.
 5. Read the sentence AudioMosh shows.
 6. If you answered "No, it played on", a button **Read about the second way** appears. macOS has two ways to silence a player. Click it, read what it says, click **Silence it and test** and answer the question again. It sounds the same as the first. It carries more risk, so the box says more. You can skip it, and the result of the first way still helps us.
@@ -73,13 +73,13 @@ Nothing is saved on your Mac that could keep the player silent after that.
 
 On one test machine, macOS's audio system stopped answering every program we watched, for the two minutes until the machine was shut down. It happened when a test switched a running tap to muted, which is the second way. Nobody had allowed that machine to record audio, and we think the open question was the cause. We have not proven it. The first way does not make that switch, and it does ask for the permission.
 
-You do not need to watch for it. AudioMosh gives macOS 10 seconds for each step, and 90 seconds for the first one, which waits for your answer about recording audio. After that it stops the test and says that macOS's audio system stopped answering.
+You do not need to watch for it. AudioMosh gives macOS 10 seconds for each step, and 90 seconds for the first one, which waits for your answer about recording audio. After that it stops the test and says that macOS's audio system stopped answering. The list of apps has the same 10 seconds. AudioMosh then opens no room, share or test until you have quit it and opened it again.
 
 1. Quit AudioMosh. If it does not close, force quit it (Option, Command, Escape).
-2. Wait two minutes, then play something.
-3. If sound is still wrong, restart the Mac. This is the sure way.
+2. Play something. Nobody knows how long the sound can take to come back, or whether it always does without a restart.
+3. If it does not come back within a few minutes, restart the Mac. This is the sure way.
 4. If you do not want to restart, open Terminal, type `sudo killall coreaudiod`, press Return and enter your password. It needs an administrator account. macOS starts its audio system again by itself. Sound in other apps stops for a moment, and some stay quiet until you quit them and open them again.
-5. Open the same dev build again. If the player was about to be silenced, AudioMosh cleans up and asks what happened to the music. Send the log either way: this is a result too.
+5. Open the same dev build again yourself. **Restart to update** only quits AudioMosh in this state. If the player was about to be silenced, AudioMosh cleans up and asks what happened to the music. Send the log either way: this is a result too.
 
 **The worst case.** All sound on your Mac stops, in every app, and the microphone may stop too, until you do step 3 or 4. A call or a recording that runs then would lose its sound. We found one report where waiting did not help and a restart did. We know of no lasting damage: the tests change no sound setting and install nothing, and the tap they make lives in AudioMosh and in macOS's audio system, which both start fresh with the Mac.
 
