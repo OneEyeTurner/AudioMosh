@@ -383,26 +383,15 @@ mod tests {
         assert!(gone(&uids, Duration::from_secs(2)), "still named after 2 s");
     }
 
-    /// Nothing reads these taps, so nothing is muted. What macOS reports is the question the
-    /// person's test answers, so this only shows that asking works, and prints the answers.
+    /// Asking a tap for its mute behavior works, and a tap created open says so. The test leaves
+    /// the mute alone: on a CI runner, switching an idle tap that excludes nothing to muted failed
+    /// with 268451843 and Core Audio answered nothing for two minutes after (2027-01-02).
     #[test]
-    fn the_mute_behavior_of_a_tap_can_be_asked_for() {
+    fn a_tap_created_open_reports_that_it_is_not_muted() {
         if !super::super::can_tap() {
             return;
         }
-        for created in [false, true] {
-            let device = hal::open_tap(&model::Plan::AllBut(vec![]), created).unwrap();
-            let tap = device.tap();
-            println!(
-                "created muted {created}: {}",
-                model::mute_text(tap.mute_behavior())
-            );
-            let switched = tap.set_muted(!created);
-            println!(
-                "switched to {}, {switched:?}: {}",
-                !created,
-                model::mute_text(tap.mute_behavior())
-            );
-        }
+        let device = hal::open_tap(&model::Plan::AllBut(vec![]), false).unwrap();
+        assert_eq!(device.tap().mute_behavior(), Ok(0));
     }
 }

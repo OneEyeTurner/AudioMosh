@@ -68,6 +68,10 @@ The log holds the numbers of the tests, whether macOS reported the player as mut
 
 Nothing is saved on your Mac that could keep the player silent after that.
 
+## If AudioMosh stops answering
+
+On a test machine with no sound playing, switching a tap to muted once failed and macOS's audio system then answered nothing for two minutes. That tap was not like the one this test makes, so it may never happen to you. If test 1 sits on "Testing" for more than 30 seconds, force quit AudioMosh (Option, Command, Escape). Wait a minute, check that your music plays, and open the same dev build again. It asks what happened to the music. Send the log either way: this is a result too.
+
 ## What the results mean for us
 
 | You see | What we do |
