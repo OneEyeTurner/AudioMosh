@@ -3,8 +3,8 @@
   seat.py <png> <view> <near>
 
 e2e/saucers.js pins an alien before verify.sh takes the screenshot: a magenta dot at the centre of
-the alien's own SVG, and a green square around its seat, drawn in the saucer's rider. With the
-rider put out, a blue square over the seat, drawn outside the rider, shows the dome is in the shot.
+the alien's own SVG, and a green square around its seat, drawn in the saucer's dome. With the
+rider put out, the rider carries the square, so neither shows, and a blue square over the seat, drawn outside the rider, shows the dome is in the shot.
 <view> is the page's `<w>x<h>@<device pixel ratio>` and <near> the `x,y,w,h` box, in CSS pixels,
 to look in. Prints the centre of each color in device pixels and the distance from the dot to the
 green square: `alien=<x>,<y> seat=<x>,<y> ref=<x>,<y> off=<px>`, with `none` for a color that has
