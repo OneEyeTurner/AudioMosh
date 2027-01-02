@@ -170,7 +170,7 @@
       <div class="panel" role="tabpanel" id="settings-panel-network" aria-labelledby="settings-tab-network" data-testid="settings-panel-network" hidden={tab !== "network"}>
         {#if store.settingsReady}
           <NetworkSettings
-            view={networkView(store.settings, store.os, store.hearing)}
+            view={networkView(store.settings, store.os, store.hearing, store.phase === "room" ? store.network : null)}
             onhear={(hearWithRoom) => void store.saveSettings({ hearWithRoom })}
             onnudge={store.nudge}
             onbuffer={(buffer) => void store.saveSettings({ buffer })}

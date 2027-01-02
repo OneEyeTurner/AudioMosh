@@ -19,18 +19,23 @@ export type Hearing = Exclude<HearStatus, { kind: "on" }> | { kind: "on"; heardM
 
 export type BufferChoice = "low" | "balanced" | "smooth";
 
-export type Path = { kind: "direct" } | { kind: "relay"; name: string };
+/** The way to the host and back. `down`: between hosts, or not measured yet. */
+export type Trip = { kind: "hosting" } | { kind: "down" } | { kind: "direct"; rttMs: number } | { kind: "relay"; rttMs: number; name: string };
 
-/** The live figures of the stream on stage, as the engine reads them. */
-export interface NetworkNow {
-  rttMs: number;
-  path: Path;
+/** The packets of the last 10 seconds, in percent. */
+export interface Loss {
   lostPct: number;
   latePct: number;
-  bufferMs: number;
-  targetMs: number;
-  outputMs: number;
-  wireless: boolean;
+}
+
+/** `room://network`, as `network.rs` sends it. What the engine cannot tell is null. */
+export interface NetworkNow {
+  trip: Trip;
+  /** The stream on stage that AudioMosh plays to me. `loss` is null while it has just started. */
+  heard: { loss: Loss | null; bufferMs: number; targetMs: number } | null;
+  outputMs: number | null;
+  /** The output is a Bluetooth one. */
+  wireless: boolean | null;
 }
 
 export interface NetworkView {
@@ -40,7 +45,7 @@ export interface NetworkView {
   /** The nudge asks for earlier than this member's buffer allows. */
   atFloor: boolean;
   buffer: BufferChoice;
-  /** `null` while there is nothing to show: outside a room, and everywhere until the app reads these figures. */
+  /** `null` outside a room, and until the room's first reading. */
   now: NetworkNow | null;
 }
 
@@ -72,7 +77,7 @@ export const switchDisabled = (status: HearStatus): boolean => status.kind === "
 
 /** What Settings shows. AudioMosh can quiet a player only on Linux so far, and the page says so
  * from the start, not after a try. `os` is empty until the app says which it runs on. */
-export function networkView(s: Pick<Settings, "hearWithRoom" | "nudgeMs" | "buffer">, os: string, heard: Hearing): NetworkView {
+export function networkView(s: Pick<Settings, "hearWithRoom" | "nudgeMs" | "buffer">, os: string, heard: Hearing, now: NetworkNow | null): NetworkView {
   const status: Hearing = os === "windows" || os === "macos" ? { kind: "blocked", why: os } : heard;
   return {
     hear: s.hearWithRoom,
@@ -81,7 +86,7 @@ export function networkView(s: Pick<Settings, "hearWithRoom" | "nudgeMs" | "buff
     // Without a copy of my own share there is no extra delay to take back.
     atFloor: status.kind === "on" ? status.atFloor : s.nudgeMs < 0,
     buffer: s.buffer,
-    now: null,
+    now,
   };
 }
 
@@ -98,12 +103,48 @@ export function nudgeText(ms: number): string {
   return ms > 0 ? `${ms} ms later` : `${-ms} ms earlier`;
 }
 
-export function pathText(path: Path): string {
-  return path.kind === "direct" ? "direct" : `through the relay ${path.name}`;
+const ms = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 65535;
+const pct = (v: unknown): v is number => typeof v === "number" && v >= 0 && v <= 100;
+type Raw = Record<string, unknown>;
+const raw = (v: unknown): Raw => (v && typeof v === "object" ? (v as Raw) : {});
+
+function parseTrip(v: unknown): Trip {
+  const { kind, rttMs, name } = raw(v);
+  if (kind === "hosting") return { kind };
+  if (kind === "direct" && ms(rttMs)) return { kind, rttMs };
+  if (kind === "relay" && ms(rttMs) && typeof name === "string") return { kind, rttMs, name };
+  return { kind: "down" };
 }
 
-/** A share of packets, with one decimal under 10 %. */
-export function pctText(pct: number): string {
+/** `room://network` as the page reads it: a figure that does not parse is one the engine does not have. */
+export function parseNetwork(v: unknown): NetworkNow | null {
+  if (!v || typeof v !== "object") return null;
+  const { trip, heard, outputMs, wireless } = v as Raw;
+  const { loss, bufferMs, targetMs } = raw(heard);
+  const { lostPct, latePct } = raw(loss);
+  return {
+    trip: parseTrip(trip),
+    heard: ms(bufferMs) && ms(targetMs) ? { loss: pct(lostPct) && pct(latePct) ? { lostPct, latePct } : null, bufferMs, targetMs } : null,
+    outputMs: ms(outputMs) ? outputMs : null,
+    wireless: typeof wireless === "boolean" ? wireless : null,
+  };
+}
+
+/** The line for the way to the host. The engine cuts the trip to whole ms, so 0 is under 1. */
+export function tripText(trip: Trip): string {
+  if (trip.kind === "hosting") return "You host this room, so there is no trip to measure.";
+  if (trip.kind === "down") return "There is no connection to the host to measure right now.";
+  const time = trip.rttMs === 0 ? "Under 1 ms" : `${trip.rttMs} ms`;
+  if (trip.kind === "direct") return `${time}, direct`;
+  return `${time}, ${trip.name ? `through the relay ${trip.name}` : "through a relay"}`;
+}
+
+export const NOTHING_HEARD = "AudioMosh is not playing the stage to you right now.";
+export const NO_DEVICE = "AudioMosh is not playing to a device.";
+
+/** A share of packets, with one decimal under 10 %, or null while none are counted yet. */
+export function pctText(pct: number | null): string {
+  if (pct === null) return "Counting";
   if (pct <= 0) return "none";
   if (pct < 0.1) return "under 0.1 %";
   return pct < 10 ? `${pct.toFixed(1)} %` : `${Math.round(pct)} %`;

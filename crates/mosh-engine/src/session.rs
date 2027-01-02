@@ -33,6 +33,7 @@ use tokio::sync::{mpsc as tmpsc, watch};
 use tokio::task::JoinHandle as TaskHandle;
 
 use self::monitor::{Desk, Desks, LoopBack, OwnCopy, Wish};
+pub use self::network::{Heard, NetworkNow};
 use self::queue::{Naming, Queue, TrackFile};
 pub use self::queue::{NotListed, QueuedDownload, TrackHold};
 use crate::fetch::Fetched;
@@ -41,6 +42,7 @@ use crate::wav::WavWriter;
 use crate::{AudioIn, Room};
 
 mod monitor;
+mod network;
 mod queue;
 
 /// A file the caller keeps, queued by [`Session::enqueue_kept`].
@@ -412,14 +414,18 @@ impl Sink {
         }
     }
 
+    /// The delay of the output device. A WAV and no output have none.
+    fn output_ms(&self) -> Option<f64> {
+        match self {
+            Sink::Device { handle, .. } => Some(handle.output_ms()),
+            Sink::None | Sink::Wav { .. } => None,
+        }
+    }
+
     /// A buffer target of `target_ms` plus the output's own delay, and no stream's fill.
     fn natural_ms(&self, target_ms: u16) -> Option<f64> {
-        let device = match self {
-            Sink::None => return None,
-            Sink::Device { handle, .. } => handle.output_ms(),
-            Sink::Wav { .. } => 0.0,
-        };
-        Some(f64::from(target_ms) + device)
+        self.plays()
+            .then(|| f64::from(target_ms) + self.output_ms().unwrap_or(0.0))
     }
 
     /// How late this member hears the others, whose streams aim at `target_ms`. Its own copy of its
@@ -748,8 +754,9 @@ pub struct Session {
     wish: watch::Sender<Wish>,
     copy: watch::Receiver<Option<OwnCopy>>,
     hear_with_room: watch::Receiver<Status>,
+    network_now: watch::Receiver<NetworkNow>,
     desks: Desks,
-    tasks: [AbortOnDrop; 4],
+    tasks: [AbortOnDrop; 5],
     queue: Queue,
 }
 
@@ -813,6 +820,13 @@ impl Session {
             copy.clone(),
             own_ms,
         ));
+        let (network_tx, network_now) = watch::channel(NetworkNow::default());
+        let network = tokio::spawn(network::run(
+            room.clone(),
+            sink_rx.clone(),
+            copy.clone(),
+            network_tx,
+        ));
         let receive = tokio::spawn(receive(room.clone(), sink_rx, received.clone(), hold_rx));
         let (stopped_tx, stopped) = tmpsc::unbounded_channel();
         Ok(Session {
@@ -835,12 +849,14 @@ impl Session {
             wish,
             copy,
             hear_with_room,
+            network_now,
             desks,
             tasks: [
                 AbortOnDrop(follow),
                 AbortOnDrop(receive),
                 AbortOnDrop(report),
                 AbortOnDrop(monitor),
+                AbortOnDrop(network),
             ],
             queue,
         })
@@ -1142,6 +1158,11 @@ impl Session {
     /// Whether I hear my share with the room, and why not.
     pub fn hear_with_room(&self) -> watch::Receiver<Status> {
         self.hear_with_room.clone()
+    }
+
+    /// The round trip to the host, and what the stream I hear and my output do, read once a second.
+    pub fn network_now(&self) -> watch::Receiver<NetworkNow> {
+        self.network_now.clone()
     }
 
     /// Whether the sink, and not my share's tap, holds what I hear of `stream`.

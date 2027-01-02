@@ -399,6 +399,9 @@ export interface LatencyView {
 export const onLatency = (f: (raw: unknown) => void) => listen<unknown>("room://latency", (e) => f(e.payload));
 /** `room://hearing`: whether I hear my share with the room, as the room opens and on each change. */
 export const onHearing = (f: (hearing: Hearing) => void) => listen<Hearing>("room://hearing", (e) => f(e.payload));
+/** `room://network`: my way to the host, my buffer and my output, once a second in a room. Raw:
+ * `network.ts` parses it. */
+export const onNetwork = (f: (raw: unknown) => void) => listen<unknown>("room://network", (e) => f(e.payload));
 /** The menu that covers the room on this screen, or null. Rust sends none while "Show the room
  * when I'm in a menu" is off. */
 export const setMenu = (menu: MenuName | null) => call<void>("set_menu", { menu });

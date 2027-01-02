@@ -16,6 +16,7 @@ pub mod invite;
 pub mod latency;
 pub mod look;
 pub mod looks;
+pub mod loss;
 pub mod love;
 pub mod mark;
 pub mod migrate;

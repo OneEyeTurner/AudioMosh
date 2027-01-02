@@ -601,6 +601,7 @@ async fn enter(
     tasks.push(crate::lasers::forward(app, &session));
     tasks.push(crate::latency::forward(app, &session));
     tasks.push(crate::hearing::forward(app, &session));
+    tasks.push(crate::network::forward(app, &session));
     // A pending invite link lapses once the app is in a room.
     app.state::<crate::invite_link::Links>().clear();
     *slot = Some(Active {

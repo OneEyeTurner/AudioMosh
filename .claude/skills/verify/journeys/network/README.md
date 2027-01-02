@@ -8,6 +8,7 @@ The delay is read twice each time. The app's own row in Everyone here says when 
 |---|---|---|
 | The room as a new install hears it | `BEFORE` | `r1` reads ada's delay, about 200 ms |
 | Settings, Network | `SETTINGS` | The switch is off with no line under it, the nudge is 0 and Balanced is picked |
+| The same page, its last block | `NOW` | **Right now** shows a direct trip under 500 ms, at most half the packets lost or late, 100 to 400 ms of buffer against 200, and no output device, since the app plays into a WAV |
 | Smooth, then Nudge to 200 | `SMOOTH` | The controls show both, and `settings.json` holds `smooth`, 200 and the switch off |
 | The buffer has filled | `LATE` | `r2` reads 290 to 410 ms more than `r1`. Smooth alone adds 150 and the nudge alone 200, so only both pass |
 | Balanced, then Nudge to 0 | `BALANCED` | The controls show both, and both are saved |
