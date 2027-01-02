@@ -1043,6 +1043,8 @@ impl Gate {
             }
             return Err(Refusal::TooManyKnocks);
         }
+        // The host sees this guest's card now, so it is no longer one who could not ask.
+        self.crowd.devices.retain(|d| *d != peer);
         let replaced = self
             .knocks
             .iter()

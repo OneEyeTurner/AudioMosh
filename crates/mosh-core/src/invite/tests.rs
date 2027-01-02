@@ -1003,6 +1003,27 @@ fn the_host_counts_each_guest_a_full_door_kept_out_once() {
 }
 
 #[test]
+fn a_guest_who_gets_a_place_on_a_later_try_is_counted_no_more() {
+    let (mut g, link) = full_link();
+    crowd_out(&mut g, peer(100), link, T0);
+    crowd_out(&mut g, peer(101), link, T0 + 1);
+    g.tick(T0 + CROWDED_OUT_EVERY_MS);
+    assert_eq!(g.crowded_out(), 2);
+    // A waiting guest gives up, and the first of the two gets its place.
+    let gone = g.knocks()[0].id;
+    g.cancel(gone).unwrap();
+    g.knock(
+        peer(100),
+        "late".into(),
+        link,
+        T0 + CROWDED_OUT_EVERY_MS + 1,
+    )
+    .unwrap();
+    g.tick(T0 + 2 * CROWDED_OUT_EVERY_MS);
+    assert_eq!(g.crowded_out(), 1, "the host sees that guest's card");
+}
+
+#[test]
 fn a_room_with_every_place_taken_counts_guests_at_every_door() {
     let mut g = Gate::default();
     for n in 0..(MAX_KNOCKS / MAX_KNOCKS_PER_INVITE) as u8 {
