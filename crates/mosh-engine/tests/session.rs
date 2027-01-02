@@ -783,6 +783,7 @@ async fn the_default_gain_sets_streams_without_their_own() {
 }
 
 /// What takes the stage from the host's live share.
+#[derive(Clone, Copy)]
 enum Next {
     Share,
     QueuedTrack,
@@ -798,8 +799,8 @@ async fn my_stage_level_holds_when_a_queued_track_takes_the_stage() {
     stage_level_across_a_new_owner(Next::QueuedTrack).await;
 }
 
-/// One 20-cycle window of a 440 Hz tone, 45 ms, which is 40 whole cycles of an 880 Hz one: each
-/// tone reads as nothing at the other's frequency.
+/// 45 ms, at least 20 cycles of either tone. Each tone reads as next to nothing at the other's
+/// frequency.
 struct Window {
     old: f32,
     new: f32,
@@ -807,9 +808,18 @@ struct Window {
     dry: bool,
 }
 
+/// What a listener played of a stream.
+struct Played {
+    /// Blocks of 10 ms it had played when its figures last showed no skipped packet. The decoder
+    /// works ahead of the speaker, so no skip touched them.
+    clean: u64,
+    /// Packets it skipped, to catch up with a late sender or because they never came.
+    skipped: u64,
+}
+
 /// Waits until `listener` has played `blocks` blocks of 10 ms of `stream`, however late its
-/// packets come. Returns the stream's figures, which cover those blocks at least.
-async fn heard(listener: &Session, stream: StreamKey, blocks: u64) -> StreamStats {
+/// packets come.
+async fn heard(listener: &Session, stream: StreamKey, blocks: u64) -> Played {
     let stats = || {
         let streams = listener.stats().streams;
         streams
@@ -818,10 +828,15 @@ async fn heard(listener: &Session, stream: StreamKey, blocks: u64) -> StreamStat
             .map_or_else(StreamStats::default, |(_, s)| *s)
     };
     tokio::time::timeout(WAIT * 2, async {
+        let mut clean = 0;
         loop {
             let s = stats();
+            let skipped = s.jitter.late + s.jitter.lost;
+            if skipped == 0 {
+                clean = s.blocks;
+            }
             if s.blocks >= blocks {
-                return s;
+                return Played { clean, skipped };
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -830,28 +845,66 @@ async fn heard(listener: &Session, stream: StreamKey, blocks: u64) -> StreamStat
     .unwrap_or_else(|_| panic!("{stream:?} played {} of {blocks} blocks", stats().blocks))
 }
 
+/// Runs [`hand_over`] until a run could judge the new owner's start. A run that judges it and finds
+/// a fault panics there, so no fault is tried again.
+///
+/// A share's start is judged in every run. A queued track's is not when its sender was 200 to
+/// 220 ms late at the hand-over: any less and the listener skips nothing, any more and the queue
+/// drops its backlog instead of sending it. Five such runs in a row are no accident, and take
+/// about 20 s, where nextest stops a test at 120 s.
+async fn stage_level_across_a_new_owner(next: Next) {
+    const RUNS: usize = 5;
+    let mut skips = Vec::new();
+    for _ in 0..RUNS {
+        match hand_over(next).await {
+            Ok(()) => return,
+            Err(skipped) => skips.push(skipped),
+        }
+    }
+    panic!(
+        "the new owner's start was never judged: in each of {RUNS} runs the listener skipped \
+         packets before it, {skips:?} in the first second"
+    );
+}
+
 /// A listener at stage level 0.3 hears the host's share at 0.3 of its source, then another
 /// member's stream takes the stage in Open mode. The new stream plays at 0.3 from its first frame,
-/// and the old one is gone once it has faded out.
+/// and the old one never rises above 0.3 and is gone once it has faded out.
 ///
 /// The two streams are told apart by their pitch, not by a silence between them. The new one is
 /// silent while its buffer fills, but that fills at once from the packets a late sender held back:
 /// with a 200 ms buffer, a sender 100 ms late leaves under 100 ms of silence (macOS CI,
 /// 2026-12-28).
-async fn stage_level_across_a_new_owner(next: Next) {
-    // The new one is the lower: a decoder that joins a live 880 Hz stream takes 80 ms to reach its
-    // level, which would hide a start above it. At 440 Hz it is there at once.
-    const OLD_HZ: f64 = 880.0;
-    const NEW_HZ: f64 = 440.0;
-    const WINDOW: usize = (20.0 * wavcheck::RATE / NEW_HZ).round() as usize * 2;
+///
+/// Panics on a fault. `Err` is the packets the listener skipped, when it skipped some before the
+/// start was heard, so that this run could not judge the start: see `judged`.
+async fn hand_over(next: Next) -> Result<(), u64> {
+    // Far above the new one, so that its 20 ms fade, or a hard stop, leaks little into a reading of
+    // the new one: see `OFF`.
+    const OLD_HZ: f64 = 3_000.0;
+    // A decoder that joins a live tone takes a while to reach its level, which hides a start above
+    // it. How long depends on the pitch and on where in a cycle the packet begins. At 465 Hz a gain
+    // that falls from 1 to 0.3 over 20 ms reads 0.34 or more whichever packet the decoder joins at.
+    // At 440 Hz one join in five hides it. A track's start is not live: at 440 Hz it is there at
+    // once and reads 1.01 of the tone at most, where at 465 Hz it reads up to 1.15.
+    let new_hz = match next {
+        Next::Share => 465.0,
+        Next::QueuedTrack => 440.0,
+    };
+    const WINDOW: usize = (20.0 * wavcheck::RATE / 440.0).round() as usize * 2;
     // Both sources peak at 0.5: the engine's tone and `write_tone`.
     const SOURCE_PEAK: f32 = 0.5;
     const TRACK_SECS: f64 = 5.0;
     const LEVEL: f32 = 0.3;
-    // How far a stream may read from `LEVEL`.
+    // How far a stream may read from `LEVEL`. The most a right one reads over `LEVEL` is 0.014, for
+    // a queued track: 0.003 from the codec, which reads 1.01 of a tone, and the old stream's leak.
+    // That is 0.011 whether it fades over 20 ms under the new one or stops dead, as it does if it
+    // runs dry. From an old stream at 880 Hz it would be 0.024 and 0.047.
     const OFF: f32 = 0.02;
     // How much of each stream to hear: 1 s.
     const BLOCKS: u64 = 100;
+    // The packets a share's encoder takes to settle on a steady tone: see `judged`.
+    const SETTLED_PACKETS: u64 = 50;
     // One 10 ms block of the WAV.
     const BLOCK_FRAMES: usize = wavcheck::RATE as usize / 100;
     // Silence at least this long is no zero crossing, which rounds to a sample or two of zero.
@@ -875,17 +928,17 @@ async fn stage_level_across_a_new_owner(next: Next) {
     // track before it plays, so that peak is the tone's times the gain the levelling gives it.
     let (theirs, new_peak) = match next {
         Next::Share => {
-            b.publish(SourceId(1), label("tone"), tone(NEW_HZ))
+            b.publish(SourceId(1), label("tone"), tone(new_hz))
                 .await
                 .unwrap();
             (key(b.room().me(), 1), SOURCE_PEAK)
         }
         Next::QueuedTrack => {
-            write_tone(&track, NEW_HZ, TRACK_SECS);
+            write_tone(&track, new_hz, TRACK_SECS);
             b.enqueue(track.to_path_buf()).await.unwrap();
             let tone: Vec<f32> = (0..(wavcheck::RATE * TRACK_SECS) as usize)
                 .flat_map(|i| {
-                    let s = (std::f64::consts::TAU * NEW_HZ * i as f64 / wavcheck::RATE).sin();
+                    let s = (std::f64::consts::TAU * new_hz * i as f64 / wavcheck::RATE).sin();
                     [s as f32 * SOURCE_PEAK; 2]
                 })
                 .collect();
@@ -895,6 +948,15 @@ async fn stage_level_across_a_new_owner(next: Next) {
             (key(b.room().me(), SourceId::QUEUE.0), levelled)
         }
     };
+    if matches!(next, Next::Share) {
+        tokio::time::timeout(WAIT * 2, async {
+            while b.stats().packets_sent < SETTLED_PACKETS {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the share sends");
+    }
     let room = guest(&ticket, "listener").await;
     let opened = Instant::now();
     let listener = Session::start(room, Output::Wav(path.to_path_buf()))
@@ -902,10 +964,11 @@ async fn stage_level_across_a_new_owner(next: Next) {
         .unwrap();
     listener.set_stage_gain(LEVEL);
     // The old stream holds 350 ms when it loses the stage, and the new one starts once it holds
-    // 120 ms. An old stream that plays its buffer out is then still heard under the new one.
+    // 200 ms. An old stream that plays its buffer out is then still heard under the new one. At
+    // `Low`, 120 ms, the listener would skip packets whenever the sender wakes 160 ms late.
     listener.set_buffer(Buffer::Smooth);
-    heard(&listener, first, BLOCKS).await;
-    listener.set_buffer(Buffer::Low);
+    let old_played = heard(&listener, first, BLOCKS).await;
+    listener.set_buffer(Buffer::Balanced);
     let switched = opened.elapsed();
     b.room().intent(Intent::TakeStage(theirs));
     wait_state(listener.room(), |s| s.first_seat() == Some(theirs)).await;
@@ -927,84 +990,119 @@ async fn stage_level_across_a_new_owner(next: Next) {
                 };
                 Window {
                     old: w.amplitude_at(OLD_HZ) as f32,
-                    new: w.amplitude_at(NEW_HZ) as f32,
+                    new: w.amplitude_at(new_hz) as f32,
                     dry: w.longest_zero_run_ms(0) >= DRY_MS,
                 }
             })
             .collect()
     };
     let (before, after) = (windows(&w.samples), windows(&after_samples));
-    // The level a stream plays at while it plays: a stream that ran dry has no level there.
-    let level = |windows: &[Window], of: fn(&Window) -> f32, peak: f32| {
+    // The level a stream plays at while it plays: a stream that ran dry has no level there. That is
+    // the median, or the level of its loudest quarter when packets were skipped: a freeze of the
+    // process can lose 20 in a row, and what the decoder plays in their place fades to nothing and
+    // comes back over 300 ms.
+    let level = |windows: &[Window], of: fn(&Window) -> f32, peak: f32, skipped: u64| {
         let mut on: Vec<f32> = windows.iter().filter(|w| !w.dry).map(of).collect();
         on.sort_by(f32::total_cmp);
-        *on.get(on.len() / 2).expect("a stream that plays") / peak
+        let rank = if skipped == 0 {
+            on.len() / 2
+        } else {
+            on.len() * 3 / 4
+        };
+        *on.get(rank).expect("a stream that plays") / peak
     };
-    let first_level = level(&before, |w| w.old, SOURCE_PEAK);
-    let old_sounds = |w: &Window| w.old > LEVEL * SOURCE_PEAK / 2.0;
+    let first_level = level(&before, |w| w.old, SOURCE_PEAK, old_played.skipped);
     let new_sounds = |w: &Window| w.new > LEVEL * new_peak / 2.0;
     let start = after
         .iter()
         .position(new_sounds)
         .expect("the new owner is never heard at half its level");
-    let settled = level(&after[start..], |w| w.new, new_peak);
-    // The most the new owner reads over any 10 cycles, 22.7 ms, of the `BLOCKS` that `played`
-    // covers, every 1 ms: a start above its level can fall to it over `GAIN_RAMP_MS`, and a longer
-    // window dilutes that. Its pitch tells it from the old owner, which can still fade under it.
-    const { assert!(GAIN_RAMP_MS < 22) };
-    let covered = start * WINDOW / 2 + BLOCKS as usize * BLOCK_FRAMES - WINDOW / 2;
+    let settled = level(&after[start..], |w| w.new, new_peak, played.skipped);
+    // What a stream reads over each 10 cycles of the new one, 22.7 ms at most, one reading every 1 ms
+    // from the switch on. A start above its level can fall to it over `GAIN_RAMP_MS`, and a longer
+    // window dilutes that.
+    const { assert!(GAIN_RAMP_MS <= 21) };
+    const READING_MS: usize = 23;
+    let reading = (10.0 * wavcheck::RATE / new_hz).round() as usize;
     let left = wavcheck::Wav {
         samples: after_samples.clone(),
     }
     .left();
-    let most = left[..covered.min(left.len())]
-        .windows(WINDOW / 4)
-        .step_by(wavcheck::RATE as usize / 1000)
-        .map(|c| wavcheck::magnitude(c, NEW_HZ) as f32 / new_peak)
-        .fold(0.0, f32::max);
-    // Judged only when the listener skipped no packet. After a skip, which is how it catches up
-    // with a late sender, the decoder works from a packet that is not the last one. Its output,
-    // before any gain, then reads up to 1.7 of a 440 Hz tone over 10 cycles, as much as a start
-    // above the level (macOS CI, 2027-01-02: a peak of 1.23). With no skip it reads 1.01 at most,
-    // whichever packet it joins at.
-    let skipped = played.jitter.late + played.jitter.lost;
+    let readings = |hz: f64, peak: f32| -> Vec<f32> {
+        left.windows(reading)
+            .step_by(wavcheck::RATE as usize / 1000)
+            .map(|c| wavcheck::magnitude(c, hz) as f32 / peak)
+            .collect()
+    };
+    let most = |readings: &[f32]| readings.iter().copied().reduce(f32::max);
+    let (old, new) = (readings(OLD_HZ, SOURCE_PEAK), readings(new_hz, new_peak));
+    // The first reading that holds any of the new stream. Nothing the old one does reads a tenth.
+    let onset = new
+        .iter()
+        .position(|r| *r > LEVEL / 10.0)
+        .expect("the new owner is heard");
+    // The blocks of the new stream whose level is judged. A skip makes a decoder read over the tone
+    // for a frame or so, before any gain, when it spans the encoder's first 20 packets, in which the
+    // encoder settles on the tone: 1.12 of a queued track over 10 cycles in a session (a peak of 1.23
+    // on macOS CI, 2027-01-02), and up to 1.7 from a bare decoder. That hides a start above the
+    // level. Past those packets a skip reads 1.01 at most, whichever packets it drops, so a share
+    // that is live by then is judged whatever the listener skipped. A track's encoder starts with
+    // it, so a track is judged up to the first skip.
+    let judged = match next {
+        Next::Share => BLOCKS,
+        Next::QueuedTrack => played.clean.min(BLOCKS),
+    };
+    // The blocks that hold a start: up to 23 ms of silence in the first reading, 8 ms of delay in
+    // the codec and the resampler, and the 23 ms of the reading that follows them.
+    const START_BLOCKS: u64 = 6;
+    let new_most = (judged >= START_BLOCKS).then(|| {
+        let end = onset + judged as usize * 10 - READING_MS;
+        // `least` below holds the recording to the blocks the listener counted.
+        most(&new[onset..end.min(new.len())]).expect("a reading")
+    });
+    // The old stream's encoder settled long ago, so a skip reads 1.02 of it at most.
+    let old_most = most(&old).expect("the recording holds a reading after the switch");
+    // It fades from the block that subscribes to the new one, before that one sounds. So it is gone
+    // from every reading that starts a reading and a fade past `onset`.
+    let old_late = most(&old[onset + READING_MS + GAIN_RAMP_MS as usize..]).expect("a reading");
     // How much of the new owner the recording holds. The listener counted `BLOCKS` of it, and each
     // one sounds, but for the codec's 6.5 ms and the resampler's 1.3 ms of delay at a start: under a
-    // block. The gaps count the starts. Up to a window of it can lie before `start`.
-    let from_start = wavcheck::Wav {
-        samples: after_samples[start * WINDOW..].to_vec(),
+    // block. The gaps count the starts.
+    let from_onset = wavcheck::Wav {
+        samples: after_samples[onset * BLOCK_FRAMES / 10 * 2..].to_vec(),
     };
-    let gaps = from_start.zero_runs(DRY_MS);
+    let gaps = from_onset.zero_runs(DRY_MS);
     let silent: usize = gaps.iter().map(|gap| gap.len()).sum();
-    let sounds = from_start.samples.len() / 2 - silent;
+    let sounds = from_onset.samples.len() / 2 - silent;
     let counted = BLOCKS as usize * BLOCK_FRAMES;
-    let least = counted.saturating_sub(WINDOW / 2 + (gaps.len() + 1) * BLOCK_FRAMES);
-    let both = after
-        .iter()
-        .filter(|w| old_sounds(w) && new_sounds(w))
-        .count();
+    let least = counted.saturating_sub((gaps.len() + 1) * BLOCK_FRAMES);
     eprintln!(
-        "first owner {first_level:.3}, new owner settled {settled:.3} and at most {most:.3} (of the \
-         source) with {skipped} packets skipped, both heard in {both} windows, new in from window \
-         {start}, sounds for {sounds} frames of at least {least} with {} gaps",
+        "first owner {first_level:.3}, then at most {old_most:.3}, and {old_late:.3} under the new \
+         one; new owner settled {settled:.3} and at most {new_most:.3?} (of the source) over \
+         {judged} blocks, {} packets skipped, sounds for {sounds} frames of at least {least} with \
+         {} gaps",
+        played.skipped,
         gaps.len()
     );
+    if let Some(most) = new_most {
+        assert!(
+            most <= LEVEL + OFF,
+            "the new owner reaches {most}, over {LEVEL}"
+        );
+    }
     assert!(
-        skipped > 0 || most <= LEVEL + OFF,
-        "the new owner reaches {most}, over {LEVEL}"
+        old_most <= LEVEL + OFF,
+        "the old owner reaches {old_most} after the switch, over {LEVEL}"
+    );
+    assert!(
+        old_late <= OFF,
+        "the old owner plays on under the new one, at {old_late}"
     );
     assert!(
         sounds >= least,
         "the new owner sounds for {sounds} frames of the {counted} the listener counted, at least \
          {least} with {} gaps",
         gaps.len()
-    );
-    // A new stream whose buffer fills at once starts inside the old one's fade, which is shorter
-    // than a window and so lies in two at most.
-    const { assert!(GAIN_RAMP_MS < 45) };
-    assert!(
-        both <= 2,
-        "the old owner plays on under the new one: both in {both} windows"
     );
     assert!(
         (settled - LEVEL).abs() < OFF,
@@ -1014,6 +1112,7 @@ async fn stage_level_across_a_new_owner(next: Next) {
         (first_level - LEVEL).abs() < OFF,
         "the first owner plays at {first_level}, not {LEVEL}"
     );
+    new_most.map(|_| ()).ok_or(played.skipped)
 }
 
 #[tokio::test]
