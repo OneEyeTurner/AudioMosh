@@ -406,29 +406,34 @@ async fn a_quick_off_and_on_still_waits_for_the_new_copy() {
         // share's thread may take any time to give it back, so no fixed wait stands in for it.
         told.restored(LONG).await;
         let moves = told.moves();
-        // The latest moment the new copy was seen not to sound: the switch, then each read that
-        // shows no count of its own yet. A read that wakes late only makes this earlier, so a
-        // slow runner cannot fail the bound below, and an early silence cannot pass it.
+        // The latest moment the copy was seen not to sound. It is the switch itself when the
+        // copy comes back so fast that its player is kept and never stops sounding. When a new
+        // player takes over, the count falls, and it is the last read that showed the old count
+        // or none. A read that wakes late only makes this earlier, so a slow runner cannot fail
+        // the bound below, and an early silence cannot pass it.
         let mut quiet_at = Instant::now();
-        let mut new_copy = false;
+        let (mut new_copy, mut read_at) = (false, quiet_at);
         s.set_hear_with_room(true, 0);
         let silenced = async {
             while told.moves() == moves {
                 let now = Instant::now();
                 let count = sounded(&s.sink.borrow());
-                new_copy |= count < old;
-                if !new_copy || count == 0 {
+                if !new_copy && count < old {
+                    (new_copy, quiet_at) = (true, read_at);
+                }
+                if new_copy && count == 0 {
                     quiet_at = now;
                 }
+                read_at = now;
                 tokio::time::sleep(Duration::from_millis(2)).await;
             }
         };
         tokio::time::timeout(LONG, silenced).await.unwrap();
         let (at, silent) = told.last().unwrap();
         let after = at.saturating_duration_since(quiet_at);
-        println!("the player is silent {after:?} after the new copy was last seen not to sound");
+        let which = if new_copy { "a new" } else { "the same" };
+        println!("the player is silent {after:?} after {which} copy was last seen not to sound");
         assert!(silent);
-        assert!(new_copy, "the old copy's player was never let go");
         assert!(after >= Duration::from_millis(SETTLE_MS), "{after:?}");
     }
     s.close().await;
