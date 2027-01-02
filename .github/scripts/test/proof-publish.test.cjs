@@ -321,3 +321,18 @@ test("verdict posts the result and each journey's pass or fail, and nothing else
   assert.ok(!log().includes("-F body=@"));
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+
+test("a second run of a commit keeps a file only the first run made; an unread PR head stops the publish", { skip: !has("jq") || !has("git") }, () => {
+  const { tmp, state, publish, branch, show } = rig();
+  const pulls = { 81: { head: sha("a"), body: "", state: "open" } };
+  state({ open: { 81: "" }, pulls, main: sha("c") });
+  publish(sha("a"), "81", { "only-first.png": "first", "a.gif": "one" });
+  publish(sha("a"), "81", { "a.gif": "two" });
+  assert.equal(show("pr-81/aaaaaaa/only-first.png"), "first");
+  assert.equal(show("pr-81/aaaaaaa/a.gif"), "two");
+  // GitHub fails the call for the PR's head: the step fails, instead of passing with nothing published.
+  state({ open: { 81: "" }, pulls, fail: ["81"], main: sha("c") });
+  assert.throws(() => publish(sha("a"), "81"), /exited 1/);
+  assert.ok(branch().includes("pr-81/aaaaaaa/a.gif"));
+  fs.rmSync(tmp, { recursive: true, force: true });
+});

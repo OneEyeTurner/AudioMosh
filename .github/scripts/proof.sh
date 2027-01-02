@@ -196,21 +196,23 @@ stubs() {
   # The listing and the fetched trees are the same commit, so they name the same files.
   cut -f2- "$work/sizes" | cmp -s - "$work/paths" ||
     { echo "GitHub's listing of $BRANCH does not match the fetched commit" >&2; return 1; }
-  # This publish writes $DEST anew.
-  "${g[@]}" rm -r -q --cached --ignore-unmatch -- "$DEST"
+  # A second run of the same commit writes over its files in $DEST, so those are no stand-ins.
+  for path in "$P"/*; do
+    "${g[@]}" rm -q --cached --ignore-unmatch -- "$DEST/$(basename "$path")"
+  done
   "${g[@]}" ls-files -s -- README.md main/HISTORY main/LATEST ':(glob)pr-*/KEPT' ':(glob)*/*/proof.json' >"$work/read"
   if [ -s "$work/read" ]; then
     cut -d' ' -f2 "$work/read" | sort -u | "${g[@]}" fetch -q --no-tags --stdin "$GIT_URL"
     cut -f2- "$work/read" | "${g[@]}" checkout-index --stdin
   fi
   : >"$work/stubs"
-  while IFS=$'\t' read -r size path; do
-    case $path in "$DEST"/*) continue ;; esac
+  "${g[@]}" ls-files | LC_ALL=C sort >"$work/paths"
+  while IFS=$'\t' read -r path size; do
     [ -e "$work/w/$path" ] && continue
     mkdir -p "$work/w/$(dirname "$path")"
     truncate -s "$size" "$work/w/$path"
     echo "$path" >>"$work/stubs"
-  done <"$work/sizes"
+  done < <(LC_ALL=C join -t$'\t' -1 2 -2 1 "$work/sizes" "$work/paths")
   "${g[@]}" update-index --skip-worktree --stdin <"$work/stubs"
 }
 
@@ -235,7 +237,9 @@ comment() {
 # current: fails when the PR has moved on to a newer commit, whose own run writes the comment and the gallery.
 current() {
   local head
-  head=$(gh api "repos/$PROOF_REPO/pulls/$PR" --jq .head.sha)
+  # Callers test this function, which turns errexit off in it: a failed call must still stop the script.
+  head=$(gh api "repos/$PROOF_REPO/pulls/$PR" --jq .head.sha) || exit 1
+  [[ $head =~ ^[0-9a-f]{40}$ ]] || { echo "could not read the head of PR #$PR" >&2; exit 1; }
   [ "$head" = "$PROOF_SHA" ] || { echo "PR #$PR moved on to ${head:0:7}; not publishing $SHORT"; return 1; }
 }
 
@@ -247,7 +251,7 @@ verdict() {
   # Only these words leave the runner before the scan: a result line of the shape verify.sh prints,
   # and journey names.
   result=$(jq -r .result "$P/proof.json")
-  [[ $result =~ ^RESULT\ (OK|FAIL)[\ ()a-z0-9]*$ ]] || result="RESULT FAIL (no result line)"
+  [[ $result =~ ^RESULT\ (OK|FAIL)[\ (),a-z0-9]*$ ]] || result="RESULT FAIL (no result line)"
   icon=$([ "$result" = "RESULT OK" ] && echo "✅" || echo "❌")
   {
     echo "$MARK"
