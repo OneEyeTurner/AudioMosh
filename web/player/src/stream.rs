@@ -126,6 +126,9 @@ impl Stream {
                 Next::NotYet => break,
                 Next::Packet(p) => self.queue_frame(&p),
                 Next::Lost => self.conceal(),
+                // The payloads here are decoded sound, which no later one leans on: a skipped one is
+                // dropped, as before the buffer handed them out.
+                Next::Skipped(_) | Next::Resync => {}
             }
         }
     }
