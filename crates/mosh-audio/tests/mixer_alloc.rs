@@ -1,5 +1,5 @@
 //! The mixer builds its four seat analyzers with itself, so following streams from seat to seat
-//! and measuring every block allocate nothing.
+//! and measuring every block allocate nothing. Neither does a stream that skips packets.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -127,4 +127,37 @@ fn following_streams_from_seat_to_seat_allocates_nothing() {
         let loudest = (0..bands.len()).max_by(|&a, &b| bands[a].total_cmp(&bands[b]));
         assert_eq!(loudest, held.map(|i| TONES[i].1), "seat {seat}: {bands:?}");
     }
+}
+
+#[test]
+fn a_skip_a_restart_and_a_new_encoder_allocate_nothing() {
+    let first = packets(440.0, 120);
+    let second = packets(440.0, 40).into_iter();
+    let far = second.map(|(seq, p)| (seq + 1_000_000, p));
+    // One packet every other block, but 30 come at once at the 40th, which skips 20, the 80th to the
+    // 99th never come, and a new encoder takes over after the 119th.
+    let first = first.into_iter().enumerate();
+    let mut arrivals: Vec<_> = first
+        .filter(|(k, _)| !(80..100).contains(k))
+        .map(|(k, p)| (2 * if (40..70).contains(&k) { 40 } else { k }, p))
+        .chain(far.enumerate().map(|(k, p)| (2 * (120 + k), p)))
+        .collect();
+    arrivals.sort_by_key(|(block, _)| *block);
+    let mut arrivals = arrivals.into_iter().peekable();
+    let mut mixer = Mixer::new(48_000).unwrap();
+    mixer.subscribe(&[key(1)]);
+    let mut out = vec![0.0; mixer.block_frames() * CHANNELS];
+    for block in 0..320 {
+        while let Some((_, (seq, p))) = arrivals.next_if(|(at, _)| *at <= block) {
+            mixer.push_packet(key(1), seq, p);
+        }
+        let n = allocs(|| mixer.render(&mut out));
+        if block >= WARMUP_BLOCKS {
+            assert_eq!(n, 0, "block {block} allocated {n} times");
+        }
+    }
+    let stats = mixer.stats()[0].1;
+    let what = (stats.jitter.dropped, stats.jitter.lost);
+    assert_eq!(what, (20, 20), "packets dropped and lost: {stats:?}");
+    assert!(stats.underruns > 0, "the stream never ran dry: {stats:?}");
 }
