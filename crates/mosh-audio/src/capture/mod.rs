@@ -5,6 +5,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::silencing::tap::Unanswered;
+
 #[cfg(target_os = "linux")]
 use mosh_core::monitor::Refusal;
 
@@ -52,6 +54,8 @@ pub enum CaptureError {
     DeviceNotFound(String),
     #[error("audio backend: {0}")]
     Backend(String),
+    #[error(transparent)]
+    Unanswered(#[from] Unanswered),
 }
 
 /// One app output stream. `node` is the backend's id for it.

@@ -4,6 +4,7 @@ import type { InviteFriendsView, InviteTo } from "../../src/lib/friendInvites";
 import { QUEUE_SOURCE } from "../../src/lib/util";
 import { bix, echo, friendInvite, inviteView, juno, longView, miro, online, pax, wren } from "../fixtures/friendInvites";
 import { members, queue, resumed, room, turns, type RoomSpec } from "../fixtures/room";
+import { FIRST, late } from "../fixtures/silencing";
 import { defaultWorld, favorites, type World } from "../fixtures/world";
 import { emit } from "../tauri/backend";
 import Screen from "./Screen.svelte";
@@ -149,6 +150,10 @@ export const Chatting = screen(
 
 export const Settings = screen(inRoom(), inRoomClick("settings-button", "settings-tab-appearance"));
 export const ShareSheet = screen(inRoom(), inRoomClick("audio-toggle", "share-button"));
+/** Core Audio did not answer in time. */
+const macLate = inRoom({}, { listsFail: { apps: late("list the playing apps", FIRST.recording), inputs: late("list the input devices", FIRST.microphone) } });
+export const ShareSheetMacLateApps = screen(macLate, inRoomClick("audio-toggle", "share-button"));
+export const ShareSheetMacLateInputs = screen(macLate, inRoomClick("audio-toggle", "share-button", "share-tab-device"));
 export const InviteLinks = screen(
   inRoom(
     {},

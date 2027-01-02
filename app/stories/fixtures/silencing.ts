@@ -30,6 +30,16 @@ export const TAP_SAYS: Record<TapVerdict, string> = {
 /** What Rust says when macOS's audio system stopped answering (`NOT_ANSWERING` in `tap.rs`). */
 export const NOT_ANSWERING = "macOS's audio system stopped answering AudioMosh. Wait a minute and try again: AudioMosh goes on once macOS answers. If it does not, or an app stays silent, quit AudioMosh. If sound does not come back within a few minutes, restart the Mac. Or open Terminal, type sudo killall coreaudiod, press Return and enter your password. That restarts only the audio system. Other apps may stay quiet until you quit them and open them again. Then open AudioMosh again yourself: Restart to update only quits it now. If macOS asked whether AudioMosh may record audio and the question stayed open, that is the likely cause: answer it right away next time.";
 
+/** What to do first, by the question macOS may be asking (`Request::first` in `tap.rs`). */
+export const FIRST = {
+  recording: "If it is asking whether AudioMosh may record audio, answer that first. Then wait",
+  microphone: "If it is asking whether AudioMosh may use the microphone, answer that first. Then wait",
+  none: "Wait",
+};
+/** What Rust says when macOS did not do `what` in time (`Unanswered::Late` in `tap.rs`). */
+export const late = (what: string, first: string) =>
+  `macOS did not ${what} in time. ${first} a moment and try again. If that does not help, quit AudioMosh and open it again yourself: Restart to update only quits it now. Or restart the Mac.`;
+
 /** What Rust says to each answer about a crash (`came_back` in the app's `silencing/tap.rs`). */
 export const CAME_BACK = "Good. The player comes back by itself when AudioMosh crashes, so there is nothing to repair. Send us the log.";
 export const STAYED_SILENT = "Thank you, that is what we needed to know. If the player is still silent, pause it and play again. If that does not help, quit the player and open it again. Then send us the log.";

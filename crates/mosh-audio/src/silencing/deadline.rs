@@ -1,5 +1,6 @@
 //! Runs work on a thread of its own, with a deadline for each call that could hang: the silencing
-//! tests, the stage hand-off's mute of a shared app and the end of a share's tap.
+//! tests, the stage hand-off's mute of a shared app, the start and the end of a share, the lists of
+//! apps and devices, and the opening and closing of the output device.
 //!
 //! Core Audio's server can stop answering, and a call into it then blocks with no way to cancel it.
 //! So the thread that makes the calls owns every object they return, and [`run`] only listens: the

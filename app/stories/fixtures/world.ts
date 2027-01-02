@@ -36,6 +36,8 @@ export interface World {
   apps: AppEntry[];
   inputs: string[];
   outputs: string[];
+  /** What Rust says instead of the apps and the input devices, or null. */
+  listsFail: { apps: string; inputs: string } | null;
   tools: ToolsView;
   hits: SearchHit[];
   discord: DiscordAccount;
@@ -81,6 +83,7 @@ export function defaultWorld(): World {
     ],
     inputs: ["USB Microphone", "Line In"],
     outputs: ["Speakers", "Headphones"],
+    listsFail: null,
     tools: { ytdlp: true, system: false, supported: true, managed: { ytdlp: "2026.01.01", deno: "2.0.0" }, checkedAt: Date.now() - 2 * HOUR },
     hits: [],
     discord: { kind: "signedOut" },
