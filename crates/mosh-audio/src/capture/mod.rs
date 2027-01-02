@@ -44,8 +44,6 @@ pub enum CaptureError {
     OsTooOld(&'static str),
     #[error("no input device named {0:?}")]
     DeviceNotFound(String),
-    #[error("the app cannot be silenced: {0}")]
-    CannotSilence(String),
     #[error("audio backend: {0}")]
     Backend(String),
 }
@@ -178,18 +176,25 @@ impl Handle {
     }
 }
 
-/// Whether the captured apps are silent at the sharer's speakers.
+/// Whether the captured apps are silent at the sharer's speakers, as of the last
+/// [`Capture::set_silenced`].
 #[cfg(target_os = "linux")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Silence {
-    /// With the reason when the capture turned it off itself, as it does when a Discord screen
-    /// share with audio starts.
+    /// The audio server has not answered the request yet. It has 2 s.
+    Pending,
+    /// With the reason when the request was refused, or when the capture turned it off itself, as
+    /// it does when a Discord screen share with audio starts.
     Off(Option<String>),
     /// The streams silenced so far, each with the route it gets back.
     On(Vec<ParkedStream>),
+    /// The audio server did not answer a restore in time, so the apps may still be silent. Ask
+    /// again.
+    Stuck,
 }
 
-/// A running capture. Dropping it stops the capture and removes every link it made.
+/// A running capture. Dropping it stops the capture and removes every link it made. While the
+/// apps are silenced that takes about 0.2 s, in which they get their sound back.
 pub struct Capture {
     rx: rtrb::Consumer<f32>,
     dropped: Arc<AtomicU64>,
@@ -218,18 +223,14 @@ impl Capture {
         self.handle.is_running()
     }
 
-    /// Silences the captured apps at the sharer's speakers while the capture still hears them, or
-    /// gives them their sound back. Apps that start later follow. Only for `CaptureTarget::Apps`,
-    /// and only on Linux so far. Waits up to 2 s for the audio server.
-    #[cfg_attr(not(target_os = "linux"), expect(unused_variables))]
-    pub fn set_silenced(&self, on: bool) -> Result<(), CaptureError> {
-        #[cfg(target_os = "linux")]
-        {
-            let Handle::Sys(h) = &self.handle;
-            h.set_silenced(on)
-        }
-        #[cfg(not(target_os = "linux"))]
-        Err(CaptureError::Unsupported)
+    /// Asks to silence the captured apps at the sharer's speakers while the capture still hears
+    /// them, or to give them their sound back, and returns at once: [`silence`](Self::silence)
+    /// has the outcome. Apps that start later follow. Only for `CaptureTarget::Apps`, and only on
+    /// Linux so far.
+    #[cfg(target_os = "linux")]
+    pub fn set_silenced(&self, on: bool) {
+        let Handle::Sys(h) = &self.handle;
+        h.set_silenced(on)
     }
 
     #[cfg(target_os = "linux")]

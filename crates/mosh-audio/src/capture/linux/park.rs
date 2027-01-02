@@ -130,6 +130,11 @@ impl Park {
         }
     }
 
+    /// The sink's name.
+    pub fn sink(&self) -> &str {
+        &self.sink
+    }
+
     pub fn streams(&self) -> Vec<ParkedStream> {
         self.parked.values().map(|p| p.stream.clone()).collect()
     }

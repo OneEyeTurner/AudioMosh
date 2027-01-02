@@ -1,14 +1,16 @@
 //! Parking against a private PipeWire with a WirePlumber of its own, which knows two null sinks
 //! and no device. No sound can leave it, and the routes WirePlumber saves are in the test's own
-//! directory. Without WirePlumber or dbus-daemon each test says so and is skipped.
+//! directory. The rig runs the `wireplumber` on the `PATH`, 0.4 or 0.5. Without it or dbus-daemon
+//! each test says so and is skipped.
 
 use super::super::live::{assert_no_foreign_capture, tone, tone_wav};
 use super::super::{Sink, snapshot};
 use super::*;
-use crate::capture::{CaptureError, Route, Silence};
+use crate::capture::{Route, Silence};
 use crate::playback::{Playback, PlaybackHandle};
 use crate::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
+use std::sync::Arc;
 
 /// What follows [`CONF`]'s list of modules: two more that WirePlumber needs, and two sinks. `speakers` is the default.
 /// `headset` has no priority, as most virtual sinks have none.
@@ -258,11 +260,24 @@ fn cost(cap: &mut Capture, change: impl FnOnce(&Capture)) -> (f32, f32) {
     )
 }
 
-fn refused(result: Result<(), CaptureError>) -> String {
-    match result {
-        Err(CaptureError::CannotSilence(why)) => why,
-        other => panic!("not refused: {other:?}"),
+/// Asks for a silence or a restore and waits for the answer.
+fn silence(cap: &Capture, on: bool) -> Result<(), String> {
+    cap.set_silenced(on);
+    let end = Instant::now() + Duration::from_secs(3);
+    loop {
+        match cap.silence() {
+            Silence::Pending => assert!(Instant::now() < end, "no answer"),
+            Silence::On(_) if on => return Ok(()),
+            Silence::Off(None) if !on => return Ok(()),
+            Silence::Off(Some(why)) => return Err(why),
+            other => panic!("asked for {on}, got {other:?}"),
+        }
+        std::thread::sleep(Duration::from_micros(200));
     }
+}
+
+fn refused(result: Result<(), String>) -> String {
+    result.expect_err("not refused")
 }
 
 /// The level of the tone at the speakers and in the capture, in dB, over the same second.
@@ -285,8 +300,8 @@ fn silences_the_speakers_and_keeps_the_capture() {
     let mut cap = share();
     let (dry, full) = levels(&speakers, &mut cap);
     for round in 0..2 {
-        let on = cost(&mut cap, |cap| cap.set_silenced(true).unwrap());
-        cap.set_silenced(true).unwrap();
+        let on = cost(&mut cap, |cap| silence(cap, true).unwrap());
+        silence(&cap, true).unwrap();
         let len = speakers.len();
         let (_, parked) = levels(&speakers, &mut cap);
         let left = peak(&speakers.since(len));
@@ -294,8 +309,8 @@ fn silences_the_speakers_and_keeps_the_capture() {
             panic!("not silenced");
         };
         assert_eq!(streams.len(), 1, "{streams:?}");
-        let off = cost(&mut cap, |cap| cap.set_silenced(false).unwrap());
-        cap.set_silenced(false).unwrap();
+        let off = cost(&mut cap, |cap| silence(cap, false).unwrap());
+        silence(&cap, false).unwrap();
         until_on("player", "speakers");
         let (back, heard) = levels(&speakers, &mut cap);
         println!(
@@ -307,7 +322,7 @@ fn silences_the_speakers_and_keeps_the_capture() {
         assert_eq!(left, 0.0, "the player still sounds at the speakers");
         assert!((parked - full).abs() < 1.0 && (heard - full).abs() < 1.0);
     }
-    cap.set_silenced(true).unwrap();
+    silence(&cap, true).unwrap();
     until_on("player", "audiomosh-park");
     drop(cap);
     until_on("player", "speakers");
@@ -328,7 +343,7 @@ fn a_new_stream_starts_silent_and_another_app_of_its_role_stays_audible() {
     rig.children.push(play(APP, "first", HZ, ""));
     until_on("first", "speakers");
     let mut cap = share();
-    cap.set_silenced(true).unwrap();
+    silence(&cap, true).unwrap();
     until_on("first", "audiomosh-park");
     std::thread::sleep(Duration::from_millis(500));
     let len = speakers.len();
@@ -374,7 +389,7 @@ fn a_stream_the_user_routed_goes_back_there() {
     until_on("first", "headset");
     let cap = share();
     let again = |cap: &Capture, next: &str, what: &str, last: &mut Child| {
-        cap.set_silenced(true).unwrap();
+        silence(cap, true).unwrap();
         until_on(what, "audiomosh-park");
         // A song that starts while parked.
         *last = {
@@ -384,7 +399,7 @@ fn a_stream_the_user_routed_goes_back_there() {
             new
         };
         std::thread::sleep(Duration::from_millis(500));
-        cap.set_silenced(false).unwrap();
+        silence(cap, false).unwrap();
         until_on(next, "headset");
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(plays_on(next), ["headset"]);
@@ -400,6 +415,7 @@ fn a_stream_the_user_routed_goes_back_there() {
     until("the killed capture's sink is gone", || {
         !plays_on("third").iter().any(|s| s.starts_with("audiomosh"))
     });
+    until("another output plays it", || !plays_on("third").is_empty());
     println!(
         "killed while parked: third plays on {:?}",
         plays_on("third")
@@ -427,7 +443,7 @@ fn holder() -> Child {
 fn a_killed_capture_gives_the_player_back() {
     if std::env::var_os(HOLDS).is_some() {
         let cap = share();
-        cap.set_silenced(true).unwrap();
+        silence(&cap, true).unwrap();
         std::thread::sleep(Duration::from_secs(60));
         return;
     }
@@ -465,7 +481,7 @@ fn the_park_sink_is_not_the_default_when_the_default_goes_away() {
     until_on("player", "speakers");
     until_on("other", "speakers");
     let cap = share();
-    cap.set_silenced(true).unwrap();
+    silence(&cap, true).unwrap();
     until_on("player", "audiomosh-park");
     output("pw-cli", &["destroy", "speakers"]);
     until_on("other", "headset");
@@ -474,7 +490,7 @@ fn the_park_sink_is_not_the_default_when_the_default_goes_away() {
     println!("speakers removed: {}", now.trim());
     assert!(now.contains("\"headset\""));
     assert!(!output("pw-metadata", &["0", "default.audio.source"]).contains("audiomosh-park"));
-    cap.set_silenced(false).unwrap();
+    silence(&cap, false).unwrap();
     until_on("player", "headset");
 }
 
@@ -506,10 +522,10 @@ fn a_discord_share_or_a_fixed_stream_refuses_parking_and_ends_it() {
     until_on("player", "speakers");
     let mut discord = discord_node();
     let everything = open(CaptureTarget::EverythingExcept(vec![])).unwrap();
-    assert!(refused(everything.set_silenced(true)).contains("share of apps"));
+    assert!(refused(silence(&everything, true)).contains("share of apps"));
     drop(everything);
     let cap = share();
-    let why = refused(cap.set_silenced(true));
+    let why = refused(silence(&cap, true));
     println!("Discord first: {why}");
     assert!(why.contains("Discord"));
     assert_eq!(plays_on("player"), ["speakers"]);
@@ -518,7 +534,7 @@ fn a_discord_share_or_a_fixed_stream_refuses_parking_and_ends_it() {
     until("the Discord node is gone", || {
         !node_exists("discord_capture")
     });
-    cap.set_silenced(true).unwrap();
+    silence(&cap, true).unwrap();
     until_on("player", "audiomosh-park");
     let mut discord = discord_node();
     until_on("player", "speakers");
@@ -529,14 +545,161 @@ fn a_discord_share_or_a_fixed_stream_refuses_parking_and_ends_it() {
         !node_exists("discord_capture")
     });
 
-    cap.set_silenced(true).unwrap();
+    silence(&cap, true).unwrap();
     until_on("player", "audiomosh-park");
     rig.children
         .push(play(APP, "fixed", HZ, "node.dont-reconnect = true"));
     until_on("player", "speakers");
-    let why = refused(cap.set_silenced(true));
+    let why = refused(silence(&cap, true));
     println!("a stream that cannot move: {why}");
     assert!(why.contains("cannot be moved"));
+}
+
+fn ms(t: Instant) -> f32 {
+    t.elapsed().as_secs_f32() * 1e3
+}
+
+/// The calls return at once. What they cost is measured to the answer.
+#[test]
+#[ignore]
+fn a_request_returns_at_once_and_a_server_that_hangs_is_reported() {
+    let Some(mut rig) = rig("a_request_returns_at_once_and_a_server_that_hangs_is_reported") else {
+        return;
+    };
+    rig.children.push(play(APP, "player", HZ, ""));
+    until_on("player", "speakers");
+    let cap = share();
+    let ask = |on| {
+        let t = Instant::now();
+        cap.set_silenced(on);
+        let call = ms(t);
+        while cap.silence() == Silence::Pending {
+            assert!(ms(t) < 2_200.0, "never answered");
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        (call, ms(t))
+    };
+    for (on, sink) in [(true, "audiomosh-park"), (false, "speakers")] {
+        let (mut calls, mut answers) = (vec![], vec![]);
+        for _ in 0..12 {
+            let (call, answer) = ask(on);
+            until_on("player", sink);
+            calls.push(call);
+            answers.push(answer);
+            silence(&cap, !on).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        calls.sort_by(f32::total_cmp);
+        answers.sort_by(f32::total_cmp);
+        println!("silence {on}: the call {calls:.3?} ms, the answer after {answers:.2?} ms");
+        assert!(calls[11] < 5.0);
+        silence(&cap, !on).unwrap();
+    }
+
+    // A silence the server does not answer is off for good, also once the server goes on.
+    silence(&cap, false).unwrap();
+    until_on("player", "speakers");
+    let server = rig.daemon.child.id().to_string();
+    let signal = |s: &str| drop(output("kill", &[s, &server]));
+    signal("-STOP");
+    let (call, answer) = ask(true);
+    println!(
+        "hung: silence {call:.3} ms, {:?} after {answer:.0} ms",
+        cap.silence()
+    );
+    assert!(call < 5.0 && answer > 1_900.0);
+    assert!(matches!(cap.silence(), Silence::Off(Some(why)) if why.contains("in time")));
+    signal("-CONT");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(plays_on("player"), ["speakers"]);
+
+    // A restore it does not answer is stuck, and can be asked for again.
+    silence(&cap, true).unwrap();
+    until_on("player", "audiomosh-park");
+    signal("-STOP");
+    let (call, answer) = ask(false);
+    println!(
+        "hung: restore {call:.3} ms, {:?} after {answer:.0} ms",
+        cap.silence()
+    );
+    assert!(call < 5.0 && answer > 1_900.0);
+    assert_eq!(cap.silence(), Silence::Stuck);
+    signal("-CONT");
+    silence(&cap, false).unwrap();
+    until_on("player", "speakers");
+
+    // A restore asked for before the silence is answered wins.
+    cap.set_silenced(true);
+    silence(&cap, false).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(plays_on("player"), ["speakers"]);
+    silence(&cap, true).unwrap();
+    let t = Instant::now();
+    drop(cap);
+    println!("dropped while silenced in {:.0} ms", ms(t));
+}
+
+/// A player on the test's bus that counts how often it is told to pause. The bus says it is this
+/// process, and WirePlumber takes the streams of a process's children for its own.
+struct Pauses(Arc<AtomicU32>);
+
+#[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
+impl Pauses {
+    fn pause(&self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// WirePlumber 0.5.11 and later pause a media player when a sink it still plays to goes away
+/// (`linking.pause-playback`). The park sink goes away at every restore.
+#[test]
+#[ignore]
+fn a_restore_never_pauses_the_player() {
+    let Some(mut rig) = rig("a_restore_never_pauses_the_player") else {
+        return;
+    };
+    let pauses = Arc::new(AtomicU32::new(0));
+    let _player = zbus::blocking::connection::Builder::session()
+        .unwrap()
+        .name("org.mpris.MediaPlayer2.mosh_test")
+        .unwrap()
+        .serve_at("/org/mpris/MediaPlayer2", Pauses(pauses.clone()))
+        .unwrap()
+        .build()
+        .unwrap();
+    for node in ["player", "second"] {
+        rig.children.push(play(APP, node, HZ, ""));
+        until_on(node, "speakers");
+    }
+    let settle = || {
+        until_on("player", "speakers");
+        until_on("second", "speakers");
+        std::thread::sleep(Duration::from_millis(500));
+        pauses.swap(0, Ordering::Relaxed)
+    };
+    let mut told = vec![];
+    for _ in 0..3 {
+        let cap = share();
+        silence(&cap, true).unwrap();
+        until_on("second", "audiomosh-park");
+        silence(&cap, false).unwrap();
+        told.push(("switched off", settle()));
+        silence(&cap, true).unwrap();
+        until_on("second", "audiomosh-park");
+        drop(cap);
+        told.push(("capture dropped", settle()));
+    }
+    // A crash leaves nobody to move the streams first, so there the player may pause.
+    let mut holder = holder();
+    until_on("second", "audiomosh-park");
+    stop(&mut holder);
+    let crash = settle();
+    output("pw-cli", &["destroy", "speakers"]);
+    until_on("player", "headset");
+    std::thread::sleep(Duration::from_millis(500));
+    let real = pauses.load(Ordering::Relaxed);
+    println!("pauses: {told:?}; {crash} after a SIGKILL, {real} when the speakers went away");
+    assert!(told.iter().all(|(_, n)| *n == 0), "{told:?}");
 }
 
 /// The metadata that parks the player dies with WirePlumber. Nothing links the player again until
@@ -550,14 +713,14 @@ fn a_lost_session_manager_ends_parking() {
     rig.children.push(play(APP, "player", HZ, ""));
     until_on("player", "speakers");
     let cap = share();
-    cap.set_silenced(true).unwrap();
+    silence(&cap, true).unwrap();
     until_on("player", "audiomosh-park");
     stop(&mut rig.children[1]);
     until("parking ends", || {
         matches!(cap.silence(), Silence::Off(Some(_)))
     });
     println!("without WirePlumber: {:?}", cap.silence());
-    assert!(refused(cap.set_silenced(true)).contains("session manager"));
+    assert!(refused(silence(&cap, true)).contains("session manager"));
     assert!(!output("pw-cli", &["ls", "Node"]).contains("audiomosh-park"));
 }
 
@@ -575,7 +738,7 @@ fn a_pulse_player_that_starts_while_parked_plays() {
         output("pactl", &["info"]).contains("Default Sink: speakers")
     });
     let mut cap = share();
-    cap.set_silenced(true).unwrap();
+    silence(&cap, true).unwrap();
     let name = format!("--client-name={APP}");
     for _ in 0..3 {
         let mut player = start("paplay", &[&name, wav.to_str().unwrap()]);
@@ -627,7 +790,7 @@ fn a_user_who_keeps_moving_a_parked_player_wins() {
     let inputs = output("pactl", &["list", "short", "sink-inputs"]);
     let input = inputs.split_whitespace().next().unwrap();
     let cap = share();
-    cap.set_silenced(true).unwrap();
+    silence(&cap, true).unwrap();
     until_on("player", "audiomosh-park");
     for i in 0..8 {
         // The default output goes by -1.
@@ -697,12 +860,12 @@ fn what_a_killed_capture_left_behind_is_no_route() {
     );
 
     let cap = share();
-    cap.set_silenced(true).unwrap();
+    silence(&cap, true).unwrap();
     until_on("player", "audiomosh-park");
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(plays_on("other"), ["speakers"], "another app was silenced");
     println!("parked after a crash: {:?}", cap.silence());
-    cap.set_silenced(false).unwrap();
+    silence(&cap, false).unwrap();
     until_on("player", "speakers");
     std::thread::sleep(Duration::from_millis(500));
     let object = value("target.object", node);
@@ -764,7 +927,7 @@ fn the_speakers_carry_only_the_delayed_copy() {
     let mut sender = Sender::new(0);
     let second = Duration::from_secs(1);
     relay(&mut cap, &mut sender, &out, true, second);
-    cap.set_silenced(true).unwrap();
+    silence(&cap, true).unwrap();
     until_on("player", "audiomosh-park");
     relay(&mut cap, &mut sender, &out, true, second);
 

@@ -22,6 +22,7 @@ use pw::spa::param::ParamType;
 use pw::spa::param::audio::{AudioFormat, AudioInfoRaw};
 use pw::spa::pod::{Object, Pod, Value, serialize::PodSerializer};
 use pw::spa::utils::dict::DictRef;
+use pw::spa::utils::result::AsyncSeq;
 use pw::stream::StreamState;
 use pw::types::ObjectType;
 use rtrb::Producer;
@@ -54,8 +55,22 @@ const MAX_VOLUME: f32 = 10.0;
 /// The park sink's `priority.session` and `priority.driver`. WirePlumber makes the sink with the
 /// highest priority the default and counts a sink without one, as most virtual sinks are, as -1.
 const PARK_PRIORITY: &str = "-10000";
-/// How long `set_silenced` waits for the server.
+/// How long the server has to answer a request to silence or restore the apps.
 const ANSWER: Duration = Duration::from_secs(2);
+const NO_ANSWER: &str = "the PipeWire server did not answer in time";
+/// The answers a request to silence waits for. The first two bring the globals, then the info of
+/// those the watch bound: a capture that just opened knows its apps and a Discord share only
+/// then. The third comes after the park sink, the last after the streams' moves.
+const SILENCE_SYNCS: u8 = 4;
+/// How many of them are left when the apps are parked.
+const PARK_AT: u8 = 2;
+/// How often the loop looks at its deadlines.
+const TICK: Duration = Duration::from_millis(50);
+/// How long a park sink outlives the last link to it. WirePlumber 0.5 pauses the media players
+/// that it thinks still play to a sink that goes away, and learns of a removed link late.
+const EMPTY: Duration = Duration::from_millis(100);
+/// How long a park sink waits for its streams to leave.
+const LEAVE: Duration = Duration::from_secs(1);
 
 impl From<pw::Error> for CaptureError {
     fn from(e: pw::Error) -> Self {
@@ -244,6 +259,8 @@ pub(crate) struct Graph {
     metadata: Option<(u32, Rc<Metadata>)>,
     /// Mirror of the streams' routes in `metadata`.
     routes: Routes,
+    /// The node each link feeds.
+    feeds: HashMap<u32, u32>,
 }
 
 impl Graph {
@@ -298,6 +315,11 @@ impl Graph {
                         chan,
                     },
                 );
+            }
+            ObjectType::Link => {
+                if let Some(node) = props.get("link.input.node").and_then(|n| n.parse().ok()) {
+                    self.feeds.insert(id, node);
+                }
             }
             _ => {}
         }
@@ -419,6 +441,7 @@ impl Graph {
         self.discord_capture.remove(&id);
         self.sinks.remove(&id);
         self.routes.remove(&id);
+        self.feeds.remove(&id);
         if self.metadata.as_ref().is_some_and(|m| m.0 == id) {
             self.metadata = None;
             self.routes.clear();
@@ -523,6 +546,34 @@ fn wanted_links(g: &Graph, slots: &Slots, own: u32) -> BTreeSet<(u32, u32)> {
     want
 }
 
+/// What the callers asked for and what the loop last answered. A caller knows that `now` is about
+/// its own request once the numbers match.
+struct Answers {
+    asked: u64,
+    answered: u64,
+    now: Silence,
+}
+
+/// A request to silence (`on`) or restore the apps that the server has yet to answer.
+struct Request {
+    id: u64,
+    on: bool,
+    /// The answers it still waits for.
+    syncs: u8,
+    /// The sync whose answer comes next.
+    seq: Option<AsyncSeq>,
+    until: Instant,
+}
+
+/// A park sink whose streams were told to leave.
+struct Leaving {
+    name: String,
+    sink: pw::node::Node,
+    /// Since when nothing plays to it.
+    empty: Option<Instant>,
+    until: Instant,
+}
+
 struct State {
     graph: Graph,
     slots: Slots,
@@ -531,8 +582,10 @@ struct State {
     links: HashMap<(u32, u32), Link>,
     /// The plan and the sink itself, while the captured apps are silenced.
     park: Option<(Park, pw::node::Node)>,
+    leaving: Vec<Leaving>,
+    request: Option<Request>,
     /// What [`Capture::silence`](super::Capture::silence) reads.
-    silence: Arc<Mutex<Silence>>,
+    answers: Arc<Mutex<Answers>>,
     core: pw::core::CoreRc,
     target: CaptureTarget,
 }
@@ -590,23 +643,107 @@ impl State {
         apps
     }
 
-    /// Silences the captured apps, or gives them back to their outputs. Changes nothing when that
-    /// is how things are. The sink has no `object.linger`, so it dies with this connection.
-    fn set_silenced(&mut self, on: bool) -> Result<(), CaptureError> {
+    /// Starts on a request, which takes the place of one still unanswered.
+    fn ask(&mut self, id: u64, on: bool) {
         if !on {
             self.unpark(None);
-            return Ok(());
+            self.now(Silence::Off(None));
         }
+        self.request = Some(Request {
+            id,
+            on,
+            syncs: if on { SILENCE_SYNCS } else { 1 },
+            seq: None,
+            until: Instant::now() + ANSWER,
+        });
+        self.sync_request();
+    }
+
+    fn sync_request(&mut self) {
+        if let Some(r) = &mut self.request {
+            // A sync that cannot be sent gets no answer, and the deadline reports that.
+            r.seq = self.core.sync(0).ok();
+        }
+    }
+
+    /// The server has answered sync `seq`.
+    fn done(&mut self, seq: AsyncSeq) {
+        let Some(r) = self.request.as_mut().filter(|r| r.seq == Some(seq)) else {
+            return;
+        };
+        r.syncs -= 1;
+        let (on, left) = (r.on, r.syncs);
+        if on && left == PARK_AT {
+            if let Err(why) = self.park() {
+                self.now(Silence::Off(Some(why)));
+                self.answer();
+                return;
+            }
+        } else if on && left < PARK_AT {
+            self.check_sink();
+        }
+        if left == 0 {
+            self.answer();
+        } else {
+            self.sync_request();
+        }
+    }
+
+    fn now(&self, now: Silence) {
+        self.answers.lock().unwrap().now = now;
+    }
+
+    /// Lets the caller see what came of the request.
+    fn answer(&mut self) {
+        if let Some(r) = self.request.take() {
+            self.answers.lock().unwrap().answered = r.id;
+        }
+    }
+
+    /// Ends a request the server did not answer in time, and destroys the sinks that have emptied.
+    fn tick(&mut self) {
+        let now = Instant::now();
+        if let Some(r) = self.request.as_ref().filter(|r| now >= r.until) {
+            if r.on {
+                // The server may still come round: it must not leave the apps silent then.
+                self.unpark(None);
+                self.now(Silence::Off(Some(NO_ANSWER.into())));
+            } else {
+                self.now(Silence::Stuck);
+            }
+            self.answer();
+        }
+        for mut l in std::mem::take(&mut self.leaving) {
+            let mut sinks = self.graph.sinks.iter();
+            let node = sinks.find(|(_, s)| s.name == l.name).map(|(id, _)| id);
+            let played = node.is_some_and(|id| self.graph.feeds.values().any(|to| to == id));
+            let empty = l.empty.filter(|_| !played).unwrap_or(now);
+            l.empty = (!played).then_some(empty);
+            if now >= empty + EMPTY || now >= l.until {
+                let _ = self.core.destroy_object(l.sink);
+            } else {
+                self.leaving.push(l);
+            }
+        }
+    }
+
+    /// Gives the apps back, and lets no request silence them again.
+    fn end(&mut self) {
+        self.request = None;
+        self.unpark(None);
+    }
+
+    /// Silences the captured apps, or says why it cannot. Changes nothing when they are silenced.
+    /// The sink has no `object.linger`, so it dies with this connection.
+    fn park(&mut self) -> Result<(), String> {
         if self.park.is_some() {
             return Ok(());
         }
         if !matches!(self.target, CaptureTarget::Apps(_)) {
-            return Err(CaptureError::CannotSilence(
-                "it is not a share of apps".into(),
-            ));
+            return Err("it is not a share of apps".into());
         }
         if let Some(why) = self.graph.blocked(&self.captured()) {
-            return Err(CaptureError::CannotSilence(why));
+            return Err(why);
         }
         // Random, because a crash leaves its sink's name on the streams, and a later sink of that
         // name would silence them.
@@ -627,7 +764,8 @@ impl State {
                 "priority.session" => PARK_PRIORITY,
                 "priority.driver" => PARK_PRIORITY,
             },
-        )?;
+        );
+        let sink = sink.map_err(|e| e.to_string())?;
         self.park = Some((Park::new(name), sink));
         // The streams move once the registry shows the sink.
         self.sync_park();
@@ -648,7 +786,8 @@ impl State {
             None => park.follow(&captured, &mut g.routes, &g.sinks, &mut writes),
         };
         if plan.is_ok() {
-            *self.silence.lock().unwrap() = Silence::On(park.streams());
+            let streams = park.streams();
+            self.now(Silence::On(streams));
         }
         self.write(&writes);
         if let Err(why) = plan {
@@ -656,15 +795,26 @@ impl State {
         }
     }
 
-    /// Gives every parked stream its own route back, then destroys the sink.
+    /// Gives every parked stream its own route back. The sink goes once they have left it.
     fn unpark(&mut self, why: Option<String>) {
         let Some((park, sink)) = self.park.take() else {
             return;
         };
+        let name = park.sink().to_owned();
         let writes = park.restore(&mut self.graph.routes);
         self.write(&writes);
-        let _ = self.core.destroy_object(sink);
-        *self.silence.lock().unwrap() = Silence::Off(why);
+        if self.graph.metadata.is_some() {
+            self.leaving.push(Leaving {
+                name,
+                sink,
+                empty: None,
+                until: Instant::now() + LEAVE,
+            });
+        } else {
+            // No session manager is there to move the streams, or to pause their players.
+            let _ = self.core.destroy_object(sink);
+        }
+        self.now(Silence::Off(why));
     }
 
     fn write(&self, writes: &[park::Write]) {
@@ -1063,16 +1213,18 @@ fn on_process(stream: &pw::stream::Stream, ring: &mut Ring) {
 
 enum Command {
     Quit,
-    /// Silences or restores the apps when it says so, then replies once the server has answered
-    /// everything sent so far.
-    Ask(Option<bool>, mpsc::Sender<Result<(), CaptureError>>),
+    /// Request number `id`: silence the apps, or restore them.
+    Silence {
+        id: u64,
+        on: bool,
+    },
 }
 
 fn run(
     target: CaptureTarget,
     producer: Producer<f32>,
     dropped: Arc<AtomicU64>,
-    silence: Arc<Mutex<Silence>>,
+    answers: Arc<Mutex<Answers>>,
     commands: pw::channel::Receiver<Command>,
     ready: &mpsc::Sender<Result<(), CaptureError>>,
 ) -> Result<(), CaptureError> {
@@ -1153,40 +1305,38 @@ fn run(
         gains,
         links: HashMap::new(),
         park: None,
-        silence,
+        leaving: vec![],
+        request: None,
+        answers,
         core: core.clone(),
         target,
     }));
-    // The sync each reply waits for.
-    let waiting = Rc::new(RefCell::new(vec![]));
     let _commands = commands.attach(conn.mainloop.loop_(), {
-        let (mainloop, state, waiting) = (conn.mainloop.clone(), state.clone(), waiting.clone());
-        move |command| {
-            let (on, reply) = match command {
-                Command::Quit => return mainloop.quit(),
-                Command::Ask(on, reply) => (on, reply),
-            };
-            let mut s = state.borrow_mut();
-            let done = on.map_or(Ok(()), |on| s.set_silenced(on));
-            match done.and_then(|()| Ok(s.core.sync(0)?)) {
-                Ok(seq) => waiting.borrow_mut().push((seq, reply)),
-                Err(e) => drop(reply.send(Err(e))),
-            }
+        let (mainloop, state) = (conn.mainloop.clone(), state.clone());
+        move |command| match command {
+            Command::Quit => mainloop.quit(),
+            Command::Silence { id, on } => state.borrow_mut().ask(id, on),
         }
     });
     let _done = core
         .add_listener_local()
         .done({
             let state = state.clone();
-            move |_, seq| {
-                let mut waiting = waiting.borrow_mut();
-                if let Some(i) = waiting.iter().position(|(s, _)| *s == seq) {
-                    state.borrow_mut().check_sink();
-                    let _ = waiting.remove(i).1.send(Ok(()));
-                }
-            }
+            move |_, seq| state.borrow_mut().done(seq)
         })
         .register();
+    let ending = Rc::new(Cell::new(false));
+    let timer = conn.mainloop.loop_().add_timer({
+        let (mainloop, state, ending) = (conn.mainloop.clone(), state.clone(), ending.clone());
+        move |_| {
+            let mut s = state.borrow_mut();
+            s.tick();
+            if ending.get() && s.leaving.is_empty() {
+                mainloop.quit();
+            }
+        }
+    });
+    let _ = timer.update_timer(Some(TICK), Some(TICK));
     let registry = if device {
         None
     } else {
@@ -1197,11 +1347,16 @@ fn run(
     // Runs until `Handle::drop`, until the server goes away, or until the stream loses its node.
     conn.mainloop.run();
 
+    // The registry still says when the streams have left the park sink.
+    state.borrow_mut().end();
+    ending.set(true);
+    while !state.borrow().leaving.is_empty() && !conn.dead.get() {
+        conn.mainloop.run();
+    }
     // Stop following the registry first, or the removal of each link below re-syncs and makes
     // it again. Links must be gone on the server before `Capture::drop` returns.
     drop(registry);
     let mut state = state.borrow_mut();
-    state.unpark(None);
     state.clear();
     drop(state);
     conn.roundtrip()
@@ -1209,7 +1364,7 @@ fn run(
 
 pub struct Handle {
     commands: pw::channel::Sender<Command>,
-    silence: Arc<Mutex<Silence>>,
+    answers: Arc<Mutex<Answers>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -1223,53 +1378,22 @@ impl Handle {
     pub fn silence(&self) -> Silence {
         // Read first: a loop that ends after this is one that still ran.
         let running = self.is_running();
-        match self.silence.lock().unwrap().clone() {
-            // The loop panicked, and the sink went with its connection.
-            Silence::On(_) if !running => Silence::Off(Some("the capture has stopped".into())),
-            silence => silence,
+        let a = self.answers.lock().unwrap();
+        match &a.now {
+            Silence::Off(why) if a.asked == a.answered => Silence::Off(why.clone()),
+            // The loop restored everything when it ended. If it panicked, the sink went with its
+            // connection.
+            _ if !running => Silence::Off(Some("the capture has stopped".into())),
+            _ if a.asked != a.answered => Silence::Pending,
+            now => now.clone(),
         }
     }
 
-    pub fn set_silenced(&self, on: bool) -> Result<(), CaptureError> {
-        if !self.is_running() {
-            // The loop restored everything when it ended.
-            return if on {
-                Err(CaptureError::Backend("the capture has stopped".into()))
-            } else {
-                Ok(())
-            };
-        }
-        let until = Instant::now() + ANSWER;
-        if !on {
-            return self.ask(Some(false), until);
-        }
-        // The first two answers bring the globals, then the info of those the watch bound. A
-        // capture that just opened knows its apps and a Discord share only then.
-        let asked = self
-            .ask(None, until)
-            .and_then(|()| self.ask(None, until))
-            .and_then(|()| self.ask(Some(true), until))
-            .and_then(|()| self.ask(None, until));
-        if asked.is_err() {
-            // A late answer must not leave the app silent after this reported a failure.
-            let _ = self
-                .commands
-                .send(Command::Ask(Some(false), mpsc::channel().0));
-            return asked;
-        }
-        match self.silence() {
-            Silence::On(_) => Ok(()),
-            Silence::Off(why) => Err(CaptureError::CannotSilence(why.unwrap_or_default())),
-        }
-    }
-
-    fn ask(&self, on: Option<bool>, until: Instant) -> Result<(), CaptureError> {
-        let (tx, rx) = mpsc::channel();
-        let _ = self.commands.send(Command::Ask(on, tx));
-        rx.recv_timeout(until.saturating_duration_since(Instant::now()))
-            .map_err(|_| {
-                CaptureError::Backend("the PipeWire server did not answer in time".into())
-            })?
+    /// Never waits: the loop does the work, and [`silence`](Self::silence) tells.
+    pub fn set_silenced(&self, on: bool) {
+        let mut a = self.answers.lock().unwrap();
+        a.asked += 1;
+        let _ = self.commands.send(Command::Silence { id: a.asked, on });
     }
 }
 
@@ -1293,14 +1417,18 @@ pub fn open(
         return Err(CaptureError::DeviceNotFound(name.clone()));
     }
     let (commands, commands_rx) = pw::channel::channel();
-    let silence = Arc::new(Mutex::new(Silence::Off(None)));
+    let answers = Arc::new(Mutex::new(Answers {
+        asked: 0,
+        answered: 0,
+        now: Silence::Off(None),
+    }));
     let (ready_tx, ready_rx) = mpsc::channel();
     let thread = std::thread::Builder::new()
         .name("mosh-capture".into())
         .spawn({
-            let silence = silence.clone();
+            let answers = answers.clone();
             move || {
-                if let Err(e) = run(target, producer, dropped, silence, commands_rx, &ready_tx) {
+                if let Err(e) = run(target, producer, dropped, answers, commands_rx, &ready_tx) {
                     let _ = ready_tx.send(Err(e));
                 }
             }
@@ -1308,7 +1436,7 @@ pub fn open(
         .map_err(|e| CaptureError::Backend(e.to_string()))?;
     let handle = Handle {
         commands,
-        silence,
+        answers,
         thread: Some(thread),
     };
     ready_rx
@@ -1360,16 +1488,22 @@ mod tests {
 
     #[test]
     fn a_loop_that_panicked_silences_nothing() {
-        let silence = Arc::new(Mutex::new(Silence::On(vec![])));
-        let handle = Handle {
-            commands: pw::channel::channel().0,
-            silence,
-            thread: Some(std::thread::spawn(|| panic!("on purpose"))),
-        };
-        while handle.is_running() {
-            std::thread::yield_now();
+        // With a request answered, and with one it never answered.
+        for asked in [1, 2] {
+            let handle = Handle {
+                commands: pw::channel::channel().0,
+                answers: Arc::new(Mutex::new(Answers {
+                    asked,
+                    answered: 1,
+                    now: Silence::On(vec![]),
+                })),
+                thread: Some(std::thread::spawn(|| panic!("on purpose"))),
+            };
+            while handle.is_running() {
+                std::thread::yield_now();
+            }
+            assert!(matches!(handle.silence(), Silence::Off(Some(_))));
         }
-        assert!(matches!(handle.silence(), Silence::Off(Some(_))));
     }
 
     #[test]
