@@ -81,22 +81,30 @@ lit() {
 # gif <mkv> <out> [fps...]: two-pass palette GIF in real time at the recording's full size, at each
 # frame rate in turn (default 8 6 4 3 2) until it fits GIF_MAX, without the solid frames at either
 # end (lit). It never shrinks the picture, so proof-scan.sh reads text at the size its canary
-# proves. On failure it leaves no GIF behind. Several run at once, each with a palette of its own.
+# proves. On failure it leaves no GIF behind. Several run at once, each with files of its own.
+# It tries the lowest rate first and stops there when even that is too big: most whole-journey
+# recordings are, and the five encodes each of them got took most of the gallery's 13 to 18 minutes.
 gif() {
-  local src=$1 dst=$2 fps pal cut
+  local src=$1 dst=$2 fps pal low cut
   pal=$OUT/palette-$(basename "$dst" .gif).png
+  low=$OUT/lowest-$(basename "$dst")
   shift 2; [ $# -gt 0 ] || set -- 8 6 4 3 2
   cut=$(lit "$src")
-  for fps in "$@"; do
+  # encode <fps> <out>
+  encode() {
     # $cut is unquoted on purpose: it is zero or four words.
-    if ! { ffmpeg -nostdin -loglevel error $cut -i "$src" -vf "fps=$fps,palettegen=stats_mode=diff" -y "$pal" &&
+    ffmpeg -nostdin -loglevel error $cut -i "$src" -vf "fps=$1,palettegen=stats_mode=diff" -y "$pal" &&
       ffmpeg -nostdin -loglevel error $cut -i "$src" -i "$pal" \
-        -lavfi "fps=$fps[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" -y "$dst"; }; then
-      break
-    fi
-    [ "$(stat -c %s "$dst")" -le "$GIF_MAX" ] && { rm -f "$pal"; return 0; }
-  done
-  rm -f "$dst" "$pal"; return 1
+        -lavfi "fps=$1[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" -y "$2"
+  }
+  if encode "${!#}" "$low" && [ "$(stat -c %s "$low")" -le "$GIF_MAX" ]; then
+    for fps in "${@:1:$#-1}"; do
+      encode "$fps" "$dst" || { rm -f "$dst" "$pal" "$low"; return 1; }
+      [ "$(stat -c %s "$dst")" -le "$GIF_MAX" ] && { rm -f "$pal" "$low"; return 0; }
+    done
+    rm -f "$pal"; mv "$low" "$dst"; return 0
+  fi
+  rm -f "$dst" "$pal" "$low"; return 1
 }
 
 # A journey's files: id, tone Hz, the WAV that recorded it, its room screenshot, what it shows. D is

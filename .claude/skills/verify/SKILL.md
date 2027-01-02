@@ -155,7 +155,7 @@ Every PR and every push to `main` runs the `proof` job of `.github/workflows/ci.
 
   - D's whole window at 20 frames a second on the beat with the backdrop's glow at A little, then at No (`d-glow-on.gif`, `d-glow-off.gif`)
 
-- `<j>.gif`: the recording in real time, two-pass `palettegen`/`paletteuse`, at most 5 MB. It drops from 8 frames per second down to 2 to fit, never the size, so the scan reads its text at the size the canary proves. `ci.sh` encodes all the GIFs first, one per CPU at a time
+- `<j>.gif`: the recording in real time, two-pass `palettegen`/`paletteuse`, at most 5 MB. It drops from 8 frames per second down to 2 to fit, never the size, so the scan reads its text at the size the canary proves. `ci.sh` encodes all the GIFs first, one per CPU at a time, and tries 2 frames per second before the rest: a recording too big at that rate gets no GIF, which is the case for most whole journeys
 - `<j>-spec.png`: `sox` spectrogram from 0 to 2 kHz of the recorded WAV, with `tone.py`'s line as caption, and `<j>-wave.png` from `showwavespic`
 - `checks.txt`: the report without its header line, which names the checkout's path
 - `proof.json`: the manifest, completed with URLs by `.github/scripts/proof.sh prepare`, which also writes `comment.md`
