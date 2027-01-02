@@ -346,3 +346,33 @@ Nobody has run this with two real accounts. The automated tests use stand-ins fo
 9. **Quit.** With A and B in the lobby and each in the other's rail, A quits AudioMosh. B's rail drops A within about 5 seconds.
 
 If a step fails, note the step and the time, and send both computers' logs. The logs hold no pass, token, key or Discord id.
+
+### Check Ask to join through a friend by hand
+
+Nobody has run this with real accounts. It takes three people on the development build. A hosts. B is A's guest. C is B's friend on Discord and is **no friend of A's** and has never shared a room with A. All three are signed in.
+
+1. **The host's switch.** A opens **Settings**, **Rooms**, **Hosting** and checks that **Members' friends can ask to join** is ticked. A hosts a room and sends B an invite link. B joins.
+2. **The card.** C sits in the lobby. Within a couple of seconds C's rail shows **A room with B**, with its headcount and **Ask to join**. It names no host.
+3. **Ask.** C presses **Ask to join** and sees the waiting screen. A gets a card that says C's typed name wants to join, then **Member invite**, with **Admit** and **Deny**. B sees nothing.
+4. **Admit.** A presses **Admit**. C is in the room, with the verified mark that anyone signed in has.
+5. **Cancel.** C leaves and presses **Ask to join** again, then **Cancel** at once. C is back in the lobby, A's card goes within a few seconds, and C can press **Ask to join** again straight away.
+6. **Deny.** C leaves, asks again, and A presses **Deny**. C's lobby says that the host did not let them in, and says it again at C's next press for 10 minutes.
+7. **Switch off.** A unticks **Members' friends can ask to join**. C's card still says **Ask to join**, because C's app learns only at the press that B's app has nothing to give. C presses it: the lobby says **That room is no longer open to you.** and A gets no card. A ticks the switch again and C's next press knocks.
+8. **A friend of the host.** D is a friend of both A and B on Discord. With A's **Friends can walk in** on, D's rail shows **A's room** with **Join**, and D walks in with no card on A's screen. With it off, D's rail shows **Ask to join**, and A's card says **Discord friend** and D's Discord name.
+9. **An older app.** If B runs an AudioMosh from before this, C's rail shows **Ask for an invite link to join.** for that room.
+
+If a step fails, write down: what C's card says, whether A's switch is ticked, which of the three is signed in, and the words under C's lobby after the press. **That room is no longer open to you.** means C's app got no way to the host from B's app: B's app gave none, or B left the room in that moment. **Could not reach that room.** means C's app did not find A's by its key alone, which no test here can try.
+
+### Check Invite friends by hand
+
+Nobody has run this with real accounts. The same three people: A hosts with **Members' friends can ask to join** ticked, B is A's guest, C is B's friend and no friend of A's, and C sits in the lobby.
+
+1. **The host invites.** A presses **Invite friends** in the room's top bar. The list has **Online** with each of A's friends who has AudioMosh open and says where they are, and **Not online** with **Copy link** beside each of the others. A presses **Invite** beside a friend: the button becomes **Invited**, and that friend's lobby shows a card, **A invited you to their room**, with the headcount, **Join** and **Not now**. **Join** walks them in.
+2. **A member invites.** B presses **Invite friends** and **Invite** beside C. C's lobby shows **B invited you to a room**, the headcount, and **You may need to wait for the host to let you in.**
+3. **The friend joins.** C presses **Join** and waits. A gets a knock card for C that says **Member invite**. A presses **Admit** and C is in.
+4. **Not now and mute.** B invites C again. C presses **Not now**: the card goes. B invites once more and C opens the card's menu and presses **Mute invites from B**: no further card from B shows.
+5. **The host's switch off.** A unticks **Members' friends can ask to join**. B's **Invite friends** says **The host has not let members invite friends.** and its **Invite** buttons are off.
+6. **Signed out.** B signs out of Discord and opens **Invite friends**: it says **Sign in with Discord to see which friends have AudioMosh open.**
+7. **A full room.** With 16 in the room, **Invite friends** says **Room is full. You can invite a friend when someone leaves.**
+
+If a step fails, write down who pressed what, what the card or the list said, and whether A's switch was ticked.
