@@ -19,14 +19,16 @@ const HZ: f64 = 440.0;
 
 /// The least delay the playout target allows, and the most when every packet left on time.
 const ON_TIME_MS: std::ops::RangeInclusive<f64> = 150.0..=250.0;
-/// A packet this late left with the one after it: a backlog the stall rules may have to trim.
-const FRAME_MS: f64 = 20.0;
+/// The least lateness that can lift a delay past the on-time bound. Playback starts with the
+/// 200 ms target queued behind the newest packet, so that packet's lateness adds to the delay:
+/// 250 ms less the 200 ms target.
+const LATE_MS: f64 = 50.0;
 /// The stall rules trim a delay of 260 ms or more and leave less to drift correction
 /// (`ARCHITECTURE.md`, Stalls).
 const UNTRIMMED_MS: f64 = 260.0;
 /// How long a late packet can hold the delay up: the trim waits for a second of playback, and the
 /// 200 ms already queued plays before the cut is heard. A second late packet in that time starts
-/// the wait again, so it counts twice.
+/// the wait again. The rule allows for one such restart, so it counts the wait twice.
 const HEAL_MS: f64 = 2.0 * 1_200.0;
 /// The receiver skips audio only after a stall ran its queue dry, or nearly: after a packet this
 /// late.
@@ -94,7 +96,7 @@ fn check(due: f64, delay: Option<f64>, sends: &[Sent]) -> Result<(), String> {
         };
     };
     let heard = due + delay;
-    let most = if worst_late(sends, f64::NEG_INFINITY..=heard) < FRAME_MS {
+    let most = if worst_late(sends, f64::NEG_INFINITY..=heard) < LATE_MS {
         *ON_TIME_MS.end()
     } else {
         UNTRIMMED_MS + worst_late(sends, heard - HEAL_MS..=heard)
@@ -180,7 +182,7 @@ async fn burst_delay_is_inside_the_playout_target() {
         .map(|due| worst_late(&sends, due - 800.0..=due + 200.0))
         .collect();
     println!(
-        "delay per burst (ms): {heard:.1?} (NaN was not heard), latest packet in the second before each (ms): {sender_late:.1?}, underruns {underruns} (1 is the stream's end), late {late} (backlog skips on loopback)"
+        "delay per burst (ms): {heard:.1?} (NaN was not heard), latest packet from 800 ms before each to 200 ms after (ms): {sender_late:.1?}, underruns {underruns} (1 is the stream's end), late {late} (backlog skips on loopback)"
     );
     for (i, (due, delay)) in dues.iter().zip(&delays).enumerate() {
         if let Err(e) = check(*due, *delay, &sends) {
