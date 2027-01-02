@@ -30,6 +30,7 @@ export const Works = done("works");
 export const WorksSpeakersUnread = done("worksSpeakersUnread");
 export const SpeakersLoud = done("speakersLoud");
 export const BeforeVolume = done("beforeVolume");
+export const DidNotTake = done("didNotTake");
 export const UndoOff = done("undoOff");
 export const TooQuiet = done("tooQuiet");
 export const SongChanged = done("songChanged");

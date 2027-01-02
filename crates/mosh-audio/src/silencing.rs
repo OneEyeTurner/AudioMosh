@@ -98,6 +98,8 @@ pub enum Verdict {
     SpeakersLoud,
     /// Loopback does not follow the volume: Windows hands it out before the volume.
     BeforeVolume,
+    /// Neither loopback nor the speakers got quieter, so nothing says that the volume changed.
+    DidNotTake,
     /// Loopback follows the volume, and the capture does not undo it right.
     UndoOff,
     TooQuiet,
@@ -122,6 +124,9 @@ impl Verdict {
             Verdict::BeforeVolume => {
                 "On this PC Windows gives AudioMosh the player's sound before its volume is applied. Silencing needs a change in AudioMosh before it can work here."
             }
+            Verdict::DidNotTake => {
+                "AudioMosh turned the player down, but it did not go quiet, so the test learned nothing. The player may set its own volume back, or another app was playing. Close other apps and test again, or pick another player."
+            }
             Verdict::UndoOff => {
                 "AudioMosh heard the player get quieter and could not bring it back to its full level. Silencing does not work on this PC yet."
             }
@@ -139,15 +144,16 @@ impl Verdict {
 }
 
 /// How one kind of step changed the levels, each against the mean of the readings before and
-/// after it, averaged over the times it was taken.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// after it. All but the undo's errors are averaged over the times the step was taken.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Change {
     /// What the session volume alone explains.
     pub expected_db: f64,
     pub raw_db: f64,
     pub undone_db: f64,
-    /// By how much the undo missed. The song cancels out of this one.
-    pub undo_error_db: f64,
+    /// By how much the undo missed, each time the step was taken. The song cancels out of these,
+    /// and a mean would hide two misses in opposite directions.
+    pub undo_errors_db: Vec<f64>,
     pub speakers_db: Option<f64>,
 }
 
@@ -155,19 +161,21 @@ pub struct Change {
 pub fn change(own: f32, readings: &[Reading; STEPS.len()], step: Step) -> Change {
     let expected_db = 20.0 * f64::from(step.volume(own) / own).log10();
     let at: Vec<usize> = (1..STEPS.len() - 1).filter(|&i| STEPS[i] == step).collect();
-    let mean = |of: &dyn Fn(&Reading) -> f64| {
-        let moved =
-            |&i: &usize| of(&readings[i]) - (of(&readings[i - 1]) + of(&readings[i + 1])) / 2.0;
-        at.iter().map(moved).sum::<f64>() / at.len() as f64
+    let moved = |of: &dyn Fn(&Reading) -> f64| -> Vec<f64> {
+        at.iter()
+            .map(|&i| of(&readings[i]) - (of(&readings[i - 1]) + of(&readings[i + 1])) / 2.0)
+            .collect()
     };
-    let raw_db = mean(&|r| r.raw_db);
-    let undone_db = mean(&|r| r.undone_db);
+    let mean = |of: &dyn Fn(&Reading) -> f64| moved(of).iter().sum::<f64>() / at.len() as f64;
     let read = readings.iter().all(|r| r.speakers_db.is_some());
     Change {
         expected_db,
-        raw_db,
-        undone_db,
-        undo_error_db: undone_db - raw_db + expected_db,
+        raw_db: mean(&|r| r.raw_db),
+        undone_db: mean(&|r| r.undone_db),
+        undo_errors_db: moved(&|r| r.undone_db - r.raw_db)
+            .into_iter()
+            .map(|db| db + expected_db)
+            .collect(),
         speakers_db: read.then(|| mean(&|r| r.speakers_db.unwrap_or_default())),
     }
 }
@@ -189,10 +197,15 @@ pub fn judge(own: f32, readings: &[Reading; STEPS.len()]) -> Verdict {
     {
         return Verdict::SongChanged;
     }
-    let low = change(own, readings, Step::NearSilent);
-    let both = [change(own, readings, Step::Quarter), low];
+    let both = [Step::Quarter, Step::NearSilent].map(|step| change(own, readings, step));
+    let speakers_db = both[1].speakers_db;
+    let speakers_loud = speakers_db.is_some_and(|db| db > -SPEAKERS_DROP_DB);
     if both.iter().all(|c| c.raw_db.abs() <= STEP_DB) {
-        return Verdict::BeforeVolume;
+        return if speakers_loud {
+            Verdict::DidNotTake
+        } else {
+            Verdict::BeforeVolume
+        };
     }
     if !both
         .iter()
@@ -200,13 +213,19 @@ pub fn judge(own: f32, readings: &[Reading; STEPS.len()]) -> Verdict {
     {
         return Verdict::Unclear;
     }
-    if both.iter().any(|c| c.undo_error_db.abs() > UNDO_DB) {
+    if both
+        .iter()
+        .flat_map(|c| &c.undo_errors_db)
+        .any(|db| db.abs() > UNDO_DB)
+    {
         return Verdict::UndoOff;
     }
-    match low.speakers_db {
-        Some(db) if db <= -SPEAKERS_DROP_DB => Verdict::Works,
-        Some(_) => Verdict::SpeakersLoud,
-        None => Verdict::WorksSpeakersUnread,
+    if speakers_loud {
+        Verdict::SpeakersLoud
+    } else if speakers_db.is_none() {
+        Verdict::WorksSpeakersUnread
+    } else {
+        Verdict::Works
     }
 }
 
@@ -225,6 +244,12 @@ pub struct Lowered {
 }
 
 impl Lowered {
+    /// The most bytes of a session identifier. Windows' own take a few hundred: a device's id, the
+    /// path of the app and a GUID.
+    pub const MAX_SESSION: usize = 4096;
+    /// The most volumes AudioMosh sets on one session. The test sets two.
+    pub const MAX_SET: usize = 8;
+
     /// What to set a session at `now` to: the volume it had, when `now` is one AudioMosh set.
     /// `None` leaves it, because it is back already or someone moved the slider since.
     pub fn put_back(&self, now: f32) -> Option<f32> {
@@ -233,10 +258,14 @@ impl Lowered {
         ours.then_some(self.was)
     }
 
-    /// Whether the volumes are ones a session can have. A file can hold anything.
+    /// Whether the volumes are ones a session can have and nothing is over its limit. A file can
+    /// hold anything.
     pub fn is_valid(&self) -> bool {
         let ok = |v: &f32| (0.0..=1.0).contains(v);
-        ok(&self.was) && self.set.iter().all(ok)
+        self.session.len() <= Self::MAX_SESSION
+            && self.set.len() <= Self::MAX_SET
+            && ok(&self.was)
+            && self.set.iter().all(ok)
     }
 }
 
@@ -366,6 +395,39 @@ mod tests {
     }
 
     #[test]
+    fn a_volume_that_did_not_take_is_not_read_as_loopback_before_the_volume() {
+        // The player sets its volume back at once, so every step sounds like its own volume.
+        let mut readings = PC.readings();
+        for (r, song_db) in readings.iter_mut().zip(PC.song_db) {
+            (r.raw_db, r.undone_db, r.speakers_db) = (song_db, song_db, Some(song_db));
+        }
+        assert_eq!(judge(1.0, &readings), Verdict::DidNotTake);
+        let before = Pc {
+            after_volume: false,
+            ..PC
+        };
+        let covered = Pc {
+            other_db: -30.0,
+            ..before
+        };
+        assert_eq!(covered.verdict(), Verdict::DidNotTake, "another app plays");
+        let mut unread = before.readings();
+        unread[4].speakers_db = None;
+        assert_eq!(judge(1.0, &unread), Verdict::BeforeVolume);
+    }
+
+    #[test]
+    fn an_undo_that_misses_once_or_both_ways_is_not_averaged_away() {
+        // Steps 1 and 5 are the two at a quarter.
+        for (a, b) in [(1.5, -1.5), (1.5, 0.0), (0.0, -1.5)] {
+            let mut readings = PC.readings();
+            readings[1].undone_db += a;
+            readings[5].undone_db += b;
+            assert_eq!(judge(1.0, &readings), Verdict::UndoOff, "{a} and {b} dB");
+        }
+    }
+
+    #[test]
     fn an_undo_that_misses_by_more_than_a_decibel_shows_through_a_changing_song() {
         for (undo_off_db, want) in [
             (0.8, Verdict::Works),
@@ -440,6 +502,22 @@ mod tests {
             assert_eq!(l.put_back(was * 0.7), None, "the user moved it");
             assert_eq!(l.put_back(0.0), None, "the user moved it to nothing");
         }
+    }
+
+    #[test]
+    fn a_record_over_a_limit_is_not_valid() {
+        let session = |n| Lowered {
+            session: "x".repeat(n),
+            ..lowered(1.0)
+        };
+        assert!(session(Lowered::MAX_SESSION).is_valid());
+        assert!(!session(Lowered::MAX_SESSION + 1).is_valid());
+        let set = |n| Lowered {
+            set: vec![0.25; n],
+            ..lowered(1.0)
+        };
+        assert!(set(Lowered::MAX_SET).is_valid());
+        assert!(!set(Lowered::MAX_SET + 1).is_valid());
     }
 
     #[test]

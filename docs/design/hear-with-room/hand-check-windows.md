@@ -33,7 +33,7 @@ We want AudioMosh to quiet your player while you share it, and still send the mu
 - Your note from step 4.
 - The log. In Settings, About, click **Show log** and send the file `audiomosh.log`.
 
-The log holds the numbers of the test, your Windows version, the name of the player's program, and the apps that play sound. It does not hold your user name, room links or song titles.
+The log holds the numbers of the test, your Windows version and the name of the player's program. For the other apps on your PC the test writes nothing down. If you shared sound in a room lately, the same file also names the apps you shared and the programs that had sound open then. It does not hold your user name, room links or song titles.
 
 ## If the player stays quiet
 
@@ -43,6 +43,8 @@ AudioMosh puts the volume back when the test ends, when you click Stop and when 
 2. If it does not, right-click the speaker icon in the taskbar, open the Volume Mixer and move the player's slider back up.
 3. Tell us, and send the log.
 
+Only this dev build puts the volume back. If you went back to the normal release before the volume was back, use the slider as in step 2.
+
 ## What the results mean for us
 
 | AudioMosh says | What we do |
@@ -50,7 +52,8 @@ AudioMosh puts the volume back when the test ends, when you click Stop and when 
 | Silencing works on this PC | We build Hear it with the room for Windows as planned. |
 | Silencing looks right, but it could not measure your speakers | The same, if your note says the player went almost silent. |
 | Your speakers did not go quiet | Another app played, or the volume does less than Windows says. Please test again with other apps closed. |
-| Windows gives AudioMosh the sound before its volume is applied | The plan changes. Silencing gets simpler, but AudioMosh must stop undoing the volume, because today it would send this player too loud. |
+| Windows gives AudioMosh the sound before its volume is applied | The plan changes. Silencing gets simpler, but AudioMosh must stop undoing the volume, because today it would send this player too loud. If the log says "speakers not read", we first check the "read back" volumes: a player that sets its own volume back looks the same. |
+| The player did not go quiet when AudioMosh turned it down | No answer. The player may set its own volume back, or another app played. The log says at each step which volume the player really had ("read back"). Please test again with other apps closed, or with another player. |
 | It could not bring the player back to its full level | AudioMosh undoes the volume wrongly. We fix that first. |
 | The music was too quiet or paused, or it changed too much | No answer. Please test again with a steadier song. |
 | The numbers fit neither answer | We read the log. |

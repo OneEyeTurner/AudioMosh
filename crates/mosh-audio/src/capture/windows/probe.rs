@@ -178,13 +178,18 @@ impl Turned<'_> {
         // allowed.
         unsafe { self.simple.SetMasterVolume(volume, std::ptr::null()) }
     }
+
+    /// The volume the session has now. A player may have set its own back.
+    fn now(&self) -> windows::core::Result<f32> {
+        // SAFETY: as in `set`.
+        unsafe { self.simple.GetMasterVolume() }
+    }
 }
 
 impl Drop for Turned<'_> {
     fn drop(&mut self) {
         let set = self.set(self.was);
-        // SAFETY: as in `set`.
-        let now = unsafe { self.simple.GetMasterVolume() };
+        let now = self.now();
         log::note("silencing", || match (set, now) {
             (Ok(()), Ok(now)) => format!("the volume is back at {now:.4}, it was {:.4}", self.was),
             (Err(e), _) | (_, Err(e)) => format!("the volume may not be back: {e}"),
@@ -306,6 +311,10 @@ fn speakers_text(db: Option<f64>) -> String {
     db.map_or_else(|| "not read".into(), |db| format!("{db:.2} dB"))
 }
 
+fn volume_text(volume: windows::core::Result<f32>) -> String {
+    volume.map_or_else(|e| format!("not read ({e})"), |v| format!("{v:.4}"))
+}
+
 pub(crate) fn run(
     app: &[AppMatch],
     record: &mut (dyn FnMut(&Lowered) -> bool + Send),
@@ -398,10 +407,14 @@ fn test(
         for step in STEPS {
             let volume = step.volume(own);
             turned.set(volume).map_err(failed("set the app's volume"))?;
+            let at_once = turned.now();
             let r = ears.read(stop)?;
+            let at_end = turned.now();
             log::note("silencing", || {
                 format!(
-                    "{step:?} at volume {volume:.4}: before the undo {:.2} dB, after it {:.2} dB, speakers {}",
+                    "{step:?} at volume {volume:.4}, read back {} at once and {} at the end: before the undo {:.2} dB, after it {:.2} dB, speakers {}",
+                    volume_text(at_once),
+                    volume_text(at_end),
                     r.raw_db,
                     r.undone_db,
                     speakers_text(r.speakers_db)
@@ -417,11 +430,11 @@ fn test(
         let c = change(own, &readings, step);
         log::note("silencing", || {
             format!(
-                "{step:?} changed: expected {:.2} dB, before the undo {:.2} dB, after it {:.2} dB, undo off by {:.2} dB, speakers {}",
+                "{step:?} changed: expected {:.2} dB, before the undo {:.2} dB, after it {:.2} dB, undo off by {:.2?} dB, speakers {}",
                 c.expected_db,
                 c.raw_db,
                 c.undone_db,
-                c.undo_error_db,
+                c.undo_errors_db,
                 speakers_text(c.speakers_db)
             )
         });

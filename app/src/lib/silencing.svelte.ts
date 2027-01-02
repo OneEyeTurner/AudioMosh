@@ -1,5 +1,5 @@
 import * as api from "./api";
-import type { SilencingView } from "./silencing";
+import { stopUntilEnded, type SilencingView } from "./silencing";
 import { store } from "./store.svelte";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -26,9 +26,15 @@ class Silencing {
 
   /** The test that runs then rejects, which ends the running state. */
   async stop() {
-    if (this.view.kind !== "running") return;
-    this.view.stopping = true;
-    await api.stopSilencingTest().catch((e) => store.toast(errText(e)));
+    const view = this.view;
+    if (view.kind !== "running") return;
+    view.stopping = true;
+    try {
+      await stopUntilEnded(() => this.view === view, api.stopSilencingTest);
+    } catch (e) {
+      view.stopping = false;
+      store.toast(errText(e));
+    }
   }
 
   close() {

@@ -2,7 +2,7 @@
 // Windows shows it. `silencing.rs` runs the test.
 
 /** As `mosh_audio::silencing::Verdict` names them. */
-export type SilencingVerdict = "works" | "worksSpeakersUnread" | "speakersLoud" | "beforeVolume" | "undoOff" | "tooQuiet" | "songChanged" | "unclear";
+export type SilencingVerdict = "works" | "worksSpeakersUnread" | "speakersLoud" | "beforeVolume" | "didNotTake" | "undoOff" | "tooQuiet" | "songChanged" | "unclear";
 
 /** What the test found, and the sentence for it, which Rust writes and logs too. */
 export interface SilencingResult { verdict: SilencingVerdict; says: string }
@@ -15,3 +15,12 @@ export type SilencingView =
   | ({ kind: "done"; app: string } & SilencingResult)
   /** No verdict, and why. */
   | { kind: "failed"; says: string };
+
+/** Asks for a stop until the test has ended. Once is not enough: a Stop clicked before the backend
+ * began the test finds nothing to stop. */
+export async function stopUntilEnded(running: () => boolean, stop: () => Promise<void>) {
+  while (running()) {
+    await stop();
+    await new Promise((done) => setTimeout(done, 20));
+  }
+}

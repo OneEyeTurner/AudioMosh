@@ -13,26 +13,52 @@ use std::time::{Duration, Instant};
 use mosh_audio::log;
 use mosh_audio::silencing::{self, Lowered, Restored, TestError, Verdict};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use tauri::async_runtime::{spawn, spawn_blocking};
 use tauri::{AppHandle, Manager, State};
 use tokio::sync::Notify;
 
-use crate::commands::{AppPick, AppState, Res, app_matches};
+use crate::commands::{AppPick, AppState, Res, app_matches, outside_room};
+use crate::recent::now_ms;
 
 /// The players whose volume AudioMosh changed and did not put back yet. The design of "Hear it
 /// with the room" names it, and the switch on Windows is to use it too.
 pub const FILE: &str = "monitor.json";
 /// The oldest go first: an app that never runs again must not grow the file.
 const MAX_LEFT: usize = 32;
+/// The most bytes read from the file. 32 entries with the longest session identifier, every byte
+/// of it escaped, take about 800 KiB.
+const MAX_FILE: u64 = 1024 * 1024;
+/// How long an entry waits for its player to have a session, in ms: 30 days. A player that never
+/// runs again must not keep the repair going for good, and a PC can stay off for a holiday.
+const MAX_AGE_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// As the hand-off's repair: often in the first minute, then seldom, for an app that may never run
 /// again.
 const REPAIR_EVERY: Duration = Duration::from_secs(5);
 const REPAIR_SLOWLY: Duration = Duration::from_secs(30);
 const REPAIR_FAST_FOR: Duration = Duration::from_secs(60);
 
-#[derive(Default, Serialize, Deserialize)]
-struct File {
-    lowered: Vec<Lowered>,
+/// The file as it is written. [`read`] takes its entries one by one.
+#[derive(Serialize)]
+struct File<'a> {
+    lowered: &'a [Entry],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Entry {
+    #[serde(flatten)]
+    lowered: Lowered,
+    /// When it was written, in ms since 1970. An entry without it counts from the first start that
+    /// reads it, which writes that time down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    at: Option<u64>,
+}
+
+impl Entry {
+    /// Also true for a time that far ahead, from a clock that was wrong.
+    fn expired(&self, now: u64) -> bool {
+        self.at.is_some_and(|at| now.abs_diff(at) > MAX_AGE_MS)
+    }
 }
 
 /// Whether this build offers the test: a dev build, or a debug build, on Windows.
@@ -44,7 +70,7 @@ pub fn available(app: &AppHandle) -> bool {
 #[derive(Default)]
 struct Inner {
     path: Option<PathBuf>,
-    left: Mutex<Vec<Lowered>>,
+    left: Mutex<Vec<Entry>>,
     /// The stop flag of the test that runs.
     running: Mutex<Option<Arc<AtomicBool>>>,
     /// Held while a test or a repair sets volumes, so neither undoes the other.
@@ -74,14 +100,22 @@ impl Drop for Running {
 }
 
 impl SilencingTest {
-    /// Reads what an earlier run left behind. An unreadable file is set aside as `.bad`.
-    fn load(path: Option<PathBuf>) -> SilencingTest {
-        let left = path.as_deref().map(read).unwrap_or_default();
-        SilencingTest(Arc::new(Inner {
+    /// Reads what an earlier run left behind.
+    fn load(path: Option<PathBuf>, now: u64) -> SilencingTest {
+        let mut left = path.as_deref().map(read).unwrap_or_default();
+        let undated = left.iter().any(|e| e.at.is_none());
+        for e in &mut left {
+            e.at.get_or_insert(now);
+        }
+        let test = SilencingTest(Arc::new(Inner {
             path,
             left: Mutex::new(left),
             ..Inner::default()
-        }))
+        }));
+        if undated {
+            test.save_or_note(&lock(&test.0.left));
+        }
+        test
     }
 
     pub fn running(&self) -> bool {
@@ -111,24 +145,39 @@ impl SilencingTest {
         }
     }
 
-    /// Writes down a change before it happens. False when that failed: it must not happen then.
-    fn record(&self, lowered: &Lowered) -> bool {
-        let mut left = lock(&self.0.left);
-        left.push(lowered.clone());
-        let over = left.len().saturating_sub(MAX_LEFT);
-        left.drain(..over);
-        let saved = self.save(&left);
-        if let Err(e) = &saved {
-            left.pop();
+    /// Writes down a change before it happens. False when that failed, or when the next start would
+    /// not read it: the change must not happen then.
+    fn record(&self, lowered: &Lowered, now: u64) -> bool {
+        if !lowered.is_valid() {
             log::note("silencing", || {
-                format!("the volume could not be written down: {e}")
+                "the volume is not one the file can hold".into()
             });
+            return false;
+        }
+        let mut left = lock(&self.0.left);
+        let mut next = left.clone();
+        next.push(Entry {
+            lowered: lowered.clone(),
+            at: Some(now),
+        });
+        keep_newest(&mut next);
+        let saved = self.save_or_note(&next);
+        if saved {
+            *left = next;
+        }
+        saved
+    }
+
+    fn save_or_note(&self, left: &[Entry]) -> bool {
+        let saved = self.save(left);
+        if let Err(e) = &saved {
+            log::note("silencing", || format!("{FILE} could not be saved: {e}"));
         }
         saved.is_ok()
     }
 
     /// Writes the file, or removes it when nothing is left.
-    fn save(&self, left: &[Lowered]) -> std::io::Result<()> {
+    fn save(&self, left: &[Entry]) -> std::io::Result<()> {
         let path = self.0.path.as_deref();
         let path = path.ok_or_else(|| std::io::Error::other("no config folder"))?;
         if left.is_empty() {
@@ -141,27 +190,29 @@ impl SilencingTest {
     }
 
     /// Puts back every volume still written down, and forgets those that are back. An app with no
-    /// session now stays for a later try. Returns whether none is left.
-    fn repair(&self, restore: impl Fn(&Lowered) -> Result<Restored, TestError>) -> bool {
+    /// session now stays for a later try, until its entry expires. An expired one still gets this
+    /// try, so a PC that was off for long is repaired too. Returns whether none is left.
+    fn repair(&self, now: u64, restore: impl Fn(&Lowered) -> Result<Restored, TestError>) -> bool {
         let tried = lock(&self.0.left).clone();
-        let done: Vec<Lowered> = tried
+        let done: Vec<Entry> = tried
             .into_iter()
-            .filter(|l| match restore(l) {
-                Ok(found) => found == Restored::Done,
-                Err(e) => {
-                    log::changed("silencing", "repair", || {
-                        format!("a player's volume is not back yet: {e}")
-                    });
-                    false
-                }
+            .filter(|entry| {
+                let back = match restore(&entry.lowered) {
+                    Ok(found) => found == Restored::Done,
+                    Err(e) => {
+                        log::changed("silencing", "repair", || {
+                            format!("a player's volume is not back yet: {e}")
+                        });
+                        false
+                    }
+                };
+                back || entry.expired(now)
             })
             .collect();
         let mut left = lock(&self.0.left);
-        left.retain(|l| !done.contains(l));
-        if !done.is_empty()
-            && let Err(e) = self.save(&left)
-        {
-            log::note("silencing", || format!("{FILE} could not be saved: {e}"));
+        left.retain(|e| !done.contains(e));
+        if !done.is_empty() {
+            self.save_or_note(&left);
         }
         left.is_empty()
     }
@@ -170,9 +221,9 @@ impl SilencingTest {
     fn run(&self, app: &[mosh_audio::capture::AppMatch], running: Running) -> Res<Outcome> {
         let _volumes = lock(&self.0.volumes);
         // First, or a player still turned down would be tested as if its user wanted it so.
-        self.repair(silencing::restore);
-        let ended = silencing::run(app, &mut |l| self.record(l), &running.stop);
-        let back = self.repair(silencing::restore);
+        self.repair(now_ms(), silencing::restore);
+        let ended = silencing::run(app, &mut |l| self.record(l, now_ms()), &running.stop);
+        let back = self.repair(now_ms(), silencing::restore);
         log::note("silencing", || match &ended {
             Ok(v) => format!("verdict {v:?}. {}", v.says()),
             Err(e) => format!("no verdict: {e}"),
@@ -193,35 +244,60 @@ impl SilencingTest {
     }
 }
 
-fn to_json(left: &[Lowered]) -> serde_json::Result<Vec<u8>> {
-    serde_json::to_vec_pretty(&File {
-        lowered: left.to_vec(),
-    })
+fn to_json(left: &[Entry]) -> serde_json::Result<Vec<u8>> {
+    serde_json::to_vec_pretty(&File { lowered: left })
 }
 
-fn read(path: &Path) -> Vec<Lowered> {
-    let Ok(bytes) = std::fs::read(path) else {
+fn keep_newest(left: &mut Vec<Entry>) {
+    left.drain(..left.len().saturating_sub(MAX_LEFT));
+}
+
+/// The newest [`MAX_LEFT`] entries of the file that read and are valid, so one bad entry costs only
+/// itself. It stays in the file until the next write. A file that is no JSON object or is over
+/// [`MAX_FILE`] is set aside as `.bad`.
+fn read(path: &Path) -> Vec<Entry> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let opened = std::fs::File::open(path);
+    if opened
+        .and_then(|f| f.take(MAX_FILE + 1).read_to_end(&mut bytes))
+        .is_err()
+    {
+        return Vec::new();
+    }
+    let file = (bytes.len() as u64 <= MAX_FILE)
+        .then(|| serde_json::from_slice::<Map<String, Value>>(&bytes).ok())
+        .flatten();
+    let Some(mut file) = file else {
+        log::note("silencing", || format!("{FILE} is unreadable; set aside"));
+        let _ = std::fs::rename(path, path.with_extension("bad"));
         return Vec::new();
     };
-    match serde_json::from_slice::<File>(&bytes) {
-        Ok(f) => f
-            .lowered
-            .into_iter()
-            .filter(Lowered::is_valid)
-            .take(MAX_LEFT)
-            .collect(),
-        Err(_) => {
-            log::note("silencing", || format!("{FILE} is unreadable; set aside"));
-            let _ = std::fs::rename(path, path.with_extension("bad"));
-            Vec::new()
-        }
+    let Some(Value::Array(held)) = file.remove("lowered") else {
+        return Vec::new();
+    };
+    let count = held.len();
+    let mut left: Vec<Entry> = held
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .filter(|e: &Entry| e.lowered.is_valid())
+        .collect();
+    if left.len() < count {
+        log::note("silencing", || {
+            format!(
+                "{} of {count} entries in {FILE} do not read",
+                count - left.len()
+            )
+        });
     }
+    keep_newest(&mut left);
+    left
 }
 
 /// Opens the file and puts back what a crash left behind, for as long as the app runs.
 pub fn setup(app: &AppHandle) {
     let path = crate::files::beside_identity(app.path().app_config_dir(), FILE);
-    let test = SilencingTest::load(path);
+    let test = SilencingTest::load(path, now_ms());
     app.manage(test.clone());
     if cfg!(target_os = "windows") {
         spawn(keep_repairing(test));
@@ -234,7 +310,7 @@ async fn keep_repairing(test: SilencingTest) {
         let t = test.clone();
         let whole = spawn_blocking(move || {
             let _volumes = lock(&t.0.volumes);
-            t.repair(silencing::restore)
+            t.repair(now_ms(), silencing::restore)
         });
         if whole.await.unwrap_or(false) {
             test.0.changed.notified().await;
@@ -271,11 +347,8 @@ pub async fn test_silencing(
         return Err("This build does not offer the test.".into());
     }
     let matches = app_matches(vec![player])?;
-    // Marked as running before the room is looked at: `share` looks the other way around.
-    let running = test.begin()?;
-    if crate::commands::in_room(&room).await {
-        return Err("Leave the room first, so friends do not hear the test.".into());
-    }
+    // A share needs a room, and this member can enter one only once the test is marked as running.
+    let running = outside_room(&room, || test.begin())?;
     let test = test.inner().clone();
     spawn_blocking(move || test.run(&matches, running))
         .await
@@ -293,11 +366,20 @@ pub async fn stop_silencing_test(test: State<'_, SilencingTest>) -> Res<()> {
 mod tests {
     use super::*;
 
+    const NOW: u64 = 1_798_900_000_000;
+
     fn lowered(session: &str) -> Lowered {
         Lowered {
             session: session.into(),
             was: 0.5,
             set: vec![0.125, silencing::NEAR_SILENT],
+        }
+    }
+
+    fn entry(session: &str) -> Entry {
+        Entry {
+            lowered: lowered(session),
+            at: Some(NOW),
         }
     }
 
@@ -312,7 +394,7 @@ mod tests {
             dir
         }
         fn open(&self) -> SilencingTest {
-            SilencingTest::load(Some(self.0.join(FILE)))
+            SilencingTest::load(Some(self.0.join(FILE)), NOW)
         }
     }
 
@@ -325,37 +407,37 @@ mod tests {
     /// v0.4.0 never reads this file, so it has a fixture and no module in `last-stable`.
     #[test]
     fn the_file_is_what_the_next_release_will_read() {
-        let bytes = to_json(&[lowered("{0.0.0}.{a}|Spotify.exe%b{0}")]).unwrap();
+        let bytes = to_json(&[entry("{0.0.0}.{a}|Spotify.exe%b{0}")]).unwrap();
         crate::files::downgrade_fixture(FILE, &bytes);
     }
 
     #[test]
     fn a_crash_is_undone_at_the_next_start_once_the_player_has_a_session() {
         let dir = Dir::new("crash");
-        assert!(dir.open().record(&lowered("Spotify")));
+        assert!(dir.open().record(&lowered("Spotify"), NOW));
         // The process ends here with the player turned down.
         let next = dir.open();
-        assert!(!next.repair(|_| Ok(Restored::NoSession)));
-        assert!(!next.repair(|_| Err(TestError::Unsupported)));
-        assert_eq!(dir.open().0.left.lock().unwrap()[..], [lowered("Spotify")]);
-        assert!(next.repair(|l| {
+        assert!(!next.repair(NOW, |_| Ok(Restored::NoSession)));
+        assert!(!next.repair(NOW, |_| Err(TestError::Unsupported)));
+        assert_eq!(dir.open().0.left.lock().unwrap()[..], [entry("Spotify")]);
+        assert!(next.repair(NOW, |l| {
             assert_eq!(l, &lowered("Spotify"));
             Ok(Restored::Done)
         }));
         assert!(!dir.0.join(FILE).exists());
-        assert!(dir.open().repair(|_| panic!("nothing is left")));
+        assert!(dir.open().repair(NOW, |_| panic!("nothing is left")));
     }
 
     #[test]
     fn a_player_that_is_back_is_forgotten_and_the_others_stay() {
         let dir = Dir::new("others");
         let test = dir.open();
-        assert!(test.record(&lowered("Spotify")) && test.record(&lowered("Game")));
-        assert!(!test.repair(|l| Ok(match l.session.as_str() {
+        assert!(test.record(&lowered("Spotify"), NOW) && test.record(&lowered("Game"), NOW));
+        assert!(!test.repair(NOW, |l| Ok(match l.session.as_str() {
             "Spotify" => Restored::Done,
             _ => Restored::NoSession,
         })));
-        assert_eq!(dir.open().0.left.lock().unwrap()[..], [lowered("Game")]);
+        assert_eq!(dir.open().0.left.lock().unwrap()[..], [entry("Game")]);
     }
 
     #[test]
@@ -365,9 +447,9 @@ mod tests {
         // A file where the folder should be.
         std::fs::write(dir.0.join("file"), b"").unwrap();
         for path in [Some(dir.0.join("file").join(FILE)), None] {
-            let test = SilencingTest::load(path);
-            assert!(!test.record(&lowered("Spotify")));
-            assert!(test.repair(|_| panic!("nothing was changed")));
+            let test = SilencingTest::load(path, NOW);
+            assert!(!test.record(&lowered("Spotify"), NOW));
+            assert!(test.repair(NOW, |_| panic!("nothing was changed")));
         }
     }
 
@@ -377,14 +459,98 @@ mod tests {
         std::fs::create_dir_all(&dir.0).unwrap();
         let path = dir.0.join(FILE);
         std::fs::write(&path, b"not json").unwrap();
-        assert!(dir.open().repair(|_| panic!("unreadable")));
+        assert!(dir.open().repair(NOW, |_| panic!("unreadable")));
         assert!(!path.exists() && path.with_extension("bad").exists());
         std::fs::write(
             &path,
             br#"{"lowered":[{"session":"x","was":7.0,"set":[0.002],"later":1}]}"#,
         )
         .unwrap();
-        assert!(dir.open().repair(|_| panic!("no session has volume 7")));
+        assert!(
+            dir.open()
+                .repair(NOW, |_| panic!("no session has volume 7"))
+        );
+    }
+
+    /// The sessions that `file` still names after a start.
+    fn sessions(dir: &Dir, file: &str) -> Vec<String> {
+        std::fs::create_dir_all(&dir.0).unwrap();
+        std::fs::write(dir.0.join(FILE), file).unwrap();
+        let left = dir.open().0.left.lock().unwrap().clone();
+        left.into_iter().map(|e| e.lowered.session).collect()
+    }
+
+    #[test]
+    fn an_entry_that_does_not_read_costs_only_itself() {
+        let dir = Dir::new("entry");
+        let file = r#"{"later":1,"lowered":[7,{"session":"no volume"},
+            {"session":"Spotify","was":0.5,"set":[0.125],"at":1798900000000,"later":1},
+            {"session":"no such volume","was":7.0,"set":[0.002]},
+            {"session":"Game","was":1.0,"set":[0.25],"at":1798900000000}]}"#;
+        assert_eq!(sessions(&dir, file), ["Spotify", "Game"]);
+        let path = dir.0.join(FILE);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), file, "untouched");
+        for other in ["{}", r#"{"lowered":7}"#] {
+            assert!(sessions(&dir, other).is_empty());
+            assert!(path.exists() && !path.with_extension("bad").exists());
+        }
+        assert!(sessions(&dir, "[]").is_empty());
+        assert!(!path.exists() && path.with_extension("bad").exists());
+    }
+
+    #[test]
+    fn a_file_over_the_cap_is_set_aside_and_a_full_one_reads() {
+        let dir = Dir::new("cap");
+        let longest = "\u{1}".repeat(Lowered::MAX_SESSION);
+        let full = to_json(&vec![entry(&longest); MAX_LEFT]).unwrap();
+        let mut full = String::from_utf8(full).unwrap();
+        assert!(full.len() as u64 <= MAX_FILE, "{}", full.len());
+        full.push_str(&" ".repeat(MAX_FILE as usize - full.len()));
+        assert_eq!(sessions(&dir, &full).len(), MAX_LEFT);
+        full.push(' ');
+        assert!(sessions(&dir, &full).is_empty());
+        assert!(dir.0.join(FILE).with_extension("bad").exists());
+    }
+
+    #[test]
+    fn a_volume_the_next_start_would_not_read_is_refused() {
+        let dir = Dir::new("long");
+        let long = lowered(&"x".repeat(Lowered::MAX_SESSION + 1));
+        assert!(!dir.open().record(&long, NOW) && !dir.0.join(FILE).exists());
+    }
+
+    #[test]
+    fn an_entry_waits_30_days_and_gets_a_last_try() {
+        let dir = Dir::new("old");
+        let test = dir.open();
+        assert!(test.record(&lowered("Spotify"), NOW));
+        let gone = |_: &Lowered| Ok(Restored::NoSession);
+        assert!(!test.repair(NOW + MAX_AGE_MS, gone));
+        let tries = std::cell::Cell::new(0);
+        assert!(test.repair(NOW + MAX_AGE_MS + 1, |_| {
+            tries.set(tries.get() + 1);
+            Ok(Restored::NoSession)
+        }));
+        assert_eq!(tries.get(), 1);
+        assert!(!dir.0.join(FILE).exists());
+    }
+
+    #[test]
+    fn an_entry_without_a_time_counts_from_the_first_start_that_reads_it() {
+        let dir = Dir::new("undated");
+        let file = r#"{"lowered":[{"session":"Spotify","was":0.5,"set":[0.125,0.002]}]}"#;
+        assert_eq!(sessions(&dir, file), ["Spotify"]);
+        let later = SilencingTest::load(Some(dir.0.join(FILE)), NOW + 5);
+        assert_eq!(later.0.left.lock().unwrap()[..], [entry("Spotify")]);
+    }
+
+    #[test]
+    fn a_longer_file_reads_its_newest_32() {
+        let dir = Dir::new("longer");
+        let all: Vec<Entry> = (0..40).map(|i| entry(&i.to_string())).collect();
+        let read = sessions(&dir, &String::from_utf8(to_json(&all).unwrap()).unwrap());
+        assert_eq!(read.len(), MAX_LEFT);
+        assert_eq!((&*read[0], &*read[31]), ("8", "39"));
     }
 
     #[test]
@@ -392,11 +558,14 @@ mod tests {
         let dir = Dir::new("many");
         let test = dir.open();
         for i in 0..40 {
-            assert!(test.record(&lowered(&i.to_string())));
+            assert!(test.record(&lowered(&i.to_string()), NOW));
         }
         let left = dir.open().0.left.lock().unwrap().clone();
         assert_eq!(left.len(), MAX_LEFT);
-        assert_eq!((&*left[0].session, &*left[31].session), ("8", "39"));
+        assert_eq!(
+            (&*left[0].lowered.session, &*left[31].lowered.session),
+            ("8", "39")
+        );
     }
 
     #[tokio::test]
