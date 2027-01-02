@@ -77,6 +77,18 @@ struct Fetching {
 #[derive(Default)]
 pub struct AppState(Mutex<Option<Active>>);
 
+/// Runs `f` while this member is in no room and cannot enter one. It refuses at once while a room
+/// opens or closes, because that can hold the slot for 25 s.
+pub(crate) fn outside_room<T>(state: &AppState, f: impl FnOnce() -> Res<T>) -> Res<T> {
+    match state.0.try_lock() {
+        Err(_) => Err("A room is opening or closing. Wait a moment and test again.".into()),
+        Ok(slot) if slot.is_some() => {
+            Err("Leave the room first, so friends do not hear the test.".into())
+        }
+        Ok(_empty) => f(),
+    }
+}
+
 pub(crate) async fn current_session(state: &AppState) -> Res<Arc<Session>> {
     Ok(current(state).await?.0)
 }
@@ -409,6 +421,8 @@ pub struct AppInfoView {
     handoff: SupportByKind,
     /// Whether this build can show AudioMosh on a Discord profile.
     discord_presence: bool,
+    /// Whether Settings offers "Test silencing on this PC".
+    silencing_test: bool,
     /// A debug build that an e2e script drives: the sky then takes the journey's events.
     e2e: bool,
     youtube_browsers: Vec<BrowserView>,
@@ -442,7 +456,7 @@ fn os() -> &'static str {
 }
 
 #[tauri::command]
-pub async fn app_info() -> Res<AppInfoView> {
+pub async fn app_info(app: AppHandle) -> Res<AppInfoView> {
     let user = std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))
         .unwrap_or_default();
@@ -457,6 +471,7 @@ pub async fn app_info() -> Res<AppInfoView> {
         discord_share: blocking(capture::discord_share_active).await?,
         handoff: handoff::support(),
         discord_presence: crate::presence::available(),
+        silencing_test: crate::silencing::available(&app),
         e2e: cfg!(debug_assertions)
             && std::env::var_os("MOSH_E2E_SCRIPT").is_some_and(|s| !s.is_empty()),
         youtube_browsers: youtube_browsers(),
@@ -1562,7 +1577,7 @@ pub struct AppPick {
 }
 
 /// Each app matches by its name, and by its binary only when it has a real one.
-fn app_matches(apps: Vec<AppPick>) -> Res<Vec<AppMatch>> {
+pub(crate) fn app_matches(apps: Vec<AppPick>) -> Res<Vec<AppMatch>> {
     let mut matches = Vec::new();
     for a in apps {
         text("An app name", &a.name)?;
@@ -1641,7 +1656,12 @@ pub async fn share(
     label: String,
     handoff: Option<PolicyName>,
     show_playing: Option<bool>,
+    silencing: State<'_, crate::silencing::SilencingTest>,
 ) -> Res<u8> {
+    // Friends would hear the test turn the player down and up.
+    if silencing.running() {
+        return Err("Wait until the silencing test in Settings is done.".into());
+    }
     let guests = || settings.get().room_control;
     share_in(&state, spec, label, handoff, show_playing, guests).await
 }
@@ -2435,6 +2455,15 @@ mod tests {
         assert!(j.start().is_err(), "the new one is still pending");
         assert!(j.finish(b));
         assert!(j.start().is_ok());
+    }
+
+    #[tokio::test]
+    async fn the_silencing_test_never_waits_for_a_room_that_opens() {
+        let state = AppState::default();
+        assert_eq!(outside_room(&state, || Ok(7)), Ok(7));
+        let _opening = state.0.lock().await;
+        let refused = outside_room(&state, || -> Res<()> { panic!("a room is opening") });
+        assert!(refused.is_err());
     }
 
     #[tokio::test]

@@ -7,7 +7,8 @@
 //! hands the mixer the gains that undo it. Input devices are not here: `device` takes them
 //! through `cpal`.
 //!
-//! All the unsafe code of Windows capture is in this file.
+//! All the unsafe code of Windows capture is in this file and in `probe`, the test of whether a
+//! player can be silenced here.
 
 use super::convert::write_ring;
 use super::gain::Gains;
@@ -67,6 +68,8 @@ use windows::core::{
     BOOL, GUID, HRESULT, HSTRING, IUnknown, Interface, Owned, PCWSTR, PWSTR, Ref, implement, w,
 };
 
+pub(crate) mod probe;
+
 /// Process loopback needs this build, which is Windows Server 2022 and Windows 11 and later.
 const MIN_BUILD: u32 = 20_348;
 /// `WaitForMultipleObjects` waits on 64 handles at most, and each client has one event.
@@ -124,14 +127,21 @@ impl Drop for Boost {
     }
 }
 
-fn check_version() -> Result<(), CaptureError> {
+/// Windows' major version, minor version and build. `None` when it will not say.
+fn version() -> Option<(u32, u32, u32)> {
     let mut info = OSVERSIONINFOW {
         dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
         ..Default::default()
     };
     // SAFETY: `info` is a valid OSVERSIONINFOW with its size set, which RtlGetVersion fills in.
     let status = unsafe { RtlGetVersion(&mut info) };
-    if status.is_ok() && info.dwBuildNumber < MIN_BUILD {
+    status
+        .is_ok()
+        .then_some((info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber))
+}
+
+fn check_version() -> Result<(), CaptureError> {
+    if version().is_some_and(|(_, _, build)| build < MIN_BUILD) {
         return Err(CaptureError::OsTooOld(
             "Windows 11, or Windows Server 2022 build 20348 or later",
         ));
@@ -647,7 +657,18 @@ fn activate(pid: u32, mode: PROCESS_LOOPBACK_MODE) -> windows::core::Result<IAud
         .cast::<IAudioClient>()
 }
 
-/// A started loopback client of 48 kHz stereo `f32`, and the event it signals.
+/// 48 kHz stereo `f32`, what every client here captures.
+const FORMAT: WAVEFORMATEX = WAVEFORMATEX {
+    wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
+    nChannels: 2,
+    nSamplesPerSec: 48_000,
+    nAvgBytesPerSec: 48_000 * 8,
+    nBlockAlign: 8,
+    wBitsPerSample: 32,
+    cbSize: 0,
+};
+
+/// A started loopback client of [`FORMAT`], and the event it signals.
 fn connect(
     pid: u32,
     mode: PROCESS_LOOPBACK_MODE,
@@ -660,16 +681,7 @@ fn connect(
         )
     };
     let audio = activate(pid, mode).map_err(step("activate process loopback"))?;
-    let format = WAVEFORMATEX {
-        wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
-        nChannels: 2,
-        nSamplesPerSec: 48_000,
-        nAvgBytesPerSec: 48_000 * 8,
-        nBlockAlign: 8,
-        wBitsPerSample: 32,
-        cbSize: 0,
-    };
-    // SAFETY: COM is initialized on this thread, and `format` is valid for the call.
+    // SAFETY: COM is initialized on this thread, and `FORMAT` is valid for the call.
     let capture = unsafe {
         // Event-driven shared mode takes no buffer length or period: the engine picks them.
         audio
@@ -681,7 +693,7 @@ fn connect(
                     | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
                 0,
                 0,
-                &format,
+                &FORMAT,
                 None,
             )
             .map_err(step("initialize the loopback client"))?;
@@ -741,39 +753,43 @@ impl Client {
     }
 
     fn drain(&mut self, out: &mut Vec<f32>) -> windows::core::Result<()> {
-        // SAFETY: GetBuffer hands out `frames` frames of 8 bytes each, valid until the matching
-        // ReleaseBuffer. A silent packet's bytes are undefined, so they are never read.
-        unsafe {
-            while self.capture.GetNextPacketSize()? > 0 {
-                let mut data = std::ptr::null_mut();
-                let (mut frames, mut flags) = (0u32, 0u32);
-                self.capture
-                    .GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
-                let frames_len = frames as usize;
-                if data.is_null() || flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 {
-                    out.resize(out.len() + frames_len * 2, 0.0);
-                } else {
-                    let bytes = std::slice::from_raw_parts(data, frames_len * 8);
-                    out.extend(
-                        bytes
-                            .as_chunks::<4>()
-                            .0
-                            .iter()
-                            .map(|b| f32::from_le_bytes(*b)),
-                    );
-                }
-                self.capture.ReleaseBuffer(frames)?;
-                if frames == 0 {
-                    break;
-                }
-            }
-        }
-        Ok(())
+        drain(&self.capture, out)
     }
 
     fn process_exited(&self) -> bool {
         self.process.as_ref().is_some_and(exited)
     }
+}
+
+/// Appends every packet `capture`, a client of [`FORMAT`], holds now to `out`.
+fn drain(capture: &IAudioCaptureClient, out: &mut Vec<f32>) -> windows::core::Result<()> {
+    // SAFETY: GetBuffer hands out `frames` frames of 8 bytes each, valid until the matching
+    // ReleaseBuffer. A silent packet's bytes are undefined, so they are never read.
+    unsafe {
+        while capture.GetNextPacketSize()? > 0 {
+            let mut data = std::ptr::null_mut();
+            let (mut frames, mut flags) = (0u32, 0u32);
+            capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
+            let frames_len = frames as usize;
+            if data.is_null() || flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 {
+                out.resize(out.len() + frames_len * 2, 0.0);
+            } else {
+                let bytes = std::slice::from_raw_parts(data, frames_len * 8);
+                out.extend(
+                    bytes
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|b| f32::from_le_bytes(*b)),
+                );
+            }
+            capture.ReleaseBuffer(frames)?;
+            if frames == 0 {
+                break;
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Drop for Client {

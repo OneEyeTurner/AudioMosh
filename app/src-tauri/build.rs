@@ -96,6 +96,8 @@ const COMMANDS: &[&str] = &[
     "forget_removed_favorites",
     "open_page",
     "show_log",
+    "test_silencing",
+    "stop_silencing_test",
     "discord_account",
     "discord_sign_in",
     "discord_cancel_sign_in",

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { SilencingResult } from "./silencing";
 import type { BrowserId, Settings } from "./settings";
 import type { DiscordAccount } from "./account";
 import type { Avatar } from "./avatar";
@@ -188,6 +189,8 @@ export interface AppInfo {
   handoff: { apps: HandoffSupport; everything: HandoffSupport };
   /** This build can show AudioMosh on a Discord profile: it has a Discord application id. */
   discordPresence: boolean;
+  /** Settings offers "Test silencing on this PC": a dev build on Windows. */
+  silencingTest: boolean;
   /** True only in a debug build an end-to-end script runs. Absent or false otherwise. */
   e2e?: boolean;
   youtubeBrowsers: { id: BrowserId; label: string }[];
@@ -491,6 +494,10 @@ export const resetSettings = () => call<Settings>("reset_settings");
 export const openPage = (page: "releases" | "repo") => call<void>("open_page", { page });
 /** Shows the log file in the file manager. */
 export const showLog = () => call<void>("show_log");
+/** Turns `player` down and up for about 12 seconds to see whether Windows lets AudioMosh silence
+ * it. Rust puts its volume back before this resolves or rejects. */
+export const testSilencing = (player: AppPick) => call<SilencingResult>("test_silencing", { player });
+export const stopSilencingTest = () => call<void>("stop_silencing_test");
 /** Has this member's alien say `text`. The host shows it unless this member typed less than 5 s
  * ago. */
 export const say = (text: string, feeling: FeelingName) => call<void>("say", { text, feeling });

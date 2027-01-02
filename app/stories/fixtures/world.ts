@@ -57,6 +57,7 @@ export function defaultWorld(): World {
       discordShare: false,
       handoff: { apps: { pause: true, mute: true, default: "pause" }, everything: { pause: true, mute: false, default: "pause" } },
       discordPresence: true,
+      silencingTest: false,
       youtubeBrowsers: [{ id: "firefox", label: "Firefox" }],
     },
     settings: { ...DEFAULT_SETTINGS, name: "Ada", avatar: avatar(1), look: look(1) },
