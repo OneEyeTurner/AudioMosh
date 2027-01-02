@@ -92,6 +92,12 @@ A push to `main` and a manual run test every OS. So a macOS break now shows on `
 
 A PR into another PR's branch runs every job. It keeps its checks when its base later changes to `main`, so a skip judged against the other PR's branch would let that branch's code into `main` untested.
 
+## The nightly gate fuzz
+
+The invite gate's two property tests (`crates/mosh-core/src/invite/tests.rs`) run on one fixed seed, so every run of a commit tries the same cases and a rare find cannot fail a PR that did not cause it. For a random run, set `PROPTEST_RNG_SEED` to any number, and `PROPTEST_CASES` for more cases: `PROPTEST_RNG_SEED=$RANDOM PROPTEST_CASES=20000 cargo test -p mosh-core --lib invite::tests`. A failing run prints both values, and the same two values replay it.
+
+`.github/workflows/gate-fuzz.yml` runs both tests each night on a new random seed, 2 million cases each. When one fails, it comments on the open issue "Nightly gate fuzz found a failing case", or opens it, with the seed, the smallest failing input and the command that replays it. It is not a check on any PR. To run it by hand, with a seed and a case count if you want: `gh workflow run gate-fuzz.yml -f seed=42 -f cases=100000`.
+
 ## A bad release
 
 Turn it back into a draft or mark it as a pre-release. `releases/latest` then serves the previous release, and apps that have not updated yet see nothing newer. Apps that already updated stay on the bad version, because the updater never downgrades. Fix forward with a higher version. An app that had already downloaded the bad version, and is waiting for the user to restart, can still install it.

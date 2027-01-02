@@ -1,0 +1,82 @@
+name: gate-fuzz
+
+# Runs the invite gate's two property tests on a new random seed each night, with far more cases
+# than a PR runs. PRs run them on one fixed seed, so a rare find never blocks an unrelated PR
+# (GATE_SEED in crates/mosh-core/src/invite/tests.rs). A find goes on one issue, with the seed.
+# See docs/releasing.md, The nightly gate fuzz.
+on:
+  schedule:
+    - cron: "37 3 * * *"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Seed to run, up to 19 digits. Empty draws a random one.
+        type: string
+      cases:
+        description: Cases per property.
+        type: string
+        default: "2000000"
+
+permissions: {}
+
+# Two runs that fail at once must not both open the issue.
+concurrency:
+  group: gate-fuzz
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    name: gate fuzz
+    runs-on: ubuntu-latest
+    # Longer than the fuzz step's own limit, so a run that hits that limit still reports its seed.
+    timeout-minutes: 110
+    permissions:
+      contents: read
+      issues: write # the issue a find goes on
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test the issue script
+        run: node --test .github/scripts/test/gate-fuzz.test.cjs
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Pick the seed
+        env:
+          SEED: ${{ inputs.seed }}
+          CASES: ${{ inputs.cases || '2000000' }}
+        run: |
+          seed=${SEED:-$(od -An -N7 -tu8 /dev/urandom | tr -d ' ')}
+          [[ $seed =~ ^[0-9]{1,19}$ ]] || { echo "::error::The seed must be 1 to 19 digits."; exit 1; }
+          [[ $CASES =~ ^[1-9][0-9]{0,8}$ ]] || { echo "::error::The case count must be 1 to 9 digits."; exit 1; }
+          echo "seed $seed, $CASES cases per property"
+          {
+            echo "PROPTEST_RNG_SEED=$seed"
+            echo "PROPTEST_CASES=$CASES"
+            # The test profile, not release, so overflow checks and debug assertions stay on.
+            echo "CARGO_PROFILE_TEST_OPT_LEVEL=3"
+          } >>"$GITHUB_ENV"
+      # mosh-core is pure, so it needs no system packages.
+      - name: Build
+        run: cargo test -p mosh-core --lib --no-run
+      # On a 4-core Linux machine 2 million cases took 22 minutes.
+      - name: Run the gate properties
+        id: fuzz
+        timeout-minutes: 90
+        shell: bash # with pipefail, so tee does not hide a failure
+        run: |
+          rc=0
+          cargo test -p mosh-core --lib -- --exact \
+            invite::tests::the_gate_matches_its_model \
+            invite::tests::only_a_listed_or_invited_friend_walks_in_and_a_pass_never_changes_another_answer \
+            2>&1 | tee "$RUNNER_TEMP/fuzz.log" || rc=$?
+          # The seed of the failing case alone, which proptest adds to its regression file.
+          git diff --unified=0 -- crates/mosh-core/proptest-regressions | tee -a "$RUNNER_TEMP/fuzz.log"
+          [ "$rc" = 0 ] || exit "$rc"
+          # A renamed property would match nothing and pass.
+          grep -q '^test result: ok. 2 passed' "$RUNNER_TEMP/fuzz.log"
+      - name: Report the find on the issue
+        if: failure() && steps.fuzz.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node .github/scripts/gate-fuzz.cjs "$RUNNER_TEMP/fuzz.log"

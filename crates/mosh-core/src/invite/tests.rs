@@ -1,6 +1,7 @@
 use super::*;
 use crate::friend_invite::INVITE_TTL_MS;
 use proptest::prelude::*;
+use proptest::test_runner::{RngSeed, contextualize_config};
 
 const T0: u64 = 1_800_000_000_000;
 const HOUR: u64 = 3_600_000;
@@ -1479,14 +1480,40 @@ enum Op {
     RevokeAll,
     Enter(u8, u8),
     Knock(u8, u8, bool),
+    /// Fresh invites that ask the host, then many devices that knock through them in turn, so
+    /// the cap on all knocks runs too. The first token, the first device and how many.
+    Crowd(u8, u8, u8),
     Admit(u8),
     Deny(u8),
     Cancel(u8),
     Tick,
     Kick(u8),
     Leave(u8),
-    SetKnown(u8),
+    SetKnown(u32),
     SetApproval(u8, bool),
+}
+
+/// Devices the operations pick from: enough that a device finds every place taken by others,
+/// with some of them members or known, who do not knock.
+const DEVICES: u8 = 2 * MAX_KNOCKS as u8;
+// `SetKnown` picks devices by the bits of a `u32`.
+const _: () = assert!(DEVICES <= 32);
+
+/// Invites a crowd knocks through: one more than it takes to fill every place.
+const CROWD_DOORS: u8 = (MAX_KNOCKS / MAX_KNOCKS_PER_INVITE) as u8 + 1;
+
+/// A crowd as the invites and knocks it stands for, so the gate is checked after each one. Any
+/// other step as it is.
+fn steps((dt, op): (i64, Op)) -> Vec<(i64, Op)> {
+    let Op::Crowd(t, p, n) = op else {
+        return vec![(dt, op)];
+    };
+    let doors = (0..CROWD_DOORS).map(|i| Op::Create(t + i, None, None, true, false));
+    let knocks = (0..n).map(|i| Op::Knock(t + i % CROWD_DOORS, (p + i) % DEVICES, false));
+    std::iter::once(dt)
+        .chain(std::iter::repeat(0))
+        .zip(doors.chain(knocks))
+        .collect()
 }
 
 fn arb_op() -> impl Strategy<Value = (i64, Op)> {
@@ -1500,15 +1527,17 @@ fn arb_op() -> impl Strategy<Value = (i64, Op)> {
         1 => (0u8..12).prop_map(Op::Revoke),
         1 => (0u8..12).prop_map(Op::Retire),
         1 => Just(Op::RevokeAll),
-        3 => (0u8..10, 0u8..8).prop_map(|(t, p)| Op::Enter(t, p)),
-        3 => (0u8..10, 0u8..8, prop::bool::weighted(0.1)).prop_map(|(t, p, b)| Op::Knock(t, p, b)),
+        3 => (0u8..10, 0..DEVICES).prop_map(|(t, p)| Op::Enter(t, p)),
+        3 => (0u8..10, 0..DEVICES, prop::bool::weighted(0.1))
+            .prop_map(|(t, p, b)| Op::Knock(t, p, b)),
+        1 => (10u8..240, 0..DEVICES, 1..=DEVICES).prop_map(|(t, p, n)| Op::Crowd(t, p, n)),
         1 => (0u8..10).prop_map(Op::Admit),
         2 => (0u8..10).prop_map(Op::Deny),
         1 => (0u8..10).prop_map(Op::Cancel),
         1 => Just(Op::Tick),
-        1 => (0u8..8).prop_map(Op::Kick),
-        1 => (0u8..8).prop_map(Op::Leave),
-        1 => any::<u8>().prop_map(Op::SetKnown),
+        1 => (0..DEVICES).prop_map(Op::Kick),
+        1 => (0..DEVICES).prop_map(Op::Leave),
+        1 => any::<u32>().prop_map(Op::SetKnown),
         1 => (0u8..12, any::<bool>()).prop_map(|(i, on)| Op::SetApproval(i, on)),
     ];
     let dt = prop_oneof![
@@ -1521,8 +1550,28 @@ fn arb_op() -> impl Strategy<Value = (i64, Op)> {
     (dt, op)
 }
 
+/// The seed of the gate's two properties. It is fixed, so a commit runs the same cases every
+/// time and a rare find never fails a change that did not cause it. `PROPTEST_RNG_SEED` runs
+/// others, as `.github/workflows/gate-fuzz.yml` does each night.
+const GATE_SEED: u64 = 1;
+
+/// `cases` cases from [`GATE_SEED`], unless proptest's own variables say otherwise. Prints what
+/// replays the run, which the test harness shows when the property fails.
+fn gate_config(cases: u32) -> ProptestConfig {
+    let config = contextualize_config(ProptestConfig {
+        cases,
+        rng_seed: RngSeed::Fixed(GATE_SEED),
+        ..ProptestConfig::default()
+    });
+    eprintln!(
+        "replay with PROPTEST_RNG_SEED={} PROPTEST_CASES={}",
+        config.rng_seed, config.cases
+    );
+    config
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
+    #![proptest_config(gate_config(512))]
     /// Drives random operations at random times, with the clock sometimes stepping back. Every
     /// answer must match the model, and the gate's knocks, uses and admitted devices must stay
     /// equal to the model's after every step.
@@ -1532,7 +1581,7 @@ proptest! {
         let mut m = Model::default();
         let mut now = T0;
         let mut flood = 0u32;
-        for (dt, op) in ops {
+        for (dt, op) in ops.into_iter().flat_map(steps) {
             now = now.saturating_add_signed(dt);
             let creates = match &op {
                 Op::Create(t, ttl, uses, approval, shared) => {
@@ -1564,6 +1613,7 @@ proptest! {
             }
             match op {
                 Op::Create(..) | Op::Flood(..) => {}
+                Op::Crowd(..) => unreachable!("steps takes it apart"),
                 Op::Revoke(i) => {
                     if let Some(r) = m.invites.get_mut(i as usize) {
                         r.revoked = true;
@@ -1688,7 +1738,7 @@ proptest! {
                     }
                 }
                 Op::SetKnown(mask) => {
-                    let known: Vec<_> = (0..8).filter(|b| mask & (1 << b) != 0).map(peer).collect();
+                    let known: Vec<_> = (0..DEVICES).filter(|b| mask & (1 << b) != 0).map(peer).collect();
                     g.set_known(known.clone());
                     m.known = known;
                 }
@@ -1721,7 +1771,7 @@ proptest! {
             prop_assert!(infos.len() <= MAX_INVITE_RECORDS);
             prop_assert!(infos.iter().filter(|i| i.status == InviteStatus::Live).count() <= MAX_LIVE_INVITES + MAX_LIVE_SHARED);
             // The same devices are admitted and known.
-            for p in 0..8 {
+            for p in 0..DEVICES {
                 let admitted = m.admitted.iter().any(|a| a.0 == peer(p));
                 prop_assert_eq!(g.is_admitted(&peer(p)), admitted);
             }
@@ -2963,6 +3013,7 @@ fn a_door_list_never_prints_an_invited_id() {
 }
 
 proptest! {
+    #![proptest_config(gate_config(256))]
     /// Whatever a guest brings, it walks in only on the pass's own device, in date, with a free
     /// seat, and only when no link lets it join anyway. It is a friend the gate was told about,
     /// with the setting on and no device of its account kicked or just denied, or a friend the
