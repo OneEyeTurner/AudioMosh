@@ -1,15 +1,13 @@
 //! The monitor over real loopback connections, with WAV files for outputs and a made-up player for
 //! the capture, so no test needs an audio device. Run with `--nocapture` for the numbers.
 
-use std::sync::atomic::AtomicBool;
-
 use iroh::SecretKey;
 use mosh_audio::receive::StreamStats;
 use mosh_core::ids::{PeerAddr, PeerId};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::invite::InviteToken;
 use mosh_core::latency::Delay;
-use mosh_core::monitor::{Blocked, DRY_MS, SETTLE_MS};
+use mosh_core::monitor::{Blocked, DISCORD_GONE_MS, DRY_MS, Refusal, SETTLE_MS};
 use mosh_core::room::{Intent, SourceInfo, join};
 use mosh_core::wire::{AudioHeader, HostMsg, encode_datagram, encode_frame};
 
@@ -23,6 +21,9 @@ use wavcheck::TempWav;
 
 const SHARE: SourceId = SourceId(1);
 const LONG: Duration = Duration::from_secs(15);
+/// What a restore takes at most: 200 ms of buffer and 500 ms, a count read every 100 ms, and a
+/// process that stands still for 600 ms and then wakes a thread 160 ms late.
+const SOON: Duration = Duration::from_secs(2);
 const BURST_EVERY: u64 = SAMPLE_RATE as u64 / 2;
 
 /// What a [`Player440`] was told, when, and its switches.
@@ -32,6 +33,8 @@ struct Told {
     /// The player is paused: the capture delivers nothing.
     paused: AtomicBool,
     refuses: AtomicBool,
+    /// The capture sees a Discord screen share with audio.
+    discord: AtomicBool,
     /// How long the audio server takes to answer, in ms.
     answer_ms: AtomicU64,
 }
@@ -48,6 +51,20 @@ impl Told {
     }
     fn tell(&self, on: bool) {
         self.silenced.lock().unwrap().push((Instant::now(), on));
+    }
+    /// When the player was first silenced after its first `moves` changes.
+    async fn silenced_after(&self, moves: usize) -> Instant {
+        let silenced = async {
+            loop {
+                let since = self.silenced.lock().unwrap()[moves..].to_vec();
+                if let Some((at, _)) = since.iter().find(|(_, on)| *on) {
+                    return *at;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let found = tokio::time::timeout(LONG, silenced).await;
+        found.expect("never silenced again")
     }
     /// When the player was last restored, which must be within `within`.
     async fn restored(&self, within: Duration) -> Instant {
@@ -70,19 +87,24 @@ struct Player440 {
     at: u64,
     silent: bool,
     /// Why it is not silent, until the next request.
-    why: Option<&'static str>,
+    why: Option<Refusal>,
     /// The request it has yet to answer, and when it will.
     asked: Option<(Instant, bool)>,
 }
 
 impl Player440 {
     fn answer(&mut self) {
-        let refuses = self.told.refuses.load(Ordering::Relaxed);
+        let refusal = if self.discord_share() {
+            Some(Refusal::DiscordShare)
+        } else {
+            let refuses = self.told.refuses.load(Ordering::Relaxed);
+            refuses.then(|| "it cannot be moved".into())
+        };
         if let Some((_, on)) = self.asked.take_if(|(due, _)| Instant::now() >= *due) {
-            self.why = (on && refuses).then_some("it cannot be moved");
-            self.turn(on && !refuses);
-        } else if self.silent && refuses {
-            self.why = Some("a Discord share started");
+            self.why = refusal.filter(|_| on);
+            self.turn(on && self.why.is_none());
+        } else if self.silent && refusal.is_some() {
+            self.why = refusal;
             self.turn(false);
         }
     }
@@ -121,11 +143,14 @@ impl Feed for Player440 {
         if self.asked.is_some() {
             return None;
         }
-        Some(match self.why {
-            Some(why) => Player::Refused(why.into()),
+        Some(match &self.why {
+            Some(why) => Player::Refused(why.clone()),
             None if self.silent => Player::Silenced,
             None => Player::Audible,
         })
+    }
+    fn discord_share(&self) -> bool {
+        self.told.discord.load(Ordering::Relaxed)
     }
 }
 
@@ -415,41 +440,61 @@ async fn a_paused_player_stays_silent_and_its_copy_comes_back() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_player_sounds_again_soon_after_the_copy_or_the_output_stops() {
     let (s, _wav, told) = lone_sharer("dry").await;
-    // 200 ms of buffer and 500 ms, and the count is read every 100 ms.
-    let soon = Duration::from_millis(1_200);
+    // A runner that stands still can stop the output for real, and the player then comes back for
+    // that and not for what the test did. Each part says nothing then, and runs again.
+    const TRIES: usize = 5;
     // The sink drops the copy while the share still sends.
-    s.sink.borrow().subscribe(&[]);
-    let cut = Instant::now();
-    let back = told.restored(LONG).await - cut;
-    println!("the copy was cut, and the player sounds {back:?} later");
-    assert!(back < soon, "{back:?}");
-    until(&s, "dry", |s| *s == Status::Blocked(Blocked::Dry)).await;
-    // It comes back by itself.
-    until_on(&s).await;
-    assert!(told.last().unwrap().1);
+    let mut why = vec![];
+    while why.last() != Some(&Status::Blocked(Blocked::Dry)) {
+        assert!(why.len() < TRIES, "never for a dry copy: {why:?}");
+        until_on(&s).await;
+        s.sink.borrow().subscribe(&[]);
+        let cut = Instant::now();
+        let back = told.restored(LONG).await - cut;
+        let moves = told.moves();
+        println!("the copy was cut, and the player sounds {back:?} later");
+        assert!(back < SOON, "{back:?}");
+        why.push(until(&s, "off", |s| !matches!(s, Status::On { .. })).await);
+        // It comes back by itself.
+        told.silenced_after(moves).await;
+    }
 
     // The output hangs, while the player plays and while it is paused.
     for paused in [false, true] {
-        told.pause(paused);
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        assert!(told.last().unwrap().1, "the pause restored the player");
+        let mut tries = 0;
+        loop {
+            until_on(&s).await;
+            told.pause(paused);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if told.last().unwrap().1 {
+                break;
+            }
+            told.pause(false);
+            tries += 1;
+            assert!(tries < TRIES, "the player came back in each of {tries}");
+        }
         let release = hang(&s);
         let hung = Instant::now();
         let back = told.restored(LONG).await - hung;
         println!("the output hung (paused: {paused}), and the player sounds {back:?} later");
-        assert!(back < soon, "{back:?}");
+        assert!(back < SOON, "{back:?}");
         until(&s, "no output", |s| {
             *s == Status::Blocked(Blocked::NoOutput)
         })
         .await;
-        drop(release);
+        // The output runs again, and the copy and the silence come back by themselves.
+        let moves = told.moves();
         told.pause(false);
+        let released = Instant::now();
+        drop(release);
+        let silent = told.silenced_after(moves).await - released;
+        println!("the output ran again, and the player is silent {silent:?} later");
         until_on(&s).await;
     }
 
     // An output that plays nothing.
     s.set_output(Output::None).await.unwrap();
-    told.restored(Duration::from_millis(500)).await;
+    told.restored(SOON).await;
     until(&s, "no output", |s| {
         *s == Status::Blocked(Blocked::NoOutput)
     })
@@ -764,16 +809,61 @@ async fn the_player_sounds_again_when_the_share_ends() {
 async fn a_refusal_gives_the_player_back_and_says_why() {
     let (s, _wav, told) = lone_sharer("refused").await;
     told.refuses.store(true, Ordering::Relaxed);
-    told.restored(Duration::from_millis(500)).await;
-    let why = |why: &str| Status::Blocked(Blocked::Refused(why.into()));
-    let started = why("a Discord share started");
-    until(&s, "refused", |s| *s == started).await;
+    told.restored(SOON).await;
+    let refused = Status::Blocked(Blocked::Refused("it cannot be moved".into()));
+    until(&s, "refused", |s| *s == refused).await;
     s.set_hear_with_room(false, 0);
     until(&s, "idle", |s| *s == Status::Idle).await;
     s.set_hear_with_room(true, 0);
-    let fixed = why("it cannot be moved");
-    until(&s, "refused", |s| *s == fixed).await;
+    until(&s, "refused", |s| *s == refused).await;
     assert!(!told.last().unwrap().1);
+    s.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_copy_comes_back_by_itself_when_a_discord_share_ends() {
+    let (s, _wav, told) = lone_sharer("discord").await;
+    let blocked = Status::Blocked(Blocked::Refused(Refusal::DiscordShare));
+    let began = Instant::now();
+    told.discord.store(true, Ordering::Relaxed);
+    let back = told.restored(LONG).await - began;
+    assert!(back < SOON, "{back:?}");
+    until(&s, "blocked", |s| *s == blocked).await;
+    let mut copy = s.copy.clone();
+    let stopped = tokio::time::timeout(LONG, copy.wait_for(Option::is_none)).await;
+    stopped.expect("the copy plays on").unwrap();
+    let moves = told.moves();
+
+    // Neither time, nor a gap, nor the switch starts a copy while the share is on.
+    tokio::time::sleep(Duration::from_millis(DISCORD_GONE_MS + 1_000)).await;
+    told.discord.store(false, Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    told.discord.store(true, Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    s.set_hear_with_room(false, 0);
+    until(&s, "idle", |s| *s == Status::Idle).await;
+    s.set_hear_with_room(true, 0);
+    until(&s, "blocked", |s| *s == blocked).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!copy.has_changed().unwrap(), "a copy started");
+    assert_eq!(told.moves(), moves, "the player was touched");
+
+    let ended = Instant::now();
+    told.discord.store(false, Ordering::Relaxed);
+    let started = tokio::time::timeout(LONG, copy.wait_for(Option::is_some)).await;
+    started.expect("the copy never came back").unwrap();
+    let started = ended.elapsed();
+    let silent = told.silenced_after(moves).await - ended;
+    println!(
+        "the player sounds {back:.0?} after a Discord share starts; the copy starts {started:.0?} \
+         and the player is silent {silent:.0?} after it ends"
+    );
+    // The monitor last saw the share a tick before it ended, or 760 ms before on a slow runner.
+    assert!(
+        silent > Duration::from_millis(DISCORD_GONE_MS - 1_000),
+        "{silent:?}"
+    );
+    until_on(&s).await;
     s.close().await;
 }
 
@@ -954,8 +1044,22 @@ async fn a_listener_hears_the_stage_as_late_as_its_buffer_and_nudge_ask() {
     let all = [&plain, &smooth, &later, &floor];
     let end = (settled(&all).await - t0).as_secs_f64();
     let own = own_delays(&host, &all, |o| o[1] > 300).await;
-    // The files then hold all up to `end`: they are brought up to date every 100 ms.
-    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    // A new output starts the stream again, at the chosen buffer.
+    let again = TempWav::new("monitor-smooth-again");
+    let t4 = Instant::now();
+    smooth
+        .set_output(Output::Wav(again.to_path_buf()))
+        .await
+        .unwrap();
+    // And a stream that sounds slews: 80 ms at 5 ms a second.
+    plain.set_buffer(Buffer::Low);
+    let moved_end = (settled(&all).await - t0).as_secs_f64();
+    let moved = own_delays(&host, &all, |o| o[0] < 160).await;
+    // A file still being written can have more data than its header says.
+    for s in [smooth, plain, later, floor, host] {
+        s.close().await;
+    }
 
     let base = bursts(&plain_wav, t0, t0);
     let ears = [(&smooth_wav, t1), (&later_wav, t2), (&floor_wav, t3)]
@@ -971,27 +1075,13 @@ async fn a_listener_hears_the_stage_as_late_as_its_buffer_and_nudge_ask() {
         assert!((ears[i - 1] - f64::from(want)).abs() <= 45.0, "{ears:?}");
     }
 
-    // A new output starts the stream again, at the chosen buffer.
-    let again = TempWav::new("monitor-smooth-again");
-    let t4 = Instant::now();
-    smooth
-        .set_output(Output::Wav(again.to_path_buf()))
-        .await
-        .unwrap();
-    // And a stream that sounds slews: 80 ms at 5 ms a second.
-    plain.set_buffer(Buffer::Low);
-    let end = (settled(&all).await - t0).as_secs_f64();
-    let own = own_delays(&host, &all, |o| o[0] < 160).await;
-    for s in [smooth, plain, later, floor, host] {
-        s.close().await;
-    }
     let base = bursts(&floor_wav, t3, t0);
-    let again = apart(&bursts(&again, t4, t0), &base, end);
-    let low = apart(&bursts(&plain_wav, t0, t0), &base, end);
+    let again = apart(&bursts(&again, t4, t0), &base, moved_end);
+    let low = apart(&bursts(&plain_wav, t0, t0), &base, moved_end);
     println!(
         "smooth on a new output {again:.0} ms after balanced; balanced moved to low {low:.0} ms, \
          own delay {} ms",
-        own[0]
+        moved[0]
     );
     assert!((again - 150.0).abs() <= 45.0, "{again}");
     assert!((low + 80.0).abs() <= 45.0, "{low}");

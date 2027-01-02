@@ -243,6 +243,15 @@ impl Capture {
         h.silence()
     }
 
+    /// Whether a Discord screen share with audio is on now, whatever was asked of
+    /// [`set_silenced`](Self::set_silenced). Always false for `CaptureTarget::Device`, which does
+    /// not follow the other streams.
+    #[cfg(target_os = "linux")]
+    pub fn discord_share(&self) -> bool {
+        let Handle::Sys(h) = &self.handle;
+        h.discord_share()
+    }
+
     /// Samples (not frames) discarded because the ring was full or a resample failed.
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)

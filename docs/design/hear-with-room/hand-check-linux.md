@@ -43,7 +43,8 @@ It takes about 20 minutes. Do the steps in order. Each says what you should hear
 
 10. **A Discord screen share.** With the switch on and the late copy playing, start a Discord screen share with audio.
     *Hear:* Spotify plays directly again. The line under the switch says a Discord screen share with audio is on.
-    Stop the screen share. The late copy does **not** come back by itself: turn the switch off and on.
+    Stop the screen share and leave the switch alone.
+    *Hear:* Spotify plays directly for about five more seconds. Then a late copy joins it for a moment, the direct sound stops, and only the late copy plays. This happens once. If the copy comes and goes while the screen share is still on, that is a failure.
 
 11. **A crash.** With the late copy playing, kill the app: `pkill -9 audiomosh-app`. If `pgrep -a audiomosh` still lists it, kill the process it names.
     *Hear:* Spotify plays directly within a second or two. On WirePlumber 0.5 it may be paused once: press play. That one pause is known. Anything else, such as Spotify silent while it shows as playing, is a failure.

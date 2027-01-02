@@ -4,8 +4,9 @@
 //! [`Monitor`] holds the one rule that makes it safe: the player is silenced only while the copy
 //! reaches the output. It starts the copy first and silences second, and gives the player back
 //! first and stops the copy second. A copy that misses what the capture delivers, or an output that
-//! stops, gives the player back. A paused player delivers nothing, so its copy misses nothing and
-//! it stays silenced. No I/O: the engine calls [`Monitor::step`] every few ms with what is so now and runs the action it
+//! stops, gives the player back. A Discord screen share with audio keeps the copy off until it has
+//! ended. A paused player delivers nothing, so its copy misses nothing and it stays silenced. No I/O:
+//! the engine calls [`Monitor::step`] every few ms with what is so now and runs the action it
 //! returns. How late the copy plays is [`crate::latency::extra_ms`].
 
 use std::fmt;
@@ -23,6 +24,10 @@ pub const RETRY_MS: u64 = 2_000;
 /// A copy that has not sounded this long after its start is reported. It is not given up: a paused
 /// player sends nothing, and it still sounds when it plays.
 pub const START_MS: u64 = 3_000;
+/// A Discord screen share has ended once none was seen for this long. Discord makes its capture
+/// nodes again as streams come and go, and a user who changes what it shares stops and starts it.
+/// Each try plays the player and the copy together for a moment, so neither may cause one.
+pub const DISCORD_GONE_MS: u64 = 5_000;
 
 /// This member's own live share, as the room sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -93,6 +98,8 @@ pub struct Inputs {
     /// How much the copy buffers before it sounds.
     pub fill_ms: u64,
     pub player: Player,
+    /// A Discord screen share with audio is on, whatever was last asked of the player.
+    pub discord_share: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,6 +183,8 @@ pub struct Monitor {
     rendered: u64,
     /// When the output last took a block.
     rendered_at_ms: u64,
+    /// When a Discord screen share with audio was last seen.
+    discord_at_ms: Option<u64>,
 }
 
 impl Monitor {
@@ -207,16 +216,26 @@ impl Monitor {
                     self.blocked = not_an_app.then_some(Blocked::NotAnApp);
                     return None;
                 }
+                // Nothing tells when another refusal has cleared, and each try plays the player and
+                // the copy together for a moment, so it stands until the switch or the share
+                // changes.
+                let discord = Blocked::Refused(Refusal::DiscordShare);
+                if matches!(&self.blocked, Some(b @ Blocked::Refused(_)) if *b != discord) {
+                    return None;
+                }
+                let on = |at| now_ms - at < DISCORD_GONE_MS;
+                if self.discord_at_ms.is_some_and(on) {
+                    self.blocked = Some(discord);
+                    return None;
+                }
                 if !plays {
                     self.blocked = Some(Blocked::NoOutput);
                     return None;
                 }
-                // A refusal stands until the switch or the share changes: each try plays the
-                // player and the copy together for a moment.
-                if matches!(self.blocked, Some(Blocked::Refused(_))) || now_ms < self.retry_at_ms {
+                if now_ms < self.retry_at_ms {
                     return None;
                 }
-                if self.blocked == Some(Blocked::NoOutput) {
+                if self.blocked != Some(Blocked::Dry) {
                     self.blocked = None;
                 }
                 (self.sound_from_ms, self.sound_to_ms) = (None, now_ms);
@@ -225,7 +244,7 @@ impl Monitor {
                 Some(Action::Start)
             }
             Phase::Starting { since_ms } => {
-                if run != self.run || !plays {
+                if run != self.run || !plays || now.discord_share {
                     self.phase = Phase::Off;
                     return Some(Action::Stop);
                 }
@@ -244,6 +263,8 @@ impl Monitor {
                     None
                 } else if !plays {
                     Some(Blocked::NoOutput)
+                } else if now.discord_share {
+                    Some(Blocked::Refused(Refusal::DiscordShare))
                 } else if let Player::Refused(why) = &now.player {
                     Some(Blocked::Refused(why.clone()))
                 } else if self.dry(now.fill_ms) {
@@ -279,6 +300,10 @@ impl Monitor {
             self.rendered_at_ms = now_ms;
         }
         self.rendered = now.rendered;
+        // The refusal can come from a share that is gone again by now.
+        if now.discord_share || now.player == Player::Refused(Refusal::DiscordShare) {
+            self.discord_at_ms = Some(now_ms);
+        }
         self.delivered = now.delivered_ms;
         if now.sounded > self.sounded {
             if self.sound_from_ms.is_none() || self.quiet(now_ms) {
@@ -423,6 +448,7 @@ mod tests {
             }
             if self.answers {
                 self.now.player = match (self.told_silent, self.refuses) {
+                    (true, _) if self.now.discord_share => Player::Refused(Refusal::DiscordShare),
                     (true, Some(why)) => Player::Refused(why.into()),
                     (true, None) => Player::Silenced,
                     (false, _) => Player::Audible,
@@ -680,7 +706,7 @@ mod tests {
 
     #[test]
     fn a_refusal_stops_the_copy_until_the_switch_or_the_share_changes() {
-        let refused = Status::Blocked(Blocked::Refused("a Discord share".into()));
+        let refused = Status::Blocked(Blocked::Refused("it cannot be moved".into()));
         let changes: [fn(&mut Inputs); 3] = [
             |i| i.wanted = false,
             |i| i.share = Share::OffStage,
@@ -688,7 +714,7 @@ mod tests {
         ];
         for change in changes {
             let mut w = World::on_stage();
-            w.refuses = Some("a Discord share");
+            w.refuses = Some("it cannot be moved");
             let want = [
                 Action::Start,
                 Action::Silence,
@@ -696,6 +722,15 @@ mod tests {
                 Action::Stop,
             ];
             assert_eq!(w.run(30_000), want, "one try");
+            assert_eq!(w.status(), refused);
+            // An output that stops for a while, or a Discord share, does not make it try again.
+            w.renders = false;
+            assert_eq!(w.run(2_000), []);
+            w.renders = true;
+            w.now.discord_share = true;
+            assert_eq!(w.run(2_000), []);
+            w.now.discord_share = false;
+            assert_eq!(w.run(30_000), []);
             assert_eq!(w.status(), refused);
             w.refuses = None;
             change(&mut w.now);
@@ -706,9 +741,85 @@ mod tests {
         }
         // The capture gives the player back while it is silent.
         let mut w = on();
-        w.refuses = Some("a Discord share");
+        w.refuses = Some("it cannot be moved");
         assert_eq!(w.run(5_000), [Action::Restore, Action::Stop]);
         assert_eq!(w.status(), refused);
+        // Of the typed reasons, only Discord's clears by itself.
+        let mut w = on();
+        let fixed = Refusal::Fixed("mpv".into());
+        (w.now.player, w.answers) = (Player::Refused(fixed.clone()), false);
+        w.tick();
+        w.answers = true;
+        assert_eq!(w.run(30_000), [Action::Stop]);
+        assert_eq!(w.status(), Status::Blocked(Blocked::Refused(fixed)));
+    }
+
+    fn discord() -> Status {
+        Status::Blocked(Blocked::Refused(Refusal::DiscordShare))
+    }
+
+    #[test]
+    fn nothing_is_tried_while_a_discord_share_is_on() {
+        let mut w = World::on_stage();
+        w.now.discord_share = true;
+        assert_eq!(w.run(60_000), []);
+        assert_eq!(w.status(), discord());
+        // It comes on before the copy sounds.
+        let mut w = World::on_stage();
+        assert_eq!(w.run(200), [Action::Start]);
+        w.now.discord_share = true;
+        assert_eq!(w.run(60_000), [Action::Stop]);
+        assert_eq!(w.status(), discord());
+    }
+
+    #[test]
+    fn the_copy_comes_back_once_a_discord_share_has_ended() {
+        let mut w = on();
+        w.now.discord_share = true;
+        w.tick();
+        assert_eq!(w.log[2], (w.ms, Action::Restore), "at once");
+        assert_eq!(w.run(30_000), [Action::Stop]);
+        assert_eq!(w.status(), discord());
+        w.now.discord_share = false;
+        let (last_seen, n) = (w.ms, w.log.len());
+        assert_eq!(w.run(DISCORD_GONE_MS - TICK), []);
+        assert_eq!(w.status(), discord());
+        assert_eq!(w.run(60_000), [Action::Start, Action::Silence], "once");
+        assert_eq!(w.log[n].0 - last_seen, DISCORD_GONE_MS);
+        // As at switch-on.
+        assert_eq!(w.log[n + 1].0 - w.log[n].0, w.log[1].0 - w.log[0].0);
+        assert!(matches!(w.status(), Status::On { .. }));
+    }
+
+    #[test]
+    fn a_discord_share_that_flickers_starts_nothing() {
+        let mut w = on();
+        w.now.discord_share = true;
+        assert_eq!(w.run(1_000), [Action::Restore, Action::Stop]);
+        for _ in 0..20 {
+            w.now.discord_share = false;
+            assert_eq!(w.run(DISCORD_GONE_MS - TICK), []);
+            // One step sees it.
+            w.now.discord_share = true;
+            assert_eq!(w.run(TICK), []);
+            assert_eq!(w.status(), discord());
+        }
+        w.now.discord_share = false;
+        assert_eq!(w.run(60_000), [Action::Start, Action::Silence]);
+    }
+
+    #[test]
+    fn a_refusal_for_a_discord_share_already_gone_waits_as_long() {
+        let mut w = on();
+        (w.now.player, w.answers) = (Player::Refused(Refusal::DiscordShare), false);
+        w.tick();
+        let refused = w.ms;
+        assert_eq!(w.log[2], (refused, Action::Restore));
+        w.answers = true;
+        assert_eq!(w.run(DISCORD_GONE_MS - TICK), [Action::Stop]);
+        assert_eq!(w.status(), discord());
+        assert_eq!(w.run(5_000), [Action::Start, Action::Silence]);
+        assert_eq!(w.log[4].0 - refused, DISCORD_GONE_MS);
     }
 
     #[test]
@@ -739,12 +850,14 @@ mod tests {
 
     proptest! {
         /// Whatever happens, the player is silent only while the output runs, the share is on stage
-        /// and the switch on, and the copy misses at most one buffer and `DRY_MS` of it.
+        /// and the switch on, no Discord share is, and the copy misses at most one buffer and
+        /// `DRY_MS` of it. No copy starts until a Discord share has been gone for a while.
         #[test]
         fn the_player_is_silent_only_while_the_copy_plays_what_comes(
-            events in prop::collection::vec((0u8..10, 1u64..60), 1..80),
+            events in prop::collection::vec((0u8..11, 1u64..60), 1..80),
         ) {
             let mut w = World::on_stage();
+            let mut discord_at = 0;
             for (event, ticks) in events {
                 match event {
                     0 => w.now.wanted = !w.now.wanted,
@@ -756,11 +869,21 @@ mod tests {
                     6 => w.new_output(),
                     7 => w.playing = !w.playing,
                     8 => w.renders = !w.renders,
+                    9 => w.now.discord_share = !w.now.discord_share,
                     _ => {}
                 }
-                for _ in 0..ticks {
+                // Long enough for a Discord share to be gone at times.
+                for _ in 0..if event == 10 { ticks * 6 } else { ticks } {
+                    let n = w.log.len();
                     w.tick();
+                    if w.now.discord_share {
+                        discord_at = w.ms;
+                    }
+                    if w.log[n..].iter().any(|(_, a)| *a == Action::Start) {
+                        prop_assert!(w.ms - discord_at >= DISCORD_GONE_MS, "{:?}", w.log);
+                    }
                     if w.told_silent {
+                        prop_assert!(!w.now.discord_share, "{:?}", w.log);
                         prop_assert!(w.missed < FILL_MS + DRY_MS, "{:?}", w.log);
                         prop_assert!(w.ms - w.last_render < DRY_MS, "{:?}", w.log);
                         prop_assert!(w.now.wanted && w.now.plays);

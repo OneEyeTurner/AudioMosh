@@ -591,6 +591,8 @@ struct Answers {
     asked: u64,
     answered: u64,
     now: Silence,
+    /// What [`Capture::discord_share`](super::Capture::discord_share) reads.
+    discord_share: bool,
 }
 
 /// A request to silence (`on`) or restore the apps that the server has yet to answer.
@@ -639,6 +641,7 @@ impl State {
     /// first, so a new link never delivers at the gain of the slot's last app. Errors are
     /// ignored: the next registry event retries.
     fn sync(&mut self) {
+        self.answers.lock().unwrap().discord_share = !self.graph.discord_capture.is_empty();
         self.sync_park();
         let Some(own) = self.graph.own else { return };
         let apps = self.graph.apps();
@@ -1498,6 +1501,10 @@ impl Handle {
         }
     }
 
+    pub fn discord_share(&self) -> bool {
+        self.answers.lock().unwrap().discord_share
+    }
+
     /// Never waits: the loop does the work, and [`silence`](Self::silence) tells.
     pub fn set_silenced(&self, on: bool) {
         let mut a = self.answers.lock().unwrap();
@@ -1530,6 +1537,7 @@ pub fn open(
         asked: 0,
         answered: 0,
         now: Silence::Off(None),
+        discord_share: false,
     }));
     let (ready_tx, ready_rx) = mpsc::channel();
     let thread = std::thread::Builder::new()
@@ -1605,6 +1613,7 @@ mod tests {
                     asked,
                     answered: 1,
                     now: Silence::On(vec![]),
+                    discord_share: false,
                 })),
                 thread: Some(std::thread::spawn(|| panic!("on purpose"))),
             };

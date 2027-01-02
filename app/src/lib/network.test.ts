@@ -9,7 +9,10 @@ test("the line under the switch says the delay, the wait or the reason", () => {
   assert.equal(hearLine(true, { kind: "idle" }), "Starts when an app you share is on stage.");
   assert.equal(hearLine(true, { kind: "on", heardMs: 320 }), "You hear your music 320 ms late.");
   assert.equal(hearLine(false, { kind: "blocked", why: "windows" }), "Not on Windows yet.");
-  assert.match(hearLine(true, { kind: "blocked", why: "discordShare" }), /Discord screen share/);
+});
+
+test("a Discord share says why it is off and that it comes back by itself", () => {
+  assert.equal(hearLine(true, { kind: "blocked", why: "discordShare" }), "Off while a Discord screen share with audio is on: its viewers would hear your music twice. It comes back by itself when the share ends.");
 });
 
 test("a reason with no sentence of its own says what you hear and how to try again", () => {
