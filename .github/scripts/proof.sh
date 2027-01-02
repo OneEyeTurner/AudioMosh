@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# proof.sh prepare|publish: the proof job's manifest, comment and upload (.github/workflows/ci.yml).
+# proof.sh prepare|verdict|publish: the proof job's manifest, comment and upload (.github/workflows/ci.yml).
 #   prepare  completes target/verify/proof/proof.json with the PR, commit and URLs, and writes
 #            comment.md. Reads only public URLs. Run proof-scan.sh after it, before publish.
+#   verdict  puts the journeys' result in the PR's sticky comment before the scan and the publish, so
+#            it can be read even when they never finish. It sends the result line and each journey's
+#            name and pass or fail, and no file of the gallery. Needs GH_TOKEN.
 #   publish  pushes the gallery to the orphan branch `proof`, under pr-<N>/<short sha>/ or
 #            main/<short sha>/, then creates or edits the PR's sticky comment. Needs GH_TOKEN.
 # The branch is always one parentless commit, force-pushed, so old galleries leave no history behind.
@@ -9,6 +12,9 @@
 # of every other gallery only the files a PR body links, so images pasted into a PR body outlive later
 # pushes and the merge. For 48 hours after a PR closes, it also keeps the shots its show block names,
 # so its author can still paste them. proof-keep.cjs does that pruning.
+# A publish downloads no image: it fetches the branch's trees and the few small files the pruning reads,
+# and stands an empty file of the right size in for every other (stubs). So its cost does not grow
+# with the branch, and losing the push to another publisher costs seconds.
 # Env: PROOF_REPO (owner/name), PROOF_SHA (the PR's head commit, or main's), PROOF_PR (empty on main),
 #      PROOF_RUN (the run's URL).
 set -euo pipefail
@@ -174,13 +180,93 @@ closed_bodies() {
   rm -f -- "$3.one" "$3.err" "$3.recent"
 }
 
-publish() {
-  if [ -n "$PR" ]; then
-    # A newer push replaces this gallery. Never let a late run overwrite it.
-    local head
-    head=$(gh api "repos/$PROOF_REPO/pulls/$PR" --jq .head.sha)
-    [ "$head" = "$PROOF_SHA" ] || { echo "PR #$PR moved on to ${head:0:7}; not publishing $SHORT"; return 0; }
+# stubs: fills the work tree of a fetch without blobs so that proof-keep.cjs sees every file of commit
+# $old, which is already in the index. The files that the pruning reads or this script rewrites
+# (manifests, KEPT, main's HISTORY and LATEST, the README) are fetched in one request and written.
+# Every other file becomes an empty file of its real size, which GitHub's tree listing gives, and is
+# marked skip-worktree: git then keeps its blob as it is and never reads the stand-in, so a file
+# must never be written over one. Uses $work, $old and the array g of the caller.
+stubs() {
+  local size path
+  gh api "repos/$PROOF_REPO/git/trees/$old?recursive=1" >"$work/tree.json"
+  jq -e '.truncated == false' "$work/tree.json" >/dev/null ||
+    { echo "GitHub cut the listing of $BRANCH short; a publish cannot size its files" >&2; return 1; }
+  jq -r '.tree[] | select(.type == "blob") | "\(.size)\t\(.path)"' "$work/tree.json" | LC_ALL=C sort -t$'\t' -k2 >"$work/sizes"
+  "${g[@]}" ls-files | LC_ALL=C sort >"$work/paths"
+  # The listing and the fetched trees are the same commit, so they name the same files.
+  cut -f2- "$work/sizes" | cmp -s - "$work/paths" ||
+    { echo "GitHub's listing of $BRANCH does not match the fetched commit" >&2; return 1; }
+  # A second run of the same commit writes over its files in $DEST, so those are no stand-ins.
+  for path in "$P"/*; do
+    "${g[@]}" rm -q --cached --ignore-unmatch -- ":(literal)$DEST/$(basename "$path")"
+  done
+  "${g[@]}" ls-files -s -- README.md main/HISTORY main/LATEST ':(glob)pr-*/KEPT' ':(glob)*/*/proof.json' >"$work/read"
+  if [ -s "$work/read" ]; then
+    cut -d' ' -f2 "$work/read" | sort -u | "${g[@]}" fetch -q --no-tags --stdin "$GIT_URL"
+    cut -f2- "$work/read" | "${g[@]}" checkout-index --stdin
   fi
+  : >"$work/stubs"
+  "${g[@]}" ls-files | LC_ALL=C sort >"$work/paths"
+  while IFS=$'\t' read -r path size; do
+    [ -e "$work/w/$path" ] && continue
+    mkdir -p "$work/w/$(dirname "$path")"
+    truncate -s "$size" "$work/w/$path"
+    echo "$path" >>"$work/stubs"
+  done < <(LC_ALL=C join -t$'\t' -1 2 -2 1 "$work/sizes" "$work/paths")
+  "${g[@]}" update-index --skip-worktree --stdin <"$work/stubs"
+}
+
+# comment <file>: creates the PR's sticky comment from <file>, or edits it in place, so it stays put.
+# It is the bot's last comment that holds the marker.
+comment() {
+  local id='' page=1 got found
+  while :; do
+    got=$(gh api "repos/$PROOF_REPO/issues/$PR/comments?per_page=100&page=$page")
+    [ "$(jq length <<<"$got")" -gt 0 ] || break
+    found=$(jq -r --arg m "$MARK" '.[] | select(.user.login == "github-actions[bot]" and (.body | contains($m))) | .id' <<<"$got" | tail -n1)
+    [ -n "$found" ] && id=$found
+    page=$((page + 1))
+  done
+  if [ -n "$id" ]; then
+    gh api -X PATCH "repos/$PROOF_REPO/issues/comments/$id" -F "body=@$1" --jq .html_url
+  else
+    gh api "repos/$PROOF_REPO/issues/$PR/comments" -F "body=@$1" --jq .html_url
+  fi
+}
+
+# current: fails when the PR has moved on to a newer commit, whose own run writes the comment and the gallery.
+current() {
+  local head
+  # Callers test this function, which turns errexit off in it: a failed call must still stop the script.
+  head=$(gh api "repos/$PROOF_REPO/pulls/$PR" --jq .head.sha) || exit 1
+  [[ $head =~ ^[0-9a-f]{40}$ ]] || { echo "could not read the head of PR #$PR" >&2; exit 1; }
+  [ "$head" = "$PROOF_SHA" ] || { echo "PR #$PR moved on to ${head:0:7}; not publishing $SHORT"; return 1; }
+}
+
+verdict() {
+  [ -n "$PR" ] || return 0
+  [ -s "$P/proof.json" ] || { echo "no $P/proof.json: ci.sh did not finish" >&2; exit 1; }
+  current || return 0
+  local result icon
+  # Only these words leave the runner before the scan: a result line of the shape verify.sh prints,
+  # and journey names.
+  result=$(jq -r .result "$P/proof.json")
+  [[ $result =~ ^RESULT\ (OK|FAIL)[\ (),a-z0-9]*$ ]] || result="RESULT FAIL (no result line)"
+  icon=$([ "$result" = "RESULT OK" ] && echo "✅" || echo "❌")
+  {
+    echo "$MARK"
+    echo "### $icon Proof gallery for \`$SHORT\`: ${result#RESULT }"
+    echo
+    echo "The journeys have run. Their images are being scanned and published, and replace this note when they are. If it stays, the [run]($PROOF_RUN) says why, and its \`proof\` artifact holds the gallery."
+    echo
+    jq -r '.journeys[] | select(.id | test("^[A-Za-z0-9_-]{1,40}$")) | "\(if .pass then "✅" else "❌" end) \(.id)"' "$P/proof.json" | paste -sd' ' | sed 's/ \(✅\|❌\)/ · \1/g'
+  } >"$P/../verdict.md"
+  comment "$P/../verdict.md"
+}
+
+publish() {
+  # A newer push replaces this gallery. Never let a late run overwrite it.
+  if [ -n "$PR" ]; then current || return 0; fi
   local main_head work old attempt
   work=$(mktemp -d)
   main_head=$(gh api "repos/$PROOF_REPO/commits/main" --jq .sha)
@@ -194,8 +280,9 @@ publish() {
     rm -r -f -- "$work/open"
     open_prs "$work/open.json" || { echo "could not list open PRs; not publishing" >&2; exit 1; }
     if [ -n "$old" ]; then
-      "${g[@]}" fetch -q --depth=1 "$GIT_URL" "$old"
-      "${g[@]}" checkout -q "$old" -- .
+      "${g[@]}" fetch -q --depth=1 --filter=blob:none "$GIT_URL" "$old"
+      "${g[@]}" read-tree "$old"
+      stubs
     fi
     (
       cd "$work/w"
@@ -221,6 +308,9 @@ EOF
     # The newest galleries stay whole, and of the rest only the files a PR body links.
     closed_bodies "$work/w" "$work/open.json" "$work/closed.json" "$work/failed"
     node "$KEEP" "$work/w" "$DEST" "$PROOF_REPO" "$work/open.json" "$work/closed.json" "$work/failed"
+    # A stand-in that the pruning deleted leaves the commit. git add does not look at the others.
+    "${g[@]}" ls-files -t | sed -n 's/^S //p' | while IFS= read -r f; do [ -e "$work/w/$f" ] || echo "$f"; done |
+      "${g[@]}" update-index --force-remove --stdin
     "${g[@]}" add -A
     "${g[@]}" commit -q -m "proof: $DEST"
     if "${g[@]}" push -q --force-with-lease="refs/heads/$BRANCH:$old" "$GIT_URL" "HEAD:refs/heads/$BRANCH"; then
@@ -232,24 +322,12 @@ EOF
   rm -r -f -- "$work"
 
   [ -n "$PR" ] || return 0
-  # The sticky comment: the bot's last comment that holds the marker. Edited in place, so it stays put.
-  local id='' page=1 got found
-  while :; do
-    got=$(gh api "repos/$PROOF_REPO/issues/$PR/comments?per_page=100&page=$page")
-    [ "$(jq length <<<"$got")" -gt 0 ] || break
-    found=$(jq -r --arg m "$MARK" '.[] | select(.user.login == "github-actions[bot]" and (.body | contains($m))) | .id' <<<"$got" | tail -n1)
-    [ -n "$found" ] && id=$found
-    page=$((page + 1))
-  done
-  if [ -n "$id" ]; then
-    gh api -X PATCH "repos/$PROOF_REPO/issues/comments/$id" -F "body=@$P/comment.md" --jq .html_url
-  else
-    gh api "repos/$PROOF_REPO/issues/$PR/comments" -F "body=@$P/comment.md" --jq .html_url
-  fi
+  comment "$P/comment.md"
 }
 
 case ${1:-} in
   prepare) prepare ;;
+  verdict) verdict ;;
   publish) publish ;;
-  *) echo "usage: proof.sh prepare|publish" >&2; exit 2 ;;
+  *) echo "usage: proof.sh prepare|verdict|publish" >&2; exit 2 ;;
 esac

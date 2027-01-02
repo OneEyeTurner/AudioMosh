@@ -268,9 +268,13 @@ jobs:
     if: ${{ !cancelled() && needs.build-app.result == 'success' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
     runs-on: ubuntu-latest
     # The journeys and the OCR scan, which reads every distinct GIF frame, grow with each clip.
-    # The slowest passing run took 23.6 minutes on 2026-12-08 and 39.2 on 2026-12-09 (of 252),
-    # and five were cut at the old limit of 40 minutes. An apt install that stalls for 36 minutes,
-    # as one did on 2026-12-09, still cuts it here.
+    # On 2027-01-01 the job took 48 to 62 minutes and this limit cut 20 of 80 runs, most of them
+    # during the publish: the journeys took 28 minutes, the GIFs 13 to 18, encoded one at a time,
+    # the scan 6 to 10 and the publish 2 to 5, most of it a download of the whole proof branch.
+    # The GIFs now encode in parallel and the publish downloads no image. Each long step has a
+    # limit of its own, so a step that stalls fails under its own name, and the verdict is on the PR
+    # before the scan starts. An apt install that stalls, as one did for 36 minutes on 2026-12-09,
+    # still ends here.
     timeout-minutes: 60
     permissions:
       contents: write # the orphan branch `proof`, which holds the images
@@ -328,6 +332,7 @@ jobs:
           python3 -I .claude/skills/verify/scripts/test_players.py
       - name: Run the journeys
         id: run
+        timeout-minutes: 45
         run: |
           export XDG_RUNTIME_DIR=$RUNNER_TEMP/xdg-run
           export VERIFY_MOSH_OLD=$PWD/target/debug/mosh-last-stable
@@ -337,8 +342,18 @@ jobs:
           echo "rc=$rc" >>"$GITHUB_OUTPUT"
       - name: Write manifest and comment
         run: .github/scripts/proof.sh prepare
-      # Nothing leaves the runner until this passes.
+      # The result and each journey's pass or fail, in the PR's comment, before the two steps that can
+      # still run out of time. A failure here never stops the gallery.
+      - name: Post the verdict to the PR
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/proof.sh verdict
+      # Nothing else leaves the runner until this passes.
       - name: Scan for tickets and local paths
+        timeout-minutes: 15
         run: .github/scripts/proof-scan.sh target/verify/proof
       - name: Upload the gallery
         uses: actions/upload-artifact@v4
@@ -349,6 +364,7 @@ jobs:
       # A fork's token cannot write, and a fork's code must not publish here.
       - name: Publish to the proof branch and the PR
         if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        timeout-minutes: 8
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/proof.sh publish

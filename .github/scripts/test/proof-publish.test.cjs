@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawnSync } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 
 const SCRIPTS = path.join(__dirname, "..");
 const REPO = "OneEyeTurner/AudioMosh";
@@ -20,6 +20,12 @@ const file = process.env.FAKE_GH_STATE;
 const state = JSON.parse(fs.readFileSync(file, "utf8"));
 const args = process.argv.slice(2);
 fs.appendFileSync(file + ".log", args.join(" ") + "\\n");
+// A publisher held here has read the branch and not yet pushed, so another can push first.
+if (process.env.FAKE_GH_HOLD && /state=open/.test(args[1] || "") && !fs.existsSync(process.env.FAKE_GH_HOLD + ".done")) {
+  fs.writeFileSync(process.env.FAKE_GH_HOLD + ".waiting", "");
+  while (!fs.existsSync(process.env.FAKE_GH_HOLD)) spawnSync("sleep", ["0.05"]);
+  fs.writeFileSync(process.env.FAKE_GH_HOLD + ".done", "");
+}
 if (args[0] !== "api") process.exit(0);
 let jq = null, method = "GET";
 for (let i = 2; i < args.length; i++) {
@@ -51,6 +57,16 @@ if (parts[3] === "pulls" && parts.length === 4) {
   if (!pr) { console.error("gh: Not Found (HTTP 404)"); process.exit(1); }
   out = pull(n, pr);
 } else if (parts[3] === "commits") out = { sha: state.main };
+else if (parts[3] === "git" && parts[4] === "trees") {
+  // GitHub's recursive tree listing: every blob's path and size.
+  const r = spawnSync("git", ["--git-dir", process.env.FAKE_GH_REMOTE, "ls-tree", "-r", "-l", parts[5]], { encoding: "utf8" });
+  if (r.status !== 0) { console.error("gh: Not Found (HTTP 404)"); process.exit(1); }
+  out = { truncated: !!state.truncated, tree: r.stdout.split("\\n").filter(Boolean).map((l) => {
+    const [meta, path] = l.split("\\t");
+    const [mode, type, sha, size] = meta.split(/ +/);
+    return { path, mode, type, sha, size: +size };
+  }) };
+}
 else if (parts[3] === "issues" && method === "GET") out = [];
 else if (parts[3] === "issues") out = { html_url: "https://example.invalid/comment" };
 else { console.error("unexpected call " + args[1]); process.exit(1); }
@@ -66,8 +82,9 @@ function run(cmd, args, opts = {}) {
   return r.stdout;
 }
 
-// rig(): a proof job checkout, a bare repo for GitHub and a fake gh, in a temp folder.
-function rig() {
+// rig(): a proof job checkout, a bare repo for GitHub and a fake gh, in a temp folder. A second
+// runner's rig takes the first one's `shared` and publishes to the same GitHub.
+function rig(shared) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "proof-publish-"));
   // The proof job's checkout: the scripts in a repo of their own.
   const repo = path.join(tmp, "repo");
@@ -75,30 +92,62 @@ function rig() {
   for (const f of ["proof.sh", "proof-keep.cjs", "show-and-tell.cjs"]) fs.copyFileSync(path.join(SCRIPTS, f), path.join(repo, ".github/scripts", f));
   run("git", ["init", "-q", repo]);
   // GitHub: a bare repo that the HTTPS URL is rewritten to.
-  const remote = path.join(tmp, "remote.git");
-  run("git", ["init", "-q", "--bare", remote]);
+  const remote = shared ? shared.remote : path.join(tmp, "remote.git");
+  if (!shared) {
+    run("git", ["init", "-q", "--bare", remote]);
+    // As GitHub does, it serves a fetch without blobs, and any object by its id.
+    run("git", ["--git-dir", remote, "config", "uploadpack.allowFilter", "true"]);
+    run("git", ["--git-dir", remote, "config", "uploadpack.allowAnySHA1InWant", "true"]);
+  }
   const bin = path.join(tmp, "bin");
   fs.mkdirSync(bin);
   fs.writeFileSync(path.join(bin, "gh"), FAKE_GH, { mode: 0o755 });
-  const stateFile = path.join(tmp, "state.json");
+  // Every pack GitHub serves adds its size in bytes to `served`. Git takes this hook only from the
+  // user's config, which here replaces the tester's own.
+  const served = path.join(tmp, "served");
+  fs.writeFileSync(path.join(bin, "count-pack"), `#!/bin/sh\n"$@" | tee "${served}.pack" || exit 1\nwc -c <"${served}.pack" >>"${served}"\n`, { mode: 0o755 });
+  const gitconfig = path.join(tmp, "gitconfig");
+  fs.writeFileSync(gitconfig, `[uploadpack]\n\tpackObjectsHook = ${path.join(bin, "count-pack")}\n`);
+  const stateFile = shared ? shared.stateFile : path.join(tmp, "state.json");
   const state = (st) => fs.writeFileSync(stateFile, JSON.stringify(st));
   const env = (sha, pr) => ({
-    ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_STATE: stateFile,
+    ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_STATE: stateFile, FAKE_GH_REMOTE: remote, GIT_CONFIG_GLOBAL: gitconfig,
     GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.file://${remote}.insteadOf`, GIT_CONFIG_VALUE_0: `https://github.com/${REPO}.git`,
     PROOF_REPO: REPO, PROOF_SHA: sha, PROOF_PR: pr, PROOF_RUN: "https://example.invalid/run",
   });
   const gallery = path.join(repo, "target/verify/proof");
-  const publish = (sha, pr) => {
+  const fill = (sha, more = {}) => {
     fs.rmSync(gallery, { recursive: true, force: true });
     fs.mkdirSync(gallery, { recursive: true });
     for (const f of ["a-room.png", "b-bars.png", "c.webm", "comment.md"]) fs.writeFileSync(path.join(gallery, f), sha + f);
+    for (const [f, data] of Object.entries(more)) fs.writeFileSync(path.join(gallery, f), data);
     fs.writeFileSync(path.join(gallery, "proof.json"), JSON.stringify({ before: null }));
-    return run("bash", [path.join(repo, ".github/scripts/proof.sh"), "publish"], { cwd: repo, env: env(sha, pr) });
+  };
+  const script = path.join(repo, ".github/scripts/proof.sh");
+  // `more` adds files to the gallery, as {name: data}.
+  const publish = (sha, pr, more) => {
+    fill(sha, more);
+    return run("bash", [script, "publish"], { cwd: repo, env: env(sha, pr) });
+  };
+  // The same, without waiting for it: resolves to {status, out}. `more` adds to its environment.
+  const publishing = (sha, pr, more = {}) => {
+    fill(sha);
+    const child = spawn("bash", [script, "publish"], { cwd: repo, env: { ...env(sha, pr), ...more } });
+    let out = "";
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (out += d));
+    return new Promise((resolve) => child.on("close", (status) => resolve({ status, out })));
   };
   const branch = () => run("git", ["--git-dir", remote, "ls-tree", "-r", "--name-only", "proof"]).split("\n").filter(Boolean).sort();
   const log = () => (fs.existsSync(stateFile + ".log") ? fs.readFileSync(stateFile + ".log", "utf8") : "");
   const show = (p) => run("git", ["--git-dir", remote, "show", `proof:${p}`]);
-  return { tmp, state, publish, branch, log, show, clearLog: () => fs.rmSync(stateFile + ".log", { force: true }) };
+  // The bytes of packs GitHub served since the last call.
+  const download = () => {
+    const n = fs.existsSync(served) ? fs.readFileSync(served, "utf8").split("\n").reduce((a, l) => a + (+l || 0), 0) : 0;
+    fs.rmSync(served, { force: true });
+    return n;
+  };
+  return { tmp, remote, stateFile, state, publish, download, publishing, branch, log, show, clearLog: () => fs.rmSync(stateFile + ".log", { force: true }) };
 }
 const sha = (c) => c.repeat(40);
 
@@ -203,5 +252,87 @@ test("a PR merged before its gallery published keeps its declared shots for 48 h
   state({ open: {}, pulls: { 85: { head: A, body: linked, closed_at: ago(49) } }, main: M2 });
   publish(M2, "");
   assert.deepEqual(branch().filter((p) => p.startsWith("pr-85/")), ["pr-85/KEPT", "pr-85/aaaaaaa/b-bars.png"]);
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("a publish downloads no image, and keeps each one as it is", { skip: !has("jq") || !has("git") }, () => {
+  const { tmp, remote, state, publish, branch, download } = rig();
+  const pulls = { 81: { head: sha("a"), body: "", state: "open" }, 82: { head: sha("b"), body: "", state: "open" } };
+  state({ open: { 81: "", 82: "" }, pulls, main: sha("c") });
+  // #81's gallery holds a GIF of 300 kB that does not compress.
+  const gif = require("node:crypto").randomBytes(300000);
+  publish(sha("a"), "81", { "a.gif": gif });
+  const tree = () => run("git", ["--git-dir", remote, "ls-tree", "-r", "proof", "--", "pr-81"]);
+  const before = tree();
+  download();
+  publish(sha("b"), "82");
+  const bytes = download();
+  assert.ok(bytes > 0 && bytes < 30000, `#82's publish downloaded ${bytes} bytes`);
+  assert.equal(tree(), before);
+  assert.ok(branch().includes("pr-82/bbbbbbb/a-room.png"));
+  assert.ok(gif.equals(spawnSync("git", ["--git-dir", remote, "show", "proof:pr-81/aaaaaaa/a.gif"]).stdout));
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("a publisher that loses the push to another tries again, and both galleries stay", { skip: !has("jq") || !has("git") }, async () => {
+  const one = rig();
+  const two = rig(one);
+  const hold = path.join(one.tmp, "hold");
+  one.state({ open: { 81: "", 82: "", 83: "" }, pulls: Object.fromEntries([["81", "a"], ["82", "b"], ["83", "e"]].map(([n, c]) => [n, { head: sha(c), body: "", state: "open" }])), main: sha("c") });
+  one.publish(sha("e"), "83");
+  // #81's runner reads the branch and stops. #82's publishes. Then #81's goes on to a stale push.
+  const first = one.publishing(sha("a"), "81", { FAKE_GH_HOLD: hold });
+  while (!fs.existsSync(hold + ".waiting")) await new Promise((r) => setTimeout(r, 20));
+  two.publish(sha("b"), "82");
+  fs.writeFileSync(hold, "");
+  const r = await first;
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /rejected/);
+  assert.match(r.out, /published pr-81\/aaaaaaa/);
+  const files = one.branch();
+  for (const f of ["pr-81/aaaaaaa/a-room.png", "pr-82/bbbbbbb/a-room.png", "pr-83/eeeeeee/a-room.png"]) assert.ok(files.includes(f), f);
+  assert.equal(one.show("pr-82/bbbbbbb/b-bars.png"), sha("b") + "b-bars.png");
+  fs.rmSync(one.tmp, { recursive: true, force: true });
+  fs.rmSync(two.tmp, { recursive: true, force: true });
+});
+
+test("verdict posts the result and each journey's pass or fail, and nothing else of the gallery", { skip: !has("jq") || !has("git") }, () => {
+  const { tmp, state, log } = rig();
+  state({ open: { 81: "" }, pulls: { 81: { head: sha("a"), body: "", state: "open" } }, main: sha("c") });
+  const repo = path.join(tmp, "repo");
+  const gallery = path.join(repo, "target/verify/proof");
+  fs.mkdirSync(gallery, { recursive: true });
+  fs.writeFileSync(path.join(gallery, "proof.json"), JSON.stringify({
+    result: "RESULT FAIL (1 failed check)",
+    journeys: [{ id: "A", pass: true, what: "mosh2secret" }, { id: "B", pass: false }, { id: "bad id mosh2secret", pass: true }],
+  }));
+  const env = { ...process.env, PATH: `${path.join(tmp, "bin")}:${process.env.PATH}`, FAKE_GH_STATE: path.join(tmp, "state.json"),
+    PROOF_REPO: REPO, PROOF_SHA: sha("a"), PROOF_PR: "81", PROOF_RUN: "https://example.invalid/run" };
+  const sh = (more) => run("bash", [path.join(repo, ".github/scripts/proof.sh"), "verdict"], { cwd: repo, env: { ...env, ...more } });
+  sh({});
+  const body = fs.readFileSync(path.join(repo, "target/verify/verdict.md"), "utf8");
+  assert.match(body, /^<!-- audiomosh-proof -->\n### ❌ Proof gallery for `aaaaaaa`: FAIL \(1 failed check\)\n/);
+  assert.match(body, /\n✅ A · ❌ B\n$/);
+  assert.ok(!body.includes("mosh2secret"));
+  assert.match(log(), /issues\/81\/comments -F body=@/);
+  // A PR that has moved on gets no verdict from the old commit's run.
+  fs.rmSync(path.join(tmp, "state.json.log"));
+  sh({ PROOF_SHA: sha("b") });
+  assert.ok(!log().includes("-F body=@"));
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("a second run of a commit keeps a file only the first run made; an unread PR head stops the publish", { skip: !has("jq") || !has("git") }, () => {
+  const { tmp, state, publish, branch, show } = rig();
+  const pulls = { 81: { head: sha("a"), body: "", state: "open" } };
+  state({ open: { 81: "" }, pulls, main: sha("c") });
+  publish(sha("a"), "81", { "only-first.png": "first", "a.gif": "one" });
+  publish(sha("a"), "81", { "a.gif": "two" });
+  assert.equal(show("pr-81/aaaaaaa/only-first.png"), "first");
+  assert.equal(show("pr-81/aaaaaaa/a.gif"), "two");
+  // GitHub fails the call for the PR's head: the step fails, instead of passing with nothing published.
+  state({ open: { 81: "" }, pulls, fail: ["81"], main: sha("c") });
+  assert.throws(() => publish(sha("a"), "81"), /exited 1/);
+  assert.ok(branch().includes("pr-81/aaaaaaa/a.gif"));
   fs.rmSync(tmp, { recursive: true, force: true });
 });
