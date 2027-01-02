@@ -3116,6 +3116,75 @@ fn friends_who_knock_through_no_invite_share_one_invites_places() {
     assert_eq!(g.revoke_all(&[]).len(), MAX_KNOCKS_PER_INVITE);
 }
 
+/// The room has 8 waiting places and no kind of guest has places of its own. Friends who ask with
+/// no link hold at most 4, guests through the invites that share knocks (Discord's, a member's)
+/// hold at most 4 together, and each link the host makes holds at most 4. So any two of these
+/// fill the room, and the third is refused, the host's own link included.
+#[test]
+fn two_full_groups_of_waiting_guests_leave_no_place_for_the_hosts_own_link_or_anyone_else() {
+    const FRIENDS: std::ops::Range<u8> = 0..5;
+    const SHARED: std::ops::Range<u8> = 10..15;
+    const LINK: std::ops::Range<u8> = 20..25;
+    const SECOND_LINK: std::ops::Range<u8> = 30..35;
+    let door = || {
+        let friends: Vec<u64> = FRIENDS.map(|n| BIX + u64::from(n)).collect();
+        let mut g = gate_where_friends_knock(&friends);
+        let shared = InvitePolicy {
+            always_ask: true,
+            shared_knocks: true,
+            ..ASK
+        };
+        make(&mut g, 1, shared);
+        make(&mut g, 2, ASK);
+        make(&mut g, 3, ASK);
+        g
+    };
+    // One guest arrives as it would over the wire, then knocks through the door it was given.
+    let knocks = |g: &mut Gate, n: u8| {
+        let via = if FRIENDS.contains(&n) {
+            match asks(g, n, Some(&pass(BIX + u64::from(n), n)), T0) {
+                Ok(Door::FriendKnock(friend)) => Via::Friend(friend),
+                other => panic!("friend {n} must knock, not {other:?}"),
+            }
+        } else {
+            match arrive(g, n / 10, n, None, &[], T0) {
+                Ok(Door::Knock(invite)) => Via::Invite(invite),
+                other => panic!("guest {n} must knock, not {other:?}"),
+            }
+        };
+        g.knock(peer(n), "guest".into(), via, T0).map(|_| ())
+    };
+    let four_wait = |g: &mut Gate, group: std::ops::Range<u8>| {
+        for n in group.take(MAX_KNOCKS_PER_INVITE) {
+            assert_eq!(knocks(g, n), Ok(()), "guest {n}");
+        }
+    };
+    for (first, second, refused, case) in [
+        (FRIENDS, SHARED, LINK, "the host's own link"),
+        (SHARED, LINK, FRIENDS, "a friend who asks"),
+        (FRIENDS, LINK, SHARED, "a guest through Discord"),
+        (LINK, SECOND_LINK, SHARED, "Discord after two own links"),
+    ] {
+        let mut g = door();
+        four_wait(&mut g, first);
+        four_wait(&mut g, second);
+        assert_eq!(g.knocks().len(), MAX_KNOCKS, "{case}");
+        let late = knocks(&mut g, refused.start);
+        assert_eq!(late, Err(Refusal::TooManyKnocks), "{case}");
+        // The refused guest pushes nobody out, and gets in line once the host answers one.
+        assert_eq!(g.knocks().len(), MAX_KNOCKS, "{case}");
+        g.deny(g.knocks()[0].id, T0).unwrap();
+        assert_eq!(knocks(&mut g, refused.start), Ok(()), "{case}");
+    }
+    // With nobody else waiting, one link of the host's holds 4, and two hold all 8.
+    let mut g = door();
+    four_wait(&mut g, LINK);
+    let fifth = knocks(&mut g, LINK.end - 1);
+    assert_eq!(fifth, Err(Refusal::TooManyKnocks));
+    four_wait(&mut g, SECOND_LINK);
+    assert_eq!(g.knocks().len(), MAX_KNOCKS);
+}
+
 #[test]
 fn a_friend_with_a_link_goes_through_the_link_and_a_dead_link_says_why() {
     let mut g = gate_where_friends_knock(&[BIX]);
