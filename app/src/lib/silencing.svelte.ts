@@ -20,7 +20,7 @@ class Silencing {
     try {
       // The crash test ends AudioMosh. It comes back only with the reason it did not.
       if (test === "crash") await api.crashWhileSilencing(app);
-      else this.#show(app.name, await api.testSilencing(app, test === "muteCreated" ? "created" : "switched"));
+      else this.#show(app.name, await api.testSilencing(app, test === "muteSwitched" ? "switched" : "created"));
     } catch (e) {
       this.view = { kind: "failed", says: errText(e) };
     }

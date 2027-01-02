@@ -285,6 +285,12 @@ pub fn kill_self() -> ! {
     std::process::abort()
 }
 
+/// Ends this process at once with a code of success and runs no `atexit` handler.
+pub fn exit_now() -> ! {
+    // SAFETY: it takes a plain number and never returns.
+    unsafe { libc::_exit(0) }
+}
+
 type CreateTap = unsafe extern "C-unwind" fn(Option<&CATapDescription>, *mut Object) -> i32;
 type DestroyTap = unsafe extern "C-unwind" fn(Object) -> i32;
 
@@ -422,6 +428,10 @@ impl TapControl {
     /// tap, and still hands their audio to the tap. The mute ends with the tap. Whether a crash
     /// ends it too is unproven: `silencing::tap::crash` tests it. The description is built again
     /// rather than read back: the HAL does not say who releases the one it hands out.
+    ///
+    /// `AudioHardware.h` says a live tap can be changed so, and it needs the audio capture
+    /// permission. With that unanswered on a CI runner the call blocked for a minute and
+    /// Core Audio answered no process for the rest of the run, so this can block for long.
     pub fn set_muted(&self, muted: bool) -> Result<(), i32> {
         pooled(|| {
             let desc = describe(&self.plan, &self.uuid, muted);

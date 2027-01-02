@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use mosh_audio::capture::{self, AppMatch, CaptureError, CaptureTarget};
 use mosh_audio::control::Target;
 use mosh_audio::playback;
+use mosh_audio::silencing::tap;
 use mosh_core::friend_invite::Pending;
 use mosh_core::ids::{MemberIdx, PeerId, RoomId, SourceId};
 #[cfg(test)]
@@ -535,6 +536,13 @@ fn dedupe(apps: Vec<capture::AppInfo>) -> Vec<AppEntry> {
 
 #[tauri::command]
 pub async fn list_apps() -> Res<Vec<AppEntry>> {
+    // The list comes from Core Audio, which would not answer this either.
+    if tap::stuck() {
+        return Err(
+            "macOS's audio system stopped answering AudioMosh. Quit AudioMosh and open it again."
+                .into(),
+        );
+    }
     let apps = blocking(capture::list_apps).await?.map_err(capture_err)?;
     Ok(dedupe(apps))
 }

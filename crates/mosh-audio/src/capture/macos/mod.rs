@@ -267,7 +267,7 @@ mod live {
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
-    struct Player(Child);
+    pub(super) struct Player(Child);
 
     impl Drop for Player {
         fn drop(&mut self) {
@@ -276,23 +276,18 @@ mod live {
         }
     }
 
-    /// macOS has no null sink, so the tone plays out loud. A tap hears an app before the output
-    /// device's volume and mute, so the tone must arrive at its own level: run it once more with the
-    /// output turned down or muted to check that on this Mac.
-    #[test]
-    #[ignore = "plays a tone out loud: stop any screen share with audio, then run with \
-                MOSH_TEST_TONE=1, once at any output volume and once turned down or muted; needs \
-                macOS 14.2 and audio capture permission"]
-    fn captures_the_tone_of_afplay() {
+    /// Plays a 440 Hz tone of amplitude 0.2 out loud for 20 s, as macOS has no null sink, and
+    /// returns once macOS lists afplay. `None` when the tester did not allow sound. Long enough that
+    /// a slow start never ends the tone inside a measured window.
+    pub(super) fn tone_of_afplay() -> Option<Player> {
         if std::env::var_os("MOSH_TEST_TONE").is_none() {
             println!("skipped: set MOSH_TEST_TONE to play the test tone out loud");
-            return;
+            return None;
         }
         let path = std::env::temp_dir().join("audiomosh-p9-440hz.wav");
-        // Long enough that a slow start never ends the tone inside the measured window.
-        let tone = sine_stereo(440.0, 44_100.0, 0.2, 0, 44_100 * 12);
+        let tone = sine_stereo(440.0, 44_100.0, 0.2, 0, 44_100 * 20);
         std::fs::write(&path, wav(44_100, &tone)).unwrap();
-        let _player = Player(
+        let player = Player(
             Command::new("afplay")
                 .arg(&path)
                 .stdout(Stdio::null())
@@ -309,6 +304,20 @@ mod live {
             assert!(Instant::now() < end, "afplay never played");
             std::thread::sleep(Duration::from_millis(100));
         }
+        Some(player)
+    }
+
+    /// A tap hears an app before the output device's volume and mute, so the tone must arrive at
+    /// its own level: run it once more with the output turned down or muted to check that on this
+    /// Mac.
+    #[test]
+    #[ignore = "plays a tone out loud: stop any screen share with audio, then run with \
+                MOSH_TEST_TONE=1, once at any output volume and once turned down or muted; needs \
+                macOS 14.2 and audio capture permission"]
+    fn captures_the_tone_of_afplay() {
+        let Some(_player) = tone_of_afplay() else {
+            return;
+        };
         let mut cap = open(CaptureTarget::Apps(vec![AppMatch::Binary("afplay".into())])).unwrap();
 
         let mut all = Vec::new();

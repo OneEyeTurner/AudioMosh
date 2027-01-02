@@ -11,6 +11,10 @@
 //! There are two ways to mute ([`Way`]). The log holds the mute behavior that macOS reports for the
 //! tap after each mute, so a mute that macOS ignored reads apart from one that does not work.
 //!
+//! Core Audio can stop answering, for every app on the Mac. So each call the tests make has a
+//! deadline (`silencing::deadline`), and [`TestError::NotAnswering`] tells the person how to get
+//! the sound back.
+//!
 //! [`crash`] kills this process while the player is silenced. Apple does not say what becomes of
 //! the player then, and one project reports that it stays silent.
 //!
@@ -18,7 +22,8 @@
 //! (`capture::macos::probe`).
 
 use std::convert::Infallible;
-use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -33,14 +38,34 @@ const NOTHING_DB: f64 = -150.0;
 /// A tap that falls this far with the mute lost the player. No song is taken for that.
 const TAP_LOST_DB: f64 = -20.0;
 
+/// What to tell the person when macOS's audio system stopped answering. Quitting comes first: it
+/// takes the tap and any open question about the permission with it.
+pub const NOT_ANSWERING: &str = "macOS's audio system stopped answering, so AudioMosh stopped the test. Quit AudioMosh and wait two minutes. If sound is still wrong then, restart the Mac. Or open Terminal, type sudo killall coreaudiod, press Return and enter your password. That restarts only the audio system. Other apps may stay quiet until you quit them and open them again. If macOS asked whether AudioMosh may record audio and the question stayed open, that is the likely cause: answer it right away next time.";
+
+/// Set for good once a call missed its deadline: nothing in this process may count on Core Audio
+/// then.
+static STUCK: AtomicBool = AtomicBool::new(false);
+
+/// Whether a test of this process ended with [`TestError::NotAnswering`]. Its thread may still wait
+/// inside Core Audio.
+pub fn stuck() -> bool {
+    STUCK.load(Ordering::Relaxed)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn set_stuck() {
+    STUCK.store(true, Ordering::Relaxed);
+}
+
 /// How the tap comes to be muted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Way {
-    /// The running tap of an ordinary share is switched to muted, as the stage hand-off does.
-    Switched,
-    /// A tap of its own is created already muted.
+    /// A tap of its own is created already muted, as Apple's sample does. The first way.
     Created,
+    /// The running tap of an ordinary share is switched to muted, as the stage hand-off does. The
+    /// second way, only after the first did not silence the player.
+    Switched,
 }
 
 impl Way {
@@ -241,6 +266,13 @@ pub fn supported() -> bool {
     false
 }
 
+/// Ends the process without the exit handlers of the libraries it loaded: Core Audio's could wait
+/// for a call that never comes back. Only for the very end, with everything of ours closed.
+#[cfg(target_os = "macos")]
+pub fn exit_now() -> ! {
+    crate::capture::macos::probe::exit_now()
+}
+
 /// The version and the build of macOS, for the log.
 pub fn system() -> String {
     #[cfg(target_os = "macos")]
@@ -250,13 +282,14 @@ pub fn system() -> String {
 }
 
 /// Mutes the player that `app` matches for about 4 s in the given `way`, in a test of about 9 s, and
-/// logs every number and the mute behavior macOS reports. `record` gets the names of the tap before the mute, and stops the
-/// test by returning false. `stop` ends it early. However it ends, the tap is destroyed first.
+/// logs every number and the mute behavior macOS reports. `record` gets the names of the tap before
+/// the mute, and stops the test by returning false. `stop` ends it early. However it ends, the tap
+/// is destroyed first, except with [`TestError::NotAnswering`].
 pub fn run(
     app: &[AppMatch],
     way: Way,
     record: &mut dyn FnMut(&Uids) -> bool,
-    stop: &AtomicBool,
+    stop: &Arc<AtomicBool>,
 ) -> Result<Measured, TestError> {
     #[cfg(target_os = "macos")]
     return crate::capture::macos::probe::run(app, way, record, stop);
@@ -276,7 +309,7 @@ pub fn crash(
     way: Way,
     record: &mut dyn FnMut(&Uids) -> bool,
     alone: &dyn Fn() -> bool,
-    stop: &AtomicBool,
+    stop: &Arc<AtomicBool>,
 ) -> Result<Infallible, TestError> {
     #[cfg(target_os = "macos")]
     return crate::capture::macos::probe::crash(app, way, record, alone, stop);
@@ -288,12 +321,16 @@ pub fn crash(
 }
 
 /// Destroys what a dead process left of a tap, if macOS kept any of it and shows it to this one,
-/// and logs what it found. A second call finds nothing.
-pub fn remove_left(uids: &Uids) {
+/// and logs what it found. A second call finds nothing. It blocks for 10 s at most, and an error
+/// says that macOS did not answer.
+pub fn remove_left(uids: &Uids) -> Result<(), TestError> {
     #[cfg(target_os = "macos")]
-    crate::capture::macos::probe::remove_left(uids);
+    return crate::capture::macos::probe::remove_left(uids);
     #[cfg(not(target_os = "macos"))]
-    let _ = uids;
+    {
+        let _ = uids;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

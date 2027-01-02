@@ -288,7 +288,7 @@ fn main() {
                 let presence = app.try_state::<presence::Presence>();
                 let rail = app.try_state::<friends::Rail>();
                 let silencing = app.try_state::<silencing::SilencingTest>();
-                tauri::async_runtime::block_on(async {
+                let let_go = tauri::async_runtime::block_on(async {
                     let room =
                         tokio::time::timeout(EXIT_WAIT, commands::close_room_on_exit(app, &state));
                     // Shut first, so a room that closes does not open the lobby again.
@@ -304,12 +304,20 @@ fn main() {
                     };
                     // A player the test silenced gets its sound back.
                     let volume = async {
-                        if let Some(s) = silencing {
-                            let _ = tokio::time::timeout(EXIT_WAIT, s.stop()).await;
+                        match silencing {
+                            Some(s) => tokio::time::timeout(EXIT_WAIT, s.stop()).await.is_ok(),
+                            None => true,
                         }
                     };
-                    let _ = tokio::join!(lobby, room, discord, volume);
+                    tokio::join!(lobby, room, discord, volume).3
                 });
+                // A thread of the test may still wait inside Core Audio, and nothing says that Core
+                // Audio's own exit handlers would not wait for it too. The marker file stays.
+                #[cfg(target_os = "macos")]
+                if !let_go || mosh_audio::silencing::tap::stuck() {
+                    mosh_audio::silencing::tap::exit_now();
+                }
+                let _ = let_go;
             }
         });
 }

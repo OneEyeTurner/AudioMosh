@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::capture::AppMatch;
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod deadline;
 pub mod tap;
 
 /// The session volume "Hear it with the room" would silence a player with, -54 dB.
@@ -291,6 +293,9 @@ pub enum TestError {
     Stopped,
     #[error("The test failed: {0}")]
     Backend(String),
+    /// A call into macOS's audio system missed its deadline. Its thread may still hold a tap.
+    #[error("{}", tap::NOT_ANSWERING)]
+    NotAnswering,
 }
 
 /// Runs the test on the one player that `app` matches, in about 12 seconds, and logs every number.

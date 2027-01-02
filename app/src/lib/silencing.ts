@@ -15,9 +15,9 @@ export interface SilencingResult { verdict: VolumeVerdict | TapVerdict; says: st
  * `ask`: only the person can say whether the player went silent. */
 export type SilencingOutcome = ({ kind: "done"; secondWay: boolean } & SilencingResult) | { kind: "ask" };
 
-/** As `mosh_audio::silencing::tap::Way` names them: a running tap is switched to muted, or a tap is
- * created muted. Windows has one way and ignores it. */
-export type MuteWay = "switched" | "created";
+/** As `mosh_audio::silencing::tap::Way` names them: a tap is created muted, or a running tap is
+ * switched to muted. Windows has one way and ignores it. */
+export type MuteWay = "created" | "switched";
 
 /** The answer to "Did the music go silent?": yes and it is back, no, or yes and it is still
  * silent. */
@@ -26,9 +26,9 @@ export type Heard = "silence" | "music" | "stillSilent";
 /** The answer to "Did the music come back by itself?" after a crash. */
 export type CameBack = "yes" | "no" | "unknown";
 
-/** Two are macOS only: `muteCreated` silences with a tap created muted, and `crash` kills AudioMosh
- * while the player is silenced. */
-export type SilencingKind = "mute" | "muteCreated" | "crash";
+/** Two are macOS only: `muteSwitched` silences by switching a running tap, which carries more risk,
+ * and `crash` kills AudioMosh while the player is silenced. */
+export type SilencingKind = "mute" | "muteSwitched" | "crash";
 
 export type SilencingView =
   | { kind: "idle" }

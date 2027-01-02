@@ -334,7 +334,7 @@ fn read(path: &Path) -> Vec<Entry> {
 }
 
 /// Opens the files and puts back what a crash left behind: a volume for as long as the app runs, a
-/// tap once.
+/// tap once. Both happen on threads of their own, so the app starts whatever they meet.
 pub fn setup(app: &AppHandle) {
     let path = crate::files::beside_identity(app.path().app_config_dir(), tap::FILE);
     let taps = TapTest::load(path);

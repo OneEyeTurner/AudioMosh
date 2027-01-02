@@ -139,10 +139,15 @@ impl Block<'_> {
     }
 }
 
+/// `mach/message.h`: the reply of another process, here Core Audio's server, never came.
+const MACH_RCV_TIMED_OUT: i32 = 0x1000_4003;
+
 /// Core Audio's `OSStatus` values are mostly four characters: `'nope'`.
 pub fn status_text(status: i32) -> String {
     let bytes = status.to_be_bytes();
-    if bytes.iter().all(|b| (0x20..0x7f).contains(b)) {
+    if status == MACH_RCV_TIMED_OUT {
+        format!("the audio system did not answer in time ({status})")
+    } else if bytes.iter().all(|b| (0x20..0x7f).contains(b)) {
         format!("'{}' ({status})", String::from_utf8_lossy(&bytes))
     } else {
         status.to_string()
@@ -358,6 +363,7 @@ mod tests {
             "'nope' (1852797029)"
         );
         assert_eq!(status_text(-50), "-50");
+        assert!(status_text(268_451_843).contains("did not answer in time (268451843)"));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/svelte-vite";
 import SilencingTest from "../../src/lib/SilencingTest.svelte";
 import type { SilencingOffer, SilencingView, TapVerdict, VolumeVerdict } from "../../src/lib/silencing";
-import { CAME_BACK, SAYS, STAYED_SILENT, TAP_SAYS, UNKNOWN } from "../fixtures/silencing";
+import { CAME_BACK, NOT_ANSWERING, SAYS, STAYED_SILENT, TAP_SAYS, UNKNOWN } from "../fixtures/silencing";
 
 // "Test silencing" in Settings, About, on a dev build, in every state: Windows first, then macOS.
 const list = [
@@ -51,12 +51,13 @@ export const MacStaysSilent = macDone("staysSilent");
 export const MacNotSilenced = macDone("notSilenced", true);
 export const MacNotSilencedEitherWay = macDone("notSilenced");
 export const MacNotApplied = macDone("notApplied", true);
-export const MacExplainingSecondWay = mac({ kind: "explaining", test: "muteCreated" });
+export const MacExplainingSecondWay = mac({ kind: "explaining", test: "muteSwitched" });
 export const MacTapLost = macDone("tapLost");
 export const MacNoSound = macDone("noSound");
 export const MacTooQuiet = macDone("tooQuiet");
 export const MacSongChanged = macDone("songChanged");
 export const MacUnclear = macDone("unclear");
+export const MacNotAnswering = mac({ kind: "failed", says: NOT_ANSWERING });
 export const MacCrashExplaining = mac({ kind: "explaining", test: "crash" });
 export const MacCrashRunning = mac({ kind: "running", test: "crash", app: "Spotify", stopping: false });
 export const MacRelaunched = mac({ kind: "relaunched", app: "Spotify" });

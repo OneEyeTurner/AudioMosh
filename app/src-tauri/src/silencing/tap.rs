@@ -5,13 +5,17 @@
 //! writes [`FILE`], and removes it once the tap is gone. A start that finds the file knows that the
 //! process died in between, by the crash test or by accident. It removes what is left of the tap
 //! and asks the person whether the music came back by itself.
+//!
+//! A test that macOS's audio system never answered keeps the file: its tap may still be there.
 
+use std::cell::Cell;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use mosh_audio::capture::AppMatch;
 use mosh_audio::log;
+use mosh_audio::silencing::TestError;
 use mosh_audio::silencing::tap::{self, Heard, Measured, Reading, Uids, Way};
 use serde::{Deserialize, Serialize};
 
@@ -84,13 +88,13 @@ impl TapTest {
     }
 
     /// Removes what is left of a dead process's tap. A build that never `asks` how the player fared
-    /// forgets the crash too, or it would clean up at each start for good. macOS may take its time,
-    /// so off the main thread.
+    /// forgets the crash too, or it would clean up at each start for good. Off the main thread: it
+    /// waits up to 10 s for macOS. Without an answer the next start tries again.
     pub(super) fn remove_left(&self, asks: bool) {
         let marker = lock(&self.0.left).clone();
         if let Some(m) = marker {
-            tap::remove_left(&m.uids);
-            if !asks {
+            let answered = tap::remove_left(&m.uids).is_ok();
+            if answered && !asks {
                 *lock(&self.0.left) = None;
                 self.forget();
             }
@@ -126,25 +130,34 @@ impl TapTest {
         }
     }
 
-    /// Runs `test` with a `record` that writes the file, and removes the file once `test` is back:
-    /// its tap is gone then.
+    /// Runs `test` with a `record` that writes the file, and removes that file once `test` is back:
+    /// its tap is gone then. After [`TestError::NotAnswering`] nobody knows that, so the file stays
+    /// and the next start cleans up and asks.
     fn marked<T>(
         &self,
         app: String,
-        test: impl FnOnce(&mut dyn FnMut(&Uids) -> bool) -> T,
-    ) -> Res<T> {
+        test: impl FnOnce(&mut dyn FnMut(&Uids) -> bool) -> Result<T, TestError>,
+    ) -> Res<Result<T, TestError>> {
         if self.left().is_some() {
             return Err("First answer what happened to the music the last time.".into());
         }
         *lock(&self.0.asked) = None;
-        let _forget = Forget(self);
-        Ok(test(&mut |uids| {
+        let forget = Forget {
+            test: self,
+            written: Cell::new(false),
+        };
+        let ended = test(&mut |uids| {
+            forget.written.set(true);
             self.record(&Marker {
                 app: app.clone(),
                 at: crate::recent::now_ms(),
                 uids: uids.clone(),
             })
-        }))
+        });
+        if matches!(ended, Err(TestError::NotAnswering)) {
+            forget.written.set(false);
+        }
+        Ok(ended)
     }
 
     /// Mutes the player for a moment. Blocks for its 9 seconds.
@@ -214,7 +227,7 @@ impl TapTest {
         if verdict == tap::Verdict::Works {
             *lock(&self.0.worked) = Some((name, reading.way));
         }
-        let second_way = heard == Heard::Music && reading.way == Way::Switched;
+        let second_way = heard == Heard::Music && reading.way == Way::Created;
         Ok(said(verdict, second_way))
     }
 
@@ -245,12 +258,17 @@ impl TapTest {
     }
 }
 
-/// Removes the file when the test ends, a panic included.
-struct Forget<'a>(&'a TapTest);
+/// Removes the file this test wrote when the test ends, a panic included.
+struct Forget<'a> {
+    test: &'a TapTest,
+    written: Cell<bool>,
+}
 
 impl Drop for Forget<'_> {
     fn drop(&mut self) {
-        self.0.forget();
+        if self.written.get() {
+            self.test.forget();
+        }
     }
 }
 
@@ -367,10 +385,38 @@ mod tests {
         let test = open(&dir);
         let seen = test.marked("Spotify".into(), |record| {
             assert!(record(&uids()));
-            open(&dir).left()
+            Ok(open(&dir).left())
         });
-        assert_eq!(seen.unwrap().as_deref(), Some("Spotify"));
+        assert_eq!(seen.unwrap().unwrap().as_deref(), Some("Spotify"));
         assert_eq!(open(&dir).left(), None);
+    }
+
+    #[test]
+    fn a_test_macos_never_answered_is_asked_about_at_the_next_start() {
+        let dir = Dir::new("tap-stuck");
+        let test = open(&dir);
+        let hangs = |record: &mut dyn FnMut(&Uids) -> bool| {
+            assert!(record(&uids()));
+            Err::<(), _>(TestError::NotAnswering)
+        };
+        assert!(test.marked("Spotify".into(), hangs).unwrap().is_err());
+        // Another try in the same run is refused before it writes anything.
+        let refused = |_: &mut dyn FnMut(&Uids) -> bool| Err::<(), _>(TestError::NotAnswering);
+        assert!(test.marked("Music".into(), refused).unwrap().is_err());
+        assert_eq!(open(&dir).left().as_deref(), Some("Spotify"));
+    }
+
+    #[test]
+    fn a_test_macos_never_answered_says_how_to_get_the_sound_back() {
+        let says = no_verdict(TestError::NotAnswering);
+        for step in [
+            "Quit AudioMosh",
+            "two minutes",
+            "restart the Mac",
+            "sudo killall coreaudiod",
+        ] {
+            assert!(says.contains(step), "{step}");
+        }
     }
 
     #[test]
@@ -378,7 +424,7 @@ mod tests {
         let dir = Dir::new("tap-panics");
         let test = open(&dir);
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = test.marked("Spotify".into(), |record| {
+            let _ = test.marked::<()>("Spotify".into(), |record| {
                 assert!(record(&uids()));
                 panic!("the test fails");
             });
@@ -392,13 +438,14 @@ mod tests {
         let dir = Dir::new("tap-refused");
         assert!(open(&dir).record(&marker()));
         let left = open(&dir);
-        assert!(left.marked("Music".into(), |_| panic!("it ran")).is_err());
+        assert!(
+            left.marked::<()>("Music".into(), |_| panic!("it ran"))
+                .is_err()
+        );
         assert_eq!(left.left().as_deref(), Some("Spotify"));
         let nowhere = TapTest::load(None);
-        assert_eq!(
-            nowhere.marked("Spotify".into(), |record| record(&uids())),
-            Ok(false)
-        );
+        let written = nowhere.marked("Spotify".into(), |record| Ok(record(&uids())));
+        assert!(!written.unwrap().unwrap());
     }
 
     #[test]
@@ -449,10 +496,10 @@ mod tests {
     fn a_player_that_played_on_is_offered_the_second_way_once() {
         let test = TapTest::default();
         for (way, heard, offered) in [
-            (Way::Switched, Heard::Music, true),
-            (Way::Switched, Heard::Silence, false),
-            (Way::Switched, Heard::StillSilent, false),
-            (Way::Created, Heard::Music, false),
+            (Way::Created, Heard::Music, true),
+            (Way::Created, Heard::Silence, false),
+            (Way::Created, Heard::StillSilent, false),
+            (Way::Switched, Heard::Music, false),
         ] {
             measured(&test, way);
             let Ok(Outcome::Done { second_way, .. }) = test.heard(heard) else {
@@ -465,12 +512,12 @@ mod tests {
     #[test]
     fn the_crash_test_uses_the_way_that_silenced_the_player() {
         let test = TapTest::default();
-        measured(&test, Way::Switched);
+        measured(&test, Way::Created);
         test.heard(Heard::Music).unwrap();
         assert_eq!(*lock(&test.0.worked), None);
-        measured(&test, Way::Created);
+        measured(&test, Way::Switched);
         test.heard(Heard::Silence).unwrap();
-        assert_eq!(*lock(&test.0.worked), Some(("Music".into(), Way::Created)));
+        assert_eq!(*lock(&test.0.worked), Some(("Music".into(), Way::Switched)));
     }
 
     #[test]
