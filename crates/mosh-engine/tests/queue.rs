@@ -16,6 +16,8 @@ use mosh_core::wire::{MAX_QUEUE, MAX_SOURCES_PER_MEMBER};
 use mosh_engine::{Listen, Output, Room, RoomEvent, RoomTicket, Session, SourceInput};
 
 const QUEUE: SourceId = SourceId(255);
+/// Packets of silence ahead of each play.
+const SILENT: u64 = mosh_audio::codec::JOIN_PACKETS as u64;
 
 /// Bounds a wait for something that must come, and is no claim about speed. Every play opens its
 /// file, and the disk of a Windows CI runner has held that up for 4 s (2026-12-09, 2026-12-29),
@@ -105,7 +107,7 @@ async fn entries_play_in_order_on_one_source_that_never_leaves_the_stage() {
     wait_state(s.room(), |st| st.queue.first().is_some_and(|e| e.id != 0)).await;
     wait_state(s.room(), |st| st.queue.is_empty() && st.next_queue_id == 2).await;
     wait_state(s.room(), |st| !st.members[&me].sources.contains_key(&QUEUE)).await;
-    let n = sent(&s).await;
+    let n = sent(&s).await - 2 * SILENT;
     assert!((48..=52).contains(&n), "{n} packets for 1 s");
     s.close().await;
     let seen = watcher.await.unwrap();
@@ -468,7 +470,7 @@ async fn a_track_set_to_repeat_plays_that_many_more_times() {
     let st = wait_state(h.room(), |st| st.queue.is_empty()).await;
     assert_eq!(st.next_queue_id, 1, "no new entry was queued");
     // 60 packets a play, three plays.
-    let n = sent(&g).await;
+    let n = sent(&g).await - 3 * SILENT;
     assert!(
         (178..=182).contains(&n),
         "{n} packets for three 1.2 s plays"
@@ -526,8 +528,12 @@ async fn a_looping_track_plays_until_it_is_turned_off() {
     assert_eq!(st.next_queue_id, 1);
     let n = sent(&s).await;
     // 30 packets a play; turning it off lets the play that is on finish.
-    let whole = n % 30 <= 2 || n % 30 >= 28;
-    assert!(n >= 88 && whole, "{n} packets for whole plays of 0.6 s");
+    let play = 30 + SILENT;
+    let whole = n % play <= 2 || n % play >= play - 2;
+    assert!(
+        n >= 3 * play - 2 && whole,
+        "{n} packets for whole plays of 0.6 s"
+    );
     s.close().await;
 }
 
@@ -716,7 +722,7 @@ async fn a_track_with_effects_reaches_the_room_with_them() {
     h.room().intent(Intent::SetMode(ModeKind::Queue));
     wait_state(h.room(), |st| st.queue.is_empty()).await;
     // 2 s at 1.25 times is 1.6 s: 80 packets, not 100.
-    let n = sent(&g).await;
+    let n = sent(&g).await - SILENT;
     assert!((79..=81).contains(&n), "{n} packets");
     tokio::time::sleep(Duration::from_millis(400)).await;
     g.close().await;
@@ -756,7 +762,7 @@ async fn a_pitch_apart_from_the_speed_reaches_the_room_at_the_same_length() {
     h.room().intent(Intent::SetMode(ModeKind::Queue));
     wait_state(h.room(), |st| st.queue.is_empty()).await;
     // 2 s at the same speed: 100 packets.
-    let n = sent(&g).await;
+    let n = sent(&g).await - SILENT;
     assert!((99..=101).contains(&n), "{n} packets");
     tokio::time::sleep(Duration::from_millis(400)).await;
     g.close().await;

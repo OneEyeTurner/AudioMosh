@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use mosh_audio::codec::FRAME_LEN;
+use mosh_audio::codec::{FRAME_LEN, JOIN_PACKETS};
 use mosh_audio::effects::Chain;
 use mosh_audio::file::FileSource;
 use mosh_audio::loudness::Meter;
@@ -794,6 +794,20 @@ fn play(
     // The track's frame where the chain began: a seek starts a new chain there.
     let mut from = 0;
     let (mut due, mut frame) = (Instant::now(), vec![0.0; FRAME_LEN]);
+    let mut send = |frame: &[f32]| {
+        let mut sender = sender.lock().unwrap_or_else(|e| e.into_inner());
+        sender.push(frame, &mut emit);
+    };
+    // A player does not sound the first packets of a stream it joins, so the track begins after them. They keep the
+    // pace of the track, because a player that came late to a burst of them would miss its opening.
+    for _ in 0..JOIN_PACKETS {
+        if stopped_before(due, stop) {
+            told.tell(room, None);
+            return;
+        }
+        send(&frame);
+        due = next_due(due, Instant::now());
+    }
     loop {
         if stopped_before(due, stop) {
             told.tell(room, None);
@@ -833,10 +847,7 @@ fn play(
         if !chain.frame(&mut read, &mut frame) {
             break;
         }
-        sender
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(&frame, &mut emit);
+        send(&frame);
         due = next_due(due, Instant::now());
     }
     told.tell(room, None);

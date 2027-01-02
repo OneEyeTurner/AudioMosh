@@ -6,6 +6,9 @@ use thiserror::Error;
 
 /// Interleaved samples in one 20 ms frame.
 pub const FRAME_LEN: usize = FRAME_SAMPLES * CHANNELS;
+/// Packets a decoder that joins a stream must hear before it plays like one that heard them all. Opus codes a packet
+/// against the ones before it, so [`OpusEncoder`] codes at least every third one alone.
+pub const JOIN_PACKETS: usize = 3;
 
 #[derive(Debug, Error)]
 pub enum CodecError {
@@ -19,6 +22,8 @@ pub enum CodecError {
 
 pub struct OpusEncoder {
     enc: opus::Encoder,
+    /// How many packets in a row lean on the ones before them.
+    leaning: usize,
 }
 
 impl OpusEncoder {
@@ -27,18 +32,29 @@ impl OpusEncoder {
         enc.set_bitrate(Bitrate::Bits(128_000))?;
         enc.set_inband_fec(true)?;
         enc.set_packet_loss_perc(5)?;
-        Ok(Self { enc })
+        Ok(Self { enc, leaning: 0 })
     }
 
     /// Encodes one interleaved frame into `out`, replacing its contents. The payload is at most `MAX_OPUS_PAYLOAD`.
+    ///
+    /// Music is coded alone all the time, which costs it next to nothing. A packet of a voice that is coded alone cannot
+    /// carry the FEC of the one before it, so a voice gets only as many as a join needs.
     pub fn encode(&mut self, frame: &[f32], out: &mut Vec<u8>) -> Result<(), CodecError> {
         if frame.len() != FRAME_LEN {
             return Err(CodecError::BadFrameLen(frame.len()));
         }
+        let alone = self.leaning + 1 >= JOIN_PACKETS;
+        self.enc.set_prediction_disabled(alone)?;
         out.resize(MAX_OPUS_PAYLOAD, 0);
         match self.enc.encode_float(frame, out) {
             Ok(n) => {
                 out.truncate(n);
+                self.leaning = match out.first() {
+                    // Configurations 16 and up are CELT alone, the mode for music (RFC 6716, 3.1).
+                    Some(toc) if toc >> 3 >= 16 => JOIN_PACKETS,
+                    _ if alone => 0,
+                    _ => self.leaning + 1,
+                };
                 Ok(())
             }
             Err(e) => {

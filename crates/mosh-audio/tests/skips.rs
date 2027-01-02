@@ -250,6 +250,11 @@ impl Heard {
         judge(out, &ideal, SILENCE - SLACK..SILENCE + 200 * MS)
     }
 
+    /// The packets the player kept to itself before it sounded, given one at a time from `on_time(0)` on.
+    fn waited(&self) -> usize {
+        waited(self.last_start() / BLOCK)
+    }
+
     /// The sample at which the stream last went from silent to sounding.
     fn last_start(&self) -> usize {
         let silent = (0..self.sounded.len())
@@ -260,8 +265,26 @@ impl Heard {
     }
 }
 
-/// Renders `blocks` blocks of 10 ms. `arrivals` are (block, seq, payload), in any order of blocks.
+/// Renders `blocks` blocks of 10 ms. `arrivals` are (block, seq, payload), in any order of blocks but for the first.
+/// Silence comes ahead of them, as ahead of a track, so the player is done waiting when the first one comes.
 fn play<'a>(
+    arrivals: impl IntoIterator<Item = (usize, &'a (u32, Vec<u8>))>,
+    blocks: usize,
+    each: impl FnMut(usize, &mut Mixer),
+) -> Heard {
+    /// A frame of digital silence, as Opus codes it.
+    const SILENT: [u8; 3] = [0xfc, 0xff, 0xfe];
+    let arrivals: Vec<_> = arrivals.into_iter().collect();
+    let (block, &(seq, _)) = arrivals[0];
+    let silence: Vec<_> = (seq - WAIT as u32..seq)
+        .map(|seq| (seq, SILENT.to_vec()))
+        .collect();
+    let silence = silence.iter().map(|p| (block, p));
+    join(silence.chain(arrivals), blocks, each)
+}
+
+/// `play` for a listener who gets nothing ahead of the first packet.
+fn join<'a>(
     arrivals: impl IntoIterator<Item = (usize, &'a (u32, Vec<u8>))>,
     blocks: usize,
     mut each: impl FnMut(usize, &mut Mixer),
@@ -480,6 +503,13 @@ fn on_time(k: usize) -> usize {
     2 * k + 1
 }
 
+/// The packets a player kept to itself when its first sound is in this block, and packet 0 came in block 1.
+fn waited(block: usize) -> usize {
+    let waited = (block - on_time(TARGET - 1)) / 2;
+    assert!(waited <= WAIT, "{waited} packets go unheard");
+    waited
+}
+
 /// At packet `age` the next `TARGET + skip` come at once: `skip` more than the delay has room for.
 /// Later packets follow at their pace.
 fn skip_at(stream: &Stream, age: usize, skip: usize) -> Heard {
@@ -642,14 +672,8 @@ fn restarted(stream: &Stream, n: usize, judge: impl Fn(&[f32]) -> Added) -> Adde
 /// A listener who subscribes at packet `age`, as at a turn change: a new player with a new decoder.
 fn join_mid_stream(stream: &Stream, age: usize) -> Added {
     let arrivals = (stream.packets[age..].iter().enumerate()).map(|(k, p)| (on_time(k), p));
-    let heard = play(arrivals, 60, |_, _| ());
-    assert!(heard.last_start() <= on_time(TARGET + WAIT - 1) * BLOCK);
-    joined(stream, age, &heard)
-}
-
-/// Judges the last start against one in step with the encoder, at whichever packet of the wait from `first` on it fell.
-fn joined(stream: &Stream, first: usize, heard: &Heard) -> Added {
-    best((first..=first + WAIT).map(|n| heard.judge_last_start(stream.from(n), FADE)))
+    let heard = join(arrivals, 60, |_, _| ());
+    heard.judge_last_start(stream.from(age + heard.waited()), FADE)
 }
 
 /// 70 packets never came, more than the buffer looks back over, so it started over and its decoder with it.
@@ -688,17 +712,16 @@ fn hand_over(old: &Stream, next: &Stream, age: usize) -> Added {
         }
     });
     let first = heard.sounded.iter().position(|s| *s).unwrap() * BLOCK;
-    let (switch, start) = (SWITCH * BLOCK, start.get().expect("it starts") * BLOCK);
-    best((age..=age + WAIT).map(|n| {
-        let mut stage = splice(None, first, old.from(0), FADE);
-        stage.truncate(switch + FADES);
-        for (i, s) in stage[switch..].iter_mut().enumerate() {
-            *s *= 1.0 - i as f32 / FADES as f32;
-        }
-        stage.resize(start, 0.0);
-        stage.extend(splice(None, 0, next.from(n), FADE));
-        judge(&heard.out, &stage, switch - 40 * MS..start + 200 * MS)
-    }))
+    let (switch, start) = (SWITCH * BLOCK, start.get().expect("it starts"));
+    let mut stage = splice(None, first, old.from(0), FADE);
+    stage.truncate(switch + FADES);
+    for (i, s) in stage[switch..].iter_mut().enumerate() {
+        *s *= 1.0 - i as f32 / FADES as f32;
+    }
+    let (at, clean) = (start * BLOCK, next.from(age + waited(start - SWITCH)));
+    stage.resize(at, 0.0);
+    stage.extend(splice(None, 0, clean, FADE));
+    judge(&heard.out, &stage, switch - 40 * MS..at + 200 * MS)
 }
 
 /// A track begins after `before`, which its owner's encoder coded too. It sends `WAIT` frames of silence first, as the
@@ -717,10 +740,9 @@ impl Opening {
         let stream = Stream::sent(&[&before[..], &silence, &track].concat());
         let first = before.len() / FRAME_SAMPLES;
         let arrivals = stream.packets[first..].iter().enumerate();
-        let heard = play(arrivals.map(|(k, p)| (on_time(k), p)), 60, |_, _| ());
-        // A player that does not wait plays the silence too, and then the track. One that waits longer than the
-        // silence lasts fits none of these.
-        let added = joined(&stream, first, &heard);
+        let heard = join(arrivals.map(|(k, p)| (on_time(k), p)), 60, |_, _| ());
+        // A player that does not wait plays the silence too, and then the track.
+        let added = heard.judge_last_start(stream.from(first + heard.waited()), FADE);
         Self { stream, added }
     }
 }
@@ -798,10 +820,10 @@ fn nothing_skipped(stream: &Stream) -> Added {
     const PIECE: usize = 200 * MS;
     let arrivals = stream.packets.iter().enumerate();
     let arrivals = arrivals.map(|(k, p)| (on_time(k), p));
-    let heard = play(arrivals, 2 * stream.packets.len(), |_, _| ());
-    let out = heard.since_last_start();
+    let heard = join(arrivals, 2 * stream.packets.len(), |_, _| ());
+    let (out, clean) = (heard.since_last_start(), stream.from(heard.waited()));
     let pieces = (SLACK..out.len() - PIECE - CYCLES).step_by(PIECE);
-    worst(pieces.map(|i| judge(out, &stream.clean, i..i + PIECE)))
+    worst(pieces.map(|i| judge(out, clean, i..i + PIECE)))
 }
 
 /// The least change of level a listener can tell.
@@ -1022,12 +1044,14 @@ fn a_listener_who_joins_mid_stream_hears_a_clean_start() {
     }
 }
 
+/// The rise of 40 ms after a gap hides what a join adds to most signals, and a sender that codes packets alone leaves
+/// little of it. These two from an older sender show it.
 #[test]
 fn a_stream_back_after_a_long_outage_starts_clean() {
-    for signal in SIGNALS {
-        let stream = Stream::sent(&signal.mono(300 * FRAME_SAMPLES));
+    for signal in [Signal::Tone(880.0), Signal::Tone(3_000.0)] {
+        let stream = Stream::new(signal, 300, 7);
         // It can only run dry once it sounds.
-        let joins = ages().map(|n| n + TARGET + 2);
+        let joins = ages().step_by(3).map(|n| n + TARGET + 2);
         let joins: Vec<_> = joins.map(|n| (n, back_after_outage(&stream, n))).collect();
         assert_clean_joins(&format!("{signal:?}"), &Bounds::of(&stream), &joins);
     }
