@@ -1734,6 +1734,64 @@ proptest! {
     }
 }
 
+/// The input CI shrank on 2026-12-08 (#135), by value: its seed in `proptest-regressions` stands
+/// for it only while `arb_op` stays as it is. Three invites share knocks and four devices wait
+/// through them. The gate refused the fifth, and the model, which counted each invite alone, let
+/// it in. The input's four `Enter` steps changed nothing, so they are left out.
+#[test]
+fn the_gate_and_its_model_refuse_a_fifth_knock_through_invites_that_share_knocks() {
+    let mut g = Gate::default();
+    let mut m = Model::default();
+    let shared = |ttl_ms| InvitePolicy {
+        shared_knocks: true,
+        ..policy(ttl_ms, None, true)
+    };
+    // The clock steps back an hour, then on by ten minutes.
+    let (back, later) = (T0 - HOUR, T0 - HOUR + 600_000);
+    for (now, t, p, want) in [
+        (T0, 0xee, InvitePolicy::OPEN, Ok(())),
+        (T0, 0, shared(None), Ok(())),
+        (back, 6, shared(Some(HOUR)), Ok(())),
+        (later, 2, shared(Some(HOUR)), Ok(())),
+        (later, 0, InvitePolicy::OPEN, Err(InviteError::Duplicate)),
+    ] {
+        m.clock = m.clock.max(now);
+        assert_eq!(m.create(&tok(t), p.shared_knocks), want, "model, token {t}");
+        let made = g.create(tok(t), p, None, now);
+        assert_eq!(made.map(|_| ()), want, "gate, token {t}");
+        if let Ok(id) = made {
+            m.invites.push(MInvite {
+                id,
+                token: tok(t),
+                policy: p,
+                created: m.clock,
+                uses: 0,
+                revoked: false,
+            });
+        }
+    }
+    for (t, p, want) in [
+        (0, 1, Ok(())),
+        (6, 4, Ok(())),
+        (2, 2, Ok(())),
+        (0, 3, Ok(())),
+        (0, 0, Err(Refusal::TooManyKnocks)),
+    ] {
+        let door = g.enter(&tok(t), peer(p), None, &[], later);
+        assert_eq!(door, m.door(&tok(t), peer(p)));
+        let Ok(Door::Knock(id)) = door else {
+            panic!("device {p} must knock, not {door:?}");
+        };
+        assert_eq!(m.knock(peer(p), id, false), want, "model, device {p}");
+        let knock = g.knock(peer(p), "x".into(), id, later);
+        if let Ok((k, _)) = &knock {
+            m.knocks.push((*k, peer(p), id, T0 + KNOCK_TIMEOUT_MS));
+        }
+        assert_eq!(knock.map(|_| ()), want, "gate, device {p}");
+    }
+    assert_eq!(g.knocks().len(), MAX_KNOCKS_PER_INVITE);
+}
+
 // Friends walk in (`docs/design/discord-friends.md`, Part 2).
 
 const BIX: u64 = 4_200;
