@@ -42,7 +42,10 @@ async fn a_guest_reads_its_way_its_buffer_and_a_loss_that_passes() {
         .await
         .unwrap();
 
-    let quiet = wait_now(&guest, "a way to the host", |n| n.link != HostLink::Down).await;
+    // The trip is read once a second, and the first reading can be the handshake's own, taken
+    // while a runner stalled. So wait for a loopback figure, not for the first figure.
+    let near = |n: &NetworkNow| matches!(&n.link, HostLink::Guest { rtt_ms, .. } if *rtt_ms < 500);
+    let quiet = wait_now(&guest, "a short way to the host", near).await;
     assert_eq!(quiet.heard, None, "nothing is on stage");
     assert_eq!(
         (quiet.output_ms, quiet.wireless),
@@ -53,7 +56,6 @@ async fn a_guest_reads_its_way_its_buffer_and_a_loss_that_passes() {
         panic!("{quiet:?}");
     };
     assert_eq!(path, HostPath::Direct);
-    assert!(rtt_ms < 500, "loopback: {rtt_ms} ms");
 
     host.room().intent(info());
     let key = key(host.room().me(), 1);

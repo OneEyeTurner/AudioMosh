@@ -53,6 +53,7 @@ test("the readout names the path and a share of packets", () => {
   assert.equal(tripText({ kind: "direct", rttMs: 48 }), "48 ms, direct");
   assert.equal(tripText({ kind: "direct", rttMs: 0 }), "Under 1 ms, direct");
   assert.equal(tripText({ kind: "relay", rttMs: 184, name: "euw1" }), "184 ms, through the relay euw1");
+  assert.equal(tripText({ kind: "relay", rttMs: 184, name: "" }), "184 ms, through a relay");
   assert.equal(pctText(0), "none");
   assert.equal(pctText(0.04), "under 0.1 %");
   assert.equal(pctText(2.34), "2.3 %");

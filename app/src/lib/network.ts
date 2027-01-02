@@ -135,7 +135,8 @@ export function tripText(trip: Trip): string {
   if (trip.kind === "hosting") return "You host this room, so there is no trip to measure.";
   if (trip.kind === "down") return "There is no connection to the host to measure right now.";
   const time = trip.rttMs === 0 ? "Under 1 ms" : `${trip.rttMs} ms`;
-  return `${time}, ${trip.kind === "direct" ? "direct" : `through the relay ${trip.name}`}`;
+  if (trip.kind === "direct") return `${time}, direct`;
+  return `${time}, ${trip.name ? `through the relay ${trip.name}` : "through a relay"}`;
 }
 
 export const NOTHING_HEARD = "AudioMosh is not playing the stage to you right now.";

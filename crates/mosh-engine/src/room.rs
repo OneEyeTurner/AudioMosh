@@ -444,7 +444,10 @@ impl HostLink {
         let path = match selected.remote_addr() {
             TransportAddr::Ip(_) => HostPath::Direct,
             // The host name alone: a relay's URL can hold more.
-            TransportAddr::Relay(url) => HostPath::Relay(url.host_str().unwrap_or("").to_owned()),
+            TransportAddr::Relay(url) => {
+                // A DNS name holds at most 253 characters. One with none is still a relay.
+                HostPath::Relay(url.host_str().unwrap_or("").chars().take(253).collect())
+            }
             _ => return HostLink::Down,
         };
         let rtt = selected.rtt().as_millis();

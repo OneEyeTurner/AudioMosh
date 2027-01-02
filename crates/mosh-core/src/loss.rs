@@ -26,7 +26,8 @@ impl Loss {
         let missed_turn = late.saturating_sub(since(|s| s.dropped));
         let lost = since(|s| s.lost).saturating_sub(missed_turn);
         let sent = since(|s| s.received).saturating_sub(since(|s| s.duplicates)) + lost;
-        let pct = |n: u64| n as f64 * 100.0 / sent as f64;
+        // A resync can drop packets that came before the window's first reading, so cap it.
+        let pct = |n: u64| (n as f64 * 100.0 / sent as f64).min(100.0);
         (sent > 0).then(|| Loss {
             lost_pct: pct(lost),
             late_pct: pct(late),
