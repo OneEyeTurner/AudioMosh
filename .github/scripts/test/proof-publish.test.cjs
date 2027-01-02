@@ -295,3 +295,29 @@ test("a publisher that loses the push to another tries again, and both galleries
   fs.rmSync(one.tmp, { recursive: true, force: true });
   fs.rmSync(two.tmp, { recursive: true, force: true });
 });
+
+test("verdict posts the result and each journey's pass or fail, and nothing else of the gallery", { skip: !has("jq") || !has("git") }, () => {
+  const { tmp, state, log } = rig();
+  state({ open: { 81: "" }, pulls: { 81: { head: sha("a"), body: "", state: "open" } }, main: sha("c") });
+  const repo = path.join(tmp, "repo");
+  const gallery = path.join(repo, "target/verify/proof");
+  fs.mkdirSync(gallery, { recursive: true });
+  fs.writeFileSync(path.join(gallery, "proof.json"), JSON.stringify({
+    result: "RESULT FAIL (1 failed check)",
+    journeys: [{ id: "A", pass: true, what: "mosh2secret" }, { id: "B", pass: false }, { id: "bad id mosh2secret", pass: true }],
+  }));
+  const env = { ...process.env, PATH: `${path.join(tmp, "bin")}:${process.env.PATH}`, FAKE_GH_STATE: path.join(tmp, "state.json"),
+    PROOF_REPO: REPO, PROOF_SHA: sha("a"), PROOF_PR: "81", PROOF_RUN: "https://example.invalid/run" };
+  const sh = (more) => run("bash", [path.join(repo, ".github/scripts/proof.sh"), "verdict"], { cwd: repo, env: { ...env, ...more } });
+  sh({});
+  const body = fs.readFileSync(path.join(repo, "target/verify/verdict.md"), "utf8");
+  assert.match(body, /^<!-- audiomosh-proof -->\n### ❌ Proof gallery for `aaaaaaa`: FAIL \(1 failed check\)\n/);
+  assert.match(body, /\n✅ A · ❌ B\n$/);
+  assert.ok(!body.includes("mosh2secret"));
+  assert.match(log(), /issues\/81\/comments -F body=@/);
+  // A PR that has moved on gets no verdict from the old commit's run.
+  fs.rmSync(path.join(tmp, "state.json.log"));
+  sh({ PROOF_SHA: sha("b") });
+  assert.ok(!log().includes("-F body=@"));
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
