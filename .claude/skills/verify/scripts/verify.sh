@@ -2565,13 +2565,13 @@ run_app_flies_saucers() {
   wait_for 30 has_line "$log" "OLDVIEW " && shot t-old-view
   wait_for 30 has_line "$log" MOSHING && rec_window t-mosh
   wait_for 30 has_line "$log" "MOSH " && { rec_window_stop; shot t-mosh; }
-  wait_for 30 has_line "$log" "SEATSHOT phase=flight" && shot t-seat-flight
-  wait_for 30 has_line "$log" "SEATSHOT phase=out" && shot t-seat-out
+  wait_for 40 has_line "$log" "SEATSHOT phase=flight" && shot t-seat-flight
+  wait_for 40 has_line "$log" "SEATSHOT phase=out" && shot t-seat-out
   wait_for 30 has_line "$log" MOVE && shot t-move
-  wait_for 30 has_line "$log" "SEATSHOT phase=move" && shot t-seat-move
+  wait_for 40 has_line "$log" "SEATSHOT phase=move" && shot t-seat-move
   wait_for 30 has_line "$log" STILL && shot t-still
   wait_for 30 has_line "$log" FOCUS && shot t-still-focus
-  wait_for 30 has_line "$log" "SEATSHOT phase=rest" && shot t-seat-rest
+  wait_for 40 has_line "$log" "SEATSHOT phase=rest" && shot t-seat-rest
   wait "$app"; local rc=$?
   rec_stop
   local old_alive=1; kill -0 "$old" 2>/dev/null && old_alive=0

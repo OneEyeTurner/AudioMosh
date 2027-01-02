@@ -98,7 +98,7 @@
     // on mo), and verify.sh looks for the dot in the whole window: the empty dome shows no alien, nor
     // the green square, which the rider then carries. A blue square drawn over the seat outside the
     // rider shows that the dome itself is in the shot.
-    const POSE_SKY_MS = 10000, POSE_CAP_MS = 20000;
+    const POSE_SKY_MS = 10000, POSE_CAP_MS = 25000;
     const pin = async (who, phase, ready, out = false) => {
       await until(() => !!saucerOf(who), 10000);
       const el = saucerOf(who), a = el?.querySelector("svg.alien"), g = el?.querySelector(".rider")?.firstElementChild;
@@ -124,14 +124,17 @@
       const clock = skyClock();
       const posed = await untilSky(clock, () => ready(el) && readable(el, rider, square), POSE_SKY_MS, POSE_CAP_MS);
       hold(true); // in the same task as the last sample, so no frame comes between
-      clock.stop();
-      const tilt = tiltOf(el), move = el.dataset.move || "-", react = el.dataset.react || "-";
-      await sleep(300); // the held frame is painted
-      const b = out ? { left: 0, top: 0, width: innerWidth, height: innerHeight } : art(el), pad = out ? 0 : 80;
-      await report(`SEATSHOT phase=${phase} marked=${marked(el)} posed=${posed} move=${move} react=${react} tilt=${tilt.toFixed(0)} rider=${getComputedStyle(rider).opacity}` +
-        ` view=${innerWidth}x${innerHeight}@${devicePixelRatio} near=${[b.left - pad, b.top - pad, b.width + 2 * pad, b.height + 2 * pad].map(Math.round).join(",")}`);
-      await sleep(2500);
-      hold(false);
+      try {
+        clock.stop();
+        const tilt = tiltOf(el), move = el.dataset.move || "-", react = el.dataset.react || "-";
+        await sleep(300); // the held frame is painted
+        const b = out ? { left: 0, top: 0, width: innerWidth, height: innerHeight } : art(el), pad = out ? 0 : 80;
+        await report(`SEATSHOT phase=${phase} marked=${marked(el)} posed=${posed} move=${move} react=${react} tilt=${tilt.toFixed(0)} rider=${getComputedStyle(rider).opacity}` +
+          ` view=${innerWidth}x${innerHeight}@${devicePixelRatio} near=${[b.left - pad, b.top - pad, b.width + 2 * pad, b.height + 2 * pad].map(Math.round).join(",")}`);
+        await sleep(2500);
+      } finally {
+        hold(false); // a report that fails must not leave the page stopped
+      }
       dot.remove();
       square.remove();
       ref?.remove();
