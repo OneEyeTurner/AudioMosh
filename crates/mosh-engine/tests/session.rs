@@ -930,7 +930,7 @@ async fn stage_level_across_a_new_owner(next: Next) {
         let longest = delays.borrow().iter().map(|(_, d)| d.rtt_ms).max();
         longest.unwrap_or(0)
     };
-    let rtt_ms = longest_rtt_ms();
+    let mut rtt_ms = longest_rtt_ms();
     let switched = opened.elapsed();
     b.room().intent(Intent::TakeStage(theirs));
     wait_state(listener.room(), |s| s.first_seat() == Some(theirs)).await;
@@ -938,10 +938,20 @@ async fn stage_level_across_a_new_owner(next: Next) {
         // The first packets of the silence ahead of the track are here and none of it has played.
         // Every endpoint runs on this thread, so the network stops. The track's own thread sends on.
         heard(&listener, theirs, |s| s.jitter.received > 0).await;
+        // The hold stretches what QUIC measures, so the round trip is read ahead of it.
+        rtt_ms = rtt_ms.max(longest_rtt_ms());
+        let streams = listener.stats().streams;
+        let played = streams.iter().find(|(k, _)| *k == theirs);
+        if played.is_some_and(|(_, s)| s.blocks > 0) {
+            eprintln!(
+                "the silence played before the hold: this run does not judge the track's start"
+            );
+        }
+        let flavor = tokio::runtime::Handle::current().runtime_flavor();
+        assert_eq!(flavor, tokio::runtime::RuntimeFlavor::CurrentThread);
         std::thread::sleep(LATE);
     }
     let skipped = heard(&listener, theirs, |s| s.blocks >= BLOCKS).await;
-    let rtt_ms = rtt_ms.max(longest_rtt_ms());
     for s in [listener, b, host] {
         s.close().await;
     }
