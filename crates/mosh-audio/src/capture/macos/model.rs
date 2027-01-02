@@ -165,6 +165,20 @@ pub fn transport_text(transport: u32) -> String {
     }
 }
 
+/// `CATapMutedWhenTapped`.
+pub const MUTED_WHEN_TAPPED: isize = 2;
+
+/// The mute behavior read back from a tap, or the status of a read that failed, for the log.
+pub fn mute_text(read: Result<isize, i32>) -> String {
+    match read {
+        Ok(0) => "not muted".into(),
+        Ok(1) => "muted".into(),
+        Ok(MUTED_WHEN_TAPPED) => "muted when tapped".into(),
+        Ok(other) => format!("unknown behavior {other}"),
+        Err(status) => format!("does not read, {}", status_text(status)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,6 +371,14 @@ mod tests {
         }
         assert_eq!(transport_text(0), "0");
         assert!(transport_text(u32::from_be_bytes(*b"1394")).contains("'1394'"));
+    }
+
+    #[test]
+    fn a_mute_that_was_not_applied_reads_apart_from_one_that_does_not_read() {
+        let reads = [Ok(0), Ok(1), Ok(2), Ok(7), Err(-50)].map(mute_text);
+        for (i, a) in reads.iter().enumerate() {
+            assert!(reads[i + 1..].iter().all(|b| a != b), "{a}");
+        }
     }
 
     #[test]

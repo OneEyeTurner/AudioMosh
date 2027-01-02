@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Heard, SilencingOffer, SilencingOutcome } from "./silencing";
+import type { CameBack, Heard, MuteWay, SilencingOffer, SilencingOutcome } from "./silencing";
 import type { BrowserId, Settings } from "./settings";
 import type { DiscordAccount } from "./account";
 import type { Avatar } from "./avatar";
@@ -498,13 +498,13 @@ export const openPage = (page: "releases" | "repo") => call<void>("open_page", {
 export const showLog = () => call<void>("show_log");
 /** Silences `player` for a few moments to see whether this system lets AudioMosh do that. Rust gives
  * it its sound back before this resolves or rejects. */
-export const testSilencing = (player: AppPick) => call<SilencingOutcome>("test_silencing", { player });
+export const testSilencing = (player: AppPick, way: MuteWay) => call<SilencingOutcome>("test_silencing", { player, way });
 /** What the person heard, when `testSilencing` resolved with `ask`. */
 export const answerSilencingTest = (heard: Heard) => call<SilencingOutcome>("answer_silencing_test", { heard });
 /** Silences `player` and kills AudioMosh. Never resolves, and rejects when it did not get there. */
 export const crashWhileSilencing = (player: AppPick) => call<void>("crash_while_silencing", { player });
 /** Whether the player came back by itself after that. Resolves with what to do now. */
-export const answerSilencingCrash = (back: boolean) => call<string>("answer_silencing_crash", { back });
+export const answerSilencingCrash = (back: CameBack) => call<string>("answer_silencing_crash", { back });
 export const stopSilencingTest = () => call<void>("stop_silencing_test");
 /** Has this member's alien say `text`. The host shows it unless this member typed less than 5 s
  * ago. */

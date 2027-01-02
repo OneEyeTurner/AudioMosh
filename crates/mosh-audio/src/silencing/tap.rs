@@ -8,6 +8,9 @@
 //! device's process mute do not follow a tap's mute. So the person who listens says it ([`Heard`]),
 //! and [`judge`] puts the two together.
 //!
+//! There are two ways to mute ([`Way`]). The log holds the mute behavior that macOS reports for the
+//! tap after each mute, so a mute that macOS ignored reads apart from one that does not work.
+//!
 //! [`crash`] kills this process while the player is silenced. Apple does not say what becomes of
 //! the player then, and one project reports that it stays silent.
 //!
@@ -30,6 +33,26 @@ const NOTHING_DB: f64 = -150.0;
 /// A tap that falls this far with the mute lost the player. No song is taken for that.
 const TAP_LOST_DB: f64 = -20.0;
 
+/// How the tap comes to be muted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Way {
+    /// The running tap of an ordinary share is switched to muted, as the stage hand-off does.
+    Switched,
+    /// A tap of its own is created already muted.
+    Created,
+}
+
+impl Way {
+    /// For the log.
+    pub fn text(self) -> &'static str {
+        match self {
+            Way::Switched => "a running tap switched to muted",
+            Way::Created => "a tap created muted",
+        }
+    }
+}
+
 /// The player's level in the tap, in dB of full scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Levels {
@@ -43,6 +66,21 @@ impl Levels {
     pub fn change_db(&self) -> f64 {
         self.muted_db - (self.before_db + self.after_db) / 2.0
     }
+
+    fn are_numbers(&self) -> bool {
+        [self.before_db, self.muted_db, self.after_db]
+            .iter()
+            .all(|db| db.is_finite())
+    }
+}
+
+/// One finished mute, as AudioMosh saw it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reading {
+    pub way: Way,
+    /// Whether macOS reported the tap as muted at the end of the muted seconds.
+    pub applied: bool,
+    pub levels: Levels,
 }
 
 /// The answer to "Did the music go silent?"
@@ -64,8 +102,12 @@ pub enum Verdict {
     Works,
     /// The player did not come back with the end of the tap.
     StaysSilent,
-    /// The tap held its level, and the person still heard the player.
+    /// macOS reported the tap as muted and the tap held its level, and the person still heard the
+    /// player.
     NotSilenced,
+    /// The person still heard the player, and macOS did not report the tap as muted. So this says
+    /// nothing about what a mute does.
+    NotApplied,
     /// The tap lost the player with the mute.
     TapLost,
     /// The tap delivered zeros, so nothing was muted.
@@ -83,10 +125,13 @@ impl Verdict {
                 "Silencing works on this Mac. The player went silent at your speakers and AudioMosh still heard it at its full level."
             }
             Verdict::StaysSilent => {
-                "The player went silent and did not come back. Quit AudioMosh. If the player is still silent, quit it too and open it again. Then send the log."
+                "The player went silent and did not come back. Quit AudioMosh. If the player is still silent, pause it and play again. If that does not help, quit the player and open it again. Then send the log."
             }
             Verdict::NotSilenced => {
                 "AudioMosh asked macOS to silence the player, and you still heard it. Close other apps that play sound and test again, or try another player."
+            }
+            Verdict::NotApplied => {
+                "You still heard the player, and macOS did not report it as muted. So the mute may never have been applied, and this does not say whether muting works. Send the log."
             }
             Verdict::TapLost => {
                 "AudioMosh stopped hearing the player while it was silenced. Silencing does not work on this Mac yet."
@@ -111,6 +156,8 @@ impl Verdict {
 pub fn refusal(before_db: f64) -> Option<Verdict> {
     if before_db < NOTHING_DB {
         Some(Verdict::NoSound)
+    } else if !before_db.is_finite() {
+        Some(Verdict::Unclear)
     } else if before_db < TOO_QUIET_DB {
         Some(Verdict::TooQuiet)
     } else {
@@ -118,10 +165,14 @@ pub fn refusal(before_db: f64) -> Option<Verdict> {
     }
 }
 
-/// What the tap's levels and the person's ears say together.
-pub fn judge(levels: Levels, heard: Heard) -> Verdict {
+/// What the tap's levels, its mute behavior and the person's ears say together.
+pub fn judge(reading: Reading, heard: Heard) -> Verdict {
+    let levels = reading.levels;
     if heard == Heard::StillSilent {
         return Verdict::StaysSilent;
+    }
+    if !levels.are_numbers() {
+        return Verdict::Unclear;
     }
     if levels.before_db < TOO_QUIET_DB || levels.after_db < TOO_QUIET_DB {
         return Verdict::TooQuiet;
@@ -134,10 +185,29 @@ pub fn judge(levels: Levels, heard: Heard) -> Verdict {
         Verdict::TapLost
     } else if change_db.abs() > STEP_DB {
         Verdict::Unclear
-    } else if heard == Heard::Music {
+    } else if heard == Heard::Silence {
+        Verdict::Works
+    } else if reading.applied {
         Verdict::NotSilenced
     } else {
-        Verdict::Works
+        Verdict::NotApplied
+    }
+}
+
+/// Why AudioMosh must not kill itself now, if it must not. A kill with nothing muted would say
+/// nothing about a crash, so macOS must report the tap as `applied`, or the person must have heard
+/// the same way go silent earlier (`proven`). `alone` is false when a room is open or opens.
+pub fn spared(applied: bool, proven: bool, alone: bool) -> Option<&'static str> {
+    if !alone {
+        Some(
+            "A room is open or opening, so AudioMosh did not end itself. The player has its sound back. Leave the room and test again.",
+        )
+    } else if !applied && !proven {
+        Some(
+            "macOS did not report the player as muted, so AudioMosh did not end itself. The player has its sound back. Run Test silencing on this Mac first, then this test again.",
+        )
+    } else {
+        None
     }
 }
 
@@ -149,13 +219,27 @@ pub struct Uids {
     pub device: String,
 }
 
+impl Uids {
+    /// Whether both have the shape of `NSUUID.UUIDString`, which is all AudioMosh gives out. A
+    /// device of the user has another name, so a changed file cannot have it destroyed.
+    pub fn is_valid(&self) -> bool {
+        [&self.tap, &self.device].iter().all(|uid| {
+            uid.len() == 36
+                && uid.bytes().enumerate().all(|(i, b)| match i {
+                    8 | 13 | 18 | 23 => b == b'-',
+                    _ => matches!(b, b'0'..=b'9' | b'A'..=b'F'),
+                })
+        })
+    }
+}
+
 /// What [`run`] found.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Measured {
     /// Nothing was muted, and why.
     Refused(Verdict),
     /// The player was muted and is not any more. [`judge`] needs the person's answer.
-    Muted(Levels),
+    Muted(Reading),
 }
 
 /// Whether this Mac has process taps. False on every other OS.
@@ -174,35 +258,40 @@ pub fn system() -> String {
     std::env::consts::OS.into()
 }
 
-/// Mutes the player that `app` matches through a tap of its own for about 4 s, in a test of about
-/// 9 s, and logs every number. `record` gets the names of the tap before the mute, and stops the
+/// Mutes the player that `app` matches for about 4 s in the given `way`, in a test of about 9 s, and
+/// logs every number and the mute behavior macOS reports. `record` gets the names of the tap before the mute, and stops the
 /// test by returning false. `stop` ends it early. However it ends, the tap is destroyed first.
 pub fn run(
     app: &[AppMatch],
+    way: Way,
     record: &mut dyn FnMut(&Uids) -> bool,
     stop: &AtomicBool,
 ) -> Result<Measured, TestError> {
     #[cfg(target_os = "macos")]
-    return crate::capture::macos::probe::run(app, record, stop);
+    return crate::capture::macos::probe::run(app, way, record, stop);
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (app, record, stop);
+        let _ = (app, way, record, stop);
         Err(TestError::Unsupported)
     }
 }
 
-/// Mutes the player as [`run`] does, and after 4 s kills this process with SIGKILL. It returns only
-/// when it did not: then the tap is destroyed.
+/// Mutes the player as [`run`] does, and after 4 s kills this process with SIGKILL. `worked` is the
+/// way that silenced a player earlier, and without one the running tap is switched. `alone` says
+/// right before the kill whether this member is still outside a room. It returns only when it did
+/// not kill ([`spared`] has the rule): then the tap is destroyed.
 pub fn crash(
     app: &[AppMatch],
+    worked: Option<Way>,
     record: &mut dyn FnMut(&Uids) -> bool,
+    alone: &dyn Fn() -> bool,
     stop: &AtomicBool,
 ) -> Result<Infallible, TestError> {
     #[cfg(target_os = "macos")]
-    return crate::capture::macos::probe::crash(app, record, stop);
+    return crate::capture::macos::probe::crash(app, worked, record, alone, stop);
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (app, record, stop);
+        let _ = (app, worked, record, alone, stop);
         Err(TestError::Unsupported)
     }
 }
@@ -225,6 +314,81 @@ mod tests {
         muted_db: -19.5,
         after_db: -17.0,
     };
+
+    /// The verdict on a mute that macOS reported as applied.
+    fn judge(levels: Levels, heard: Heard) -> Verdict {
+        let way = Way::Switched;
+        let applied = true;
+        super::judge(
+            Reading {
+                way,
+                applied,
+                levels,
+            },
+            heard,
+        )
+    }
+
+    #[test]
+    fn a_mute_macos_does_not_report_is_no_proof_that_muting_fails() {
+        let reading = Reading {
+            way: Way::Switched,
+            applied: false,
+            levels: LEVELS,
+        };
+        let heard = |heard| super::judge(reading, heard);
+        assert_eq!(heard(Heard::Music), Verdict::NotApplied);
+        assert_eq!(heard(Heard::Silence), Verdict::Works, "ears win");
+    }
+
+    #[test]
+    fn levels_that_are_no_numbers_never_work() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for i in 0..3 {
+                let mut db = [-18.0; 3];
+                db[i] = bad;
+                let [before_db, muted_db, after_db] = db;
+                let levels = Levels {
+                    before_db,
+                    muted_db,
+                    after_db,
+                };
+                assert_eq!(judge(levels, Heard::Silence), Verdict::Unclear, "{db:?}");
+            }
+            assert!(refusal(bad).is_some(), "{bad} is never muted");
+        }
+    }
+
+    #[test]
+    fn audiomosh_ends_itself_only_alone_and_with_a_player_muted() {
+        for (applied, proven) in [(true, false), (false, true), (true, true)] {
+            assert_eq!(spared(applied, proven, true), None);
+            assert!(spared(applied, proven, false).is_some(), "in a room");
+        }
+        assert!(spared(false, false, true).is_some(), "nothing was muted");
+    }
+
+    #[test]
+    fn only_names_audiomosh_gives_out_are_valid() {
+        let ours = "6F1A0F0E-0000-4000-8000-000000000001";
+        let valid = |tap: &str, device: &str| {
+            let (tap, device) = (tap.into(), device.into());
+            Uids { tap, device }.is_valid()
+        };
+        assert!(valid(ours, ours));
+        for other in [
+            "",
+            "BuiltInSpeakerDevice",
+            "~:AMS2_Aggregate:0",
+            "6f1a0f0e-0000-4000-8000-000000000001",
+            "6F1A0F0E000004000080000000000000001-",
+            "6F1A0F0E-0000-4000-8000-00000000001",
+            "6F1A0F0E-0000-4000-8000-000000000001 ",
+            "G F1A0F0-0000-4000-8000-00000000000é",
+        ] {
+            assert!(!valid(other, ours) && !valid(ours, other), "{other}");
+        }
+    }
 
     #[test]
     fn a_silent_player_at_full_level_in_the_tap_works() {

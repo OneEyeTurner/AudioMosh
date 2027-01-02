@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/svelte-vite";
 import SilencingTest from "../../src/lib/SilencingTest.svelte";
 import type { SilencingOffer, SilencingView, TapVerdict, VolumeVerdict } from "../../src/lib/silencing";
-import { CAME_BACK, SAYS, STAYED_SILENT, TAP_SAYS } from "../fixtures/silencing";
+import { CAME_BACK, SAYS, STAYED_SILENT, TAP_SAYS, UNKNOWN } from "../fixtures/silencing";
 
 // "Test silencing" in Settings, About, on a dev build, in every state: Windows first, then macOS.
 const list = [
@@ -18,7 +18,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-const done = (verdict: VolumeVerdict): Story => ({ args: { view: { kind: "done", app: "Spotify", verdict, says: SAYS[verdict] } } });
+const done = (verdict: VolumeVerdict): Story => ({ args: { view: { kind: "done", app: "Spotify", verdict, says: SAYS[verdict], secondWay: false } } });
 
 export const Idle: Story = {};
 export const Explaining: Story = { args: { view: { kind: "explaining", test: "mute" } } };
@@ -38,7 +38,7 @@ export const Unclear = done("unclear");
 export const Refused: Story = { args: { view: { kind: "failed", says: "That app is not playing now. Start its music and test again." } } };
 
 const mac = (view: SilencingView, offer: SilencingOffer = "macos"): Story => ({ args: { offer, view } });
-const macDone = (verdict: TapVerdict) => mac({ kind: "done", app: "Spotify", verdict, says: TAP_SAYS[verdict] });
+const macDone = (verdict: TapVerdict, secondWay = false) => mac({ kind: "done", app: "Spotify", verdict, says: TAP_SAYS[verdict], secondWay });
 
 export const MacIdle = mac({ kind: "idle" });
 export const MacTooOld = mac({ kind: "idle" }, "macosTooOld");
@@ -48,7 +48,10 @@ export const MacStopping = mac({ kind: "running", test: "mute", app: "Spotify", 
 export const MacAsking = mac({ kind: "asking", app: "Spotify" });
 export const MacWorks = macDone("works");
 export const MacStaysSilent = macDone("staysSilent");
-export const MacNotSilenced = macDone("notSilenced");
+export const MacNotSilenced = macDone("notSilenced", true);
+export const MacNotSilencedEitherWay = macDone("notSilenced");
+export const MacNotApplied = macDone("notApplied", true);
+export const MacExplainingSecondWay = mac({ kind: "explaining", test: "muteCreated" });
 export const MacTapLost = macDone("tapLost");
 export const MacNoSound = macDone("noSound");
 export const MacTooQuiet = macDone("tooQuiet");
@@ -59,3 +62,4 @@ export const MacCrashRunning = mac({ kind: "running", test: "crash", app: "Spoti
 export const MacRelaunched = mac({ kind: "relaunched", app: "Spotify" });
 export const MacCameBack = mac({ kind: "answered", says: CAME_BACK });
 export const MacStayedSilent = mac({ kind: "answered", says: STAYED_SILENT });
+export const MacUnknown = mac({ kind: "answered", says: UNKNOWN });

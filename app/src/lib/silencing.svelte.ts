@@ -1,5 +1,5 @@
 import * as api from "./api";
-import { stopUntilEnded, type Heard, type SilencingKind, type SilencingOutcome, type SilencingView } from "./silencing";
+import { stopUntilEnded, type CameBack, type Heard, type SilencingKind, type SilencingOutcome, type SilencingView } from "./silencing";
 import { store } from "./store.svelte";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -20,7 +20,7 @@ class Silencing {
     try {
       // The crash test ends AudioMosh. It comes back only with the reason it did not.
       if (test === "crash") await api.crashWhileSilencing(app);
-      else this.#show(app.name, await api.testSilencing(app));
+      else this.#show(app.name, await api.testSilencing(app, test === "muteCreated" ? "created" : "switched"));
     } catch (e) {
       this.view = { kind: "failed", says: errText(e) };
     }
@@ -43,7 +43,7 @@ class Silencing {
     store.settingsOpen = true;
   }
 
-  async cameBack(back: boolean) {
+  async cameBack(back: CameBack) {
     if (this.view.kind !== "relaunched") return;
     try {
       this.view = { kind: "answered", says: await api.answerSilencingCrash(back) };

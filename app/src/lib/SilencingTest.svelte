@@ -3,7 +3,7 @@
   // docs/design/hear-with-room/hand-check-windows.md and hand-check-macos.md
   // say what each result means.
   import type { AppEntry, AppPick } from "./api";
-  import type { Heard, SilencingKind, SilencingOffer, SilencingView } from "./silencing";
+  import type { CameBack, Heard, SilencingKind, SilencingOffer, SilencingView } from "./silencing";
   import Icon from "./Icon.svelte";
 
   interface Props {
@@ -14,7 +14,7 @@
     onrefresh: () => void;
     onrun: (test: SilencingKind, app: AppPick) => void;
     onanswer: (heard: Heard) => void;
-    oncameback: (back: boolean) => void;
+    oncameback: (back: CameBack) => void;
     onstop: () => void;
     onclose: () => void;
   }
@@ -27,7 +27,8 @@
   const title = $derived(mac ? "Test silencing on this Mac" : "Test silencing on this PC");
 </script>
 
-<div class="test" role="group" aria-labelledby="silencing-title" data-testid="silencing-test" data-state={view.kind}>
+<!-- Settings focuses the group when it opens at the question after a crash. -->
+<div class="test" role="group" tabindex="-1" aria-labelledby="silencing-title" data-testid="silencing-test" data-state={view.kind}>
   {#if view.kind === "idle"}
     <div class="actions">
       <button type="button" class="btn btn-sm" data-testid="silencing-open" aria-describedby="silencing-help" disabled={offer === "macosTooOld"} onclick={() => onexplain("mute")}><span id="silencing-title">{title}</span></button>
@@ -44,6 +45,7 @@
     {#if crash}
       <p>AudioMosh silences one player and then ends itself at once, as if it had crashed. The window disappears after about 7 seconds. The player should come back by itself. If it does not, pause it and play again, or quit it and open it again.</p>
     {:else if mac}
+      {#if view.test === "muteCreated"}<p>This time AudioMosh asks macOS for the silence in a second way.</p>{/if}
       <p>One player goes silent at your speakers for about 4 seconds and then comes back. The test takes about 9 seconds. Then AudioMosh asks you what you heard. No other app is touched.</p>
     {:else}
       <p>AudioMosh turns one player down and up again a few times, for about 12 seconds. Twice it is almost silent for a moment. Then AudioMosh puts its volume back where it was. No other app is touched.</p>
@@ -97,8 +99,9 @@
   {:else if view.kind === "relaunched"}
     <p class="says" role="status">AudioMosh ended while <bdi>{view.app}</bdi> was silenced. Did the music come back by itself, before you opened AudioMosh again?</p>
     <div class="actions">
-      <button type="button" class="btn btn-sm" data-testid="silencing-back-yes" onclick={() => oncameback(true)}>Yes</button>
-      <button type="button" class="btn btn-sm" data-testid="silencing-back-no" onclick={() => oncameback(false)}>No</button>
+      <button type="button" class="btn btn-sm" data-testid="silencing-back-yes" onclick={() => oncameback("yes")}>Yes</button>
+      <button type="button" class="btn btn-sm" data-testid="silencing-back-no" onclick={() => oncameback("no")}>No</button>
+      <button type="button" class="btn btn-sm" data-testid="silencing-back-unknown" onclick={() => oncameback("unknown")}>I don't know</button>
     </div>
   {:else if view.kind === "answered"}
     <p class="says" role="status" data-testid="silencing-says">{view.says}</p>
@@ -106,8 +109,14 @@
     <div class="actions"><button type="button" class="btn btn-sm" data-testid="silencing-close" onclick={onclose}>Close</button></div>
   {:else if view.kind === "done" || view.kind === "failed"}
     <p class="says" role="status" data-testid="silencing-says" data-verdict={view.kind === "done" ? view.verdict : "none"}>{view.says}</p>
-    <p class="help">{mac ? "If a player is silent now, quit AudioMosh. If that does not help, quit the player and open it again." : "If you hear the player as before, its volume is back."} Every number is in the log. Click Show log above and send us the file audiomosh.log.</p>
+    <p class="help">{mac ? "If a player is silent now, quit AudioMosh. If that does not help, pause the player and play again, or quit it and open it again." : "If you hear the player as before, its volume is back."} Every number is in the log. Click Show log above and send us the file audiomosh.log.</p>
+    {#if view.kind === "done" && view.secondWay}
+      <p>macOS has a second way to silence a player. Please test that one too. It says what it does first.</p>
+    {/if}
     <div class="actions">
+      {#if view.kind === "done" && view.secondWay}
+        <button type="button" class="btn btn-sm btn-primary" data-testid="silencing-second-way" onclick={() => onexplain("muteCreated")}>Test the second way</button>
+      {/if}
       <button type="button" class="btn btn-sm" data-testid="silencing-again" onclick={() => onexplain("mute")}>Test again</button>
       <button type="button" class="btn btn-sm" data-testid="silencing-close" onclick={onclose}>Close</button>
     </div>

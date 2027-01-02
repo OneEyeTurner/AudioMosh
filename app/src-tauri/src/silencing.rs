@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use mosh_audio::capture::AppMatch;
 use mosh_audio::log;
-use mosh_audio::silencing::tap::Heard;
+use mosh_audio::silencing::tap::{Heard, Way};
 use mosh_audio::silencing::{self, Lowered, Restored, TestError, Verdict};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -22,11 +22,11 @@ use tauri::async_runtime::{spawn, spawn_blocking};
 use tauri::{AppHandle, Manager, State};
 use tokio::sync::Notify;
 
-use crate::commands::{AppPick, AppState, Res, app_matches, outside_room};
+use crate::commands::{AppPick, AppState, Joining, Res, app_matches, outside_room};
 use crate::recent::now_ms;
 
 pub mod tap;
-use tap::TapTest;
+use tap::{CameBack, TapTest};
 
 /// The players whose volume AudioMosh changed and did not put back yet. The design of "Hear it
 /// with the room" names it, and the switch on Windows is to use it too.
@@ -148,6 +148,15 @@ impl SilencingTest {
         lock(&self.0.running).is_some()
     }
 
+    /// Refuses what friends would hear, or what the end of AudioMosh would cut off, while a test
+    /// runs.
+    pub fn check_done(&self) -> Res<()> {
+        if self.running() {
+            return Err("Wait until the silencing test in Settings is done.".into());
+        }
+        Ok(())
+    }
+
     fn begin(&self) -> Res<Running> {
         let mut running = lock(&self.0.running);
         if running.is_some() {
@@ -267,6 +276,7 @@ impl SilencingTest {
             Ok(verdict) => Ok(Outcome::Done {
                 verdict: verdict.into(),
                 says,
+                second_way: false,
             }),
             Err(_) => Err(says),
         }
@@ -330,7 +340,8 @@ pub fn setup(app: &AppHandle) {
     let taps = TapTest::load(path);
     app.manage(taps.clone());
     if cfg!(target_os = "macos") {
-        spawn_blocking(move || taps.remove_left());
+        let asks = offer(app).is_some();
+        spawn_blocking(move || taps.remove_left(asks));
     }
     let path = crate::files::beside_identity(app.path().app_config_dir(), FILE);
     let test = SilencingTest::load(path, now_ms());
@@ -386,11 +397,17 @@ impl From<silencing::tap::Verdict> for AnyVerdict {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Outcome {
     Done {
         verdict: AnyVerdict,
         says: String,
+        /// The player played on, and macOS has a second way to mute it that is worth a test.
+        second_way: bool,
     },
     /// Only the person can say whether the player went silent. `answer_silencing_test` takes it.
     Ask,
@@ -400,6 +417,7 @@ pub enum Outcome {
 fn claim(
     app: &AppHandle,
     room: &AppState,
+    joining: &Joining,
     test: &SilencingTest,
     player: AppPick,
 ) -> Res<(Vec<AppMatch>, Running)> {
@@ -410,26 +428,29 @@ fn claim(
     }
     let matches = app_matches(vec![player])?;
     // A share needs a room, and this member can enter one only once the test is marked as running.
-    let running = outside_room(room, || test.begin())?;
+    let running = outside_room(room, joining, || test.begin())?;
     Ok((matches, running))
 }
 
 /// Silences one playing app for a few moments and says whether that works here: on Windows by its
-/// volume, in about 12 seconds, and on macOS by a mute, in about 9.
+/// volume, in about 12 seconds, and on macOS by a mute, in about 9. Only macOS has more than one
+/// `way`.
 #[tauri::command]
 pub async fn test_silencing(
     app: AppHandle,
     room: State<'_, AppState>,
+    joining: State<'_, Joining>,
     test: State<'_, SilencingTest>,
     taps: State<'_, TapTest>,
     player: AppPick,
+    way: Way,
 ) -> Res<Outcome> {
     let name = player.name.clone();
-    let (matches, running) = claim(&app, &room, &test, player)?;
+    let (matches, running) = claim(&app, &room, &joining, &test, player)?;
     let (test, taps) = (test.inner().clone(), taps.inner().clone());
     spawn_blocking(move || {
         if cfg!(target_os = "macos") {
-            taps.run(name, &matches, running)
+            taps.run(name, &matches, way, running)
         } else {
             test.run(&matches, running)
         }
@@ -450,21 +471,27 @@ pub fn answer_silencing_test(taps: State<'_, TapTest>, heard: Heard) -> Res<Outc
 pub async fn crash_while_silencing(
     app: AppHandle,
     room: State<'_, AppState>,
+    joining: State<'_, Joining>,
     test: State<'_, SilencingTest>,
     taps: State<'_, TapTest>,
     player: AppPick,
 ) -> Res<()> {
     let name = player.name.clone();
-    let (matches, running) = claim(&app, &room, &test, player)?;
+    let (matches, running) = claim(&app, &room, &joining, &test, player)?;
     let taps = taps.inner().clone();
-    spawn_blocking(move || taps.crash(name, &matches, running))
+    // Nothing enters a room while the test runs. Asked again all the same: the kill would end it.
+    let alone = move || {
+        let (room, joining) = (app.state::<AppState>(), app.state::<Joining>());
+        outside_room(&room, &joining, || Ok(())).is_ok()
+    };
+    spawn_blocking(move || taps.crash(name, &matches, &alone, running))
         .await
         .map_err(|e| e.to_string())?
 }
 
 /// Takes whether the player came back by itself after AudioMosh died, and returns what to do now.
 #[tauri::command]
-pub fn answer_silencing_crash(taps: State<'_, TapTest>, back: bool) -> Res<String> {
+pub fn answer_silencing_crash(taps: State<'_, TapTest>, back: CameBack) -> Res<String> {
     taps.came_back(back)
 }
 
@@ -686,6 +713,7 @@ mod tests {
         let test = SilencingTest::default();
         let running = test.begin().unwrap();
         assert!(test.begin().is_err() && test.running());
+        assert!(test.check_done().is_err(), "no room opens now");
         let stop = running.stop.clone();
         let stopped = tokio::spawn({
             let test = test.clone();
@@ -698,6 +726,7 @@ mod tests {
         assert!(!stopped.is_finished(), "the volume is not back yet");
         drop(running);
         stopped.await.unwrap();
+        assert!(test.check_done().is_ok());
         assert!(test.begin().is_ok());
     }
 }

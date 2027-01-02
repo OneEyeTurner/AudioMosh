@@ -72,7 +72,7 @@ Apple documents that a tap keeps capturing in both muted modes, and that `mutedW
 
 Unproven, for the owner's Mac. A dev build tests both in Settings, About, with no toolchain (`hear-with-room/hand-check-macos.md`, `silencing::tap`):
 
-- **Test silencing on this Mac.** Does the player go silent while the tap holds its level? No property tells what the speakers play, so the owner answers that part.
+- **Test silencing on this Mac.** Does the player go silent while the tap holds its level? No property tells what the speakers play, so the owner answers that part. It tries the switch of a running tap first and, when the music played on, a tap created muted, and logs whether macOS reported each tap as muted.
 - **Test a crash while silenced.** `kill -9` during a muted share, which the app does to itself. One project reports the tapped app stays silent until it restarts its audio. Apple says nothing.
 
 Without the capture permission a tap mutes the app and delivers zeros. The switch must see non-zero samples before it mutes, as the test does.

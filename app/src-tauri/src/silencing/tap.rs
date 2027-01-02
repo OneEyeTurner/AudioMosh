@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use mosh_audio::capture::AppMatch;
 use mosh_audio::log;
-use mosh_audio::silencing::tap::{self, Heard, Levels, Measured, Uids};
+use mosh_audio::silencing::tap::{self, Heard, Measured, Reading, Uids, Way};
 use serde::{Deserialize, Serialize};
 
 use super::{Outcome, Running, lock};
@@ -22,8 +22,6 @@ use crate::commands::Res;
 /// lists volumes to put back and goes once the list is empty.
 pub const FILE: &str = "silenced.json";
 const MAX_FILE: u64 = 4096;
-/// A UUID has 36.
-const MAX_UID: usize = 64;
 /// As the name of an app everywhere else.
 const MAX_APP_CHARS: usize = 256;
 
@@ -41,10 +39,18 @@ impl Marker {
     fn is_valid(&self) -> bool {
         self.app.chars().count() <= MAX_APP_CHARS
             && !self.app.chars().any(char::is_control)
-            && [&self.uids.tap, &self.uids.device]
-                .iter()
-                .all(|u| u.len() <= MAX_UID)
+            && self.uids.is_valid()
     }
+}
+
+/// The answer to "Did the music come back by itself?"
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CameBack {
+    Yes,
+    No,
+    /// The person did not listen, or does not remember.
+    Unknown,
 }
 
 #[derive(Default)]
@@ -52,8 +58,10 @@ struct Inner {
     path: Option<PathBuf>,
     /// What an earlier process left, until the person says how the player fared.
     left: Mutex<Option<Marker>>,
-    /// The levels of a test that waits for what the person heard.
-    asked: Mutex<Option<Levels>>,
+    /// A test that waits for what the person heard.
+    asked: Mutex<Option<Reading>>,
+    /// The way that last silenced a player in this run of the app. The crash test uses it.
+    worked: Mutex<Option<Way>>,
 }
 
 #[derive(Clone, Default)]
@@ -65,7 +73,7 @@ impl TapTest {
         TapTest(Arc::new(Inner {
             path,
             left: Mutex::new(left),
-            asked: Mutex::default(),
+            ..Inner::default()
         }))
     }
 
@@ -74,12 +82,17 @@ impl TapTest {
         lock(&self.0.left).as_ref().map(|m| m.app.clone())
     }
 
-    /// Removes what is left of a dead process's tap. macOS may take its time, so off the main
-    /// thread.
-    pub(super) fn remove_left(&self) {
+    /// Removes what is left of a dead process's tap. A build that never `asks` how the player fared
+    /// forgets the crash too, or it would clean up at each start for good. macOS may take its time,
+    /// so off the main thread.
+    pub(super) fn remove_left(&self, asks: bool) {
         let marker = lock(&self.0.left).clone();
         if let Some(m) = marker {
             tap::remove_left(&m.uids);
+            if !asks {
+                *lock(&self.0.left) = None;
+                self.forget();
+            }
         }
     }
 
@@ -129,39 +142,70 @@ impl TapTest {
     }
 
     /// Mutes the player for a moment. Blocks for its 9 seconds.
-    pub(super) fn run(&self, name: String, app: &[AppMatch], running: Running) -> Res<Outcome> {
-        let ended = self.marked(name, |record| tap::run(app, record, &running.stop))?;
+    pub(super) fn run(
+        &self,
+        name: String,
+        app: &[AppMatch],
+        way: Way,
+        running: Running,
+    ) -> Res<Outcome> {
+        let ended = self.marked(name, |record| tap::run(app, way, record, &running.stop))?;
         match ended {
-            Ok(Measured::Muted(levels)) => {
-                *lock(&self.0.asked) = Some(levels);
+            Ok(Measured::Muted(reading)) => {
+                *lock(&self.0.asked) = Some(reading);
                 Ok(Outcome::Ask)
             }
-            Ok(Measured::Refused(verdict)) => Ok(said(verdict)),
+            Ok(Measured::Refused(verdict)) => Ok(said(verdict, false)),
             Err(e) => Err(no_verdict(e)),
         }
     }
 
-    /// Mutes the player and kills AudioMosh. Returns only when it did not.
-    pub(super) fn crash(&self, name: String, app: &[AppMatch], running: Running) -> Res<()> {
-        let ended = self.marked(name, |record| tap::crash(app, record, &running.stop))?;
+    /// Mutes the player and kills AudioMosh, if `alone` still says that no room is open then.
+    /// Returns only when it did not.
+    pub(super) fn crash(
+        &self,
+        name: String,
+        app: &[AppMatch],
+        alone: &dyn Fn() -> bool,
+        running: Running,
+    ) -> Res<()> {
+        let worked = *lock(&self.0.worked);
+        let ended = self.marked(name, |record| {
+            tap::crash(app, worked, record, alone, &running.stop)
+        })?;
         match ended {
             Ok(never) => match never {},
             Err(e) => Err(no_verdict(e)),
         }
     }
 
-    /// The verdict of the test that waits for `heard`.
+    /// The verdict of the test that waits for `heard`. A player that played on through the first
+    /// way is worth a try with the second.
     pub(super) fn heard(&self, heard: Heard) -> Res<Outcome> {
-        let levels = lock(&self.0.asked).take();
-        let levels = levels.ok_or("There is no test to answer for. Run it again.")?;
+        let reading = lock(&self.0.asked).take();
+        let reading = reading.ok_or("There is no test to answer for. Run it again.")?;
         log::note("silencing", || {
-            format!("did the music go silent? {heard:?}")
+            format!(
+                "did the music go silent with {}? {}. macOS reported the tap as muted: {}",
+                reading.way.text(),
+                match heard {
+                    Heard::Silence => "yes, and it is back",
+                    Heard::Music => "no, it played on",
+                    Heard::StillSilent => "yes, and it is still silent",
+                },
+                reading.applied
+            )
         });
-        Ok(said(tap::judge(levels, heard)))
+        let verdict = tap::judge(reading, heard);
+        if verdict == tap::Verdict::Works {
+            *lock(&self.0.worked) = Some(reading.way);
+        }
+        let second_way = heard == Heard::Music && reading.way == Way::Switched;
+        Ok(said(verdict, second_way))
     }
 
     /// Logs whether the player came back by itself after AudioMosh died, and forgets the crash.
-    pub(super) fn came_back(&self, back: bool) -> Res<String> {
+    pub(super) fn came_back(&self, back: CameBack) -> Res<String> {
         let marker = lock(&self.0.left).take();
         let marker = marker.ok_or("There is no crash to answer for.")?;
         self.forget();
@@ -171,13 +215,17 @@ impl TapTest {
                 marker.app,
                 marker.at,
                 tap::system(),
-                if back { "yes" } else { "no" }
+                match back {
+                    CameBack::Yes => "yes",
+                    CameBack::No => "no",
+                    CameBack::Unknown => "the person does not know",
+                }
             )
         });
-        Ok(if back {
-            "Good. The player comes back by itself when AudioMosh crashes, so there is nothing to repair. Send us the log."
-        } else {
-            "Thank you, that is what we needed to know. If the player is still silent, pause it and play again. If that does not help, quit the player and open it again. Then send us the log."
+        Ok(match back {
+            CameBack::Yes => "Good. The player comes back by itself when AudioMosh crashes, so there is nothing to repair. Send us the log.",
+            CameBack::No => "Thank you, that is what we needed to know. If the player is still silent, pause it and play again. If that does not help, quit the player and open it again. Then send us the log.",
+            CameBack::Unknown => "That is fine. If the player is silent now, pause it and play again. If that does not help, quit the player and open it again. If you can, run the crash test once more and listen for 10 seconds after the window is gone. Then send us the log.",
         }
         .into())
     }
@@ -192,12 +240,13 @@ impl Drop for Forget<'_> {
     }
 }
 
-fn said(verdict: tap::Verdict) -> Outcome {
+fn said(verdict: tap::Verdict, second_way: bool) -> Outcome {
     let says = verdict.says();
     log::note("silencing", || format!("verdict {verdict:?}. {says}"));
     Outcome::Done {
         verdict: verdict.into(),
         says: says.into(),
+        second_way,
     }
 }
 
@@ -229,6 +278,8 @@ fn read(path: &Path) -> Option<Marker> {
 
 #[cfg(test)]
 mod tests {
+    use mosh_audio::silencing::tap::Levels;
+
     use super::super::SilencingTest;
     use super::super::tests::Dir;
     use super::*;
@@ -266,10 +317,30 @@ mod tests {
         // The process ends here with the player muted.
         assert_eq!(open(&dir).left().as_deref(), Some("Spotify"));
         let next = open(&dir);
-        assert!(next.came_back(true).is_ok());
+        assert!(next.came_back(CameBack::Yes).is_ok());
         assert_eq!(next.left(), None);
-        assert!(next.came_back(true).is_err());
+        assert!(next.came_back(CameBack::Yes).is_err());
         assert_eq!(open(&dir).left(), None);
+    }
+
+    #[test]
+    fn not_knowing_is_an_answer_too() {
+        let dir = Dir::new("tap-unknown");
+        assert!(open(&dir).record(&marker()));
+        assert!(open(&dir).came_back(CameBack::Unknown).is_ok());
+        assert_eq!(open(&dir).left(), None);
+    }
+
+    #[test]
+    fn a_build_that_never_asks_forgets_the_crash_once_it_cleaned_up() {
+        let dir = Dir::new("tap-release");
+        assert!(open(&dir).record(&marker()));
+        open(&dir).remove_left(true);
+        assert_eq!(open(&dir).left().as_deref(), Some("Spotify"));
+        let release = open(&dir);
+        release.remove_left(false);
+        assert_eq!(release.left(), None);
+        assert!(!dir.0.join(FILE).exists());
     }
 
     #[test]
@@ -321,10 +392,13 @@ mod tests {
             app: "x".repeat(MAX_APP_CHARS + 1),
             ..marker()
         };
+        let mut not_ours = marker();
+        not_ours.uids.device = "BuiltInSpeakerDevice".into();
         for bad in [
             b"not json".to_vec(),
             b"{}".to_vec(),
             to_json(&long).unwrap(),
+            to_json(&not_ours).unwrap(),
             vec![b' '; MAX_FILE as usize + 1],
         ] {
             std::fs::write(&path, bad).unwrap();
@@ -337,15 +411,52 @@ mod tests {
         assert_eq!(open(&dir).left().as_deref(), Some("Spotify"));
     }
 
+    /// `test` after a mute in `way` that waits for the person's answer.
+    fn measured(test: &TapTest, way: Way) {
+        *lock(&test.0.asked) = Some(Reading {
+            way,
+            applied: true,
+            levels: Levels {
+                before_db: -18.0,
+                muted_db: -18.0,
+                after_db: -18.0,
+            },
+        });
+    }
+
+    #[test]
+    fn a_player_that_played_on_is_offered_the_second_way_once() {
+        let test = TapTest::default();
+        for (way, heard, offered) in [
+            (Way::Switched, Heard::Music, true),
+            (Way::Switched, Heard::Silence, false),
+            (Way::Switched, Heard::StillSilent, false),
+            (Way::Created, Heard::Music, false),
+        ] {
+            measured(&test, way);
+            let Ok(Outcome::Done { second_way, .. }) = test.heard(heard) else {
+                panic!("no verdict");
+            };
+            assert_eq!(second_way, offered, "{way:?} {heard:?}");
+        }
+    }
+
+    #[test]
+    fn the_crash_test_uses_the_way_that_silenced_the_player() {
+        let test = TapTest::default();
+        measured(&test, Way::Switched);
+        test.heard(Heard::Music).unwrap();
+        assert_eq!(*lock(&test.0.worked), None);
+        measured(&test, Way::Created);
+        test.heard(Heard::Silence).unwrap();
+        assert_eq!(*lock(&test.0.worked), Some(Way::Created));
+    }
+
     #[test]
     fn an_answer_needs_a_test_and_counts_once() {
         let test = TapTest::default();
         assert!(test.heard(Heard::Silence).is_err());
-        *lock(&test.0.asked) = Some(Levels {
-            before_db: -18.0,
-            muted_db: -18.0,
-            after_db: -18.0,
-        });
+        measured(&test, Way::Switched);
         let Ok(Outcome::Done { says, .. }) = test.heard(Heard::Silence) else {
             panic!("no verdict");
         };
@@ -359,9 +470,9 @@ mod tests {
         let dir = Dir::new("tap-none");
         let (slot, test) = (SilencingTest::default(), open(&dir));
         let app = [AppMatch::Name("no such app".into())];
-        let ran = test.run("x".into(), &app, slot.begin().unwrap());
+        let ran = test.run("x".into(), &app, Way::Created, slot.begin().unwrap());
         assert!(ran.is_err());
-        let died = test.crash("x".into(), &app, slot.begin().unwrap());
+        let died = test.crash("x".into(), &app, &|| false, slot.begin().unwrap());
         assert!(died.is_err());
         assert!(slot.begin().is_ok() && !dir.0.join(FILE).exists());
     }

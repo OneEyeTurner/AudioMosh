@@ -15,7 +15,7 @@ If the first button is grey, your macOS is older than 14.2. The line below it sa
 
 ## Before you start
 
-- Leave the AudioMosh room if you are in one.
+- Leave the AudioMosh room if you are in one. You cannot host or join one while a test runs.
 - Stop any Discord screen share with audio, and any other one. AudioMosh cannot see them on a Mac.
 - Close other apps that make sound, such as games and browser tabs.
 - Play a song with a steady beat in your player, such as Spotify. Set a level you hear well.
@@ -34,19 +34,21 @@ If you clicked Don't Allow, open System Settings, Privacy & Security, Screen & S
    *Hear:* the music plays on for about 2 seconds. Then it is silent for about 4 seconds. Then it comes back as loud as before. The whole test takes about 9 seconds.
 4. AudioMosh asks whether the music went silent. Click the answer that fits.
 5. Read the sentence AudioMosh shows.
-6. Run the test a second time. If you have AirPods or other Bluetooth headphones, use them for this one.
+6. If you answered "No, it played on", a button **Test the second way** appears. macOS has two ways to silence a player. Click it, read what it says, click **Silence it and test** and answer the question again. It sounds the same as the first. The log then shows which way worked.
+7. Run the test a second time. If you have AirPods or other Bluetooth headphones, use them for this one.
 
 ## Test 2, the crash
 
-In this test AudioMosh ends itself in the middle, on purpose.
+In this test AudioMosh ends itself in the middle, on purpose. Do test 1 first, and do not restart AudioMosh in between: this test then uses the way that silenced your player.
 
 1. Keep the music playing. In Settings, About, click **Test a crash while silenced** and read the warning. If you still see the result of test 1, click **Close** first.
 2. Pick your player and click **Silence it and end AudioMosh**.
    *Hear:* the music plays on for about 2 seconds, then it is silent for about 4 seconds.
    *See:* the AudioMosh window disappears. No crash message should appear.
+   If the window stays and a sentence says that AudioMosh did not end itself, nothing was tested and your player has its sound back. Do what the sentence says.
 3. Do not touch anything. Listen for 10 seconds. We expect the music to come back at once.
 4. Write down whether it came back, and after how long.
-5. Open AudioMosh again. Settings opens and asks whether the music came back by itself before you opened AudioMosh again. Click Yes or No.
+5. Open AudioMosh again. Settings opens and asks whether the music came back by itself before you opened AudioMosh again. Click Yes or No. If you did not listen, or are not sure, click **I don't know** and run test 2 again if you can.
 
 If the music came back only when you opened AudioMosh, that is a No. Please tell us that it did.
 
@@ -55,7 +57,7 @@ If the music came back only when you opened AudioMosh, that is a No. Please tell
 - Your notes from test 2.
 - The log. In Settings, About, click **Show log** and send the file `audiomosh.log`.
 
-The log holds the numbers of the tests, your macOS version, the name of the player's program, how your speakers are connected and your answers. It does not hold your user name, room links or song titles. If you shared sound in a room lately, the same file also names the apps you shared then.
+The log holds the numbers of the tests, whether macOS reported the player as muted, your macOS version, the name of the player's program, how your speakers are connected and your answers. It does not hold your user name, room links or song titles. If you shared sound in a room lately, the same file also names the apps you shared then.
 
 ## If the player stays silent
 
@@ -73,7 +75,10 @@ Nothing is saved on your Mac that could keep the player silent after that.
 | Silencing works on this Mac, and Yes after the crash | We build Hear it with the room for macOS as planned. |
 | No after the crash | We build it, but AudioMosh must give the player its sound back even when it dies, with a small helper program for example. |
 | The player went silent and did not come back | We do not build it this way until we know why. |
-| You still heard the player | The mute does not work for this player, or another app played. Please try another player. |
+| You still heard the player, and the second way silenced it | We build it with the second way. |
+| You still heard the player with both ways | The mute does not work for this player, or another app played. Please try another player. |
+| You still heard the player, and macOS did not report it as muted | The mute may never have been applied. No answer about the mute itself. We read the log. |
+| I don't know after the crash | No answer. Please run test 2 again. |
 | AudioMosh stopped hearing the player while it was silenced | The plan does not work on this Mac. We look for another way. |
 | AudioMosh heard nothing from that app | No answer. Check the permission and the music, then test again. |
 | The music was too quiet or paused, or it changed too much | No answer. Please test again with a steadier song. |

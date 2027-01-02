@@ -17,8 +17,9 @@ export const SAYS: Record<VolumeVerdict, string> = {
 /** The same for a Mac (`crates/mosh-audio/src/silencing/tap.rs`). */
 export const TAP_SAYS: Record<TapVerdict, string> = {
   works: "Silencing works on this Mac. The player went silent at your speakers and AudioMosh still heard it at its full level.",
-  staysSilent: "The player went silent and did not come back. Quit AudioMosh. If the player is still silent, quit it too and open it again. Then send the log.",
+  staysSilent: "The player went silent and did not come back. Quit AudioMosh. If the player is still silent, pause it and play again. If that does not help, quit the player and open it again. Then send the log.",
   notSilenced: "AudioMosh asked macOS to silence the player, and you still heard it. Close other apps that play sound and test again, or try another player.",
+  notApplied: "You still heard the player, and macOS did not report it as muted. So the mute may never have been applied, and this does not say whether muting works. Send the log.",
   tapLost: "AudioMosh stopped hearing the player while it was silenced. Silencing does not work on this Mac yet.",
   noSound: "AudioMosh heard nothing from that app, so it did not silence it. If the music is playing, macOS does not let AudioMosh record audio yet. Turn AudioMosh on in System Settings, Privacy & Security, Screen & System Audio Recording. Then test again.",
   tooQuiet: "The music was too quiet or paused to tell. Play something louder and test again.",
@@ -29,3 +30,4 @@ export const TAP_SAYS: Record<TapVerdict, string> = {
 /** What Rust says to each answer about a crash (`came_back` in the app's `silencing/tap.rs`). */
 export const CAME_BACK = "Good. The player comes back by itself when AudioMosh crashes, so there is nothing to repair. Send us the log.";
 export const STAYED_SILENT = "Thank you, that is what we needed to know. If the player is still silent, pause it and play again. If that does not help, quit the player and open it again. Then send us the log.";
+export const UNKNOWN = "That is fine. If the player is silent now, pause it and play again. If that does not help, quit the player and open it again. If you can, run the crash test once more and listen for 10 seconds after the window is gone. Then send us the log.";

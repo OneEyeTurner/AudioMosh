@@ -14,6 +14,7 @@ pub(crate) mod probe;
 use super::convert::Convert;
 use super::macos_model as model;
 use super::{AppInfo, AppMatch, CaptureError, CaptureTarget};
+use crate::silencing::tap::Uids;
 use hal::{IoState, Running, State, TapControl};
 use model::{Process, app_info, supports_process_tap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -88,11 +89,24 @@ pub fn open(
     ring: rtrb::Producer<f32>,
     dropped: Arc<AtomicU64>,
 ) -> Result<Handle, CaptureError> {
+    open_with(target, ring, dropped, false, |_| Ok(()))
+}
+
+/// As [`open`], with a tap that is created `muted`. Such a tap mutes its apps as soon as it is
+/// read, so `ready` gets its names before that, and an error from it ends the open.
+fn open_with(
+    target: CaptureTarget,
+    ring: rtrb::Producer<f32>,
+    dropped: Arc<AtomicU64>,
+    muted: bool,
+    ready: impl FnOnce(&Uids) -> Result<(), CaptureError>,
+) -> Result<Handle, CaptureError> {
     let own_pid = std::process::id();
     let apps: Vec<AppInfo> = processes()?.into_iter().map(|(_, app)| app).collect();
     let mut plan = model::plan(&target, &apps, own_pid)?;
 
-    let device = hal::open_tap(&plan)?;
+    let device = hal::open_tap(&plan, muted)?;
+    ready(&device.uids())?;
     let nominal_rate = device.nominal_rate;
     let panicked = Arc::new(AtomicBool::new(false));
     let state = State::new(IoState {
@@ -108,10 +122,10 @@ pub fn open(
         && plan.exclude_own(own)
     {
         drop(running);
-        running = Running::start(hal::open_tap(&plan)?, &state)?;
+        running = Running::start(hal::open_tap(&plan, muted)?, &state)?;
     }
     let listed = match &target {
-        CaptureTarget::Apps(apps) => Some(Listed::new(apps.clone(), running.tap())),
+        CaptureTarget::Apps(apps) => Some(Listed::new(apps.clone(), running.tap(), muted)),
         _ => None,
     };
     Ok(Handle {
@@ -142,13 +156,9 @@ fn live() -> MutexGuard<'static, Vec<Live>> {
 struct Listed(hal::Object);
 
 impl Listed {
-    fn new(apps: Vec<AppMatch>, tap: TapControl) -> Listed {
+    fn new(apps: Vec<AppMatch>, tap: TapControl, muted: bool) -> Listed {
         let id = tap.id();
-        live().push(Live {
-            apps,
-            tap,
-            muted: false,
-        });
+        live().push(Live { apps, tap, muted });
         Listed(id)
     }
 }
@@ -235,12 +245,12 @@ mod tests {
         let (major, minor) = hal::os_version();
         if !supports_process_tap(major, minor) {
             assert!(matches!(
-                hal::open_tap(&plan),
+                hal::open_tap(&plan, false),
                 Err(CaptureError::Unsupported)
             ));
             return;
         }
-        let device = hal::open_tap(&plan).unwrap();
+        let device = hal::open_tap(&plan, false).unwrap();
         let channels = hal::input_channels(device.aggregate.id).unwrap();
         assert_eq!(
             channels.iter().sum::<u32>(),
