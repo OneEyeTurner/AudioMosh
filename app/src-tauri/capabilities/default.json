@@ -54,6 +54,7 @@
     "allow-share",
     "allow-stop-share",
     "allow-set-stage-level",
+    "allow-set-nudge",
     "allow-set-volume",
     "allow-set-output",
     "allow-room-intent",

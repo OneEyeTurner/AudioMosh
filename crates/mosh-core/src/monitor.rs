@@ -37,6 +37,32 @@ pub enum Share {
     OnStage(u64),
 }
 
+/// Why a shared app cannot be silenced, or got its sound back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// A Discord screen share with audio is on, and its viewers would hear the app and the copy.
+    DiscordShare,
+    /// The app named here does not let its sound move to another output.
+    Fixed(String),
+    Other(String),
+}
+
+impl From<&str> for Refusal {
+    fn from(why: &str) -> Self {
+        Refusal::Other(why.into())
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refusal::DiscordShare => f.write_str("a Discord screen share with audio is on"),
+            Refusal::Fixed(app) => write!(f, "{app} cannot be moved to another output"),
+            Refusal::Other(why) => f.write_str(why),
+        }
+    }
+}
+
 /// The shared app at the sharer's speakers, as the share's capture last reported it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Player {
@@ -45,7 +71,7 @@ pub enum Player {
     Silenced,
     /// It is audible, and why: it could not be silenced, or the capture gave it back, as when a
     /// Discord screen share with audio starts.
-    Refused(String),
+    Refused(Refusal),
 }
 
 /// What is so now.
@@ -89,17 +115,17 @@ pub enum Blocked {
     /// The copy makes no sound.
     Dry,
     /// The player cannot be silenced, or the capture gave it back.
-    Refused(String),
+    Refused(Refusal),
 }
 
 impl fmt::Display for Blocked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Blocked::NotAnApp => "only for an app you share",
-            Blocked::NoOutput => "AudioMosh plays no sound here",
-            Blocked::Dry => "the delayed copy makes no sound",
-            Blocked::Refused(why) => why,
-        })
+        match self {
+            Blocked::NotAnApp => f.write_str("only for an app you share"),
+            Blocked::NoOutput => f.write_str("AudioMosh plays no sound here"),
+            Blocked::Dry => f.write_str("the delayed copy makes no sound"),
+            Blocked::Refused(why) => why.fmt(f),
+        }
     }
 }
 
@@ -111,6 +137,8 @@ pub enum Status {
     /// The sharer hears its share this long after it is sent.
     On {
         heard_ms: u16,
+        /// The nudge asks for earlier than the copy's buffer allows.
+        at_floor: bool,
     },
     Blocked(Blocked),
 }
@@ -151,9 +179,9 @@ pub struct Monitor {
 }
 
 impl Monitor {
-    pub fn status(&self, heard_ms: u16) -> Status {
+    pub fn status(&self, heard_ms: u16, at_floor: bool) -> Status {
         match (self.phase, &self.blocked) {
-            (Phase::On, _) => Status::On { heard_ms },
+            (Phase::On, _) => Status::On { heard_ms, at_floor },
             (_, Some(why)) => Status::Blocked(why.clone()),
             (_, None) => Status::Idle,
         }
@@ -430,7 +458,7 @@ mod tests {
         }
 
         fn status(&self) -> Status {
-            self.monitor.status(320)
+            self.monitor.status(320, false)
         }
     }
 
@@ -438,7 +466,13 @@ mod tests {
     fn on() -> World {
         let mut w = World::on_stage();
         assert_eq!(w.run(1_000), [Action::Start, Action::Silence]);
-        assert_eq!(w.status(), Status::On { heard_ms: 320 });
+        assert_eq!(
+            w.status(),
+            Status::On {
+                heard_ms: 320,
+                at_floor: false
+            }
+        );
         w
     }
 

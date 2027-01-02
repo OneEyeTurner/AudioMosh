@@ -31,6 +31,7 @@ import { DONE_MS, PRESS_WAIT_MS, answered, hostLeft, settled, started, type Medi
 import { markOf, shownMark, type MarkId } from "./marks";
 import { parseBusy, type Busy } from "./lasers";
 import { parseLatency } from "./latency";
+import type { Hearing } from "./network";
 import { decode } from "./look";
 import { ADDED_MS, PassingLine } from "./passing";
 import type { DiscordWarning } from "./discord";
@@ -216,6 +217,7 @@ class RoomStore {
   busy = $state<Busy[]>([]);
   /** Each guest's delay to the host, as the host last said. The host has no row. */
   latency = $state<LatencyView[]>([]);
+  hearing = $state<Hearing>({ kind: "idle" });
   /** Members whose alien flew from its card to the control of their menu on this screen.
    * `MenuPresence` keeps it, so each card's alien fades while it is away. */
   away = $state<Record<number, true>>({});
@@ -458,6 +460,7 @@ class RoomStore {
     // Like the songs, a room may send its board before the join returns. Leaving clears it.
     const offBusy = await api.onBusy((raw) => (this.busy = parseBusy(raw)));
     const offLatency = await api.onLatency((raw) => (this.latency = parseLatency(raw)));
+    const offHearing = await api.onHearing((hearing) => (this.hearing = hearing));
     const offFriends = await api.onFriends((view) => {
       this.#friendEvents++;
       this.friends = view;
@@ -502,6 +505,7 @@ class RoomStore {
       this.showPlaying = Object.fromEntries(r.showPlaying.map((s) => [s.source, s.show]));
       this.songs = songsByKey(r.playing);
       this.progress = progressByKey(r.progress, performance.now());
+      this.hearing = r.hearing;
       this.#openRoom(r);
       void this.#loadInvitable();
       // A link the old page was fetching has no progress or Cancel here, so stop it.
@@ -511,6 +515,7 @@ class RoomStore {
       off();
       offBusy();
       offLatency();
+      offHearing();
       offFriends();
       offDrop();
     };
@@ -1106,6 +1111,7 @@ class RoomStore {
     this.chatOpen = false;
     this.busy = [];
     this.latency = [];
+    this.hearing = { kind: "idle" };
     this.away = {};
     this.#heardAt = null;
     this.#limits = FRESH_LIMITS;
@@ -1475,15 +1481,19 @@ class RoomStore {
     }, SEAT_LEVEL_ECHO_MS);
   }
 
-  #stageLevel = throttle((level: number) => void this.#saveStageLevel(level), SEAT_LEVEL_MS);
+  #stageLevel = throttle((level: number) => void this.#saveOne({ stageLevel: level }, () => api.setStageLevel(level)), SEAT_LEVEL_MS);
   /** My level for the stage moved, in any mode. It plays here at once, within the throttle, and is saved. */
   dragStageLevel = (level: number) => this.#stageLevel.push(level);
   releaseStageLevel = (level: number) => this.#stageLevel.release(level);
-  #saveStageLevel(level: number) {
-    return this.#write({ stageLevel: level }, async () => {
+  #nudge = throttle((ms: number) => void this.#saveOne({ nudgeMs: ms }, () => api.setNudge(ms)), SEAT_LEVEL_MS);
+  /** The Nudge slider moved, or was let go. It applies and saves as the stage level does. */
+  nudge = (ms: number, released: boolean) => (released ? this.#nudge.release(ms) : this.#nudge.push(ms));
+  /** Saves `patch` with a command of its own. */
+  #saveOne(patch: Partial<Settings>, send: () => Promise<void>) {
+    return this.#write(patch, async () => {
       try {
-        await api.setStageLevel(level);
-        this.#saved = { ...this.#saved, stageLevel: level };
+        await send();
+        this.#saved = { ...this.#saved, ...patch };
       } catch (e) {
         this.#fail(e);
       }

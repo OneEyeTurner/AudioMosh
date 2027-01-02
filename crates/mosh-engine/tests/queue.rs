@@ -8,6 +8,7 @@ use common::stalls::Stalls;
 use common::wavcheck::{self, write_tone};
 use common::*;
 use mosh_core::ids::SourceId;
+use mosh_core::latency::Buffer;
 use mosh_core::room::{
     Effects, Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo, SourceKind,
 };
@@ -896,7 +897,7 @@ async fn share_back_after_the_last_track() -> Vec<String> {
     // runner that froze this process stretched any silence by as long as it was frozen, which is
     // not the engine's doing. Each silence discounts the freezes from `LEAD` before it to its end:
     // the guest's jitter buffer plays on for 200 ms into a freeze, and the owner holds a track's
-    // end 250 ms (`TAIL`) after its last frame. A silence over its bound, `RETURN` for the switch
+    // end 250 ms (`latency::tail_ms`) or a little more after its last frame. A silence over its bound, `RETURN` for the switch
     // back and `GAP` after it, passes only by that discount, and the test then runs again.
     const RETURN: Duration = Duration::from_millis(600);
     const GAP: Duration = Duration::from_millis(100);
@@ -994,6 +995,107 @@ async fn share_back_after_the_last_track() -> Vec<String> {
         discounted.push(silence);
     }
     discounted
+}
+
+/// A tone at `body_hz`, a gap, and a last burst at `last_hz` that ends the file.
+fn write_track(path: &std::path::Path, body_hz: f64, last_hz: f64) {
+    let tone = |hz: f64, secs: f64| {
+        let n = (secs * wavcheck::RATE) as usize;
+        (0..n).map(move |i| (std::f64::consts::TAU * hz * i as f64 / wavcheck::RATE).sin() * 0.3)
+    };
+    let gap = std::iter::repeat_n(0.0, (0.1 * wavcheck::RATE) as usize);
+    let burst = LAST_BURST.as_secs_f64();
+    let samples = tone(body_hz, 5.0).chain(gap).chain(tone(last_hz, burst));
+    write_song(path, &samples.map(|s| s as f32).collect::<Vec<_>>());
+}
+
+const LAST_BURST: Duration = Duration::from_millis(250);
+
+/// A listener on Smooth with a nudge of +200 ms hears everything 550 ms late. The host's track
+/// gives way to a guest's and that one to the host's again, so an owner of each kind waits for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_latest_listener_hears_a_track_out_before_the_next_members_starts() {
+    let dir = Dir::new("tail");
+    let (h, ticket) = queue_session().await;
+    let g = Session::start(guest(&ticket, "owner").await, Output::None)
+        .await
+        .unwrap();
+    let wav = dir.0.join("late.wav");
+    let late = Session::start(guest(&ticket, "late").await, Output::Wav(wav.clone()))
+        .await
+        .unwrap();
+    late.set_buffer(Buffer::Smooth);
+    late.set_hear_with_room(false, 200);
+    let me = late.room().me();
+    for owner in [&h, &g] {
+        let mut table = owner.room().delays();
+        let told = table.wait_for(|t| {
+            t.iter()
+                .any(|(who, d)| *who == me && d.own_ms.is_some_and(|ms| ms >= 550))
+        });
+        let told = tokio::time::timeout(3 * WAIT, told).await;
+        told.expect("the listener's delay never came").unwrap();
+    }
+
+    let track = |name: &str, body_hz, last_hz| {
+        let path = dir.0.join(name);
+        write_track(&path, body_hz, last_hz);
+        path
+    };
+    h.enqueue(track("a.wav", 440.0, 880.0)).await.unwrap();
+    g.enqueue(track("b.wav", 550.0, 1_100.0)).await.unwrap();
+    h.enqueue(track("c.wav", 660.0, 1_320.0)).await.unwrap();
+    wait_within(h.room(), 6 * WAIT, |st| {
+        st.queue.is_empty() && st.next_queue_id == 3
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for s in [late, g, h] {
+        s.close().await;
+    }
+
+    // The tone that is loudest in each window of 10 ms, if one sounds.
+    const WINDOW_MS: usize = 10;
+    let left = wavcheck::read(&wav).left();
+    let window = (WINDOW_MS as f64 * wavcheck::RATE / 1_000.0) as usize;
+    let sounds = |part: &[f32], hz: f64| {
+        let w = std::f64::consts::TAU * hz / wavcheck::RATE;
+        let (re, im) = part
+            .iter()
+            .enumerate()
+            .fold((0.0, 0.0), |(re, im), (i, s)| {
+                let (sin, cos) = (w * i as f64).sin_cos();
+                (re + f64::from(*s) * cos, im + f64::from(*s) * sin)
+            });
+        2.0 * f64::hypot(re, im) / part.len() as f64
+    };
+    let heard: Vec<Option<f64>> = left
+        .chunks_exact(window)
+        .map(|part| {
+            [440.0, 880.0, 550.0, 1_100.0, 660.0, 1_320.0]
+                .map(|hz| (sounds(part, hz), hz))
+                .into_iter()
+                .max_by(|a, b| a.0.total_cmp(&b.0))
+                .filter(|(level, _)| *level > 0.05)
+                .map(|(_, hz)| hz)
+        })
+        .collect();
+    for (last_hz, next_hz) in [(880.0, 550.0), (1_100.0, 660.0)] {
+        // Ten windows in a row, so the edge of another tone does not count as the next track.
+        let next = heard
+            .windows(10)
+            .position(|w| w.iter().all(|hz| *hz == Some(next_hz)))
+            .expect("the next track never sounded");
+        let burst = heard[..next]
+            .iter()
+            .filter(|hz| **hz == Some(last_hz))
+            .count()
+            * WINDOW_MS;
+        println!("{burst} ms of the {last_hz} Hz burst before {next_hz} Hz");
+        // With a wait of 250 ms the listener loses the last 300 ms, which is all of the burst. A
+        // listener whose first packet came 160 ms late loses at most 110 ms of it.
+        assert!(burst >= 100, "{burst} ms of the burst at {last_hz} Hz");
+    }
 }
 
 #[tokio::test]

@@ -115,6 +115,28 @@ pub(crate) fn apply_stage_level(app: &AppHandle) {
     });
 }
 
+/// How this member hears the room, as Settings under Network says.
+pub(crate) fn apply_network(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        if let Some(a) = state.0.lock().await.as_ref() {
+            set_network(
+                &app.state::<crate::settings::SettingsStore>().get(),
+                &a.session,
+            );
+        }
+    });
+}
+
+/// Only Linux can silence the shared player so far. Elsewhere the switch stays off whatever the
+/// file says, or the player and its copy would sound together at the start of each share.
+fn set_network(saved: &crate::settings::Settings, session: &Session) {
+    let on = saved.hear_with_room && cfg!(target_os = "linux");
+    session.set_hear_with_room(on, saved.nudge_ms.into());
+    session.set_buffer(saved.buffer);
+}
+
 /// Shows the room the saved avatar, when it differs from the one this member last sent. Like
 /// [`apply_default_gain`], it runs on its own and reads the setting once it holds the room.
 pub(crate) fn apply_avatar(app: &AppHandle) {
@@ -546,6 +568,7 @@ async fn enter(
     let saved = app.state::<crate::settings::SettingsStore>().get();
     session.set_default_gain(saved.gain());
     session.set_stage_gain(saved.stage_gain());
+    set_network(&saved, &session);
     // A guest's join may have waited on its knock while Settings changed the alien. The slot was
     // empty then, so `apply_avatar` found no room to tell.
     if session.room().avatar() != saved.avatar {
@@ -577,6 +600,7 @@ async fn enter(
     tasks.push(crate::presence::follow(app, &session));
     tasks.push(crate::lasers::forward(app, &session));
     tasks.push(crate::latency::forward(app, &session));
+    tasks.push(crate::hearing::forward(app, &session));
     // A pending invite link lapses once the app is in a room.
     app.state::<crate::invite_link::Links>().clear();
     *slot = Some(Active {
@@ -1072,6 +1096,7 @@ pub struct Resumed {
     show_playing: Vec<crate::playing::ShowView>,
     /// How far each share has played, as of now.
     progress: Vec<crate::progress::ProgressView>,
+    hearing: crate::hearing::HearView,
 }
 
 #[tauri::command]
@@ -1107,6 +1132,7 @@ fn resumed(a: &Active) -> Resumed {
         playing: Vec::new(),
         show_playing: crate::playing::status(&a.watcher),
         progress: crate::progress::views(&s.room().progress().borrow()),
+        hearing: (&*s.hear_with_room().borrow()).into(),
     }
 }
 
@@ -2028,6 +2054,21 @@ pub async fn set_stage_level(
     settings.stage_level = u32::from(level);
     store.set(settings)?;
     apply_stage_level(&app);
+    Ok(())
+}
+
+/// Moves what this member hears of the stage, in ms, and keeps it in settings. A command of its
+/// own, like [`set_stage_level`], because the slider sends it while it moves.
+#[tauri::command]
+pub async fn set_nudge(
+    app: AppHandle,
+    store: State<'_, crate::settings::SettingsStore>,
+    ms: crate::settings::Nudge,
+) -> Res<()> {
+    let mut settings = store.get();
+    settings.nudge_ms = ms;
+    store.set(settings)?;
+    apply_network(&app);
     Ok(())
 }
 

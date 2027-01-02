@@ -1,12 +1,13 @@
 // The categories Settings shows, in order, and the rules for moving between them. Pure: no Svelte
 // and no DOM, so the tests run under node.
 
-export const CATEGORIES = ["profile", "audio", "rooms", "library", "appearance", "discord", "about"] as const;
+export const CATEGORIES = ["profile", "audio", "network", "rooms", "library", "appearance", "discord", "about"] as const;
 export type Category = (typeof CATEGORIES)[number];
 
 export const LABEL: Record<Category, string> = {
   profile: "Profile",
   audio: "Audio",
+  network: "Network",
   rooms: "Rooms",
   library: "Library",
   appearance: "Appearance",

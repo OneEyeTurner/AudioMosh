@@ -25,6 +25,8 @@
   import SharingSettings from "./SharingSettings.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
   import YouTubeSettings from "./YouTubeSettings.svelte";
+  import NetworkSettings from "./NetworkSettings.svelte";
+  import { networkView } from "./network";
   import MyMenuAlien from "./MyMenuAlien.svelte";
 
   let dlg: HTMLDialogElement;
@@ -33,6 +35,7 @@
   const ICON: Record<Category, ComponentProps<typeof Icon>["name"]> = {
     profile: "user",
     audio: "speaker",
+    network: "network",
     rooms: "users",
     library: "library",
     appearance: "palette",
@@ -162,6 +165,17 @@
 
       <div class="panel" role="tabpanel" id="settings-panel-audio" aria-labelledby="settings-tab-audio" data-testid="settings-panel-audio" hidden={tab !== "audio"}>
         {#if store.settingsReady}<AudioSettings />{:else}{@render loading()}{/if}
+      </div>
+
+      <div class="panel" role="tabpanel" id="settings-panel-network" aria-labelledby="settings-tab-network" data-testid="settings-panel-network" hidden={tab !== "network"}>
+        {#if store.settingsReady}
+          <NetworkSettings
+            view={networkView(store.settings, store.os, store.hearing)}
+            onhear={(hearWithRoom) => void store.saveSettings({ hearWithRoom })}
+            onnudge={store.nudge}
+            onbuffer={(buffer) => void store.saveSettings({ buffer })}
+          />
+        {:else}{@render loading()}{/if}
       </div>
 
       <div class="panel" role="tabpanel" id="settings-panel-rooms" aria-labelledby="settings-tab-rooms" data-testid="settings-panel-rooms" hidden={tab !== "rooms"}>

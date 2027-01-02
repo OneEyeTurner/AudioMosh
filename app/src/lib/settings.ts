@@ -7,6 +7,7 @@ import type { Avatar } from "./avatar";
 import type { MarkId, OthersMarks } from "./marks";
 import type { Saucer } from "./saucer.ts";
 import type { BarStyle } from "./bars";
+import type { BufferChoice } from "./network";
 import { preset, type PresetId } from "./turns.ts";
 import type { Visual } from "./visuals.ts";
 import { DEFAULT_TEMPERAMENT, DEFAULT_TINT, type Temperament, type Tint } from "./feelings.ts";
@@ -149,6 +150,12 @@ export interface Settings {
   chatHandOnly: boolean;
   youtubeSignIn: boolean;
   youtubeBrowser: BrowserId;
+  /** "Hear it with the room". Off by default. These three are on this device only, never sent to
+   * the room. */
+  hearWithRoom: boolean;
+  /** How far I move what I hear of the stage, in ms: -100 to 400 in steps of 10. */
+  nudgeMs: number;
+  buffer: BufferChoice;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -207,6 +214,9 @@ export const DEFAULT_SETTINGS: Settings = {
   chatHandOnly: false,
   youtubeSignIn: false,
   youtubeBrowser: "firefox",
+  hearWithRoom: false,
+  nudgeMs: 0,
+  buffer: "balanced",
 };
 
 /** Whether the profile gets the Join button: your own choice if you made one, else on while you

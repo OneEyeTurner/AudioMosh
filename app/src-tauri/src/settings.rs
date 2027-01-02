@@ -9,6 +9,7 @@ use std::sync::Mutex;
 
 use mosh_core::avatar::{AVATAR_BYTES, Avatar};
 use mosh_core::chatter::Chatter;
+use mosh_core::latency::Buffer;
 use mosh_core::look::{Look, MAX_LOOK_BYTES};
 use mosh_core::looks::{Laser, Looks};
 use mosh_core::mark::StageMark;
@@ -16,6 +17,7 @@ use mosh_core::saucer::{Saucer, SaucerLook};
 use mosh_core::temper::{Finish, Step, Temperament, Tint, TintColor};
 use mosh_core::turns::MAX_BLOCK_SLOTS;
 use mosh_core::wire::{MAX_TURN_MS, MIN_TURN_MS, valid_name};
+use mosh_engine::NUDGE_MS;
 use mosh_engine::fetch::Browser;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -143,6 +145,29 @@ fn said<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
+}
+
+/// How far this member moves what it hears of the stage, in ms: a whole number of
+/// [`Nudge::STEP_MS`] within [`NUDGE_MS`]. Any other number reads as the nearest one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "f64", into = "i16")]
+pub struct Nudge(i16);
+
+impl Nudge {
+    const STEP_MS: f64 = 10.0;
+}
+
+impl From<f64> for Nudge {
+    fn from(ms: f64) -> Self {
+        let stepped = (ms / Self::STEP_MS).round() * Self::STEP_MS;
+        Nudge(stepped.clamp((*NUDGE_MS.start()).into(), (*NUDGE_MS.end()).into()) as i16)
+    }
+}
+
+impl From<Nudge> for i16 {
+    fn from(nudge: Nudge) -> i16 {
+        nudge.0
+    }
 }
 
 /// Which look the stage card shows. `Bars` means the style in `Settings::stage_bars`; the others
@@ -296,6 +321,13 @@ pub struct Settings {
     pub chat_hand_only: bool,
     pub youtube_sign_in: bool,
     pub youtube_browser: Browser,
+    /// "Hear it with the room": while an app I share is on stage, I hear it when my friends do.
+    /// Like `nudge_ms` and `buffer`, this device's choice only, never on the wire, and a field of
+    /// its own, so older builds ignore it. Off by default.
+    pub hear_with_room: bool,
+    pub nudge_ms: Nudge,
+    /// How much of the music is buffered before it plays here.
+    pub buffer: Buffer,
 }
 
 impl Settings {
@@ -359,6 +391,9 @@ impl Default for Settings {
             chat_hand_only: false,
             youtube_sign_in: false,
             youtube_browser: Browser::Firefox,
+            hear_with_room: false,
+            nudge_ms: Nudge::default(),
+            buffer: Buffer::default(),
         }
     }
 }
@@ -758,6 +793,9 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         youtube_sign_in: saved_browser.is_some()
             && field(&obj, "youtubeSignIn", |_: &bool| true).unwrap_or(d.youtube_sign_in),
         youtube_browser: saved_browser.unwrap_or(d.youtube_browser),
+        hear_with_room: field(&obj, "hearWithRoom", |_: &bool| true).unwrap_or(d.hear_with_room),
+        nudge_ms: field(&obj, "nudgeMs", |_: &Nudge| true).unwrap_or(d.nudge_ms),
+        buffer: field(&obj, "buffer", |_: &Buffer| true).unwrap_or(d.buffer),
     };
     settings.normalize_join();
     Some(Loaded {
@@ -956,6 +994,7 @@ pub async fn set_settings(
     let saved = store.set(settings)?;
     crate::commands::apply_default_gain(&app);
     crate::commands::apply_stage_level(&app);
+    crate::commands::apply_network(&app);
     crate::commands::apply_avatar(&app);
     crate::commands::apply_looks(&app);
     crate::commands::apply_room_control(&app);
@@ -975,6 +1014,7 @@ pub async fn reset_settings(app: AppHandle, store: State<'_, SettingsStore>) -> 
     let saved = store.set(Settings::fresh(rand::random()))?;
     crate::commands::apply_default_gain(&app);
     crate::commands::apply_stage_level(&app);
+    crate::commands::apply_network(&app);
     crate::commands::apply_avatar(&app);
     crate::commands::apply_looks(&app);
     crate::commands::apply_room_control(&app);
@@ -1108,6 +1148,9 @@ mod tests {
             chat_hand_only: true,
             youtube_sign_in: true,
             youtube_browser: Browser::Chrome,
+            hear_with_room: true,
+            nudge_ms: Nudge(-60),
+            buffer: Buffer::Smooth,
         }
     }
 
@@ -1333,6 +1376,51 @@ mod tests {
         assert!(!parse("{}").unwrap().room_control);
         assert!(!parse(r#"{"roomControl":"yes"}"#).unwrap().room_control);
         assert!(parse(r#"{"roomControl":true}"#).unwrap().room_control);
+    }
+
+    #[test]
+    fn each_network_field_reads_on_its_own_and_a_bad_one_takes_its_default() {
+        let read = |json: &str| {
+            let s = parse(json).unwrap();
+            (s.hear_with_room, i16::from(s.nudge_ms), s.buffer)
+        };
+        let default = (false, 0, Buffer::Balanced);
+        assert_eq!(read("{}"), default);
+        assert_eq!(read(V040), default);
+        assert_eq!(
+            read(r#"{"hearWithRoom":true,"nudgeMs":250,"buffer":"low"}"#),
+            (true, 250, Buffer::Low)
+        );
+        assert_eq!(
+            read(r#"{"hearWithRoom":"yes","nudgeMs":"250","buffer":"smooth"}"#),
+            (false, 0, Buffer::Smooth)
+        );
+        assert_eq!(
+            read(r#"{"hearWithRoom":1,"nudgeMs":40,"buffer":"adaptive"}"#),
+            (false, 40, Buffer::Balanced)
+        );
+        assert_eq!(read(r#"{"nudgeMs":null,"buffer":7}"#), default);
+    }
+
+    #[test]
+    fn a_nudge_off_its_range_or_steps_becomes_the_nearest_one() {
+        for (given, want) in [
+            ("-100", -100),
+            ("400", 400),
+            ("-101", -100),
+            ("1e300", 400),
+            ("-40000", -100),
+            ("254", 250),
+            ("255", 260),
+            ("-14.9", -10),
+            ("4", 0),
+        ] {
+            let file = parse(&format!(r#"{{"nudgeMs":{given}}}"#)).unwrap();
+            assert_eq!(i16::from(file.nudge_ms), want, "{given} in a file");
+            let sent: Nudge = serde_json::from_str(given).unwrap();
+            assert_eq!(i16::from(sent), want, "{given} from the page");
+        }
+        assert_eq!(serde_json::to_string(&Nudge(-60)).unwrap(), "-60");
     }
 
     #[test]

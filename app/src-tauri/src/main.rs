@@ -11,6 +11,7 @@ mod files;
 mod friends;
 mod friends_door;
 mod handoff;
+mod hearing;
 mod invite_link;
 mod invites;
 mod lasers;
@@ -87,6 +88,7 @@ macro_rules! handler {
             commands::share,
             commands::stop_share,
             commands::set_stage_level,
+            commands::set_nudge,
             commands::set_output,
             commands::room_intent,
             commands::press,

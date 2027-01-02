@@ -26,6 +26,7 @@
     trash: "M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13",
     warning: "M12 3l10 18H2z M12 10v5 M12 18v.01",
     speaker: "M4 9v6h4l5 4V5L8 9z M16 9a4 4 0 0 1 0 6 M19 6a8 8 0 0 1 0 12",
+    network: "M5 20v-4 M10 20v-8 M15 20V8 M20 20V4",
     plus: "M12 5v14 M5 12h14",
     minus: "M5 12h14",
     sliders: "M4 6h9 M17 6h3 M4 12h3 M11 12h9 M4 18h11 M19 18h1 M15 4v4 M9 10v4 M17 16v4",

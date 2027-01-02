@@ -177,5 +177,8 @@
   "aliensOffControls": false,
   "chatHandOnly": true,
   "youtubeSignIn": true,
-  "youtubeBrowser": "chrome"
+  "youtubeBrowser": "chrome",
+  "hearWithRoom": true,
+  "nudgeMs": -60,
+  "buffer": "smooth"
 }

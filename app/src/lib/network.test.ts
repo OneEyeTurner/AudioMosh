@@ -2,7 +2,7 @@
 // syntax and imports with the .ts extension.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BUFFERS, clampNudge, hearLine, nudgeText, pathText, pctText } from "./network.ts";
+import { BUFFERS, hearLine, networkView, nudgeText, pathText, pctText, switchDisabled } from "./network.ts";
 
 test("the line under the switch says the delay, the wait or the reason", () => {
   assert.equal(hearLine(false, { kind: "idle" }), "");
@@ -12,13 +12,36 @@ test("the line under the switch says the delay, the wait or the reason", () => {
   assert.match(hearLine(true, { kind: "blocked", why: "discordShare" }), /Discord screen share/);
 });
 
-test("a nudge reads as later or earlier and stays on its steps", () => {
+test("a reason with no sentence of its own says what you hear and how to try again", () => {
+  assert.equal(hearLine(true, { kind: "blocked", why: "failed" }), "AudioMosh could not quiet your player, so you hear it as usual. To try again, turn this off and on.");
+  assert.equal(hearLine(true, { kind: "blocked", why: "noSound" }), "Waiting for sound to play back. Until then you hear your player as usual.");
+});
+
+test("Windows and macOS say so from the start and disable the switch", () => {
+  const s = { hearWithRoom: false, nudgeMs: 0, buffer: "balanced" };
+  for (const [os, line] of [["windows", "Not on Windows yet."], ["macos", "Not on macOS yet."]]) {
+    const { status } = networkView(s, os, { kind: "idle" });
+    assert.ok(switchDisabled(status), os);
+    assert.equal(hearLine(false, status), line);
+  }
+  for (const os of ["linux", ""]) assert.ok(!switchDisabled(networkView(s, os, { kind: "idle" }).status), os);
+  // Off and on is the way to try again, so a reason that can pass leaves the switch working.
+  for (const why of ["discordShare", "cannotMove", "notAnApp", "noSound", "failed"]) assert.ok(!switchDisabled({ kind: "blocked", why }), why);
+});
+
+test("a negative nudge is at the floor unless my own late copy has delay to give", () => {
+  const floor = (nudgeMs, heard) => networkView({ hearWithRoom: true, nudgeMs, buffer: "low" }, "linux", heard).atFloor;
+  assert.equal(floor(-10, { kind: "idle" }), true);
+  assert.equal(floor(0, { kind: "idle" }), false);
+  assert.equal(floor(200, { kind: "idle" }), false);
+  assert.equal(floor(-50, { kind: "on", heardMs: 270, atFloor: false }), false);
+  assert.equal(floor(-100, { kind: "on", heardMs: 200, atFloor: true }), true);
+});
+
+test("a nudge reads as later or earlier", () => {
   assert.equal(nudgeText(0), "No nudge");
   assert.equal(nudgeText(250), "250 ms later");
   assert.equal(nudgeText(-40), "40 ms earlier");
-  assert.equal(clampNudge(254), 250);
-  assert.equal(clampNudge(900), 400);
-  assert.equal(clampNudge(-500), -100);
 });
 
 test("the buffer choices keep today's 200 ms as Balanced", () => {
