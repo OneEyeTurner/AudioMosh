@@ -70,10 +70,12 @@ Apple documents that a tap keeps capturing in both muted modes, and that `mutedW
 - **Two owners of one flag.** The hand-off's `unmute` clears every mute it does not know as the user's. If the hand-off and the monitor both held the tap's mute, the hand-off's unmute would bring the dry music back under the monitor. So the tap keeps two reasons for its mute and unmutes only when both are gone.
 - The ignored live test `mutes_the_tap_of_a_shared_app_and_still_hears_it` (`control/macos.rs`) exists and asks for more than half the level. The macOS PR runs it first and tightens it to 1 dB.
 
-Unproven, for the owner's Mac:
+Unproven, for the owner's Mac. A dev build tests both in Settings, About, with no toolchain (`hear-with-room/hand-check-macos.md`, `silencing::tap`):
 
-- `kill -9` during a muted share. One project reports the tapped app stays silent until it restarts its audio. A comment at `crates/mosh-audio/src/capture/macos/hal.rs:332` says a crash cannot leave the app muted. One of them is wrong.
-- Without the capture permission a tap mutes the app and delivers zeros. The switch must see non-zero samples before it mutes.
+- **Test silencing on this Mac.** Does the player go silent while the tap holds its level? No property tells what the speakers play, so the owner answers that part.
+- **Test a crash while silenced.** `kill -9` during a muted share, which the app does to itself. One project reports the tapped app stays silent until it restarts its audio. Apple says nothing.
+
+Without the capture permission a tap mutes the app and delivers zeros. The switch must see non-zero samples before it mutes, as the test does.
 
 ### Windows: a session volume near zero
 

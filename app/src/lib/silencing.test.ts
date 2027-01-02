@@ -3,13 +3,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { SAYS } from "../../stories/fixtures/silencing.ts";
+import { CAME_BACK, SAYS, STAYED_SILENT, TAP_SAYS } from "../../stories/fixtures/silencing.ts";
 import { stopUntilEnded } from "./silencing.ts";
 
+const source = (path: string) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
+
 test("the stories show the sentence Rust says for each verdict", () => {
-  const rust = readFileSync(new URL("../../../crates/mosh-audio/src/silencing.rs", import.meta.url), "utf8");
-  const says = [...rust.matchAll(/Verdict::(\w+) => \{\s*"([^"]+)"/g)].map(([, name, text]) => [name[0].toLowerCase() + name.slice(1), text]);
-  assert.deepEqual(Object.fromEntries(says), SAYS);
+  for (const [path, says] of [["silencing.rs", SAYS], ["silencing/tap.rs", TAP_SAYS]] as const) {
+    const rust = [...source(`crates/mosh-audio/src/${path}`).matchAll(/Verdict::(\w+) => \{\s*"([^"]+)"/g)].map(([, name, text]) => [name[0].toLowerCase() + name.slice(1), text]);
+    assert.deepEqual(Object.fromEntries(rust), says);
+  }
+});
+
+test("the stories show what Rust says to each answer about a crash", () => {
+  const rust = source("app/src-tauri/src/silencing/tap.rs");
+  for (const says of [CAME_BACK, STAYED_SILENT]) assert.ok(rust.includes(`"${says}"`), says);
 });
 
 test("a Stop clicked before the backend began the test still stops it", async () => {

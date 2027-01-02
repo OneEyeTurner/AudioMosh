@@ -149,6 +149,22 @@ pub fn status_text(status: i32) -> String {
     }
 }
 
+/// How an output device is connected, for the log. Apple's codes are four characters.
+pub fn transport_text(transport: u32) -> String {
+    match &transport.to_be_bytes() {
+        b"bltn" => "built-in".into(),
+        b"blue" | b"blea" => "Bluetooth".into(),
+        b"usb " => "USB".into(),
+        b"hdmi" => "HDMI".into(),
+        b"dprt" => "DisplayPort".into(),
+        b"airp" => "AirPlay".into(),
+        b"thun" => "Thunderbolt".into(),
+        b"virt" => "virtual".into(),
+        b"grup" => "aggregate".into(),
+        _ => status_text(transport as i32),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,6 +344,19 @@ mod tests {
             "'nope' (1852797029)"
         );
         assert_eq!(status_text(-50), "-50");
+    }
+
+    #[test]
+    fn a_transport_type_reads_as_a_word_or_as_its_code() {
+        for (code, word) in [
+            (b"bltn", "built-in"),
+            (b"blea", "Bluetooth"),
+            (b"usb ", "USB"),
+        ] {
+            assert_eq!(transport_text(u32::from_be_bytes(*code)), word);
+        }
+        assert_eq!(transport_text(0), "0");
+        assert!(transport_text(u32::from_be_bytes(*b"1394")).contains("'1394'"));
     }
 
     #[test]

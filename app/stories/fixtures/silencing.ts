@@ -1,8 +1,8 @@
-import type { SilencingVerdict } from "../../src/lib/silencing";
+import type { TapVerdict, VolumeVerdict } from "../../src/lib/silencing";
 
 /** What Rust says for each verdict (`Verdict::says` in `crates/mosh-audio/src/silencing.rs`).
  * `silencing.test.ts` checks the two agree. */
-export const SAYS: Record<SilencingVerdict, string> = {
+export const SAYS: Record<VolumeVerdict, string> = {
   works: "Silencing works on this PC. AudioMosh turned the player down to almost nothing and still heard it at its full level.",
   worksSpeakersUnread: "Silencing looks right on this PC, but AudioMosh could not measure your speakers. Write down whether the player went almost silent.",
   speakersLoud: "AudioMosh heard the player right, but your speakers did not go quiet. Another app may have been playing. Close it and test again.",
@@ -13,3 +13,19 @@ export const SAYS: Record<SilencingVerdict, string> = {
   songChanged: "The music got much louder or quieter during the test, so the test cannot tell. Pick a song with a steady level and test again.",
   unclear: "The numbers fit neither answer. Send the log, and test again with another song if you can.",
 };
+
+/** The same for a Mac (`crates/mosh-audio/src/silencing/tap.rs`). */
+export const TAP_SAYS: Record<TapVerdict, string> = {
+  works: "Silencing works on this Mac. The player went silent at your speakers and AudioMosh still heard it at its full level.",
+  staysSilent: "The player went silent and did not come back. Quit AudioMosh. If the player is still silent, quit it too and open it again. Then send the log.",
+  notSilenced: "AudioMosh asked macOS to silence the player, and you still heard it. Close other apps that play sound and test again, or try another player.",
+  tapLost: "AudioMosh stopped hearing the player while it was silenced. Silencing does not work on this Mac yet.",
+  noSound: "AudioMosh heard nothing from that app, so it did not silence it. If the music is playing, macOS does not let AudioMosh record audio yet. Turn AudioMosh on in System Settings, Privacy & Security, Screen & System Audio Recording. Then test again.",
+  tooQuiet: "The music was too quiet or paused to tell. Play something louder and test again.",
+  songChanged: "The music got much louder or quieter during the test, so the test cannot tell. Pick a song with a steady level and test again.",
+  unclear: "The numbers fit no answer. Send the log, and test again with another song if you can.",
+};
+
+/** What Rust says to each answer about a crash (`came_back` in the app's `silencing/tap.rs`). */
+export const CAME_BACK = "Good. The player comes back by itself when AudioMosh crashes, so there is nothing to repair. Send us the log.";
+export const STAYED_SILENT = "Thank you, that is what we needed to know. If the player is still silent, pause it and play again. If that does not help, quit the player and open it again. Then send us the log.";

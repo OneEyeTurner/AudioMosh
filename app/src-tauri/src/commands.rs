@@ -421,8 +421,10 @@ pub struct AppInfoView {
     handoff: SupportByKind,
     /// Whether this build can show AudioMosh on a Discord profile.
     discord_presence: bool,
-    /// Whether Settings offers "Test silencing on this PC".
-    silencing_test: bool,
+    /// Which silencing test Settings offers, if any.
+    silencing_test: Option<crate::silencing::Offer>,
+    /// The player that was muted when AudioMosh died, until the person says how it fared.
+    silencing_left: Option<String>,
     /// A debug build that an e2e script drives: the sky then takes the journey's events.
     e2e: bool,
     youtube_browsers: Vec<BrowserView>,
@@ -456,7 +458,11 @@ fn os() -> &'static str {
 }
 
 #[tauri::command]
-pub async fn app_info(app: AppHandle) -> Res<AppInfoView> {
+pub async fn app_info(
+    app: AppHandle,
+    taps: State<'_, crate::silencing::tap::TapTest>,
+) -> Res<AppInfoView> {
+    let silencing_test = crate::silencing::offer(&app);
     let user = std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))
         .unwrap_or_default();
@@ -471,7 +477,8 @@ pub async fn app_info(app: AppHandle) -> Res<AppInfoView> {
         discord_share: blocking(capture::discord_share_active).await?,
         handoff: handoff::support(),
         discord_presence: crate::presence::available(),
-        silencing_test: crate::silencing::available(&app),
+        silencing_test,
+        silencing_left: silencing_test.and_then(|_| taps.left()),
         e2e: cfg!(debug_assertions)
             && std::env::var_os("MOSH_E2E_SCRIPT").is_some_and(|s| !s.is_empty()),
         youtube_browsers: youtube_browsers(),
@@ -1572,7 +1579,7 @@ pub enum ShareSpec {
 /// An app as the share sheet lists it. `binary` is `None` when the system names none.
 #[derive(Deserialize)]
 pub struct AppPick {
-    name: String,
+    pub(crate) name: String,
     binary: Option<String>,
 }
 

@@ -139,6 +139,9 @@ macro_rules! handler {
             log::show_log,
             silencing::test_silencing,
             silencing::stop_silencing_test,
+            silencing::answer_silencing_test,
+            silencing::crash_while_silencing,
+            silencing::answer_silencing_crash,
             discord::commands::discord_account,
             discord::commands::discord_sign_in,
             discord::commands::discord_cancel_sign_in,
@@ -299,7 +302,7 @@ fn main() {
                             let _ = tokio::time::timeout(PRESENCE_WAIT, p.close()).await;
                         }
                     };
-                    // A player the test turned down gets its volume back.
+                    // A player the test silenced gets its sound back.
                     let volume = async {
                         if let Some(s) = silencing {
                             let _ = tokio::time::timeout(EXIT_WAIT, s.stop()).await;

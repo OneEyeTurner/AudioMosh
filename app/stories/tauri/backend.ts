@@ -5,7 +5,7 @@ import { action } from "storybook/actions";
 import type { Intent } from "../../src/lib/api";
 import type { FriendInviteView, InviteFriendsView } from "../../src/lib/friendInvites";
 import { BARS } from "../../src/lib/levels";
-import { SAYS } from "../fixtures/silencing";
+import { CAME_BACK, SAYS, STAYED_SILENT, TAP_SAYS } from "../fixtures/silencing";
 import { defaultWorld, type World } from "../fixtures/world";
 
 export let world: World = defaultWorld();
@@ -244,7 +244,10 @@ const commands: Record<string, (args: Args) => unknown> = {
   reset_settings: () => (world.settings = defaultWorld().settings),
   open_page: () => {},
   show_log: () => {},
-  test_silencing: () => ({ verdict: "works", says: SAYS.works }),
+  test_silencing: () => (world.info.silencingTest === "macos" ? { kind: "ask" } : { kind: "done", verdict: "works", says: SAYS.works }),
+  answer_silencing_test: () => ({ kind: "done", verdict: "works", says: TAP_SAYS.works }),
+  crash_while_silencing: () => new Promise(() => {}),
+  answer_silencing_crash: (a) => (a.back ? CAME_BACK : STAYED_SILENT),
   stop_silencing_test: () => {},
   say: () => {},
   temper_preview: () => ({ shares: { excited: 0.4, chill: 0.3, smug: 0.2, weird: 0.1 }, line: { text: "New song! Recalibrating my antennae.", feeling: "excited" } }),

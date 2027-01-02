@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { store } from "./lib/store.svelte";
   import { ZOOM, resolveMotion, resolveTheme } from "./lib/appearance";
@@ -12,6 +12,7 @@
   import { setMenu } from "./lib/api";
   import { openMenu } from "./lib/lasers";
   import { favorites } from "./lib/favorites.svelte";
+  import { silencing } from "./lib/silencing.svelte";
   import Backdrop from "./lib/Backdrop.svelte";
   import FavoritesPanel from "./lib/FavoritesPanel.svelte";
   import LibraryPanel from "./lib/LibraryPanel.svelte";
@@ -36,6 +37,11 @@
       lightQuery.removeEventListener("change", onLight);
       reduceQuery.removeEventListener("change", onReduce);
     };
+  });
+  // AudioMosh died while the silencing test had a player muted: ask how the player fared.
+  const silenced = $derived(store.appInfo?.silencingLeft);
+  $effect(() => {
+    if (silenced) untrack(() => silencing.relaunched(silenced));
   });
   // The room's look: the ground the backdrop paints, and the color tokens that sit on it. With Album
   // art off, or no cover on stage, it is the default ground.

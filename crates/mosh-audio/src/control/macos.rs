@@ -11,8 +11,8 @@
 //! MutedWhenTapped` keeps them off the speakers while AudioMosh reads the tap. So the stream the
 //! mixer rules mute is the share's tap, which the capture lists while it runs
 //! (`capture::macos::taps`). The tap still hands the app's audio over, so a friend on 0.4.0 who
-//! listens in Mix or Solo keeps hearing it. The mute ends with the tap, crash and `kill -9`
-//! included, so no mute outlives AudioMosh and repair has nothing to do.
+//! listens in Mix or Solo keeps hearing it. The mute ends with the tap, so repair has
+//! nothing to do. That a crash ends it too is expected and unproven (`silencing::tap::crash`).
 
 use std::cell::RefCell;
 use std::time::Duration;

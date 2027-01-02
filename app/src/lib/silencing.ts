@@ -1,18 +1,38 @@
-// "Test silencing on this PC" in Settings, About: the states it can be in. Only a dev build on
-// Windows shows it. `silencing.rs` runs the test.
+// "Test silencing" in Settings, About: the states it can be in. Only a dev build on Windows or
+// macOS shows it. `silencing.rs` runs the test.
 
-/** As `mosh_audio::silencing::Verdict` names them. */
-export type SilencingVerdict = "works" | "worksSpeakersUnread" | "speakersLoud" | "beforeVolume" | "didNotTake" | "undoOff" | "tooQuiet" | "songChanged" | "unclear";
+/** As `silencing::Offer` names them. An older macOS gets the button and the reason it is off. */
+export type SilencingOffer = "windows" | "macos" | "macosTooOld";
+
+/** As `mosh_audio::silencing::Verdict` names them: the Windows test. */
+export type VolumeVerdict = "works" | "worksSpeakersUnread" | "speakersLoud" | "beforeVolume" | "didNotTake" | "undoOff" | "tooQuiet" | "songChanged" | "unclear";
+/** As `mosh_audio::silencing::tap::Verdict` names them: the macOS test. */
+export type TapVerdict = "works" | "staysSilent" | "notSilenced" | "tapLost" | "noSound" | "tooQuiet" | "songChanged" | "unclear";
 
 /** What the test found, and the sentence for it, which Rust writes and logs too. */
-export interface SilencingResult { verdict: SilencingVerdict; says: string }
+export interface SilencingResult { verdict: VolumeVerdict | TapVerdict; says: string }
+/** `ask`: only the person can say whether the player went silent. */
+export type SilencingOutcome = ({ kind: "done" } & SilencingResult) | { kind: "ask" };
+
+/** The answer to "Did the music go silent?": yes and it is back, no, or yes and it is still
+ * silent. */
+export type Heard = "silence" | "music" | "stillSilent";
+
+/** `crash` is macOS only: it kills AudioMosh while the player is silenced. */
+export type SilencingKind = "mute" | "crash";
 
 export type SilencingView =
   | { kind: "idle" }
   /** It says what it will do and lets the person pick a player. Nothing has changed yet. */
-  | { kind: "explaining" }
-  | { kind: "running"; app: string; stopping: boolean }
+  | { kind: "explaining"; test: SilencingKind }
+  | { kind: "running"; test: SilencingKind; app: string; stopping: boolean }
+  /** The player has its sound back, and the verdict needs to know what the person heard. */
+  | { kind: "asking"; app: string }
   | ({ kind: "done"; app: string } & SilencingResult)
+  /** AudioMosh died in an earlier run while `app` was silenced. */
+  | { kind: "relaunched"; app: string }
+  /** What to do after that question. */
+  | { kind: "answered"; says: string }
   /** No verdict, and why. */
   | { kind: "failed"; says: string };
 

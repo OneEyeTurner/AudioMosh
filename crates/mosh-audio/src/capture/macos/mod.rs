@@ -9,6 +9,7 @@
 //! (`control::macos`).
 
 mod hal;
+pub(crate) mod probe;
 
 use super::convert::Convert;
 use super::macos_model as model;
