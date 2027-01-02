@@ -5,7 +5,7 @@ use std::net::Ipv4Addr;
 
 use iroh::RelayMode;
 use iroh::endpoint::presets;
-use mosh_core::friend::{HostTag, Invite, SeenRoom};
+use mosh_core::friend::{HostTag, Invite, MemberInvite, SeenRoom};
 use mosh_core::friend_invite::{INVITE_TTL_MS, Pending, Via};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::wire::MAX_MEMBERS;
@@ -845,6 +845,99 @@ async fn a_members_invite_with_no_code_left_says_so_and_drops_its_card() {
         "That invite is no longer good. Ask for a new one."
     );
     assert_eq!(me.rail.invite(&card), None);
+}
+
+/// Bix invited the app as a member of Cy's room, and now his app takes every ask and answers none.
+/// Returns the app, the invite, and word of each Fetch that reaches Bix.
+async fn invited_by_a_friend_who_went_quiet() -> (Me, Pending, mpsc::UnboundedReceiver<()>) {
+    let me = Me::new();
+    let bix = SecretKey::generate();
+    let quiet = iroh::Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .clear_ip_transports()
+        .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .secret_key(bix.clone())
+        .alpns(vec![ALPN.to_vec()])
+        .bind()
+        .await
+        .unwrap();
+    let at = hint(&quiet);
+    me.told.hints.lock().unwrap().insert(device_of(&bix), at);
+    me.sign_in().await;
+    me.befriend(&[(BIX, "Bix", &[device_of(&bix)])]).await;
+
+    let invite = MemberInvite {
+        host: HostTag::of(device(9), me.device()),
+        headcount: 2,
+        capacity: 16,
+    };
+    let pass = pass_for(BIX, device_of(&bix));
+    let frame = Msg::MemberInvite { pass, invite }.to_bytes();
+    let conn = quiet
+        .connect(dial(me.device(), &me.opens().await), ALPN)
+        .await
+        .unwrap();
+    let (mut send, _recv) = conn.open_bi().await.unwrap();
+    let len = (frame.len() as u16).to_be_bytes();
+    send.write_all(&len).await.unwrap();
+    send.write_all(&frame).await.unwrap();
+    send.finish().unwrap();
+    let card = card_of(&me, account(BIX)).await;
+    let invite = me.rail.invite(&card).unwrap();
+
+    let (tx, fetches) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(incoming) = quiet.accept().await {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let conn = incoming.await.ok()?;
+                let (_send, mut recv) = conn.accept_bi().await.ok()?;
+                let mut len = [0; 2];
+                recv.read_exact(&mut len).await.ok()?;
+                let mut frame = vec![0; u16::from_be_bytes(len).into()];
+                recv.read_exact(&mut frame).await.ok()?;
+                if let Ok(Msg::Fetch { .. }) = Msg::parse(&frame) {
+                    let _ = tx.send(());
+                }
+                conn.closed().await;
+                Some(())
+            });
+        }
+    });
+    (me, invite, fetches)
+}
+
+#[tokio::test]
+async fn a_friend_slow_to_give_the_code_delays_nothing_else_on_the_rail() {
+    let (me, invite, mut fetches) = invited_by_a_friend_who_went_quiet().await;
+    let handed = me.books_handed().await;
+    let rail = me.rail.clone();
+    let joining = tokio::spawn(async move { invite_ticket(&rail, &invite).await });
+    next(&mut fetches).await;
+
+    me.befriend(&[(BIX, "Bix", &[]), (CY, "Cy", &[])]).await;
+    assert!(!joining.is_finished(), "the rail was held for the fetch");
+    assert_eq!(me.books_handed().await, handed + 1);
+    assert!(me.rail.ticket_to_ask("00").await.is_none());
+    assert!(!joining.is_finished(), "the rail was held for the fetch");
+    joining.abort();
+}
+
+#[tokio::test]
+async fn signing_out_ends_a_join_that_waits_for_a_friends_code() {
+    let (me, invite, mut fetches) = invited_by_a_friend_who_went_quiet().await;
+    let rail = me.rail.clone();
+    let joining = tokio::spawn(async move { invite_ticket(&rail, &invite).await });
+    next(&mut fetches).await;
+
+    *me.told.pass.lock().unwrap() = None;
+    me.rail.reconcile().await;
+    assert!(me.rail.link().is_none());
+    assert_eq!(
+        joining.await.unwrap().unwrap_err(),
+        "That invite is no longer there."
+    );
 }
 
 #[tokio::test]
