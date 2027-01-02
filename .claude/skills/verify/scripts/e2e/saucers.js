@@ -46,22 +46,63 @@
     // A saucer with no showpiece cued or playing and no reaction: one with either may lean, lift or
     // turn its hull, even under reduced motion. A showpiece's cue sets `show` two beats before `data-move`.
     const calm = (el) => !el.classList.contains("show") && !el.dataset.move && !el.dataset.react;
+    // Stops the sky while `hold(true)`: a frame asked for waits until `hold(false)`, and a timer set
+    // from here on (the one that draws parked saucers) skips its ticks. A flying saucer turns edge-on
+    // in a few frames, and verify.sh takes its screenshot some time after a report, so only a held
+    // pose is the pose in the shot. The sky takes the wait as one long frame.
+    const hold = (() => {
+      const raf = window.requestAnimationFrame.bind(window), cancel = window.cancelAnimationFrame.bind(window);
+      const interval = window.setInterval.bind(window), asked = new Map();
+      let held = false, id = 1e9; // over the ids of the frames already asked for
+      const wait = (n) => raf((t) => {
+        if (held) return wait(n);
+        const cb = asked.get(n);
+        asked.delete(n);
+        cb?.(t);
+      });
+      window.requestAnimationFrame = (cb) => { asked.set(++id, cb); wait(id); return id; };
+      window.cancelAnimationFrame = (n) => { if (!asked.delete(n)) cancel(n); };
+      window.setInterval = (cb, ms, ...args) => interval(() => { if (!held) cb(...args); }, ms);
+      return (on) => { held = on; };
+    })();
+    // Whether a screenshot of this pose can show an alien in its seat. The dance's spin squeezes the
+    // ship to a line twice a turn: under 0.7 of its width the 7 px dot has too few solid pixels for
+    // seat.py. A flip near the top of the room swings the dome behind the header, or out of the window.
+    // The nod and the shake move the rider in its dome on purpose, so its seat is judged between them.
+    const SQUEEZE_MIN = 0.7, REST_UNITS = 1.5, REST_DEG = 2;
+    const readable = (el, rider, seat) => {
+      const scale = /scale\((-?[\d.]+)(?:, (-?[\d.]+))?\)/.exec(el.querySelector("svg.ship").style.transform);
+      if (!scale || Math.abs(scale[1] / (scale[2] ?? scale[1])) < SQUEEZE_MIN) return false;
+      const m = rider.parentElement.getCTM().inverse().multiply(rider.getCTM());
+      const at = seat.transform.baseVal.getItem(0).matrix, x = at.e + seat.x.baseVal.value + 13, y = at.f + seat.y.baseVal.value + 13;
+      if (Math.hypot(m.a * x + m.c * y + m.e - x, m.b * x + m.d * y + m.f - y) > REST_UNITS) return false;
+      if (Math.abs((Math.atan2(m.b, m.a) * 180) / Math.PI) > REST_DEG) return false;
+      const b = seat.getBoundingClientRect();
+      return [[b.left, b.top], [b.right, b.top], [b.left, b.bottom], [b.right, b.bottom]].every(([px, py]) => {
+        const over = document.elementFromPoint(px, py); // null out of the window
+        return over && !over.closest("header, .toasts");
+      });
+    };
     // Marks where `who`'s alien is drawn and where it belongs, in colors nothing else on screen
     // uses, and holds them while verify.sh screenshots t-seat-<phase>: a magenta dot at the centre
-    // of the alien's own SVG, and a green square around its seat, drawn last in the rider, over its
-    // arms. WebKit lays out HTML in a foreignObject where it belongs and may paint it elsewhere, so
-    // only the pixels tell. While it holds, dj's saucer flies over the others at full opacity, the
-    // sky lies over the page as it does with "Keep aliens off the controls" off, so no card covers
-    // the saucer, and the bubbles' layer and the dome's front glass hide, so nothing covers or fades the two. Waits up to 10 s for the pose `ready` asks for.
+    // of the alien's own SVG, and a green square around its seat, drawn in the dome outside the
+    // rider, so a rider off its seat leaves the square behind. WebKit lays out HTML in a
+    // foreignObject where it belongs and may paint it elsewhere, so only the pixels tell. Until the
+    // shot is taken, dj's saucer flies over the others at full opacity, the sky lies over the page as
+    // it does with "Keep aliens off the controls" off, so no card covers the saucer, and the bubbles'
+    // layer, the dome's front glass and the name tag, which a flip swings the dome behind, hide, so
+    // nothing covers or fades the two. Samples the saucer every 100 ms over up to 10 s of the sky's
+    // own time for the pose `ready` asks for, `readable` too, and holds the first such frame for the
+    // shot. `posed=false` says that none came.
     // With `out`, the rider is put out as at work in a menu (Saucer's `out`, which T's MENU step sees
-    // on mo), and verify.sh looks for the dot in the whole window: the empty dome shows no alien. A
-    // blue square drawn over the seat outside the rider shows that the dome itself is in the shot.
+    // on mo), and verify.sh looks for the dot in the whole window: the empty dome shows no alien, nor
+    // the green square, which the rider then carries. A blue square drawn over the seat outside the
+    // rider shows that the dome itself is in the shot.
+    const POSE_SKY_MS = 10000, POSE_CAP_MS = 20000;
     const pin = async (who, phase, ready, out = false) => {
-      await until(() => !!saucerOf(who) && ready(saucerOf(who)), 10000);
+      await until(() => !!saucerOf(who), 10000);
       const el = saucerOf(who), a = el?.querySelector("svg.alien"), g = el?.querySelector(".rider")?.firstElementChild;
       if (!a || !g) return report(`SEATSHOT phase=${phase} found=false`);
-      // As the pose was when pinned: it eases on while the shot is taken.
-      const tilt = tiltOf(el), move = el.dataset.move || "-", react = el.dataset.react || "-";
       const rect = (parent, attrs) => {
         const r = parent.appendChild(document.createElementNS("http://www.w3.org/2000/svg", "rect"));
         for (const [k, v] of Object.entries(attrs)) r.setAttribute(k, String(v));
@@ -72,26 +113,32 @@
       const rider = g.parentElement, seat = g.getAttribute("transform");
       const ring = (parent, color, transform) =>
         rect(parent, { x: h - 13, y: h - 13, width: 26, height: 26, fill: "none", stroke: color, "stroke-width": 4, transform });
-      const square = ring(rider, "#0f0", seat);
+      const square = ring(out ? rider : rider.parentElement, "#0f0", seat);
       const ref = out ? ring(rider.parentElement, "#00f", `${rider.getAttribute("transform") ?? ""} ${seat}`) : null;
-      const talk = document.querySelector(".talk"), front = rider.parentElement.nextElementSibling;
+      const veils = [document.querySelector(".talk"), rider.parentElement.nextElementSibling, el.querySelector(".tag")];
       if (out) rider.classList.add("out");
       Object.assign(el.style, { opacity: "1", zIndex: "1" });
       sky().style.zIndex = "30";
-      for (const x of [talk, front]) if (x) x.style.visibility = "hidden";
-      await sleep(300);
+      for (const x of veils) if (x) x.style.visibility = "hidden";
       if (out) await until(() => getComputedStyle(rider).opacity === "0", 2000); // its fade ends
+      const clock = skyClock();
+      const posed = await untilSky(clock, () => ready(el) && readable(el, rider, square), POSE_SKY_MS, POSE_CAP_MS);
+      hold(true); // in the same task as the last sample, so no frame comes between
+      clock.stop();
+      const tilt = tiltOf(el), move = el.dataset.move || "-", react = el.dataset.react || "-";
+      await sleep(300); // the held frame is painted
       const b = out ? { left: 0, top: 0, width: innerWidth, height: innerHeight } : art(el), pad = out ? 0 : 80;
-      await report(`SEATSHOT phase=${phase} marked=${marked(el)} move=${move} react=${react} tilt=${tilt.toFixed(0)} rider=${getComputedStyle(rider).opacity}` +
+      await report(`SEATSHOT phase=${phase} marked=${marked(el)} posed=${posed} move=${move} react=${react} tilt=${tilt.toFixed(0)} rider=${getComputedStyle(rider).opacity}` +
         ` view=${innerWidth}x${innerHeight}@${devicePixelRatio} near=${[b.left - pad, b.top - pad, b.width + 2 * pad, b.height + 2 * pad].map(Math.round).join(",")}`);
       await sleep(2500);
+      hold(false);
       dot.remove();
       square.remove();
       ref?.remove();
       if (out) rider.classList.remove("out");
       Object.assign(el.style, { opacity: "", zIndex: "" });
       sky().style.zIndex = "";
-      for (const x of [talk, front]) if (x) x.style.visibility = "";
+      for (const x of veils) if (x) x.style.visibility = "";
     };
     const trailBox = (el) => el.querySelector('svg.ship g[transform="translate(-82 10)"]');
     const trailWorn = () => saucers().filter((el) => trailBox(el)?.childElementCount > 0);
@@ -381,9 +428,10 @@
     }
     await report("MOSH pattern=" + sky()?.dataset.pattern + " rushed=" + rushed.size + " crashed=" + crashed.size + " errors=" + thrown());
     await sleep(2500); // verify.sh screenshots t-mosh
-    window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: null }));
     const dj = await idxOf("dj");
+    // Still in the pit: its rushes keep a saucer banking, and a calm pattern can fly level for 10 s.
     await pin(dj, "flight", (el) => tiltOf(el) >= 6 && calm(el));
+    window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: null }));
     await pin(dj, "out", calm, true);
 
     // 5. dj, on stage, plays a showpiece. Its party hat, a head mark, stays on while it plays.

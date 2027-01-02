@@ -2630,7 +2630,7 @@ run_app_flies_saucers() {
     px=$(python3 -I "$HERE/seat.py" "$OUT/t-seat-$p.png" "$(grep -o 'view=[^ ]*' <<<"$pinned" | cut -d= -f2)" \
       "$(grep -o 'near=[^ ]*' <<<"$pinned" | cut -d= -f2)" 2>&1)
     says+=("$p: $(grep -o 'marked=.* rider=[0-9.]*' <<<"$pinned") $px")
-    grep -q 'marked=true' <<<"$pinned" || seated=1
+    grep -q 'marked=true posed=true ' <<<"$pinned" || seated=1
     case $p in
       out) grep -q ' rider=0 ' <<<"$pinned" && grep -qE '^alien=none seat=none ref=[0-9.]+,[0-9.]+ ' <<<"$px" || seated=1 ;;
       *) grep -q ' rider=1 ' <<<"$pinned" && grep -qE ' off=[0-2]\.[0-9]$' <<<"$px" || seated=1 ;;
