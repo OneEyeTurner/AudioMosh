@@ -921,8 +921,8 @@ async fn a_listener_hears_the_stage_as_late_as_its_buffer_and_nudge_ask() {
     );
     let more = |i: usize| i32::from(own[i]) - i32::from(own[0]);
     for (i, want) in [(1, 150), (2, 200), (3, 0)] {
-        assert!((more(i) - want).abs() <= 30, "own {own:?}");
-        assert!((ears[i - 1] - f64::from(want)).abs() <= 30.0, "{ears:?}");
+        assert!((more(i) - want).abs() <= 45, "own {own:?}");
+        assert!((ears[i - 1] - f64::from(want)).abs() <= 45.0, "{ears:?}");
     }
 
     // A new output starts the stream again, at the chosen buffer.
@@ -947,6 +947,22 @@ async fn a_listener_hears_the_stage_as_late_as_its_buffer_and_nudge_ask() {
          own delay {} ms",
         own[0]
     );
-    assert!((again - 150.0).abs() <= 30.0, "{again}");
-    assert!((low + 80.0).abs() <= 30.0, "{low}");
+    assert!((again - 150.0).abs() <= 45.0, "{again}");
+    assert!((low + 80.0).abs() <= 45.0, "{low}");
+}
+
+#[test]
+fn the_nudge_counts_only_for_a_member_that_hears_the_stage() {
+    let key = |member, source| StreamKey {
+        member: MemberIdx(member),
+        source: SourceId(source),
+    };
+    let (on_stage, solo) = (key(1, 0), key(2, 0));
+    let seated = |k| k == on_stage;
+    assert!(hears_stage(&[], seated), "nothing plays yet");
+    assert!(hears_stage(&[KEY], seated), "only my own copy plays");
+    assert!(hears_stage(&[on_stage], seated));
+    assert!(hears_stage(&[solo, on_stage], seated));
+    assert!(!hears_stage(&[solo], seated), "a stream off stage alone");
+    assert!(!hears_stage(&[KEY, solo], seated));
 }

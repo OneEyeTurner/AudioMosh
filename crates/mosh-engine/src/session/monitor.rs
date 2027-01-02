@@ -47,6 +47,13 @@ impl Wish {
     }
 }
 
+/// Whether the nudge moves what this member hears: a stream of `heard` holds a seat, or nothing
+/// plays yet. The copy is not the stage.
+pub(super) fn hears_stage(heard: &[StreamKey], seated: impl Fn(StreamKey) -> bool) -> bool {
+    let mut others = heard.iter().filter(|k| **k != KEY).peekable();
+    others.peek().is_none() || others.any(|k| seated(*k))
+}
+
 pub(super) fn frames(ms: u16) -> usize {
     usize::from(ms) * SAMPLE_RATE as usize / 1_000
 }

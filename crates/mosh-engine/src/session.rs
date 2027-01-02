@@ -1405,7 +1405,21 @@ async fn report_own_delay(
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         every.tick().await;
-        let target_ms = wish.borrow().stage_ms(copy.borrow().is_some());
+        // The nudge moves the streams on stage. A member that hears only streams off stage, as in
+        // Solo, hears at its buffer alone, and says so: a sharer's copy and a queue owner's tail
+        // wait for the delay reported here.
+        let heard: Vec<StreamKey> = sink.borrow().streams().iter().map(|(k, _)| *k).collect();
+        let staged = {
+            let state = room.state();
+            let state = state.borrow();
+            monitor::hears_stage(&heard, |k| state.seat(k).is_some())
+        };
+        let wish = *wish.borrow();
+        let target_ms = if staged {
+            wish.stage_ms(copy.borrow().is_some())
+        } else {
+            wish.buffer.ms()
+        };
         let own = sink.borrow().own_delay_ms(target_ms, *hold.borrow());
         own_ms.store(own.unwrap_or(0), Ordering::Relaxed);
         if let Some(ms) = own {
