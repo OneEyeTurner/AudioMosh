@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { store } from "./store.svelte";
-  import { linkName, type KnockUi } from "./invites";
+  import { CROWDED_OUT_SAID, crowdedOutLine, linkName, type KnockUi } from "./invites";
   import { clock } from "./invite";
 
   let box = $state<HTMLElement>();
@@ -16,6 +16,7 @@
     const was = untrack(() => said);
     said = fresh.map((k) => `${k.name} wants to join.`).join(" ") + (was.endsWith("\u00a0") ? "" : "\u00a0");
   });
+  const crowded = $derived(store.cards.length ? crowdedOutLine(store.gate.crowdedOut) : null);
   // A card that goes takes the focus with it, so the focus moves to the next card's Admit, or the
   // one before when it was the last. A card that left no place behind sends it to Copy invite.
   let focused: number | null = null;
@@ -37,6 +38,7 @@
 </script>
 
 <p class="sr-only" role="status" aria-live="polite" data-testid="knock-said">{said}</p>
+<p class="sr-only" role="status" aria-live="polite" data-testid="knock-crowded-said">{crowded ? CROWDED_OUT_SAID : ""}</p>
 
 {#snippet card(k: KnockUi, live: boolean)}
   <div class="knock card" data-card={k.id} class:gone={!live} role={live ? "group" : undefined} aria-label={live ? `${k.name} wants to join` : undefined} aria-hidden={live ? undefined : "true"} inert={!live} data-testid={live ? `knock-${k.id}` : undefined}>
@@ -59,18 +61,24 @@
 {/snippet}
 
 {#if store.cards.length}
-  <section class="knocks" aria-label="People asking to join" data-testid="knock-cards" bind:this={box}>
-    {#each store.cards as c (c.id)}
-      {@const k = c.knock ?? c.was}
-      {#if k}{@render card(k, c.knock !== null)}{/if}
-    {/each}
+  <section class="knocks" aria-label="People asking to join" data-testid="knock-cards">
+    <div class="list" bind:this={box}>
+      {#each store.cards as c (c.id)}
+        {@const k = c.knock ?? c.was}
+        {#if k}{@render card(k, c.knock !== null)}{/if}
+      {/each}
+    </div>
+    {#if crowded}<p class="crowded" data-testid="knock-crowded">{crowded}</p>{/if}
   </section>
 {/if}
 
 <style>
   /* The window does not scroll, so a long list scrolls in about half of it and the room stays in view. At the
      window's default size the fifth card shows its edge, so the host sees that there are more. */
-  .knocks { display: flex; flex-direction: column; gap: 8px; max-height: 55%; overflow-y: auto; padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--surface); }
+  .knocks { display: flex; flex-direction: column; max-height: 55%; border-bottom: 1px solid var(--border); background: var(--surface); }
+  .list { display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow-y: auto; padding: 10px 16px; }
+  /* Below the list, so the cards stay where they are when it appears. */
+  .crowded { flex: none; margin: 0; padding: 8px 16px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); }
   .knock { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--accent); font-size: 13px; }
   .knock p { margin: 0; }
   .knock code { white-space: nowrap; }

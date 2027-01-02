@@ -55,6 +55,14 @@ pub const MAX_LABEL_CHARS: usize = 40;
 pub const MAX_DEVICES: usize = 256;
 /// Friends the gate holds. Discord allows an account 1000, so the whole list fits.
 pub const MAX_FRIENDS: usize = 1024;
+/// The most guests [`Gate::crowded_out`] counts, which stands for that many or more.
+pub const MAX_CROWDED_OUT: usize = 10;
+/// The least time between a change of [`Gate::crowded_out`] and the next, unless the host itself
+/// takes a waiting guest off.
+pub const CROWDED_OUT_EVERY_MS: u64 = 10_000;
+/// How long after the last guest found every place taken the count goes back to zero. As long as
+/// a knock waits, so by then every knock that held a place then has ended.
+pub const CROWDED_OUT_MS: u64 = KNOCK_TIMEOUT_MS;
 
 /// A random 128-bit invite token. It is the secret in a ticket, so it never prints.
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -540,6 +548,54 @@ struct Admitted {
     vouched: bool,
 }
 
+/// The guests who could not knock because every place was taken, for a count the host sees. It
+/// keeps keys only to count a guest that tries again once, and never shows them.
+#[derive(Debug, Clone, Default)]
+struct Crowd {
+    /// At most [`MAX_CROWDED_OUT`] devices.
+    devices: Vec<PeerId>,
+    /// When a guest was last crowded out.
+    last_ms: u64,
+    /// The count the host sees, which follows `devices` at most once per
+    /// [`CROWDED_OUT_EVERY_MS`].
+    shown: u8,
+    /// When `shown` last changed.
+    shown_ms: Option<u64>,
+}
+
+impl Crowd {
+    fn add(&mut self, peer: PeerId, now: u64) {
+        self.last_ms = now;
+        if self.devices.len() < MAX_CROWDED_OUT && !self.devices.contains(&peer) {
+            self.devices.push(peer);
+        }
+    }
+
+    /// The host made room, and sees that at once.
+    fn clear(&mut self, now: u64) {
+        self.devices.clear();
+        self.show(now);
+    }
+
+    fn settle(&mut self, anyone_waits: bool, now: u64) {
+        if !anyone_waits || now.saturating_sub(self.last_ms) >= CROWDED_OUT_MS {
+            self.devices.clear();
+        }
+        let due = |at: u64| now.saturating_sub(at) >= CROWDED_OUT_EVERY_MS;
+        if self.shown_ms.is_none_or(due) {
+            self.show(now);
+        }
+    }
+
+    fn show(&mut self, now: u64) {
+        let count = self.devices.len() as u8;
+        if self.shown != count {
+            self.shown = count;
+            self.shown_ms = Some(now);
+        }
+    }
+}
+
 /// The host's invites, the guests waiting, and the devices it admitted, kicked, denied or knows.
 #[derive(Debug, Clone, Default)]
 pub struct Gate {
@@ -574,6 +630,7 @@ pub struct Gate {
     /// The kicked accounts each waiting knock's device had proved when it knocked: what the
     /// host's Admit of that knock forgives, and why its card says "was kicked".
     forgivable: Vec<(KnockId, u64)>,
+    crowd: Crowd,
     /// The highest `now_ms` seen.
     clock: u64,
     next_invite: u32,
@@ -670,7 +727,11 @@ impl Gate {
         r.revoked = true;
         self.admitted
             .retain(|p, a| a.via != Some(id) || members.contains(p));
-        self.take_knocks(|k| k.via == Via::Invite(id))
+        let gone = self.take_knocks(|k| k.via == Via::Invite(id));
+        if !gone.is_empty() {
+            self.crowd.clear(self.clock);
+        }
+        gone
     }
 
     /// Makes `id` expire at `now_ms`, unless it expires sooner, for an invite that a fresh one
@@ -694,6 +755,7 @@ impl Gate {
         self.records.iter_mut().for_each(|r| r.revoked = true);
         self.admitted.retain(|p, _| members.contains(p));
         self.invited = Invited::default();
+        self.crowd.clear(self.clock);
         std::mem::take(&mut self.knocks)
     }
 
@@ -933,7 +995,8 @@ impl Gate {
     /// bad name is refused here: a taken name or a full room waits for the host's Admit, so a
     /// stranger with a leaked link learns nothing about who is in the room. A knock the same
     /// device had waiting is replaced and returned, so the caller can close it. The caps count
-    /// every other knock.
+    /// every other knock. A guest the caps refuse counts in [`Gate::crowded_out`], unless the
+    /// host sees a card of its device or its account already.
     pub fn knock(
         &mut self,
         peer: PeerId,
@@ -974,8 +1037,14 @@ impl Gate {
             || others().filter(same_door).count() >= MAX_KNOCKS_PER_INVITE
             || others().any(same_friend)
         {
+            if !self.knocks.iter().any(|k| k.peer == peer || same_friend(k)) {
+                self.crowd.add(peer, now);
+                self.crowd.settle(true, now);
+            }
             return Err(Refusal::TooManyKnocks);
         }
+        // The host sees this guest's card now, so it is no longer one who could not ask.
+        self.crowd.devices.retain(|d| *d != peer);
         let replaced = self
             .knocks
             .iter()
@@ -1015,6 +1084,7 @@ impl Gate {
     /// back in on its key and does not knock again in this room.
     pub fn admit(&mut self, id: KnockId) -> Option<Knock> {
         let knock = self.take_knock(id)?;
+        self.crowd.clear(self.clock);
         if matches!(knock.via, Via::Friend(_)) {
             self.vouch([knock.peer]);
         }
@@ -1029,6 +1099,7 @@ impl Gate {
     pub fn deny(&mut self, id: KnockId, now_ms: u64) -> Option<Knock> {
         let now = self.advance(now_ms);
         let knock = self.take_knock(id)?;
+        self.crowd.clear(now);
         let until = now.saturating_add(DENY_COOLDOWN_MS);
         self.denied.insert(knock.peer, until);
         let accounts = self.accounts_of(&knock.peer);
@@ -1050,7 +1121,9 @@ impl Gate {
         let now = self.advance(now_ms);
         self.denied.retain(|_, until| now < *until);
         self.denied_accounts.retain(|(_, until)| now < *until);
-        self.take_knocks(|k| now >= k.deadline_ms)
+        let late = self.take_knocks(|k| now >= k.deadline_ms);
+        self.crowd.settle(!self.knocks.is_empty(), now);
+        late
     }
 
     /// Records that `peer` joined the room: `via` is the invite of a [`Door::Join`], `None` for
@@ -1274,6 +1347,16 @@ impl Gate {
     /// The waiting guests, oldest first.
     pub fn knocks(&self) -> &[Knock] {
         &self.knocks
+    }
+
+    /// How many guests could not knock because every place, or every place at their door, was
+    /// taken. It stops at [`MAX_CROWDED_OUT`]. It is a count alone, because a refused guest is
+    /// anyone with a link and a free key. It changes at most once per [`CROWDED_OUT_EVERY_MS`],
+    /// except that it is zero as soon as the host admits or denies a guest, or turns off a link
+    /// someone waits on. It also goes back to zero once nobody waits, or after
+    /// [`CROWDED_OUT_MS`] with no such guest.
+    pub fn crowded_out(&self) -> u8 {
+        self.crowd.shown
     }
 
     /// The token of a live invite, so the host can copy its link again. `None` for an invite

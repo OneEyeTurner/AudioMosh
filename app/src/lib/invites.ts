@@ -18,11 +18,17 @@ export interface KnockUi {
   kickedBefore: boolean;
   sameName: boolean;
 }
-export interface GateUi { invites: InviteUi[]; knocks: KnockUi[]; known: number }
+export interface GateUi {
+  invites: InviteUi[];
+  knocks: KnockUi[];
+  /** How many people could not ask because too many wait. It stops at CROWDED_OUT_MOST. */
+  crowdedOut: number;
+  known: number;
+}
 export interface LinkSettings { expiresMin: number | null; approval: boolean; onePerson: boolean; label: string }
 export interface CopiedUi { id: number; expiresMs: number | null; approval: boolean; onePerson: boolean; discord: boolean }
 
-export const EMPTY_GATE: GateUi = { invites: [], knocks: [], known: 0 };
+export const EMPTY_GATE: GateUi = { invites: [], knocks: [], crowdedOut: 0, known: 0 };
 /** Each room starts here: approval on, whatever the last room used. */
 export const DEFAULT_LINK_SETTINGS: LinkSettings = { expiresMin: 60, approval: true, onePerson: false, label: "" };
 export const EXPIRY_OPTIONS: { min: number | null; label: string }[] = [
@@ -32,6 +38,10 @@ export const EXPIRY_OPTIONS: { min: number | null; label: string }[] = [
   { min: null, label: "Until the room closes" },
 ];
 export const MAX_LABEL = 40;
+/** Where the count of people who could not ask stops: this many or more (`MAX_CROWDED_OUT` in Rust). */
+export const CROWDED_OUT_MOST = 10;
+/** What a screen reader hears once when the line below appears. It has no count, so a count that grows is not read again. */
+export const CROWDED_OUT_SAID = "Someone tried to join, but too many others are waiting.";
 /** A card that goes keeps its space this long, so the next one does not move under the pointer. */
 export const CARD_HOLD_MS = 1000;
 
@@ -52,6 +62,13 @@ export function copiedText(c: CopiedUi, fmt: (ms: number) => string): string {
 /** A link's name on a card or in the list. */
 export function linkName(label: string | null, createdMs: number | null, fmt: (ms: number) => string): string {
   return label ?? (createdMs === null ? "A link that is gone" : `Link made at ${fmt(createdMs)}`);
+}
+
+/** The line under the cards for people who could not ask to join, or null when there are none. */
+export function crowdedOutLine(n: number): string | null {
+  if (n === 0) return null;
+  const who = n === 1 ? "1 person" : n < CROWDED_OUT_MOST ? `${n} people` : `${CROWDED_OUT_MOST} or more people`;
+  return `${who} tried to join, but too many others are waiting. Admit or deny someone, or turn off a link.`;
 }
 
 /** "Ada's link · expires 21:30 · asks you · 2 joined" */

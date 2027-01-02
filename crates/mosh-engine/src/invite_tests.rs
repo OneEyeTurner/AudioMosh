@@ -14,6 +14,7 @@ use mosh_core::ids::PeerAddr;
 use mosh_core::ids::PeerId;
 use mosh_core::invite::{
     FriendsDoor, InviteId, InvitePolicy, InviteStatus, InviteToken, KNOCK_TIMEOUT_MS, KnockId,
+    MAX_KNOCKS_PER_INVITE,
 };
 use mosh_core::pass::{DiscordId, KeyId, Pass, ServiceKey};
 use mosh_core::room::{Profile, Reject, RoomState, succession};
@@ -405,6 +406,34 @@ async fn a_second_knock_from_the_same_device_replaces_the_first() {
     let ann = finish(second).await.unwrap();
     let s = wait_state(&host, |s| s.members.len() == 2).await;
     assert!(s.members.contains_key(&ann.me()));
+}
+
+/// Every place at a link is taken: the next guest is refused as before, and the host's view
+/// gains a count with nothing of that guest in it.
+#[tokio::test]
+async fn a_guest_a_full_door_refuses_reaches_the_host_as_a_count_alone() {
+    let (_clock, c) = TestClock::new();
+    let host = host_at(c, vec![]).await;
+    let (_, ticket) = invite(&host, ASK).await;
+    let mut waiting = Vec::new();
+    for i in 0..MAX_KNOCKS_PER_INVITE {
+        waiting.push(knock(&host, &SecretKey::generate(), &ticket, &format!("w{i}")).await);
+    }
+    let before = host.gate().unwrap().borrow().clone();
+    assert_eq!(before.crowded_out, 0);
+
+    let late = SecretKey::generate();
+    let joined = join(&late, &ticket, "mallory").await;
+    assert_eq!(refusal(joined), Reject::TooManyKnocks);
+    let after = wait_gate(&host, |g| g.crowded_out != 0).await;
+    let count_alone = GateView {
+        crowded_out: 1,
+        ..before
+    };
+    assert_eq!(after, count_alone);
+
+    host.deny(waiting[0].knock).unwrap();
+    wait_gate(&host, |g| g.crowded_out == 0).await;
 }
 
 #[tokio::test]

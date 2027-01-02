@@ -2,7 +2,7 @@
 // syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CARD_HOLD_MS, EMPTY_GATE, copiedText, linkLine, linkName, liveInvites, nextSettle, settleCards } from "./invites.ts";
+import { CARD_HOLD_MS, CROWDED_OUT_MOST, EMPTY_GATE, copiedText, crowdedOutLine, linkLine, linkName, liveInvites, nextSettle, settleCards } from "./invites.ts";
 
 const fmt = (ms) => `t${ms}`;
 const knock = (id, name = "Ada") => ({
@@ -39,6 +39,14 @@ test("a link is named by its label or by when it was made", () => {
   assert.equal(linkName("Ada's link", 5, fmt), "Ada's link");
   assert.equal(linkName(null, 5, fmt), "Link made at t5");
   assert.equal(linkName(null, null, fmt), "A link that is gone");
+});
+
+test("the line for people who could not ask counts them, and stops at ten", () => {
+  const rest = "tried to join, but too many others are waiting. Admit or deny someone, or turn off a link.";
+  assert.equal(crowdedOutLine(0), null);
+  assert.equal(crowdedOutLine(1), `1 person ${rest}`);
+  assert.equal(crowdedOutLine(9), `9 people ${rest}`);
+  assert.equal(crowdedOutLine(CROWDED_OUT_MOST), `10 or more people ${rest}`);
 });
 
 test("the list line says expiry, approval and uses", () => {

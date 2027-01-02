@@ -1,4 +1,5 @@
 import type { Meta } from "@storybook/svelte-vite";
+import { expect } from "storybook/test";
 import type { InviteFriendsView, InviteTo } from "../../src/lib/friendInvites";
 import { QUEUE_SOURCE } from "../../src/lib/util";
 import { bix, echo, friendInvite, inviteView, juno, longView, miro, online, pax, wren } from "../fixtures/friendInvites";
@@ -59,6 +60,7 @@ export const StageFree = screen(inRoom({ stage: [], queue: [] }));
 const knockGate = () => ({
   invites: [{ id: 1, label: "Friday crew", createdMs: Date.now() - 600_000, expiresMs: Date.now() + 3_000_000, onePerson: false, uses: 3, approval: true }],
   knocks: [{ id: 1, name: "Echo", device: "P9QD-3LRT", invite: 1, friend: null, inviteLabel: "Friday crew", inviteCreatedMs: Date.now() - 600_000, kickedBefore: false, sameName: false }],
+  crowdedOut: 0,
   known: 3,
 });
 
@@ -71,6 +73,7 @@ export const KnockFromFriend = screen(
       gate: {
         invites: [],
         knocks: [{ id: 1, name: "Echo", device: "P9QD-3LRT", invite: null, friend: "Echo Park", inviteLabel: null, inviteCreatedMs: null, kickedBefore: false, sameName: false }],
+        crowdedOut: 0,
         known: 3,
       },
     },
@@ -99,10 +102,27 @@ const fullDoorGate = () => {
       link(11, "Theodora Vandermeer-Oyelaran", "RC7M-5XQD", 1, "Friday crew", 10),
       link(12, "lo", "H3ZB-P9LW", 1, "Friday crew", 10),
     ],
+    crowdedOut: 0,
     known: 3,
   };
 };
 export const KnockFullDoor = { ...screen(inRoom({}, { gate: fullDoorGate() })), name: "Knock: Every place taken" };
+
+/** Then three more people try. The line comes in under the list, and no button in view moves. */
+export const KnockCrowdedOut = {
+  ...screen(
+    inRoom({}, { gate: fullDoorGate() }),
+    drive(async (page) => {
+      const admit = await page.findByTestId("knock-admit-1");
+      const stage = document.querySelector(".body")!;
+      const before = [admit, stage].map((e) => e.getBoundingClientRect().top);
+      emit("invites://gate", { ...fullDoorGate(), crowdedOut: 3 });
+      await expect(await page.findByTestId("knock-crowded")).toHaveTextContent(/^3 people tried to join/);
+      await expect([admit, stage].map((e) => e.getBoundingClientRect().top)).toEqual(before);
+    }),
+  ),
+  name: "Knock: Someone could not ask",
+};
 
 /** Bubbles, a reaction, each guest's delay, and a friend whose alien is busy in a menu. */
 export const Chatting = screen(
@@ -139,6 +159,7 @@ export const InviteLinks = screen(
           { id: 2, label: null, createdMs: Date.now() - 60_000, expiresMs: null, onePerson: true, uses: 0, approval: false },
         ],
         knocks: [],
+        crowdedOut: 0,
         known: 2,
       },
     },
@@ -168,7 +189,7 @@ export const ModeNotice = {
 
 /** The fullest bar a host has: the invite link, its menu and the open-link chip. The smoke run checks it stays one row at 1100 px. */
 export const HostOpenLink = screen(
-  inRoom({}, { gate: { invites: [{ id: 2, label: null, createdMs: Date.now() - 60_000, expiresMs: null, onePerson: false, uses: 0, approval: false }], knocks: [], known: 2 } }),
+  inRoom({}, { gate: { invites: [{ id: 2, label: null, createdMs: Date.now() - 60_000, expiresMs: null, onePerson: false, uses: 0, approval: false }], knocks: [], crowdedOut: 0, known: 2 } }),
 );
 export const Crew = screen(inRoom(), inRoomClick("crew-button"));
 /** Ada and Cleo signed in with Discord, and the host checked their passes. Bix and Dot did not. Cleo's name is cut short and keeps its mark. */
