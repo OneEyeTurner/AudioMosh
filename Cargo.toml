@@ -59,9 +59,9 @@ opt-level = 3
 opt-level = 3
 
 # Every test peer binds its own endpoint and makes a real QUIC handshake. Unoptimized, one takes
-# 34 ms of CPU, nearly all in these four: the test that fills the friend link's limiter makes
-# 1,040 and took 36 s, and 159 s on a quarter of a core, past nextest's 120 s (#351). With them
-# optimized it takes 11 s.
+# 34 ms of CPU, two thirds of it in these three: the test that fills the friend link's limiter
+# makes 1,040 and took 36 s, and 159 s on a quarter of a core, past nextest's 120 s (#351). With
+# them optimized it takes 11 s.
 [profile.dev.package.curve25519-dalek]
 opt-level = 3
 
@@ -69,7 +69,4 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.noq-proto]
-opt-level = 3
-
-[profile.dev.package.sha2]
 opt-level = 3
