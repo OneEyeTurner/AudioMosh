@@ -253,11 +253,16 @@ impl Rail {
 
     /// The code a member's `invite` needs, fetched from that member by the lobby, once it is
     /// open. `None` when it does not open in time, `Some(None)` when the member gives no code.
+    /// The fetch runs with nothing of the rail held, as in [`Rail::ticket_to_ask`].
     async fn lobby_fetch(&self, invite: &Pending) -> Option<Option<MemberCode>> {
         let fetched = async {
             loop {
-                if let Some(open) = &self.0.state.lock().await.lobby {
-                    return open.lobby.fetch_code(invite).await;
+                let fetch = {
+                    let held = self.0.state.lock().await;
+                    held.lobby.as_ref().map(|o| o.lobby.fetch_code(invite))
+                };
+                if let Some(fetch) = fetch {
+                    return fetch.await;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
@@ -285,11 +290,14 @@ impl Rail {
 pub async fn invite_ticket(rail: &Rail, invite: &Pending) -> Res<RoomTicket> {
     let ticket = match invite.via {
         Via::Host => RoomTicket::on_key(invite.host),
-        Via::Member { .. } => rail
-            .lobby_fetch(invite)
-            .await
-            .ok_or("Could not reach this friend. Try again in a moment.")?
-            .and_then(RoomTicket::of_member_code),
+        Via::Member { .. } => {
+            let fetched = rail.lobby_fetch(invite).await;
+            // Signed out while the friend answered: the invite is nobody's now.
+            rail.link().ok_or(NO_INVITE)?;
+            fetched
+                .ok_or("Could not reach this friend. Try again in a moment.")?
+                .and_then(RoomTicket::of_member_code)
+        }
     };
     ticket.ok_or_else(|| {
         rail.drop_invite(invite);

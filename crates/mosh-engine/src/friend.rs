@@ -593,11 +593,17 @@ impl Lobby {
         self.seen.clone()
     }
 
-    /// The code a member's `invite` needs, fetched from that member. As [`Room::fetch_code`].
+    /// The code a member's `invite` needs, fetched from that member. As [`Room::fetch_code`], but
+    /// it borrows nothing of the lobby: a lobby that closes, or a link that is revoked, ends it
+    /// with `None`.
     ///
     /// [`Room::fetch_code`]: crate::Room::fetch_code
-    pub async fn fetch_code(&self, invite: &Pending) -> Option<MemberCode> {
-        self.link.fetch_for(&self.endpoint, invite).await
+    pub fn fetch_code(
+        &self,
+        invite: &Pending,
+    ) -> impl Future<Output = Option<MemberCode>> + Send + 'static {
+        let (link, endpoint, invite) = (self.link.clone(), self.endpoint.clone(), *invite);
+        async move { link.fetch_for(&endpoint, &invite).await }
     }
 
     /// The code to knock with at the host of the room `seen` is a guest in, fetched from that
