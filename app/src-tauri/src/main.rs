@@ -28,6 +28,7 @@ mod progress;
 mod recent;
 mod search;
 mod settings;
+mod silencing;
 mod tools;
 mod update;
 mod view;
@@ -136,6 +137,8 @@ macro_rules! handler {
             favorites::forget_removed_favorites,
             links::open_page,
             log::show_log,
+            silencing::test_silencing,
+            silencing::stop_silencing_test,
             discord::commands::discord_account,
             discord::commands::discord_sign_in,
             discord::commands::discord_cancel_sign_in,
@@ -222,6 +225,7 @@ fn main() {
             app.manage(tools::ManagedTools::open(app.handle()));
             library::setup(app.handle());
             handoff::setup(app.handle());
+            silencing::setup(app.handle());
             recent::setup(app.handle());
             // Before the account loads, which tells the rail what it holds.
             app.manage(friends::Rail::new(
@@ -280,6 +284,7 @@ fn main() {
                 let state = app.state::<commands::AppState>();
                 let presence = app.try_state::<presence::Presence>();
                 let rail = app.try_state::<friends::Rail>();
+                let silencing = app.try_state::<silencing::SilencingTest>();
                 tauri::async_runtime::block_on(async {
                     let room =
                         tokio::time::timeout(EXIT_WAIT, commands::close_room_on_exit(app, &state));
@@ -294,7 +299,13 @@ fn main() {
                             let _ = tokio::time::timeout(PRESENCE_WAIT, p.close()).await;
                         }
                     };
-                    let _ = tokio::join!(lobby, room, discord);
+                    // A player the test turned down gets its volume back.
+                    let volume = async {
+                        if let Some(s) = silencing {
+                            let _ = tokio::time::timeout(EXIT_WAIT, s.stop()).await;
+                        }
+                    };
+                    let _ = tokio::join!(lobby, room, discord, volume);
                 });
             }
         });

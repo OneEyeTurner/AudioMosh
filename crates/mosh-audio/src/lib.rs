@@ -15,5 +15,6 @@ pub mod playing;
 pub mod receive;
 mod resample;
 pub mod send;
+pub mod silencing;
 #[cfg(target_os = "windows")]
 mod winrt;

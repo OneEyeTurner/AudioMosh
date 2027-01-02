@@ -105,6 +105,8 @@
     "allow-forget-removed-favorites",
     "allow-open-page",
     "allow-show-log",
+    "allow-test-silencing",
+    "allow-stop-silencing-test",
     "allow-discord-account",
     "allow-discord-sign-in",
     "allow-discord-cancel-sign-in",

@@ -5,6 +5,7 @@ import { action } from "storybook/actions";
 import type { Intent } from "../../src/lib/api";
 import type { FriendInviteView, InviteFriendsView } from "../../src/lib/friendInvites";
 import { BARS } from "../../src/lib/levels";
+import { SAYS } from "../fixtures/silencing";
 import { defaultWorld, type World } from "../fixtures/world";
 
 export let world: World = defaultWorld();
@@ -243,6 +244,8 @@ const commands: Record<string, (args: Args) => unknown> = {
   reset_settings: () => (world.settings = defaultWorld().settings),
   open_page: () => {},
   show_log: () => {},
+  test_silencing: () => ({ verdict: "works", says: SAYS.works }),
+  stop_silencing_test: () => {},
   say: () => {},
   temper_preview: () => ({ shares: { excited: 0.4, chill: 0.3, smug: 0.2, weird: 0.1 }, line: { text: "New song! Recalibrating my antennae.", feeling: "excited" } }),
   react: () => {},

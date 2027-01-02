@@ -4,7 +4,9 @@
   import { store } from "./store.svelte";
   import { updater } from "./updater.svelte";
   import { devBuild } from "./update";
+  import { silencing } from "./silencing.svelte";
   import Icon from "./Icon.svelte";
+  import SilencingTest from "./SilencingTest.svelte";
 
   let confirming = $state(false);
   let resetting = $state(false);
@@ -73,6 +75,18 @@
     If a share or the stage hand-off goes wrong, send this file to whoever is helping you. It holds the apps and devices you share, other apps with sound, the media players Windows lists and whether they matched, and capture and hand-off steps and errors. It never holds room links, sign-in tokens or song titles. Nothing is sent anywhere unless you send the file.
   </p>
 </div>
+
+{#if store.appInfo?.silencingTest}
+  <SilencingTest
+    view={silencing.view}
+    apps={{ list: store.apps, loading: store.appsLoading, error: store.appsError }}
+    onexplain={() => silencing.explain()}
+    onrefresh={() => void store.loadApps()}
+    onrun={(app) => void silencing.run(app)}
+    onstop={() => void silencing.stop()}
+    onclose={() => silencing.close()}
+  />
+{/if}
 
 {#if confirming}
   <div class="confirm" role="group" aria-labelledby="settings-reset-q">

@@ -79,7 +79,7 @@ Unproven, for the owner's Mac:
 
 Process loopback hears an app after its session volume (ARCHITECTURE.md, App volume on Windows), and the capture already undoes that volume down to -60 dB (`gain::FLOOR`). So setting the session to 0.002 silences the app to -54 dB while friends hear it at full level. The engine mixes in float, so the round trip costs rounding only: one published probe on Windows 11 found 0.00 dB error after the inverse gain down to -80 dB. Linux's float path measured the same way above.
 
-This rests on "after the session volume", which the repo itself calls unproven on hardware. One CI run on Server 2025 claims the opposite. The ignored live test `undoes_the_session_volume_and_a_mute_stays_silent` settles it. Until a friend runs it, the switch on Windows is disabled and says "Not on Windows yet".
+This rests on "after the session volume", which the repo itself calls unproven on hardware. One CI run on Server 2025 claims the opposite. The ignored live test `undoes_the_session_volume_and_a_mute_stays_silent` settles it, and so does **Test silencing on this PC** in a dev build's Settings, which needs no toolchain (`hear-with-room/hand-check-windows.md`). Until a friend runs one of them, the switch on Windows is disabled and says "Not on Windows yet".
 
 Costs that stay even if it passes:
 

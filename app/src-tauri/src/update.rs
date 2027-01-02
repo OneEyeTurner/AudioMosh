@@ -78,7 +78,7 @@ pub fn accepts(channel: Channel, current: &Version, remote: &Version) -> bool {
 }
 
 /// Whether `version` is a dev build of `main`: `X.Y.Z-dev.N`. A release candidate is not.
-fn dev_build(version: &Version) -> bool {
+pub fn dev_build(version: &Version) -> bool {
     version.pre.as_str().starts_with("dev.")
 }
 
