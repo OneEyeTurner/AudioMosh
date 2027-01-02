@@ -1542,12 +1542,13 @@ class RoomStore {
     return !!v && v.mode.kind !== "multi" && m !== v.me && sameKey(v.stage, m, s);
   }
 
-  async loadApps() {
+  /** `silencing`: for the silencing test, not for a share. */
+  async loadApps(silencing = false) {
     this.appsLoading = true;
     this.appsError = "";
     try {
       const seen = new Set<string>();
-      this.apps = (await api.listApps()).filter((a) => !seen.has(a.name) && !!seen.add(a.name));
+      this.apps = (await api.listApps(silencing)).filter((a) => !seen.has(a.name) && !!seen.add(a.name));
     } catch (e) {
       this.apps = [];
       this.appsError = errText(e);

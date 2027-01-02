@@ -4,6 +4,7 @@
 
 use crate::capture::convert::Convert;
 use crate::capture::{AppInfo, CaptureError, CaptureTarget, selected};
+use crate::silencing::tap::Uids;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Process {
@@ -73,6 +74,28 @@ impl Plan {
     }
 }
 
+/// What [`start`] does next, which its caller may refuse.
+pub enum Next<'a> {
+    /// Create a tap and its device with these names. Nothing of either exists yet.
+    Create(&'a Uids),
+    /// Read the tap, which is when a muted one mutes.
+    Read,
+}
+
+/// Creates a tap device and starts to read it, each only once `next` agreed. So a caller that
+/// writes the names down has them even when the creation never returns.
+pub fn start<D, R>(
+    uids: &Uids,
+    mut next: impl FnMut(Next) -> Result<(), CaptureError>,
+    create: impl FnOnce() -> Result<D, CaptureError>,
+    read: impl FnOnce(D) -> Result<R, CaptureError>,
+) -> Result<R, CaptureError> {
+    next(Next::Create(uids))?;
+    let device = create()?;
+    next(Next::Read)?;
+    read(device)
+}
+
 /// A tap built from a paused player picks it up when it starts, so `all_processes` includes the
 /// silent ones.
 pub fn plan(
@@ -139,13 +162,48 @@ impl Block<'_> {
     }
 }
 
+/// `mach/message.h`: the reply of another process, here Core Audio's server, never came.
+const MACH_RCV_TIMED_OUT: i32 = 0x1000_4003;
+
 /// Core Audio's `OSStatus` values are mostly four characters: `'nope'`.
 pub fn status_text(status: i32) -> String {
     let bytes = status.to_be_bytes();
-    if bytes.iter().all(|b| (0x20..0x7f).contains(b)) {
+    if status == MACH_RCV_TIMED_OUT {
+        format!("the audio system did not answer in time ({status})")
+    } else if bytes.iter().all(|b| (0x20..0x7f).contains(b)) {
         format!("'{}' ({status})", String::from_utf8_lossy(&bytes))
     } else {
         status.to_string()
+    }
+}
+
+/// How an output device is connected, for the log. Apple's codes are four characters.
+pub fn transport_text(transport: u32) -> String {
+    match &transport.to_be_bytes() {
+        b"bltn" => "built-in".into(),
+        b"blue" | b"blea" => "Bluetooth".into(),
+        b"usb " => "USB".into(),
+        b"hdmi" => "HDMI".into(),
+        b"dprt" => "DisplayPort".into(),
+        b"airp" => "AirPlay".into(),
+        b"thun" => "Thunderbolt".into(),
+        b"virt" => "virtual".into(),
+        b"grup" => "aggregate".into(),
+        _ => status_text(transport as i32),
+    }
+}
+
+/// `CATapMutedWhenTapped`.
+pub const MUTED_WHEN_TAPPED: isize = 2;
+
+/// The mute behavior read back from a tap, or the status of a read that failed, for the log.
+pub fn mute_text(read: Result<isize, i32>) -> String {
+    match read {
+        Ok(0) => "not muted".into(),
+        Ok(1) => "muted".into(),
+        Ok(MUTED_WHEN_TAPPED) => "muted when tapped".into(),
+        Ok(other) => format!("unknown behavior {other}"),
+        Err(status) => format!("does not read, {}", status_text(status)),
     }
 }
 
@@ -153,6 +211,7 @@ pub fn status_text(status: i32) -> String {
 mod tests {
     use super::*;
     use crate::capture::{AppMatch, default_exclusions};
+    use std::cell::RefCell;
     use std::sync::Arc;
 
     fn process(object: u32, pid: u32, bundle: Option<&str>) -> Process {
@@ -328,6 +387,28 @@ mod tests {
             "'nope' (1852797029)"
         );
         assert_eq!(status_text(-50), "-50");
+        assert!(status_text(268_451_843).contains("did not answer in time (268451843)"));
+    }
+
+    #[test]
+    fn a_transport_type_reads_as_a_word_or_as_its_code() {
+        for (code, word) in [
+            (b"bltn", "built-in"),
+            (b"blea", "Bluetooth"),
+            (b"usb ", "USB"),
+        ] {
+            assert_eq!(transport_text(u32::from_be_bytes(*code)), word);
+        }
+        assert_eq!(transport_text(0), "0");
+        assert!(transport_text(u32::from_be_bytes(*b"1394")).contains("'1394'"));
+    }
+
+    #[test]
+    fn a_mute_that_was_not_applied_reads_apart_from_one_that_does_not_read() {
+        let reads = [Ok(0), Ok(1), Ok(2), Ok(7), Err(-50)].map(mute_text);
+        for (i, a) in reads.iter().enumerate() {
+            assert!(reads[i + 1..].iter().all(|b| a != b), "{a}");
+        }
     }
 
     #[test]
@@ -370,5 +451,48 @@ mod tests {
                 16.0
             ]
         );
+    }
+
+    /// The steps [`start`] takes when its caller refuses the step `refused`.
+    fn steps(refused: &str) -> Vec<String> {
+        let steps = RefCell::new(Vec::new());
+        let step = |s: String| steps.borrow_mut().push(s);
+        let uids = Uids {
+            tap: "T".into(),
+            device: "D".into(),
+        };
+        let _ = start(
+            &uids,
+            |next| {
+                let what = match next {
+                    Next::Create(uids) => format!("write down {} {}", uids.tap, uids.device),
+                    Next::Read => "may read".into(),
+                };
+                step(what.clone());
+                if what == refused {
+                    return Err(CaptureError::Backend("refused".into()));
+                }
+                Ok(())
+            },
+            || {
+                step("create".into());
+                Ok(())
+            },
+            |()| {
+                step("read".into());
+                Ok(())
+            },
+        );
+        steps.into_inner()
+    }
+
+    /// A hang while a muted tap is created must leave its names in the file, or the next start
+    /// would neither clean up nor ask.
+    #[test]
+    fn a_taps_names_are_written_down_before_it_is_created() {
+        let all = ["write down T D", "create", "may read", "read"];
+        assert_eq!(steps("nothing"), all);
+        assert_eq!(steps("write down T D"), all[..1], "nothing was created");
+        assert_eq!(steps("may read"), all[..3], "nothing was read");
     }
 }

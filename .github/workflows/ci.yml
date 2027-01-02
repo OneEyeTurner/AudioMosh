@@ -157,6 +157,35 @@ jobs:
       # `cargo test --workspace --doc` here when the first one lands.
       - name: Test
         run: cargo nextest run --workspace
+      # Plays a tone and taps it, which only a Mac can do. AGENTS.md lets a live test play to a Mac's
+      # default output once the tester has stopped any screen share with audio. A hosted runner is a
+      # new virtual machine for each job: nobody uses it, no app shares its screen and nobody hears it.
+      # So this never runs on a self-hosted Mac. A tap also needs the audio capture permission, which
+      # nobody is here to click. The image allows its runner processes the microphone the same way, in
+      # its own permission database, and this gives those processes audio capture too.
+      # It gates nothing yet: other projects report both that a tap works on these runners and that it
+      # hangs (docs/design/hear-with-room/sources.md, section 5). It runs last, because a tap that waits
+      # for the permission can stop Core Audio for every later test. Make it a gate once it has passed.
+      - name: Tap a tone with a muted tap (macOS)
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted'
+        continue-on-error: true
+        timeout-minutes: 4
+        env:
+          MOSH_TEST_TONE: 1
+        run: |
+          system_profiler SPAudioDataType || true
+          db="Library/Application Support/com.apple.TCC/TCC.db"
+          for file in "/$db" "$HOME/$db"; do
+            sudo sqlite3 "$file" "
+              CREATE TEMP TABLE allowed AS SELECT * FROM access WHERE service = 'kTCCServiceMicrophone';
+              UPDATE allowed SET service = 'kTCCServiceAudioCapture';
+              INSERT OR REPLACE INTO access SELECT * FROM allowed;
+              SELECT service, client, auth_value FROM access WHERE service = 'kTCCServiceAudioCapture';" || true
+          done
+          sudo killall tccd || true
+          sleep 2
+          cargo nextest run --workspace --run-ignored only --no-capture \
+            -E 'package(mosh-audio) & test(=capture::macos::probe::live::a_tap_created_muted_hears_the_tone_at_its_level)'
       # The debug build skips code under cfg(not(debug_assertions)), so check the release profile too.
       # It runs here rather than in build-app so the proof job does not wait for it.
       - name: Check the app in release

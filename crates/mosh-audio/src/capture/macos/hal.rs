@@ -4,6 +4,7 @@
 use super::model::{Block, Identity, Plan, status_text};
 use crate::capture::CaptureError;
 use crate::capture::convert::Convert;
+use crate::silencing::tap::Uids;
 use objc2::AnyThread;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject};
@@ -17,10 +18,12 @@ use objc2_core_audio::{
     kAudioAggregateDeviceNameKey, kAudioAggregateDeviceTapAutoStartKey,
     kAudioAggregateDeviceTapListKey, kAudioAggregateDeviceUIDKey,
     kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyNominalSampleRate,
-    kAudioHardwareBadPropertySizeError, kAudioHardwarePropertyProcessObjectList,
-    kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject, kAudioProcessPropertyBundleID,
-    kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID,
+    kAudioDevicePropertyTransportType, kAudioHardwareBadPropertySizeError,
+    kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyProcessObjectList,
+    kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioHardwarePropertyTranslateUIDToDevice,
+    kAudioHardwarePropertyTranslateUIDToTap, kAudioHardwareUnspecifiedError,
+    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject,
+    kAudioProcessPropertyBundleID, kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID,
     kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey, kAudioTapPropertyDescription,
     kAudioTapPropertyFormat,
 };
@@ -254,6 +257,40 @@ pub fn os_version() -> (isize, isize) {
     (v.majorVersion, v.minorVersion)
 }
 
+/// The version and the build, as macOS words them.
+pub fn os_text() -> String {
+    pooled(|| {
+        NSProcessInfo::processInfo()
+            .operatingSystemVersionString()
+            .to_string()
+    })
+}
+
+/// The transport type and the sample rate of the default output device. Never its name, which can
+/// hold the user's.
+pub fn default_output() -> Option<(u32, f64)> {
+    let device = get_u32(SYSTEM, kAudioHardwarePropertyDefaultOutputDevice, None).ok()?;
+    let transport = get_u32(device, kAudioDevicePropertyTransportType, None).ok()?;
+    // SAFETY: every bit pattern is an `f64`.
+    let rate = unsafe { get(device, kAudioDevicePropertyNominalSampleRate, None) }.ok()?;
+    Some((transport, rate))
+}
+
+/// Ends this process with the signal of `kill -9`. Nothing of ours runs after it: no destructor, no
+/// `atexit`, no signal handler.
+pub fn kill_self() -> ! {
+    // SAFETY: both calls take and return plain numbers.
+    unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+    // Not reached: a process cannot block SIGKILL.
+    std::process::abort()
+}
+
+/// Ends this process at once with a code of success and runs no `atexit` handler.
+pub fn exit_now() -> ! {
+    // SAFETY: it takes a plain number and never returns.
+    unsafe { libc::_exit(0) }
+}
+
 type CreateTap = unsafe extern "C-unwind" fn(Option<&CATapDescription>, *mut Object) -> i32;
 type DestroyTap = unsafe extern "C-unwind" fn(Object) -> i32;
 
@@ -296,8 +333,65 @@ pub fn tap_supported() -> bool {
     tap_api().is_ok()
 }
 
+/// The object that the system object names by `uid`, if it shows this process one.
+fn object_named(selector: u32, uid: &str) -> Option<Object> {
+    pooled(|| {
+        let mut addr = address(selector);
+        let uid = NSString::from_str(uid);
+        let qualifier = Retained::as_ptr(&uid);
+        let mut object: Object = 0;
+        let mut size = size_of::<Object>() as u32;
+        // SAFETY: the qualifier is a pointer to a CFString, which an NSString is too (toll-free
+        // bridged), and `uid` keeps it alive through the call. The rest are live locals sized for
+        // the call.
+        check(unsafe {
+            AudioObjectGetPropertyData(
+                SYSTEM,
+                NonNull::from(&mut addr),
+                size_of::<*const NSString>() as u32,
+                ptr::from_ref(&qualifier).cast::<c_void>(),
+                NonNull::from(&mut size),
+                NonNull::from(&mut object).cast::<c_void>(),
+            )
+        })
+        .ok()?;
+        (object != 0).then_some(object)
+    })
+}
+
+pub fn tap_named(uid: &str) -> Option<Object> {
+    object_named(kAudioHardwarePropertyTranslateUIDToTap, uid)
+}
+
+fn device_named(uid: &str) -> Option<Object> {
+    object_named(kAudioHardwarePropertyTranslateUIDToDevice, uid)
+}
+
+/// Whether macOS still names the tap or the aggregate device of `uids`.
+pub fn any_named(uids: &Uids) -> bool {
+    tap_named(&uids.tap).is_some() || device_named(&uids.device).is_some()
+}
+
+/// Destroys the tap and the aggregate device that `uids` name, the device first, and says what it
+/// found. Only for objects that no `TapDevice` of this process owns.
+pub fn remove_named(uids: &Uids) -> String {
+    let said = |found: Option<i32>| match found {
+        None => "gone".to_owned(),
+        Some(0) => "was still there and is removed".to_owned(),
+        Some(status) => format!("is still there: {}", status_text(status)),
+    };
+    let device = device_named(&uids.device).map(|id| {
+        // SAFETY: the system object just named this device, and no owner here destroys it.
+        unsafe { AudioHardwareDestroyAggregateDevice(id) }
+    });
+    let tap = tap_api().ok().and_then(|api| {
+        // SAFETY: as above, for the tap.
+        tap_named(&uids.tap).map(|id| unsafe { (api.destroy)(id) })
+    });
+    format!("tap {}, its device {}", said(tap), said(device))
+}
+
 pub struct Tap {
-    uid: String,
     api: &'static TapApi,
     control: TapControl,
 }
@@ -330,9 +424,13 @@ impl TapControl {
     }
 
     /// `MutedWhenTapped` keeps the tapped processes off the speakers while AudioMosh reads the
-    /// tap, and still hands their audio to the tap. The mute ends with the tap, so a crash cannot
-    /// leave the app muted. The description is built again rather than read back: the HAL does not
-    /// say who releases the one it hands out.
+    /// tap, and still hands their audio to the tap. The mute ends with the tap. Whether a crash
+    /// ends it too is unproven: `silencing::tap::crash` tests it. The description is built again
+    /// rather than read back: the HAL does not say who releases the one it hands out.
+    ///
+    /// `AudioHardware.h` says a live tap can be changed so, and it needs the audio capture
+    /// permission. With that unanswered on a CI runner the call blocked for a minute and
+    /// Core Audio answered no process for the rest of the run, so this can block for long.
     pub fn set_muted(&self, muted: bool) -> Result<(), i32> {
         pooled(|| {
             let desc = describe(&self.plan, &self.uuid, muted);
@@ -351,6 +449,36 @@ impl TapControl {
                     NonNull::from(&value).cast::<c_void>(),
                 )
             })
+        })
+    }
+
+    /// The mute behavior in the description the HAL holds for the tap, as `CATapMuteBehavior`
+    /// numbers it. For a diagnostic: each read may leak one small description.
+    pub fn mute_behavior(&self) -> Result<isize, i32> {
+        pooled(|| {
+            let mut addr = address(kAudioTapPropertyDescription);
+            let mut desc: *mut AnyObject = ptr::null_mut();
+            let mut size = size_of::<*mut AnyObject>() as u32;
+            // SAFETY: `desc` is a live pointer-sized out slot, and the rest are live locals. The id
+            // is a live tap's, as in `set_muted`.
+            check(unsafe {
+                AudioObjectGetPropertyData(
+                    self.id,
+                    NonNull::from(&mut addr),
+                    0,
+                    ptr::null(),
+                    NonNull::from(&mut size),
+                    NonNull::from(&mut desc).cast::<c_void>(),
+                )
+            })?;
+            // SAFETY: on success the slot holds null or a live object. The HAL does not say who
+            // releases it, so this takes a retain of its own and releases only that one.
+            let desc = unsafe { Retained::retain(desc) }.ok_or(kAudioHardwareUnspecifiedError)?;
+            let desc = desc
+                .downcast::<CATapDescription>()
+                .map_err(|_| kAudioHardwareUnspecifiedError)?;
+            // SAFETY: a plain getter.
+            Ok(unsafe { desc.isMuted() }.0)
         })
     }
 }
@@ -386,17 +514,26 @@ fn describe(plan: &Plan, uuid: &NSUUID, muted: bool) -> Retained<CATapDescriptio
     desc
 }
 
-fn create_tap(plan: &Plan) -> Result<Tap, CaptureError> {
+/// Names for a tap and its aggregate device that nothing else has. It makes no call to Core Audio.
+pub fn new_uids() -> Uids {
+    let new = || NSUUID::new().UUIDString().to_string();
+    Uids {
+        tap: new(),
+        device: new(),
+    }
+}
+
+fn create_tap(plan: &Plan, uid: &str, muted: bool) -> Result<Tap, CaptureError> {
     let api = tap_api()?;
     pooled(|| {
-        let uuid = NSUUID::new();
-        let desc = describe(plan, &uuid, false);
+        let uuid = NSUUID::from_string(&NSString::from_str(uid))
+            .ok_or_else(|| CaptureError::Backend(format!("{uid} is no name for a tap")))?;
+        let desc = describe(plan, &uuid, muted);
         let mut id: Object = 0;
         // SAFETY: `desc` is a valid description and `id` a live out slot.
         check(unsafe { (api.create)(Some(&desc), &mut id) })
             .map_err(|s| error("creating the process tap", s))?;
         Ok(Tap {
-            uid: uuid.UUIDString().to_string(),
             api,
             control: TapControl {
                 id,
@@ -437,9 +574,9 @@ fn key(name: &CStr) -> Retained<NSString> {
 
 /// No sub-device: a real device there would add its own input streams, a headset's microphone or
 /// BlackHole's loopback, to the IO proc's input next to the tap.
-fn create_aggregate(tap: &Tap) -> Result<Aggregate, CaptureError> {
+fn create_aggregate(uids: &Uids) -> Result<Aggregate, CaptureError> {
     pooled(|| {
-        let tap_uid = NSString::from_str(&tap.uid);
+        let tap_uid = NSString::from_str(&uids.tap);
         let yes = NSNumber::new_bool(true);
         let no = NSNumber::new_bool(false);
         let sub_tap = NSDictionary::<NSString, AnyObject>::from_slices(
@@ -450,7 +587,7 @@ fn create_aggregate(tap: &Tap) -> Result<Aggregate, CaptureError> {
             &[&*tap_uid, &*yes],
         );
         let taps = NSArray::from_retained_slice(&[sub_tap]);
-        let uid = NSUUID::new().UUIDString();
+        let uid = NSString::from_str(&uids.device);
         let name = ns_string!("AudioMosh capture");
         let description = NSDictionary::<NSString, AnyObject>::from_slices(
             &[
@@ -491,17 +628,32 @@ pub struct TapDevice {
     pub aggregate: Aggregate,
     tap: Tap,
     pub nominal_rate: f64,
+    uids: Uids,
 }
 
-pub fn open_tap(plan: &Plan) -> Result<TapDevice, CaptureError> {
-    let tap = create_tap(plan)?;
+impl TapDevice {
+    pub fn uids(&self) -> Uids {
+        self.uids.clone()
+    }
+
+    #[cfg(test)]
+    pub fn tap(&self) -> TapControl {
+        self.tap.control()
+    }
+}
+
+/// Creates a tap and the aggregate device that reads it, with these names. A tap created `muted`
+/// mutes its processes from the moment something reads it.
+pub fn open_tap(plan: &Plan, uids: &Uids, muted: bool) -> Result<TapDevice, CaptureError> {
+    let tap = create_tap(plan, &uids.tap, muted)?;
     let tap_rate = tap_rate(&tap)?;
-    let aggregate = create_aggregate(&tap)?;
+    let aggregate = create_aggregate(uids)?;
     let nominal_rate = aggregate.nominal_rate().unwrap_or(tap_rate);
     Ok(TapDevice {
         aggregate,
         tap,
         nominal_rate,
+        uids: uids.clone(),
     })
 }
 
@@ -689,6 +841,10 @@ impl Running {
 
     pub fn tap(&self) -> TapControl {
         self.device.tap.control()
+    }
+
+    pub fn uids(&self) -> Uids {
+        self.device.uids()
     }
 
     /// `rate` is the one the converter was built for: audio at another rate would play at the

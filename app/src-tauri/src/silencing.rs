@@ -1,5 +1,7 @@
 //! "Test silencing on this PC" in Settings, About: the test of `mosh_audio::silencing`, run from a
-//! dev build on Windows, so a friend without a toolchain can run it and send the log.
+//! dev build, so a friend without a toolchain can run it and send the log. On a Mac it mutes the
+//! player instead of turning it down ([`tap`]). This file holds what both share, and the rest of
+//! the Windows test.
 //!
 //! Windows saves a player's volume, so a crash in the middle would leave the player almost silent
 //! for good. What the test will change is written to [`FILE`] first, and [`SilencingTest::repair`]
@@ -10,7 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use mosh_audio::capture::AppMatch;
 use mosh_audio::log;
+use mosh_audio::silencing::tap::{Heard, Way};
 use mosh_audio::silencing::{self, Lowered, Restored, TestError, Verdict};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -18,8 +22,11 @@ use tauri::async_runtime::{spawn, spawn_blocking};
 use tauri::{AppHandle, Manager, State};
 use tokio::sync::Notify;
 
-use crate::commands::{AppPick, AppState, Res, app_matches, outside_room};
+use crate::commands::{AppPick, AppState, Joining, Res, app_matches, outside_room};
 use crate::recent::now_ms;
+
+pub mod tap;
+use tap::{CameBack, TapTest};
 
 /// The players whose volume AudioMosh changed and did not put back yet. The design of "Hear it
 /// with the room" names it, and the switch on Windows is to use it too.
@@ -61,10 +68,29 @@ impl Entry {
     }
 }
 
-/// Whether this build offers the test: a dev build, or a debug build, on Windows.
-pub fn available(app: &AppHandle) -> bool {
-    cfg!(target_os = "windows")
-        && (cfg!(debug_assertions) || crate::update::dev_build(&app.package_info().version))
+/// Which test Settings offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Offer {
+    Windows,
+    Macos,
+    /// The button is there and says what macOS it needs.
+    MacosTooOld,
+}
+
+/// The test this build offers: on a dev build, or a debug build, on Windows or macOS.
+pub fn offer(app: &AppHandle) -> Option<Offer> {
+    if !(cfg!(debug_assertions) || crate::update::dev_build(&app.package_info().version)) {
+        None
+    } else if cfg!(target_os = "windows") {
+        Some(Offer::Windows)
+    } else if !cfg!(target_os = "macos") {
+        None
+    } else if silencing::tap::supported() {
+        Some(Offer::Macos)
+    } else {
+        Some(Offer::MacosTooOld)
+    }
 }
 
 #[derive(Default)]
@@ -86,7 +112,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct SilencingTest(Arc<Inner>);
 
 /// The one test that runs. Dropping it lets the next one start.
-struct Running {
+pub(crate) struct Running {
     test: SilencingTest,
     stop: Arc<AtomicBool>,
 }
@@ -120,6 +146,13 @@ impl SilencingTest {
 
     pub fn running(&self) -> bool {
         lock(&self.0.running).is_some()
+    }
+
+    /// Refuses a room or a share while a test runs, because friends would hear it or the end of
+    /// AudioMosh would cut them off. Refuses them too once macOS's audio system stopped answering:
+    /// both would wait for it with no deadline.
+    pub fn check_done(&self) -> Res<()> {
+        may_open_audio(self.running(), silencing::tap::stuck())
     }
 
     fn begin(&self) -> Res<Running> {
@@ -218,7 +251,7 @@ impl SilencingTest {
     }
 
     /// Runs one test and puts the volume back. Blocks for its 12 seconds.
-    fn run(&self, app: &[mosh_audio::capture::AppMatch], running: Running) -> Res<Outcome> {
+    fn run(&self, app: &[AppMatch], running: Running) -> Res<Outcome> {
         let _volumes = lock(&self.0.volumes);
         // First, or a player still turned down would be tested as if its user wanted it so.
         self.repair(now_ms(), silencing::restore);
@@ -238,7 +271,11 @@ impl SilencingTest {
             );
         }
         match ended {
-            Ok(verdict) => Ok(Outcome { verdict, says }),
+            Ok(verdict) => Ok(Outcome::Done {
+                verdict: verdict.into(),
+                says,
+                second_way: false,
+            }),
             Err(_) => Err(says),
         }
     }
@@ -294,8 +331,26 @@ fn read(path: &Path) -> Vec<Entry> {
     left
 }
 
-/// Opens the file and puts back what a crash left behind, for as long as the app runs.
+fn may_open_audio(running: bool, stuck: bool) -> Res<()> {
+    if stuck {
+        Err(silencing::tap::NOT_ANSWERING.into())
+    } else if running {
+        Err("Wait until the silencing test in Settings is done.".into())
+    } else {
+        Ok(())
+    }
+}
+
+/// Opens the files and puts back what a crash left behind: a volume for as long as the app runs, a
+/// tap once. Both happen on threads of their own, so the app starts whatever they meet.
 pub fn setup(app: &AppHandle) {
+    let path = crate::files::beside_identity(app.path().app_config_dir(), tap::FILE);
+    let taps = TapTest::load(path);
+    app.manage(taps.clone());
+    if cfg!(target_os = "macos") {
+        let asks = offer(app).is_some();
+        spawn_blocking(move || taps.remove_left(asks));
+    }
     let path = crate::files::beside_identity(app.path().app_config_dir(), FILE);
     let test = SilencingTest::load(path, now_ms());
     app.manage(test.clone());
@@ -329,33 +384,126 @@ async fn keep_repairing(test: SilencingTest) {
     }
 }
 
-#[derive(Serialize)]
-pub struct Outcome {
-    verdict: Verdict,
-    says: String,
+/// The verdict of either test.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum AnyVerdict {
+    Volume(Verdict),
+    Tap(silencing::tap::Verdict),
 }
 
-/// Turns one playing app down and up for about 12 seconds and says whether silencing works here.
+impl From<Verdict> for AnyVerdict {
+    fn from(v: Verdict) -> Self {
+        AnyVerdict::Volume(v)
+    }
+}
+
+impl From<silencing::tap::Verdict> for AnyVerdict {
+    fn from(v: silencing::tap::Verdict) -> Self {
+        AnyVerdict::Tap(v)
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Outcome {
+    Done {
+        verdict: AnyVerdict,
+        says: String,
+        /// The player played on, and macOS has a second way to mute it that is worth a test.
+        second_way: bool,
+    },
+    /// Only the person can say whether the player went silent. `answer_silencing_test` takes it.
+    Ask,
+}
+
+/// Claims the one test for `player`, outside a room.
+fn claim(
+    app: &AppHandle,
+    room: &AppState,
+    joining: &Joining,
+    test: &SilencingTest,
+    player: AppPick,
+) -> Res<(Vec<AppMatch>, Running)> {
+    match offer(app) {
+        None => return Err("This build does not offer the test.".into()),
+        Some(Offer::MacosTooOld) => return Err(silencing::tap::TOO_OLD.into()),
+        Some(Offer::Windows | Offer::Macos) => {}
+    }
+    let matches = app_matches(vec![player])?;
+    // A share needs a room, and this member can enter one only once the test is marked as running.
+    let running = outside_room(room, joining, || test.begin())?;
+    Ok((matches, running))
+}
+
+/// Silences one playing app for a few moments and says whether that works here: on Windows by its
+/// volume, in about 12 seconds, and on macOS by a mute, in about 10. Only macOS has more than one
+/// `way`.
 #[tauri::command]
 pub async fn test_silencing(
     app: AppHandle,
     room: State<'_, AppState>,
+    joining: State<'_, Joining>,
     test: State<'_, SilencingTest>,
+    taps: State<'_, TapTest>,
     player: AppPick,
+    way: Way,
 ) -> Res<Outcome> {
-    if !available(&app) {
-        return Err("This build does not offer the test.".into());
-    }
-    let matches = app_matches(vec![player])?;
-    // A share needs a room, and this member can enter one only once the test is marked as running.
-    let running = outside_room(&room, || test.begin())?;
-    let test = test.inner().clone();
-    spawn_blocking(move || test.run(&matches, running))
+    let name = player.name.clone();
+    let (matches, running) = claim(&app, &room, &joining, &test, player)?;
+    let (test, taps) = (test.inner().clone(), taps.inner().clone());
+    spawn_blocking(move || {
+        if cfg!(target_os = "macos") {
+            taps.run(name, &matches, way, running)
+        } else {
+            test.run(&matches, running)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Takes what the person heard during the macOS test and returns its verdict.
+#[tauri::command]
+pub fn answer_silencing_test(taps: State<'_, TapTest>, heard: Heard) -> Res<Outcome> {
+    taps.heard(heard)
+}
+
+/// Mutes one playing app and kills AudioMosh while it is muted, on macOS. Resolves never, and
+/// rejects when the test did not get that far.
+#[tauri::command]
+pub async fn crash_while_silencing(
+    app: AppHandle,
+    room: State<'_, AppState>,
+    joining: State<'_, Joining>,
+    test: State<'_, SilencingTest>,
+    taps: State<'_, TapTest>,
+    player: AppPick,
+) -> Res<()> {
+    let name = player.name.clone();
+    let (matches, running) = claim(&app, &room, &joining, &test, player)?;
+    let taps = taps.inner().clone();
+    // Nothing enters a room while the test runs. Asked again all the same: the kill would end it.
+    let alone = move || {
+        let (room, joining) = (app.state::<AppState>(), app.state::<Joining>());
+        outside_room(&room, &joining, || Ok(())).is_ok()
+    };
+    spawn_blocking(move || taps.crash(name, &matches, &alone, running))
         .await
         .map_err(|e| e.to_string())?
 }
 
-/// Ends the test early and returns once the player has its volume back.
+/// Takes whether the player came back by itself after AudioMosh died, and returns what to do now.
+#[tauri::command]
+pub fn answer_silencing_crash(taps: State<'_, TapTest>, back: CameBack) -> Res<String> {
+    taps.came_back(back)
+}
+
+/// Ends the test early and returns once the player has its sound back.
 #[tauri::command]
 pub async fn stop_silencing_test(test: State<'_, SilencingTest>) -> Res<()> {
     test.stop().await;
@@ -384,10 +532,10 @@ mod tests {
     }
 
     /// A folder of its own, removed at the end.
-    struct Dir(PathBuf);
+    pub(super) struct Dir(pub(super) PathBuf);
 
     impl Dir {
-        fn new(name: &str) -> Dir {
+        pub(super) fn new(name: &str) -> Dir {
             let dir = format!("mosh-silencing-{name}-{}", std::process::id());
             let dir = Dir(std::env::temp_dir().join(dir));
             let _ = std::fs::remove_dir_all(&dir.0);
@@ -568,11 +716,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn no_room_or_share_opens_once_macos_stopped_answering() {
+        assert!(may_open_audio(false, false).is_ok());
+        assert!(may_open_audio(true, false).is_err());
+        for running in [false, true] {
+            let refused = may_open_audio(running, true);
+            assert_eq!(refused, Err(silencing::tap::NOT_ANSWERING.into()));
+        }
+    }
+
     #[tokio::test]
     async fn one_test_runs_at_a_time_and_a_stop_waits_for_its_end() {
         let test = SilencingTest::default();
         let running = test.begin().unwrap();
         assert!(test.begin().is_err() && test.running());
+        assert!(test.check_done().is_err(), "no room opens now");
         let stop = running.stop.clone();
         let stopped = tokio::spawn({
             let test = test.clone();
@@ -585,6 +744,7 @@ mod tests {
         assert!(!stopped.is_finished(), "the volume is not back yet");
         drop(running);
         stopped.await.unwrap();
+        assert!(test.check_done().is_ok());
         assert!(test.begin().is_ok());
     }
 }

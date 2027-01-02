@@ -40,6 +40,7 @@ export function moveTo(at: Category, key: string): Category | null {
 export const ENTRY = {
   alien: { category: "profile", focus: "avatar-randomize", opener: "lobby-alien" },
   library: { category: "library", focus: "library-keep", opener: "library-button" },
+  silencing: { category: "about", focus: "silencing-test", opener: "settings-button" },
 } as const;
 export type Entry = keyof typeof ENTRY;
 

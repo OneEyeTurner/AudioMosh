@@ -139,6 +139,9 @@ macro_rules! handler {
             log::show_log,
             silencing::test_silencing,
             silencing::stop_silencing_test,
+            silencing::answer_silencing_test,
+            silencing::crash_while_silencing,
+            silencing::answer_silencing_crash,
             discord::commands::discord_account,
             discord::commands::discord_sign_in,
             discord::commands::discord_cancel_sign_in,
@@ -285,7 +288,7 @@ fn main() {
                 let presence = app.try_state::<presence::Presence>();
                 let rail = app.try_state::<friends::Rail>();
                 let silencing = app.try_state::<silencing::SilencingTest>();
-                tauri::async_runtime::block_on(async {
+                let let_go = tauri::async_runtime::block_on(async {
                     let room =
                         tokio::time::timeout(EXIT_WAIT, commands::close_room_on_exit(app, &state));
                     // Shut first, so a room that closes does not open the lobby again.
@@ -299,14 +302,23 @@ fn main() {
                             let _ = tokio::time::timeout(PRESENCE_WAIT, p.close()).await;
                         }
                     };
-                    // A player the test turned down gets its volume back.
+                    // A player the test silenced gets its sound back.
                     let volume = async {
-                        if let Some(s) = silencing {
-                            let _ = tokio::time::timeout(EXIT_WAIT, s.stop()).await;
+                        match silencing {
+                            Some(s) => tokio::time::timeout(EXIT_WAIT, s.stop()).await.is_ok(),
+                            None => true,
                         }
                     };
-                    let _ = tokio::join!(lobby, room, discord, volume);
+                    tokio::join!(lobby, room, discord, volume).3
                 });
+                // A thread of the test, of its app list or of the cleanup at the start may still wait
+                // inside Core Audio, and nothing says that Core Audio's own exit handlers would not
+                // wait for it too. The marker file stays. An update's restart never comes then.
+                #[cfg(target_os = "macos")]
+                if !let_go || mosh_audio::silencing::tap::unanswered() {
+                    mosh_audio::silencing::tap::exit_now();
+                }
+                let _ = let_go;
             }
         });
 }

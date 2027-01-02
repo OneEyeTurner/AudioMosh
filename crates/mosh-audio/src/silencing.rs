@@ -7,13 +7,17 @@
 //! its level in three places each time, and [`judge`] says what the readings mean.
 //!
 //! The rules and the arithmetic are here, so their tests run on every OS. Only Windows can run
-//! the test itself (`capture::windows::probe`).
+//! the test itself (`capture::windows::probe`). [`tap`] is the same question for macOS.
 
 use std::sync::atomic::AtomicBool;
 
 use serde::{Deserialize, Serialize};
 
 use crate::capture::AppMatch;
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod deadline;
+pub mod tap;
 
 /// The session volume "Hear it with the room" would silence a player with, -54 dB.
 pub const NEAR_SILENT: f32 = 0.002;
@@ -280,7 +284,7 @@ pub enum Restored {
 
 #[derive(Debug, thiserror::Error)]
 pub enum TestError {
-    #[error("This test runs on Windows only.")]
+    #[error("This test does not run on this system.")]
     Unsupported,
     /// Nothing was changed, and the person can fix why.
     #[error("{0}")]
@@ -289,6 +293,9 @@ pub enum TestError {
     Stopped,
     #[error("The test failed: {0}")]
     Backend(String),
+    /// A call into macOS's audio system missed its deadline. Its thread may still hold a tap.
+    #[error("{}", tap::NOT_ANSWERING)]
+    NotAnswering,
 }
 
 /// Runs the test on the one player that `app` matches, in about 12 seconds, and logs every number.

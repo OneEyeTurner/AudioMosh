@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use mosh_audio::capture::{self, AppMatch, CaptureError, CaptureTarget};
 use mosh_audio::control::Target;
 use mosh_audio::playback;
+use mosh_audio::silencing::tap;
 use mosh_core::friend_invite::Pending;
 use mosh_core::ids::{MemberIdx, PeerId, RoomId, SourceId};
 #[cfg(test)]
@@ -78,14 +79,26 @@ struct Fetching {
 pub struct AppState(Mutex<Option<Active>>);
 
 /// Runs `f` while this member is in no room and cannot enter one. It refuses at once while a room
-/// opens or closes, because that can hold the slot for 25 s.
-pub(crate) fn outside_room<T>(state: &AppState, f: impl FnOnce() -> Res<T>) -> Res<T> {
+/// opens or closes, because that can hold the slot for 25 s, and drops what `f` made when a join
+/// waits outside the slot. A join registers itself before it looks for a silencing test, and the
+/// test does the reverse, so one of the two always sees the other.
+pub(crate) fn outside_room<T>(
+    state: &AppState,
+    joining: &Joining,
+    f: impl FnOnce() -> Res<T>,
+) -> Res<T> {
     match state.0.try_lock() {
         Err(_) => Err("A room is opening or closing. Wait a moment and test again.".into()),
         Ok(slot) if slot.is_some() => {
             Err("Leave the room first, so friends do not hear the test.".into())
         }
-        Ok(_empty) => f(),
+        Ok(_empty) => {
+            let made = f()?;
+            if joining.pending() {
+                return Err("Stop joining the room first.".into());
+            }
+            Ok(made)
+        }
     }
 }
 
@@ -421,8 +434,10 @@ pub struct AppInfoView {
     handoff: SupportByKind,
     /// Whether this build can show AudioMosh on a Discord profile.
     discord_presence: bool,
-    /// Whether Settings offers "Test silencing on this PC".
-    silencing_test: bool,
+    /// Which silencing test Settings offers, if any.
+    silencing_test: Option<crate::silencing::Offer>,
+    /// The player that was muted when AudioMosh died, until the person says how it fared.
+    silencing_left: Option<String>,
     /// A debug build that an e2e script drives: the sky then takes the journey's events.
     e2e: bool,
     youtube_browsers: Vec<BrowserView>,
@@ -456,7 +471,11 @@ fn os() -> &'static str {
 }
 
 #[tauri::command]
-pub async fn app_info(app: AppHandle) -> Res<AppInfoView> {
+pub async fn app_info(
+    app: AppHandle,
+    taps: State<'_, crate::silencing::tap::TapTest>,
+) -> Res<AppInfoView> {
+    let silencing_test = crate::silencing::offer(&app);
     let user = std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))
         .unwrap_or_default();
@@ -471,7 +490,8 @@ pub async fn app_info(app: AppHandle) -> Res<AppInfoView> {
         discord_share: blocking(capture::discord_share_active).await?,
         handoff: handoff::support(),
         discord_presence: crate::presence::available(),
-        silencing_test: crate::silencing::available(&app),
+        silencing_test,
+        silencing_left: silencing_test.and_then(|_| taps.left()),
         e2e: cfg!(debug_assertions)
             && std::env::var_os("MOSH_E2E_SCRIPT").is_some_and(|s| !s.is_empty()),
         youtube_browsers: youtube_browsers(),
@@ -514,9 +534,20 @@ fn dedupe(apps: Vec<capture::AppInfo>) -> Vec<AppEntry> {
     out
 }
 
+/// `silencing` asks for the list of the silencing test, which has a deadline on macOS. The share
+/// picker's has none: macOS may ask about recording audio while that is open, and a miss refuses
+/// every room until AudioMosh is restarted.
 #[tauri::command]
-pub async fn list_apps() -> Res<Vec<AppEntry>> {
-    let apps = blocking(capture::list_apps).await?.map_err(capture_err)?;
+pub async fn list_apps(silencing: bool) -> Res<Vec<AppEntry>> {
+    // The list comes from Core Audio, which would not answer this either.
+    if tap::stuck() {
+        return Err(tap::NOT_ANSWERING.into());
+    }
+    let apps = if silencing && cfg!(target_os = "macos") {
+        blocking(tap::list_apps).await?.map_err(err)?
+    } else {
+        blocking(capture::list_apps).await?.map_err(capture_err)?
+    };
     Ok(dedupe(apps))
 }
 
@@ -648,6 +679,8 @@ pub async fn host_room(
     if slot.is_some() {
         return Err("You are already in a room.".into());
     }
+    app.state::<crate::silencing::SilencingTest>()
+        .check_done()?;
     let me = me(&app, name);
     let (endpoint, hold) = endpoint(&app).await?;
     let room = Room::host(endpoint, me).await.map_err(err)?;
@@ -785,6 +818,8 @@ async fn join(
 ) -> Result<Joined, JoinFailed> {
     let (id, mut cancelled) = joining.start()?;
     let _unregister = Unregister(joining, id);
+    app.state::<crate::silencing::SilencingTest>()
+        .check_done()?;
     // A room the user gave up on holds the slot while it closes. Cancel still wins meanwhile.
     if or_cancel(state.0.lock(), &mut cancelled).await?.is_some() {
         return Err(String::from("You are already in a room.").into());
@@ -1572,7 +1607,7 @@ pub enum ShareSpec {
 /// An app as the share sheet lists it. `binary` is `None` when the system names none.
 #[derive(Deserialize)]
 pub struct AppPick {
-    name: String,
+    pub(crate) name: String,
     binary: Option<String>,
 }
 
@@ -1659,9 +1694,7 @@ pub async fn share(
     silencing: State<'_, crate::silencing::SilencingTest>,
 ) -> Res<u8> {
     // Friends would hear the test turn the player down and up.
-    if silencing.running() {
-        return Err("Wait until the silencing test in Settings is done.".into());
-    }
+    silencing.check_done()?;
     let guests = || settings.get().room_control;
     share_in(&state, spec, label, handoff, show_playing, guests).await
 }
@@ -2459,11 +2492,23 @@ mod tests {
 
     #[tokio::test]
     async fn the_silencing_test_never_waits_for_a_room_that_opens() {
-        let state = AppState::default();
-        assert_eq!(outside_room(&state, || Ok(7)), Ok(7));
+        let (state, joining) = (AppState::default(), Joining::default());
+        assert_eq!(outside_room(&state, &joining, || Ok(7)), Ok(7));
         let _opening = state.0.lock().await;
-        let refused = outside_room(&state, || -> Res<()> { panic!("a room is opening") });
+        let refused = outside_room(&state, &joining, || -> Res<()> {
+            panic!("a room is opening")
+        });
         assert!(refused.is_err());
+    }
+
+    /// A join waits outside the room slot, for up to 2 minutes on a knock.
+    #[test]
+    fn the_silencing_test_never_runs_beside_a_join() {
+        let (state, joining) = (AppState::default(), Joining::default());
+        let _join = joining.start().unwrap();
+        assert!(outside_room(&state, &joining, || Ok(())).is_err());
+        joining.cancel();
+        assert!(outside_room(&state, &joining, || Ok(())).is_ok());
     }
 
     #[tokio::test]
