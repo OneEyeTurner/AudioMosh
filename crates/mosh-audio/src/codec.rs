@@ -6,6 +6,56 @@ use thiserror::Error;
 
 /// Interleaved samples in one 20 ms frame.
 pub const FRAME_LEN: usize = FRAME_SAMPLES * CHANNELS;
+/// Packets of CELT, the mode for music, that a decoder must hear of a stream it joins before it plays like one that
+/// heard them all. [`OpusEncoder`] codes them without the ones before them and one would do, but older senders do not.
+pub const JOIN_PACKETS: usize = 3;
+/// The same for hybrid mode, which is how a voice is coded, and most streams in their first second.
+pub const JOIN_PACKETS_VOICE: usize = 12;
+
+/// Whether `packet` is CELT alone: configurations 16 and up (RFC 6716, 3.1).
+fn is_celt(packet: &[u8]) -> bool {
+    packet.first().is_some_and(|toc| toc >> 3 >= 16)
+}
+
+/// How far a decoder that joined a stream under way is from being in step with the encoder.
+#[derive(Debug, Default)]
+pub struct Joining {
+    in_step: bool,
+    /// The packets it decoded so far.
+    heard: usize,
+    /// Whether the last of them was CELT.
+    celt: Option<bool>,
+}
+
+impl Joining {
+    /// Takes in a packet that the decoder has just decoded, and says whether that packet may sound.
+    ///
+    /// Where the mode changes, libopus starts the half that codes the new mode over, in the encoder and in a decoder
+    /// that hears the packets on both sides. So a change puts any decoder in step at once. Otherwise it takes
+    /// [`JOIN_PACKETS`] or [`JOIN_PACKETS_VOICE`], and the last of them does not sound yet.
+    pub fn hear(&mut self, packet: &[u8]) -> bool {
+        if self.in_step {
+            return true;
+        }
+        let celt = is_celt(packet);
+        let changed = self.celt.replace(celt).is_some_and(|last| last != celt);
+        let enough = if celt {
+            JOIN_PACKETS
+        } else {
+            JOIN_PACKETS_VOICE
+        };
+        self.heard += 1;
+        self.in_step = changed || self.heard >= enough;
+        changed
+    }
+
+    /// Takes in a packet that never came or did not decode, and says whether what the decoder makes up for it may
+    /// sound. It brings the decoder no closer, and a change of mode across it is one the decoder did not hear.
+    pub fn miss(&mut self) -> bool {
+        self.celt = None;
+        self.in_step
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum CodecError {
@@ -19,6 +69,8 @@ pub enum CodecError {
 
 pub struct OpusEncoder {
     enc: opus::Encoder,
+    /// Whether the last packet was CELT, as the next one then most likely is.
+    celt: bool,
 }
 
 impl OpusEncoder {
@@ -27,18 +79,23 @@ impl OpusEncoder {
         enc.set_bitrate(Bitrate::Bits(128_000))?;
         enc.set_inband_fec(true)?;
         enc.set_packet_loss_perc(5)?;
-        Ok(Self { enc })
+        Ok(Self { enc, celt: false })
     }
 
     /// Encodes one interleaved frame into `out`, replacing its contents. The payload is at most `MAX_OPUS_PAYLOAD`.
+    ///
+    /// A CELT packet is coded without the ones before it, which costs it next to nothing. A hybrid one is not, because
+    /// then it could not carry the FEC of the one before it.
     pub fn encode(&mut self, frame: &[f32], out: &mut Vec<u8>) -> Result<(), CodecError> {
         if frame.len() != FRAME_LEN {
             return Err(CodecError::BadFrameLen(frame.len()));
         }
+        self.enc.set_prediction_disabled(self.celt)?;
         out.resize(MAX_OPUS_PAYLOAD, 0);
         match self.enc.encode_float(frame, out) {
             Ok(n) => {
                 out.truncate(n);
+                self.celt = is_celt(out);
                 Ok(())
             }
             Err(e) => {
@@ -46,6 +103,15 @@ impl OpusEncoder {
                 Err(e.into())
             }
         }
+    }
+
+    /// Encodes one frame of silence, in CELT from the second in a row on, whatever came before. Without FEC libopus has
+    /// no reason for another mode at this bitrate, and silence needs none.
+    pub fn encode_silence(&mut self, out: &mut Vec<u8>) -> Result<(), CodecError> {
+        self.enc.set_inband_fec(false)?;
+        let coded = self.encode(&[0.0; FRAME_LEN], out);
+        self.enc.set_inband_fec(true)?;
+        coded
     }
 }
 
@@ -206,6 +272,25 @@ mod tests {
         }
         dec.conceal(&mut pcm).unwrap();
         dec.decode_fec(&payload, &mut pcm).unwrap();
+    }
+
+    #[test]
+    fn silence_is_celt_in_the_middle_of_a_voice_and_the_voice_keeps_its_fec() {
+        let mut enc = OpusEncoder::new().unwrap();
+        let mut payload = Vec::new();
+        // A tone is hybrid for its first packets, as a voice is for all of them.
+        let mut tone = |enc: &mut OpusEncoder, k| {
+            let frame = sine_stereo(440.0, 48_000.0, 0.5, k * FRAME_SAMPLES, FRAME_SAMPLES);
+            enc.encode(&frame, &mut payload).unwrap();
+            is_celt(&payload)
+        };
+        assert!(!(0..10).any(|k| tone(&mut enc, k)));
+        let mut silence = Vec::new();
+        for _ in 0..JOIN_PACKETS {
+            enc.encode_silence(&mut silence).unwrap();
+        }
+        assert!(is_celt(&silence));
+        assert!(enc.enc.get_inband_fec().unwrap());
     }
 
     #[test]

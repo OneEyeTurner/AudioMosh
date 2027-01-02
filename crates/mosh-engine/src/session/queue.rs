@@ -13,14 +13,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use mosh_audio::codec::FRAME_LEN;
+use mosh_audio::codec::{FRAME_LEN, JOIN_PACKETS};
 use mosh_audio::effects::Chain;
 use mosh_audio::file::FileSource;
 use mosh_audio::loudness::Meter;
 use mosh_audio::receive::TARGET_FRAMES;
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId};
-use mosh_core::latency;
+use mosh_core::latency::{self, Delay};
 use mosh_core::progress::{self, Progress};
 use mosh_core::room::{
     Effects, Intent, Repeat, RoomState, SourceInfo, SourceKind, apply, may_enqueue,
@@ -46,6 +46,12 @@ const END_RETRY: Duration = Duration::from_secs(1);
 /// A play of a repeating entry lasts at least this long, so looping a click sends the host at
 /// most one `TrackEnded` a second.
 const MIN_REPEAT_PLAY: Duration = Duration::from_secs(1);
+/// Frames of silence ahead of a track that takes the stage, for a listener with no round trip to the host: what a
+/// player that joins does not sound of music, the one that goes out before the listener can have subscribed, and one
+/// for a subscription that takes up to a frame longer than its round trip.
+const LEAD: usize = JOIN_PACKETS + 2;
+/// The longest round trip the silence covers, so a broken figure never holds a track up for long.
+const MAX_LEAD_RTT_MS: u16 = 300;
 /// The seek cell when no seek waits.
 const NO_SEEK: u64 = u64::MAX;
 /// How much of a track the loudness measure reads: ten minutes of 48 kHz stereo.
@@ -511,6 +517,7 @@ async fn run(
     let sender = Arc::new(Mutex::new(Sender::new(rand::random())));
     let mut playing: Option<Playing> = None;
     let mut label: Option<String> = None;
+    let runs_on = Arc::new(AtomicBool::new(false));
     // The entry the sources-full message last named, so a resent end does not print it again.
     let mut warned_full = None;
     loop {
@@ -587,7 +594,10 @@ async fn run(
                         remote: Default::default(),
                     },
                 ));
-                label = Some(t.label.clone());
+                if label.replace(t.label.clone()).is_none() {
+                    // Who heard my last track no longer has a player of this source.
+                    runs_on.store(false, Ordering::Relaxed);
+                }
                 let listed = tokio::select! {
                     biased;
                     () = stop.notified() => break,
@@ -616,12 +626,14 @@ async fn run(
                 let unplayable = Arc::new(AtomicBool::new(false));
                 let (id, n, file, bad) = (t.id, t.play, t.file.clone(), unplayable.clone());
                 let (own_ms, seek) = (own_ms.clone(), seek.clone());
+                let runs_on = runs_on.clone();
                 match Worker::spawn("mosh-queue", move |stop| {
                     let cells = Cells {
                         sent: &sent,
                         own_ms: &own_ms,
                         unplayable: &bad,
                         seek: &seek,
+                        runs_on: &runs_on,
                         stop,
                     };
                     play(&r, (id, n), &file, &sender, cells)
@@ -687,6 +699,8 @@ struct Cells<'a> {
     unplayable: &'a AtomicBool,
     /// See [`Queue::seek`].
     seek: &'a AtomicU64,
+    /// Set when a play ran to its end and the next track is mine too.
+    runs_on: &'a AtomicBool,
     stop: &'a AtomicBool,
 }
 
@@ -752,8 +766,10 @@ fn play(
         own_ms,
         unplayable,
         seek,
+        runs_on,
         stop,
     } = cells;
+    let follows = runs_on.swap(false, Ordering::Relaxed);
     // A seek asked for before this play is not for it.
     seek.store(NO_SEEK, Ordering::Relaxed);
     let mut file = match track.open() {
@@ -794,6 +810,22 @@ fn play(
     // The track's frame where the chain began: a seek starts a new chain there.
     let mut from = 0;
     let (mut due, mut frame) = (Instant::now(), vec![0.0; FRAME_LEN]);
+    // A player does not sound the first packets of a stream it joins, so silence goes ahead of the track. It keeps the
+    // pace of the track, because a burst would be gone before a listener has subscribed. Whoever heard a track of mine
+    // run on into this one has a player in step, and would only hear a gap. After a play that was stopped nobody can
+    // tell: the stage can have gone to another member and come back before my task looked at the room again.
+    if !follows {
+        let frames = lead(&room.delays().borrow(), room.me());
+        for _ in 0..frames {
+            if stopped_before(due, stop) {
+                told.tell(room, None);
+                return;
+            }
+            let mut sender = sender.lock().unwrap_or_else(|e| e.into_inner());
+            sender.push_silence(&mut emit);
+            due = next_due(due, Instant::now());
+        }
+    }
     loop {
         if stopped_before(due, stop) {
             told.tell(room, None);
@@ -853,8 +885,17 @@ fn play(
         until = until.max(started + MIN_REPEAT_PLAY);
     }
     if !stopped_before(until, stop) {
+        runs_on.store(next_is_mine, Ordering::Relaxed);
         room.intent(end);
     }
+}
+
+/// Frames of silence ahead of a track that takes the stage. A listener subscribes when it hears of the track, so the
+/// host forwards it nothing for a round trip, and the one furthest away sets the length.
+fn lead(table: &[(MemberIdx, Delay)], me: MemberIdx) -> usize {
+    let others = table.iter().filter(|(who, _)| *who != me);
+    let rtt = others.map(|(_, d)| d.rtt_ms).max().unwrap_or(0);
+    LEAD + usize::from(rtt.min(MAX_LEAD_RTT_MS)) / FRAME.as_millis() as usize
 }
 
 /// What `end` does to the room, as the host will apply it: whether the next track the room plays
@@ -880,6 +921,31 @@ mod tests {
     use mosh_core::room::Seat;
     use mosh_core::room::{ModeKind, QueueEntry, apply, join};
     use std::path::Path;
+
+    /// The first packet goes out at once and one more every 20 ms, so a listener 30 ms away misses two.
+    #[test]
+    fn the_silence_ahead_of_a_track_outlasts_what_the_furthest_listener_misses() {
+        const ME: u8 = 1;
+        for (rtts, missed) in [
+            (&[][..], 1),
+            (&[0, 5], 1),
+            (&[0, 30, 8], 2),
+            (&[0, 19, 100, 41], 6),
+            // My own way to the host is not one a listener waits for.
+            (&[200, 30], 2),
+        ] {
+            let row = |(i, &rtt_ms): (usize, &u16)| {
+                let own_ms = None;
+                (MemberIdx(ME + i as u8), Delay { rtt_ms, own_ms })
+            };
+            let table: Vec<_> = rtts.iter().enumerate().map(row).collect();
+            let heard = lead(&table, MemberIdx(ME)) - missed;
+            assert_eq!(heard, JOIN_PACKETS + 1, "{rtts:?}");
+        }
+        let (rtt_ms, own_ms) = (latency::MAX_MS, None);
+        let broken = lead(&[(MemberIdx(0), Delay { rtt_ms, own_ms })], MemberIdx(ME));
+        assert!(broken <= 20, "{broken} frames for a broken figure");
+    }
 
     fn state(mode: ModeKind, queue: &[(u32, u8)]) -> RoomState {
         let mut s = RoomState::default();

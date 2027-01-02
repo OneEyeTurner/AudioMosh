@@ -19,6 +19,17 @@ impl Sender {
         }
     }
 
+    /// Emits one frame of silence that a listener who joins at it is soon in step with: see
+    /// [`OpusEncoder::encode_silence`]. It follows a whole number of frames.
+    pub fn push_silence(&mut self, mut emit: impl FnMut(u32, &[u8])) {
+        debug_assert!(self.pending.is_empty(), "silence in the middle of a frame");
+        let seq = self.seq;
+        self.seq = seq.wrapping_add(1);
+        if self.enc.encode_silence(&mut self.payload).is_ok() {
+            emit(seq, &self.payload);
+        }
+    }
+
     /// Buffers interleaved 48 kHz stereo samples and calls `emit(seq, payload)` for each full frame.
     pub fn push(&mut self, samples: &[f32], mut emit: impl FnMut(u32, &[u8])) {
         self.pending.extend_from_slice(samples);

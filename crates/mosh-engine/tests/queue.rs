@@ -16,6 +16,8 @@ use mosh_core::wire::{MAX_QUEUE, MAX_SOURCES_PER_MEMBER};
 use mosh_engine::{Listen, Output, Room, RoomEvent, RoomTicket, Session, SourceInput};
 
 const QUEUE: SourceId = SourceId(255);
+/// Packets of silence ahead of the first of a member's tracks in a row, in a room on loopback.
+const SILENT: u64 = mosh_audio::codec::JOIN_PACKETS as u64 + 2;
 
 /// Bounds a wait for something that must come, and is no claim about speed. Every play opens its
 /// file, and the disk of a Windows CI runner has held that up for 4 s (2026-12-09, 2026-12-29),
@@ -105,7 +107,7 @@ async fn entries_play_in_order_on_one_source_that_never_leaves_the_stage() {
     wait_state(s.room(), |st| st.queue.first().is_some_and(|e| e.id != 0)).await;
     wait_state(s.room(), |st| st.queue.is_empty() && st.next_queue_id == 2).await;
     wait_state(s.room(), |st| !st.members[&me].sources.contains_key(&QUEUE)).await;
-    let n = sent(&s).await;
+    let n = sent(&s).await - SILENT;
     assert!((48..=52).contains(&n), "{n} packets for 1 s");
     s.close().await;
     let seen = watcher.await.unwrap();
@@ -467,8 +469,8 @@ async fn a_track_set_to_repeat_plays_that_many_more_times() {
     }
     let st = wait_state(h.room(), |st| st.queue.is_empty()).await;
     assert_eq!(st.next_queue_id, 1, "no new entry was queued");
-    // 60 packets a play, three plays.
-    let n = sent(&g).await;
+    // 60 packets a play, three plays, and no silence between them.
+    let n = sent(&g).await - SILENT;
     assert!(
         (178..=182).contains(&n),
         "{n} packets for three 1.2 s plays"
@@ -524,8 +526,8 @@ async fn a_looping_track_plays_until_it_is_turned_off() {
     })
     .await;
     assert_eq!(st.next_queue_id, 1);
-    let n = sent(&s).await;
-    // 30 packets a play; turning it off lets the play that is on finish.
+    let n = sent(&s).await - SILENT;
+    // 30 packets a play, with no silence between them; turning it off lets the play that is on finish.
     let whole = n % 30 <= 2 || n % 30 >= 28;
     assert!(n >= 88 && whole, "{n} packets for whole plays of 0.6 s");
     s.close().await;
@@ -716,7 +718,7 @@ async fn a_track_with_effects_reaches_the_room_with_them() {
     h.room().intent(Intent::SetMode(ModeKind::Queue));
     wait_state(h.room(), |st| st.queue.is_empty()).await;
     // 2 s at 1.25 times is 1.6 s: 80 packets, not 100.
-    let n = sent(&g).await;
+    let n = sent(&g).await - SILENT;
     assert!((79..=81).contains(&n), "{n} packets");
     tokio::time::sleep(Duration::from_millis(400)).await;
     g.close().await;
@@ -756,7 +758,7 @@ async fn a_pitch_apart_from_the_speed_reaches_the_room_at_the_same_length() {
     h.room().intent(Intent::SetMode(ModeKind::Queue));
     wait_state(h.room(), |st| st.queue.is_empty()).await;
     // 2 s at the same speed: 100 packets.
-    let n = sent(&g).await;
+    let n = sent(&g).await - SILENT;
     assert!((99..=101).contains(&n), "{n} packets");
     tokio::time::sleep(Duration::from_millis(400)).await;
     g.close().await;
@@ -785,8 +787,8 @@ async fn effects_change_while_the_track_plays() {
         .unwrap();
     g.enqueue(dir.tone("song.wav", 440.0, 4.0)).await.unwrap();
     let id = g.room().state().borrow().queue[0].id;
-    sent_over(&g, 99, "half the file").await;
-    let half = sent(&g).await;
+    sent_over(&g, SILENT + 99, "half the file").await;
+    let half = sent(&g).await - SILENT;
     // The host may change a guest's track too.
     h.room().intent(Intent::SetEffects {
         id,
@@ -794,7 +796,7 @@ async fn effects_change_while_the_track_plays() {
     });
     wait_state(h.room(), |st| st.queue.is_empty()).await;
     // What was left plays 1.25 times as fast: about 180 packets in all, not 200.
-    let n = sent(&g).await;
+    let n = sent(&g).await - SILENT;
     let left = 200 - half;
     let want = half + left * 4 / 5;
     assert!(
@@ -1010,6 +1012,155 @@ fn write_track(path: &std::path::Path, body_hz: f64, last_hz: f64) {
 }
 
 const LAST_BURST: Duration = Duration::from_millis(250);
+
+/// Subscribes `ear` to the host's queue before the host plays anything: the host takes what a guest sends in order, so a
+/// source that `ear` publishes after it shows that the subscription came.
+async fn subscribe_ahead(ear: &Room, host: &Session) {
+    assert!(ear.subscribe(vec![key(host.room().me(), QUEUE.0)]));
+    ear.intent(info());
+    wait_state(host.room(), |st| !st.members[&ear.me()].sources.is_empty()).await;
+}
+
+/// What `ear` gets until nothing has come for 300 ms, with the time each packet came.
+async fn packets_of_a_play(ear: &Room) -> Vec<(Instant, u32, Vec<u8>)> {
+    let mut packets = Vec::new();
+    let first = tokio::time::timeout(PLAY_WAIT, ear.recv_audio()).await;
+    let mut next = first.expect("a packet comes");
+    loop {
+        let p = next.expect("the room is open");
+        packets.push((Instant::now(), p.seq, p.payload.to_vec()));
+        match tokio::time::timeout(Duration::from_millis(300), ear.recv_audio()).await {
+            Ok(p) => next = p,
+            Err(_) => return packets,
+        }
+    }
+}
+
+/// The packets of silence before the first that sounds, for a decoder that hears them all.
+fn silence_ahead(packets: &[(Instant, u32, Vec<u8>)]) -> usize {
+    let mut decoder = mosh_audio::codec::OpusDecoder::new().unwrap();
+    let mut pcm = [0.0; mosh_audio::codec::FRAME_LEN];
+    let sounds = |(_, _, p): &(Instant, u32, Vec<u8>)| {
+        decoder.decode(p, &mut pcm).unwrap();
+        pcm.iter().any(|s| s.abs() > 0.05)
+    };
+    packets.iter().position(sounds).expect("a track sounds")
+}
+
+/// A listener subscribes when it hears that the stage changed, and the host forwards nothing to it before that
+/// arrives: on a path of 30 ms there and back it misses two packets. Its player does not sound the first ones it
+/// gets, and nothing in them says that a track opens there. The second track follows another on the same encoder.
+#[tokio::test]
+async fn a_listener_who_subscribes_late_hears_a_track_from_its_first_sample() {
+    const OPENING_MS: usize = 60;
+    const ROUND_TRIP: Duration = Duration::from_millis(30);
+    let dir = Dir::new("opening");
+    let (h, ticket) = queue_session().await;
+    let ear = guest(&ticket, "ear").await;
+    let all = guest(&ticket, "all").await;
+    let me = h.room().me();
+    let queue = key(me, QUEUE.0);
+    subscribe_ahead(&all, &h).await;
+    let path = dir.0.join("track.wav");
+    let samples = (0..(0.6 * wavcheck::RATE) as usize).map(|i| {
+        let t = i as f64 / wavcheck::RATE;
+        let hz = if t * 1_000.0 < OPENING_MS as f64 {
+            880.0
+        } else {
+            440.0
+        };
+        (0.5 * (std::f64::consts::TAU * hz * t).sin()) as f32
+    });
+    write_song(&path, &samples.collect::<Vec<_>>());
+    for before in ["nothing", "a track"] {
+        h.enqueue(path.clone()).await.unwrap();
+        wait_state(&ear, |st| st.members[&me].sources.contains_key(&QUEUE)).await;
+        tokio::time::sleep(ROUND_TRIP).await;
+        assert!(ear.subscribe(vec![queue]));
+        let (sent, packets) = tokio::join!(packets_of_a_play(&all), packets_of_a_play(&ear));
+        assert!(ear.subscribe(Vec::new()));
+        wait_state(&ear, |st| !st.members[&me].sources.contains_key(&QUEUE)).await;
+        let missed = packets[0].1.wrapping_sub(sent[0].1);
+
+        let mut mixer = mosh_audio::receive::Mixer::new(wavcheck::RATE as u32).unwrap();
+        mixer.subscribe(&[queue]);
+        let (mut block, mut left) = (vec![0.0; mixer.block_frames() * 2], Vec::new());
+        for (_, seq, payload) in packets {
+            mixer.push_packet(queue, seq, payload);
+            for _ in 0..2 {
+                mixer.render(&mut block);
+                left.extend(block.iter().step_by(2).copied());
+            }
+        }
+        let opens = |w: &&[f32; 480]| {
+            let opening = wavcheck::magnitude(*w, 880.0);
+            opening > 0.01 && opening > wavcheck::magnitude(*w, 440.0)
+        };
+        let heard_ms = left.as_chunks().0.iter().filter(opens).count() * 10;
+        // A stalled machine can hold the subscription back for longer than any silence lasts.
+        assert!(
+            heard_ms + 10 >= OPENING_MS || missed > 3,
+            "after {before}: heard {heard_ms} ms of the first {OPENING_MS}, {missed} packets missed"
+        );
+    }
+    h.close().await;
+}
+
+/// The silence comes at the pace of the track. In a burst it would be gone before a listener who hears of the track
+/// with everyone else has subscribed. A stalled machine can bunch the packets of one play, so one of five that keeps
+/// the pace proves it.
+#[tokio::test]
+async fn silence_comes_ahead_of_a_track_at_its_pace() {
+    const PACE: Duration = Duration::from_millis(20 * SILENT - 20);
+    let dir = Dir::new("pace");
+    let (h, ticket) = queue_session().await;
+    let ear = guest(&ticket, "ear").await;
+    subscribe_ahead(&ear, &h).await;
+    let me = h.room().me();
+    let mut spans = Vec::new();
+    for _ in 0..5 {
+        h.enqueue(dir.tone("a.wav", 440.0, 0.3)).await.unwrap();
+        let packets = packets_of_a_play(&ear).await;
+        // The first may still ring with the play before it. The lead grows by a frame for each 20 ms of the ear's
+        // round trip as the host measured it: none on loopback, unless the runner stalls while QUIC measures.
+        let silent = silence_ahead(&packets[1..]) + 1;
+        assert!((SILENT..=SILENT + 2).contains(&(silent as u64)), "{silent}");
+        spans.push(packets[SILENT as usize].0 - packets[0].0);
+        if spans.last() >= Some(&PACE) {
+            break;
+        }
+        wait_state(h.room(), |st| !st.members[&me].sources.contains_key(&QUEUE)).await;
+    }
+    h.close().await;
+    assert!(spans.last() >= Some(&PACE), "{spans:?} for {SILENT} frames");
+}
+
+/// The room can play a track of someone else between two of mine and be back before my queue looks at it again. Here
+/// the host takes both intents in one go. Listeners on a faster link may have left my stream meanwhile.
+#[tokio::test]
+async fn a_track_that_another_of_mine_did_not_run_into_has_silence_ahead() {
+    let dir = Dir::new("unseen");
+    let (h, ticket) = queue_session().await;
+    let g = Session::start(guest(&ticket, "g").await, Output::None)
+        .await
+        .unwrap();
+    let ear = guest(&ticket, "ear").await;
+    subscribe_ahead(&ear, &h).await;
+    h.enqueue(dir.tone("a.wav", 440.0, 30.0)).await.unwrap();
+    sent_over(&h, SILENT + 5, "the first track plays").await;
+    g.enqueue(dir.tone("b.wav", 440.0, 30.0)).await.unwrap();
+    h.enqueue(dir.tone("c.wav", 440.0, 0.3)).await.unwrap();
+    let queue = wait_state(h.room(), |st| st.queue.len() == 3).await.queue;
+    h.room().intent(Intent::RemoveQueued(queue[0].id));
+    h.room().intent(Intent::RemoveQueued(queue[1].id));
+    wait_state(h.room(), |st| st.queue.is_empty()).await;
+    let packets = packets_of_a_play(&ear).await;
+    g.close().await;
+    h.close().await;
+    // The last track's 15 packets and the silence ahead, but for the first of it, in which the track before rings out.
+    let last = &packets[packets.len() - 15 - (SILENT as usize - 1)..];
+    assert_eq!(silence_ahead(last), SILENT as usize - 1);
+}
 
 /// A listener on Smooth with a nudge of +200 ms hears everything 550 ms late. The host's track
 /// gives way to a guest's and that one to the host's again, so an owner of each kind waits for it.
