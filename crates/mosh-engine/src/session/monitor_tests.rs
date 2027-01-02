@@ -32,6 +32,8 @@ struct Told {
     /// The player is paused: the capture delivers nothing.
     paused: AtomicBool,
     refuses: AtomicBool,
+    /// How long the audio server takes to answer, in ms.
+    answer_ms: AtomicU64,
 }
 
 impl Told {
@@ -67,10 +69,35 @@ struct Player440 {
     start: Instant,
     at: u64,
     silent: bool,
+    /// Why it is not silent, until the next request.
+    why: Option<&'static str>,
+    /// The request it has yet to answer, and when it will.
+    asked: Option<(Instant, bool)>,
+}
+
+impl Player440 {
+    fn answer(&mut self) {
+        let refuses = self.told.refuses.load(Ordering::Relaxed);
+        if let Some((_, on)) = self.asked.take_if(|(due, _)| Instant::now() >= *due) {
+            self.why = (on && refuses).then_some("it cannot be moved");
+            self.turn(on && !refuses);
+        } else if self.silent && refuses {
+            self.why = Some("a Discord share started");
+            self.turn(false);
+        }
+    }
+
+    fn turn(&mut self, silent: bool) {
+        if silent != self.silent {
+            self.told.tell(silent);
+            self.silent = silent;
+        }
+    }
 }
 
 impl Feed for Player440 {
     fn read(&mut self, out: &mut Vec<f32>) {
+        self.answer();
         let now = self.start.elapsed().as_micros() as u64 * u64::from(SAMPLE_RATE) / 1_000_000;
         if !self.told.paused.load(Ordering::Relaxed) {
             for n in self.at..now {
@@ -85,17 +112,20 @@ impl Feed for Player440 {
     fn is_running(&self) -> bool {
         true
     }
-    fn set_silenced(&mut self, on: bool) -> Result<(), String> {
-        if on && self.told.refuses.load(Ordering::Relaxed) {
-            return Err("it cannot be moved".into());
-        }
-        self.told.tell(on);
-        self.silent = on;
-        Ok(())
+    fn set_silenced(&mut self, on: bool) {
+        let answer = Duration::from_millis(self.told.answer_ms.load(Ordering::Relaxed));
+        self.asked = Some((Instant::now() + answer, on));
+        self.answer();
     }
-    fn gave_back(&self) -> Option<String> {
-        let refuses = self.told.refuses.load(Ordering::Relaxed);
-        refuses.then(|| "a Discord share started".into())
+    fn player(&self) -> Option<Player> {
+        if self.asked.is_some() {
+            return None;
+        }
+        Some(match self.why {
+            Some(why) => Player::Refused(why.into()),
+            None if self.silent => Player::Silenced,
+            None => Player::Audible,
+        })
     }
 }
 
@@ -144,6 +174,8 @@ async fn share(session: &Session) -> Arc<Told> {
         start: Instant::now(),
         at: 0,
         silent: false,
+        why: None,
+        asked: None,
     };
     let running = Running::Feed(Box::new(player));
     session
@@ -469,21 +501,80 @@ fn an_output_that_changes_at_any_moment_never_blocks_the_monitor() {
     rt.block_on(s.close());
 }
 
-/// A capture whose audio server answers nothing.
-#[derive(Default)]
-struct Deaf(Vec<bool>);
+/// The longest time between two of `arrived` that overlaps `from..to`.
+fn longest_gap(arrived: &[Instant], from: Instant, to: Instant) -> Duration {
+    let gaps = arrived.windows(2).filter(|w| w[1] > from && w[0] < to);
+    gaps.map(|w| w[1] - w[0]).max().expect("no packets")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_room_hears_the_share_while_the_audio_server_is_slow() {
+    let (room, ticket) = host().await;
+    let (s, _wav, _) = recorded(room, "slow").await;
+    let listener = Arc::new(guest(&ticket, "listener").await);
+    let told = share(&s).await;
+    listener.subscribe(vec![StreamKey {
+        member: s.room().me(),
+        source: SHARE,
+    }]);
+    let arrived = Arc::new(Mutex::new(vec![]));
+    let hearing = tokio::spawn({
+        let (listener, arrived) = (listener.clone(), arrived.clone());
+        async move {
+            while listener.recv_audio().await.is_some() {
+                arrived.lock().unwrap().push(Instant::now());
+            }
+        }
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    const ANSWER: Duration = Duration::from_millis(1_500);
+    told.answer_ms.store(1_500, Ordering::Relaxed);
+    let mut gaps = vec![];
+    for on in [true, false] {
+        s.set_hear_with_room(on, 0);
+        let silent = async {
+            while told.last().is_none_or(|(_, last)| last != on) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(LONG, silent).await.unwrap();
+        let (answered, _) = told.last().unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let arrived = arrived.lock().unwrap();
+        gaps.push(longest_gap(&arrived, answered - ANSWER, answered));
+    }
+    println!(
+        "longest gap at the guest while a silence, then a restore, took {ANSWER:?}: {gaps:.1?}"
+    );
+    hearing.abort();
+    s.close().await;
+    // A share's thread that waits for the answer leaves a gap of the whole 1.5 s. A thread on a
+    // busy CI runner can wake 160 ms late, so the bound is half the answer: room for several late
+    // wakes, and far under the gap it must catch.
+    assert!(gaps.iter().all(|g| *g < ANSWER / 2), "{gaps:?}");
+}
+
+/// A capture whose audio server answers nothing, as the capture reports it once the time is up.
+struct Deaf {
+    asked: Vec<bool>,
+    player: Player,
+}
 
 impl Feed for Deaf {
     fn read(&mut self, _: &mut Vec<f32>) {}
     fn is_running(&self) -> bool {
         true
     }
-    fn set_silenced(&mut self, on: bool) -> Result<(), String> {
-        self.0.push(on);
-        Err("no answer".into())
+    fn set_silenced(&mut self, on: bool) {
+        self.asked.push(on);
+        self.player = if on {
+            Player::Refused("no answer".into())
+        } else {
+            Player::Silenced
+        };
     }
-    fn gave_back(&self) -> Option<String> {
-        None
+    fn player(&self) -> Option<Player> {
+        Some(self.player.clone())
     }
 }
 
@@ -501,26 +592,29 @@ fn a_silence_or_a_restore_that_fails_waits_before_it_is_tried_again() {
     let (copy, asked) = watch::channel(ask(true));
     let (_sink, sink) = watch::channel(Arc::new(Sink::None));
     let back = LoopBack::new(desk.clone(), asked, sink);
-    let mut feed = Deaf::default();
-    let mut poll = |ms: u64| {
+    let mut feed = Deaf {
+        asked: vec![],
+        player: Player::Audible,
+    };
+    let poll = |feed: &mut Deaf, ms: u64| {
         let end = Instant::now() + Duration::from_millis(ms);
         while Instant::now() < end {
-            back.serve(Some(&mut feed));
+            back.serve(Some(feed));
             std::thread::sleep(Duration::from_millis(10));
         }
-        std::mem::take(&mut feed.0)
+        std::mem::take(&mut feed.asked)
     };
-    assert_eq!(poll(200), [true]);
+    assert_eq!(poll(&mut feed, 200), [true]);
     assert_eq!(desk.player(), Player::Refused("no answer".into()));
     // A failed silence does not hold the restore up.
     copy.send_replace(ask(false));
-    assert_eq!(poll(500), [false]);
-    assert_eq!(poll(1_000), [false], "once a second");
+    assert_eq!(poll(&mut feed, 500), [false]);
+    assert_eq!(poll(&mut feed, 1_000), [false], "once a second");
     // The player is back, and the next silence fails too, twice within the second.
     for want in [&[true][..], &[]] {
-        *desk.player.lock().unwrap() = Player::Audible;
+        feed.player = Player::Audible;
         copy.send_replace(ask(true));
-        assert_eq!(poll(200), want);
+        assert_eq!(poll(&mut feed, 200), want);
     }
 }
 

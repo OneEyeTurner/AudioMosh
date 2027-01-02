@@ -104,7 +104,9 @@ pub(super) struct LoopBack {
     desk: Arc<Desk>,
     copy: watch::Receiver<Option<OwnCopy>>,
     sink: watch::Receiver<Arc<Sink>>,
-    /// The silence (`true`) or restore that failed last, and when.
+    /// The silence (`true`) or restore that the capture has yet to answer.
+    waiting: Cell<Option<bool>>,
+    /// The one that failed last, and when.
     failed: Cell<Option<(bool, Instant)>>,
 }
 
@@ -118,6 +120,7 @@ impl LoopBack {
             desk,
             copy,
             sink,
+            waiting: Cell::new(None),
             failed: Cell::new(None),
         }
     }
@@ -134,36 +137,47 @@ impl LoopBack {
         }
     }
 
-    /// Silences the player or gives it back as the copy asks, and reports it. `feed` is `None` for
-    /// a tone, which has no player to silence.
-    ///
-    /// Each silence or restore waits for the audio server, up to 2 s (`Capture::set_silenced`), and
-    /// this thread then reads and sends nothing and does not see that it should stop. The server
-    /// answers in a few ms unless it hangs. One that failed is tried again [`RETRY`] later at the
-    /// earliest, so a server that never answers a restore holds the thread for 2 s of every 3, and
-    /// the end of the share for 2 s. The wait stays on this thread because the thread owns the
-    /// capture, and must drop it, which restores the player, before the share counts as gone.
+    /// Asks the capture to silence the player or give it back, as the copy wants, and reports the
+    /// player. Runs after every read and never waits, so the room gets its packets however long
+    /// the audio server takes. A request that failed is made again [`RETRY`] later at the
+    /// earliest. `feed` is `None` for a tone, which has no player to silence.
     pub fn serve(&self, feed: Option<&mut dyn Feed>) {
         let silence = self.asked().is_some_and(|c| c.silence);
-        let player = match (silence, self.desk.player()) {
-            (true, Player::Silenced) => match feed.and_then(|f| f.gave_back()) {
-                Some(why) => Player::Refused(why),
-                None => return,
-            },
-            (true, Player::Refused(_)) | (false, Player::Audible) => return,
-            _ if self.failed_lately(silence) => return,
-            _ => match feed.map_or(Ok(()), |f| f.set_silenced(silence)) {
-                Ok(()) if silence => Player::Silenced,
-                Ok(()) => Player::Audible,
-                Err(why) => {
-                    self.failed.set(Some((silence, Instant::now())));
-                    if !silence {
-                        return;
-                    }
-                    Player::Refused(why)
-                }
-            },
+        let wanted = if silence {
+            Player::Silenced
+        } else {
+            Player::Audible
         };
+        let Some(feed) = feed else {
+            self.report(wanted);
+            return;
+        };
+        let Some(player) = feed.player() else {
+            // A restore does not wait for the silence before it.
+            if self.waiting.get() == Some(true) && !silence {
+                self.ask(feed, false);
+            }
+            return;
+        };
+        if let Some(on) = self.waiting.take()
+            && on != (player == Player::Silenced)
+        {
+            self.failed.set(Some((on, Instant::now())));
+        }
+        // A refusal stands until the copy no longer asks for the silence.
+        let refused = silence && matches!(player, Player::Refused(_));
+        if player != wanted && !refused && !self.failed_lately(silence) {
+            self.ask(feed, silence);
+        }
+        self.report(player);
+    }
+
+    fn ask(&self, feed: &mut dyn Feed, silence: bool) {
+        feed.set_silenced(silence);
+        self.waiting.set(Some(silence));
+    }
+
+    fn report(&self, player: Player) {
         *self.desk.player.lock().unwrap_or_else(|e| e.into_inner()) = player;
     }
 

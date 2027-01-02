@@ -14,7 +14,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use mosh_audio::capture::{self, Capture, CaptureError, CaptureTarget};
+use mosh_audio::capture::{self, Capture, CaptureTarget};
 use mosh_audio::codec::FRAME_LEN;
 use mosh_audio::control::Target;
 use mosh_audio::levels::{Analyzer, BANDS, CarriedBeats, Levels, Meter, Reading};
@@ -24,7 +24,7 @@ use mosh_audio::receive::{Measured, Mixer, SeatLevels, StreamStats, TARGET_FRAME
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::latency;
-use mosh_core::monitor::Status;
+use mosh_core::monitor::{Player, Status};
 use mosh_core::room::{Intent, Reject, RoomState, SourceInfo};
 use mosh_core::wire::{
     CHANNELS, FRAME_SAMPLES, MAX_SEAT_LEVEL, MAX_STAGE, MAX_SUBSCRIPTIONS, SAMPLE_RATE, valid_label,
@@ -502,11 +502,12 @@ fn wav_loop(
 trait Feed: Send {
     fn read(&mut self, out: &mut Vec<f32>);
     fn is_running(&self) -> bool;
-    /// Silences the shared player at this machine's speakers, or gives it its sound back. An
-    /// error says why not.
-    fn set_silenced(&mut self, on: bool) -> Result<(), String>;
-    /// Why the feed gave a player it had silenced its sound back by itself, if it did.
-    fn gave_back(&self) -> Option<String>;
+    /// Asks to silence the shared player at this machine's speakers, or to give it its sound back.
+    /// Never waits: [`player`](Self::player) has the outcome.
+    fn set_silenced(&mut self, on: bool);
+    /// The player since the last request, and `None` until that one is answered, which takes 2 s
+    /// at most. `Silenced` after a restore says that the restore failed.
+    fn player(&self) -> Option<Player>;
 }
 
 impl Feed for Capture {
@@ -516,25 +517,24 @@ impl Feed for Capture {
     fn is_running(&self) -> bool {
         Capture::is_running(self)
     }
-    fn set_silenced(&mut self, on: bool) -> Result<(), String> {
-        Capture::set_silenced(self, on).map_err(|e| match e {
-            CaptureError::CannotSilence(why) => why,
-            CaptureError::Unsupported => "not on this system yet".into(),
-            e => e.to_string(),
-        })
+    #[cfg(target_os = "linux")]
+    fn set_silenced(&mut self, on: bool) {
+        Capture::set_silenced(self, on);
     }
     #[cfg(target_os = "linux")]
-    fn gave_back(&self) -> Option<String> {
-        match self.silence() {
-            capture::Silence::On(_) => None,
-            capture::Silence::Off(why) => {
-                Some(why.unwrap_or_else(|| "the capture gave the player back".into()))
-            }
-        }
+    fn player(&self) -> Option<Player> {
+        Some(match self.silence() {
+            capture::Silence::Pending => return None,
+            capture::Silence::On(_) | capture::Silence::Stuck => Player::Silenced,
+            capture::Silence::Off(None) => Player::Audible,
+            capture::Silence::Off(Some(why)) => Player::Refused(why),
+        })
     }
     #[cfg(not(target_os = "linux"))]
-    fn gave_back(&self) -> Option<String> {
-        None
+    fn set_silenced(&mut self, _: bool) {}
+    #[cfg(not(target_os = "linux"))]
+    fn player(&self) -> Option<Player> {
+        Some(Player::Refused("not on this system yet".into()))
     }
 }
 
@@ -1742,11 +1742,9 @@ mod tests {
         fn is_running(&self) -> bool {
             self.reads > 0
         }
-        fn set_silenced(&mut self, _: bool) -> Result<(), String> {
-            Err("nothing to silence".into())
-        }
-        fn gave_back(&self) -> Option<String> {
-            None
+        fn set_silenced(&mut self, _: bool) {}
+        fn player(&self) -> Option<Player> {
+            Some(Player::Refused("nothing to silence".into()))
         }
     }
 
